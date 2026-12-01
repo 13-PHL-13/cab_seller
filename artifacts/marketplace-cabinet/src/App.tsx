@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, Route, Switch, useLocation } from 'wouter';
 import CollaborationProvider, { useCollaboration } from '@/components/CollaborationProvider';
-import ChatsPage, { AiProvider, AiPanel } from '@/components/AiWorkspace';
-import { BarChart3, LayoutGrid, Menu, Settings, Store, Wallet, Package, UsersRound, ListTodo, Sparkles, Megaphone, MessagesSquare, Boxes } from 'lucide-react';
+import ChatsPage, { AiProvider, AiPanel, useAiWorkspace } from '@/components/AiWorkspace';
+import { BarChart3, LayoutGrid, Menu, Settings, Store, Wallet, Package, UsersRound, ListTodo, Sparkles, Megaphone, MessagesSquare, Boxes, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { BrandLogo } from '@/components/Logo';
 import DashboardPage from '@/pages/Dashboard';
@@ -50,14 +50,48 @@ const SERVICE_NAV: NavItem[] = [
   { href: '/marketplaces', label: 'Маркетплейсы', icon: Store, sections: ['marketplaces'], aliases: ['/marketplace'] },
 ];
 
+const MOBILE_NAVIGATION = '(max-width: 900px)';
+
 function Workspace({ children, userEmail, onLogout }: { children: React.ReactNode; userEmail: string; onLogout: () => void }) {
   const collaboration = useCollaboration();
   const receivedCount = collaboration.tasks.filter(task => task.assigneeUserId === collaboration.workspace?.currentUserId && !['completed','archived'].includes(task.status)).length;
   const [location] = useLocation();
+  const [mobile, setMobile] = useState(() => window.matchMedia(MOBILE_NAVIGATION).matches);
   const [open, setOpen] = useState(false);
+  const { allowed: aiAllowed, panelOpen, setPanelOpen } = useAiWorkspace();
+  const requestedPanel = panelOpen ? 'assistant' : open ? 'navigation' : undefined;
+  const activePanel = mobile ? requestedPanel : undefined;
+  const navigationButton = useRef<HTMLButtonElement>(null);
+  const assistantButton = useRef<HTMLButtonElement>(null);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [stores, setStores] = useState<Array<{ id: number; marketplace: string; storeName: string }>>([]);
   const [activeStoreId, setActiveStoreId] = useState(() => localStorage.getItem('navigator-active-store-id') ?? '');
+  useEffect(() => {
+    const query = window.matchMedia(MOBILE_NAVIGATION);
+    const resize = (event: MediaQueryListEvent) => {
+      setMobile(event.matches);
+      setOpen(false);
+      setPanelOpen(false);
+    };
+    query.addEventListener('change', resize);
+    return () => query.removeEventListener('change', resize);
+  }, [setPanelOpen]);
+  useEffect(() => {
+    setOpen(false);
+    setPanelOpen(false);
+  }, [location, setPanelOpen]);
+  useEffect(() => {
+    if (activePanel) {
+      document.querySelector<HTMLButtonElement>(`#workspace-${activePanel} .mobile-panel-close`)?.focus({ preventScroll: true });
+    }
+  }, [activePanel]);
+
+  function closePanel() {
+    const opener = activePanel === 'assistant' ? assistantButton : navigationButton;
+    setOpen(false);
+    setPanelOpen(false);
+    requestAnimationFrame(() => opener.current?.focus({ preventScroll: true }));
+  }
   useEffect(() => {
     void getWorkspace().then(setWorkspace).catch(() => undefined);
     void getMarketplaceStores().then((result) => {
@@ -97,9 +131,32 @@ function Workspace({ children, userEmail, onLogout }: { children: React.ReactNod
       return <Link key={href} href={href} className={`nav-item${active ? ' active' : ''}`} aria-current={active ? 'page' : undefined} onClick={() => setOpen(false)}>{content}</Link>;
     });
   return (
-    <div className="app">
-      <aside className={`sidebar${open ? ' open' : ''}`}>
-        <div className="brand brand-approved"><BrandLogo dark /></div>
+    <div className="app" data-mobile-panel={activePanel} onKeyDown={(event) => {
+      if (event.key === 'Escape' && activePanel && !document.querySelector('dialog[open]')) {
+        event.preventDefault();
+        closePanel();
+      }
+    }}>
+      <div className="mobile-controls" inert={!!activePanel}>
+        <button ref={navigationButton} type="button" className="mobile-panel-open" aria-controls="workspace-navigation"
+          aria-expanded={activePanel === 'navigation'} onClick={() => { setPanelOpen(false); setOpen(true); }}>
+          <Menu size={18} aria-hidden="true" />Меню
+        </button>
+        <button ref={assistantButton} type="button" className="mobile-panel-open" aria-controls="workspace-assistant"
+          aria-expanded={activePanel === 'assistant'} onClick={() => { setOpen(false); setPanelOpen(true); }}>
+          <Sparkles size={18} aria-hidden="true" />{aiAllowed ? 'ИИ и поручения' : 'Поручения'}
+        </button>
+      </div>
+      {activePanel && <div className="mobile-panel-backdrop" aria-hidden="true" onClick={closePanel} />}
+      <aside id="workspace-navigation" className={`sidebar${activePanel === 'navigation' ? ' open' : ''}`}
+        role={activePanel === 'navigation' ? 'dialog' : undefined} aria-modal={activePanel === 'navigation' || undefined}
+        aria-label="Меню кабинета">
+        <div className="brand brand-approved">
+          <BrandLogo width={222} />
+          <button type="button" className="mobile-panel-close" aria-label="Закрыть левое меню" onClick={closePanel}>
+            <X size={20} aria-hidden="true" />
+          </button>
+        </div>
         <nav className="sidebar-main-nav" aria-label="Разделы кабинета">
           {renderNav(MAIN_NAV)}
         </nav>
@@ -108,14 +165,13 @@ function Workspace({ children, userEmail, onLogout }: { children: React.ReactNod
         </nav>
         <div className="sidebar-footer">© 2026 Навигатор продаж</div>
       </aside>
-      <main className="main">
+      <main className="main" inert={!!activePanel}>
         <div className="app-topbar">
-          <button className="mobile-menu-btn" aria-label="Меню" onClick={() => setOpen((v) => !v)}><Menu size={18} /></button>
           <div className="account-bar">{workspace && workspace.companies.length > 1 && <select aria-label="Активная компания" value={workspace.activeCompanyId} onChange={(event) => void changeCompany(event.target.value)}>{workspace.companies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select>}{stores.length > 0 && location !== '/' && !location.startsWith('/dashboard/') && location !== '/sales' && location !== '/promotion/funnel' && <select aria-label="Фильтр по магазину" value={activeStoreId} onChange={(event) => { const id = event.target.value; if (id) localStorage.setItem('navigator-active-store-id', id); else localStorage.removeItem('navigator-active-store-id'); setActiveStoreId(id); window.location.reload(); }}><option value="">Все магазины</option>{stores.map((store) => <option key={store.id} value={store.id}>{store.storeName} · {store.marketplace === 'ozon' ? 'Ozon' : 'Wildberries'}</option>)}</select>}<span title={userEmail}>{userEmail}</span><button className="btn" onClick={onLogout}>Выйти</button></div>
         </div>
         {children}
       </main>
-      <AiPanel />
+      <AiPanel mobileOpen={activePanel === 'assistant'} onClose={closePanel} />
     </div>
   );
 }
