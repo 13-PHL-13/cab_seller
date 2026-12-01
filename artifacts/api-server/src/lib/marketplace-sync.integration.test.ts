@@ -17,7 +17,7 @@ test('WB order feed separates refusals from cancellations and keeps the original
   assert.doesNotMatch(JSON.stringify(safe), /clientName|private/);
   assertReplaySafe(url, 'POST');
   assert.equal(syncPolicy(url).interval, 3 * 3600_000);
-  t.mock.method(globalThis, 'fetch', async (request, init) => {
+  t.mock.method(globalThis, 'fetch', async (request: Parameters<typeof fetch>[0], init?: RequestInit) => {
     assert.equal(request, url);
     assert.equal(init?.method, 'POST');
     assert.deepEqual(JSON.parse(String(init?.body)).pagination, { offset: 0, limit: 5000 });
