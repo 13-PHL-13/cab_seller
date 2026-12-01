@@ -576,7 +576,7 @@ async function seedCommonDatasets(): Promise<void> {
       sharedDataset(connection,'finance',finance.current),
       ...(connection.marketplace === 'ozon' ? [sharedDataset(connection,'finance',finance.previous)] : []),
       sharedDataset(connection,'catalog',{}),
-      ...(connection.marketplace === 'ozon' ? [sharedDataset(connection,'catalog-prices',{})] : []),
+      sharedDataset(connection,'catalog-prices',{}),
     ]);
   }
 }
