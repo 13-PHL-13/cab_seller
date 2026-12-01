@@ -2,6 +2,40 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 
+test('WB order feed separates refusals from cancellations and keeps the original order on return', async t => {
+  const { applyWbOrderFeed, loadWbOrderFeed, safeOrderPage, wbOrderFeedWindow } = await import('./marketplace-orders.ts');
+  const { syncPolicy, assertReplaySafe } = await import('./sync-context.ts');
+  const url = 'https://seller-analytics-api.wildberries.ru/api/analytics/v1/order-feed';
+  const { from, to } = wbOrderFeedWindow();
+  const page = { data: { orders: [
+    { srid: 'refusal', nmId: 1, status: 'cancel', cancelType: 'receipt', createdAt: from, updatedAt: to, clientName: 'private' },
+    { srid: 'cancel', nmId: 1, status: 'cancel', cancelType: 'app', createdAt: from, updatedAt: to },
+    { srid: 'returned', nmId: 1, status: 'returnDefective', createdAt: from, updatedAt: to },
+    { srid: 'bought', nmId: 1, status: 'buyout', createdAt: from, updatedAt: to },
+  ] } };
+  const safe = safeOrderPage(new URL(url).pathname, page);
+  assert.doesNotMatch(JSON.stringify(safe), /clientName|private/);
+  assertReplaySafe(url, 'POST');
+  assert.equal(syncPolicy(url).interval, 3 * 3600_000);
+  t.mock.method(globalThis, 'fetch', async (request, init) => {
+    assert.equal(request, url);
+    assert.equal(init?.method, 'POST');
+    assert.deepEqual(JSON.parse(String(init?.body)).pagination, { offset: 0, limit: 5000 });
+    return new Response(JSON.stringify(safe));
+  });
+  const feed = await loadWbOrderFeed({ apiKey: 'fixture' }, from, to);
+  const sources = applyWbOrderFeed([{ source: 'ВБ', lines: page.data.orders.map(({ srid }) => ({
+    id: srid, orderNumber: srid, date: from, source: 'ВБ', sku: 'test-item', name: 'Товар', location: '',
+    units: 1, amount: 125, status: '', category: 'order', reason: '',
+  })) }], feed.statuses, new Map(), from, to);
+  assert.deepEqual(sources.flatMap(source => source.lines.map(row => [row.category, row.reason])), [
+    ['refusal', 'Отказ при получении'], ['cancelled', 'Отказ до получения'],
+    ['order', ''], ['order', ''], ['return', 'Возврат по браку'],
+  ]);
+  assert.equal(sources[0].lines[3].status, 'wb_buyout');
+  assert.equal(sources[1].lines[0].date, to);
+});
+
 test('PostgreSQL queue survives restart, shares pages, honours 429 and credential rotation', { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
   const url = new URL(process.env.TEST_DATABASE_URL!);
   assert.ok(['localhost', '127.0.0.1'].includes(url.hostname) && url.pathname === '/marketplace_sync_test', 'Use only the dedicated ephemeral CI database');
@@ -11,6 +45,10 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
   const { encryptCredentials } = await import('./marketplace-credentials.ts');
   const { ensureMarketplaceSyncSchema, sharedDataset, sharedSnapshot, startMarketplaceSync, workOne } = await import('./marketplace-sync.ts');
   const { providerFetch, SyncDeferred } = await import('./sync-context.ts');
+  const { isOzonReportFile } = await import('./ozon-generated-reports.ts');
+  assert.ok(isOzonReportFile('https://ir.ozone.ru/s3/item-picture-6/example.csv'));
+  assert.ok(!isOzonReportFile('https://ir.ozone.ru.example.invalid/example.csv'));
+  assert.ok(!isOzonReportFile('https://user@ir.ozone.ru/example.csv'));
   await pool.query(`CREATE TABLE marketplace_connections(id serial PRIMARY KEY,company_id uuid NOT NULL,marketplace text NOT NULL,store_name text NOT NULL,credentials_ciphertext text NOT NULL,last_sync_at timestamptz)`);
   await ensureMarketplaceSyncSchema();
   const companyId = '00000000-0000-0000-0000-000000000001';

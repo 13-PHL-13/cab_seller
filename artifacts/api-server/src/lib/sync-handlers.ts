@@ -7,7 +7,7 @@ import { sharedDataset,type startMarketplaceSync } from './marketplace-sync';
 import {getOzonSubscription,type OzonSubscription} from './ozon-subscription';
 import {SyncRejected} from './sync-context';
 import { getOzonBuyouts } from './ozon-buyouts';
-import { loadMarketplaceOrders } from './marketplace-orders';
+import { loadMarketplaceOrders, loadWbOrderFeed } from './marketplace-orders';
 import { loadActionProducts, loadMarketing } from './marketplace-promotion';
 import { loadAttention } from './marketplace-attention';
 import { loadOzonProductDocuments } from './marketplace-documents';
@@ -27,6 +27,10 @@ export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
   'wb-funnel-week': (connection, params) => {
     if (connection.marketplace !== 'wildberries' || !params.from || !params.to) throw new Error('ВБ: не задана неделя воронки.');
     return getWildberriesFunnelWeek(decryptCredentials(connection.credentialsCiphertext), params.from, params.to);
+  },
+  'wb-order-feed': (connection, params) => {
+    if (connection.marketplace !== 'wildberries' || !params.from || !params.to) throw new Error('ВБ: не задан период ленты заказов.');
+    return loadWbOrderFeed(decryptCredentials(connection.credentialsCiphertext), params.from, params.to);
   },
   placement: ozonReport('placement'),
   'buyer-price': ozonReport('buyer-price'),

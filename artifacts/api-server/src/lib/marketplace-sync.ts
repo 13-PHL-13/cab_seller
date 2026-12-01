@@ -11,7 +11,7 @@ import { applyCatalogSnapshot } from './store-catalog';
 import type { ImportedMarketplaceProduct } from './marketplace-catalog';
 import { safeAttentionPage } from './marketplace-attention';
 
-export type DatasetKind = 'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week';
+export type DatasetKind = 'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed';
 type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number };
 type Job = { id: string; connection_id: number; revision: string; kind: DatasetKind; params: Params; generation: Date; lease_token: string; failures: number; result: string | null; partial_result: string | null; updated_at: Date | null };
 type Handler = (connection: MarketplaceConnection, params: Params) => Promise<unknown>;
@@ -423,7 +423,7 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   if (response.status !== 204 && !csv) {
     const parsed=JSON.parse(payload);
     if (path === '/v1/seller/info') payload = JSON.stringify(safeSellerInfo(parsed));
-    if (job.kind === 'orders') payload = JSON.stringify(safeOrderPage(path, parsed));
+    if (job.kind === 'orders' || job.kind === 'wb-order-feed') payload = JSON.stringify(safeOrderPage(path, parsed));
     if (job.kind === 'attention') payload = JSON.stringify(safeAttentionPage(path, parsed));
   }
   await pool.query(`INSERT INTO marketplace_sync_pages(id,connection_id,revision,payload,status,expires_at) VALUES($1,$2,$3,$4,$5,$6)

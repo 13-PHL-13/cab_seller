@@ -1,5 +1,5 @@
 import { SyncDeferred, mergeSyncStatuses } from '../lib/sync-context';
-import { sharedDataset, sharedSnapshot, datasetStatuses } from '../lib/marketplace-sync';
+import { sharedDataset, sharedSnapshot, datasetStatuses, type SyncStatus } from '../lib/marketplace-sync';
 import { getOzonFinanceReport } from "../lib/marketplace-finance-ozon";
 import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
 import {
@@ -15,7 +15,7 @@ import {
 import { db, pool, aiConversationsTable, aiMessagesTable, cogsProductsTable, marketplaceConnectionsTable, sellerExpensesTable } from "@workspace/db";
 import { routerBalance } from '../lib/ai-balance';
 import { dashboardWindow, dashboardStoreData } from '../lib/dashboard-layout';
-import type { OrderSource } from '../lib/marketplace-orders';
+import { applyWbOrderFeed, wbOrderFeedWindow, type loadWbOrderFeed, type OrderSource } from '../lib/marketplace-orders';
 import type { loadAttention } from '../lib/marketplace-attention';
 import type { loadActionProducts, MarketingData } from '../lib/marketplace-promotion';
 import { loadOzonGeneratedReport, ozonReportWindow } from '../lib/ozon-generated-reports';
@@ -55,7 +55,11 @@ router.use("/marketplace/dashboard", requireCompanySection("dashboard"));
 router.use("/marketplace/sales", requireCompanySection("analytics"));
 router.use("/marketplace/promotion", requireCompanySection("funnel"));
 router.use("/marketplace/connections", requireMarketplaceAccess);
-router.use("/marketplace/stores", requireMarketplaceAccess);
+router.use("/marketplace/stores", (req, res, next) => {
+  const sections = req.companyPermissions?.sections ?? [];
+  if (req.method === "GET" && req.path === "/" && sections.some(section => ["analytics", "funnel", "products"].includes(section))) return next();
+  return requireMarketplaceAccess(req, res, next);
+});
 router.use("/marketplace/ai-config", requireCompanySection("settings"));
 router.use("/marketplace/ai-models", requireCompanySection("settings"));
 router.use("/marketplace/ai-chat", requireCompanySection("dashboard"));
@@ -442,21 +446,34 @@ router.get('/marketplace/sales', async (req, res): Promise<void> => {
   const linked = new Map(links.map(link => [link.marketplace + ':' + link.marketplaceSku, link]));
   const minimumWbDate = new Date(Date.parse(today) - 89 * 86400_000).toISOString().slice(0, 10);
   const connections = connectionGroups.flatMap(group => group ?? []);
-  const { rows: catalogLinks } = await pool.query<{ storeId: number; marketplaceSku: string; id: string | null; name: string | null; sku: string | null }>(`
-    SELECT l.connection_id AS "storeId",l.seller_sku AS "marketplaceSku",p.id,p.product_name AS name,p.seller_sku AS sku
+  const { rows: catalogLinks } = await pool.query<{ storeId: number; marketplaceSku: string; externalId: string; id: string | null; name: string | null; sku: string | null }>(`
+    SELECT l.connection_id AS "storeId",l.seller_sku AS "marketplaceSku",l.external_id AS "externalId",p.id,p.product_name AS name,p.seller_sku AS sku
     FROM marketplace_product_links l
     JOIN marketplace_connections c ON c.id=l.connection_id
     LEFT JOIN cogs_products p ON p.id=l.product_id AND p.company_id=c.company_id
     WHERE c.company_id=$1 AND c.id=ANY($2)
   `, [company, connections.map(connection => connection.id)]);
   const catalogByStore = new Map(catalogLinks.map(link => [link.storeId + ':' + link.marketplaceSku, link]));
+  const feedWindow = wbOrderFeedWindow();
   const shops = await Promise.all(connections.map(async connection => {
     const store = { id: connection.id, name: connection.storeName, marketplace: connection.marketplace };
     try {
       const sourceFrom = connection.marketplace === 'wildberries' && from < minimumWbDate ? minimumWbDate : from;
       if (sourceFrom > to) return { ...store, error: 'Даты за пределами доступной истории заказов ВБ.', sources: [] };
-      const result = await sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from: sourceFrom, to });
-      return { ...store, sourceFrom, sync: result.sync, sources: result.sources.map(source => ({
+      const [report, feed] = await Promise.allSettled([
+        sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from: sourceFrom, to }),
+        connection.marketplace === 'wildberries' && to >= feedWindow.from
+          ? sharedDataset<Awaited<ReturnType<typeof loadWbOrderFeed>>>(connection, 'wb-order-feed', feedWindow)
+          : Promise.resolve(null),
+      ]);
+      const orderSources = report.status === 'fulfilled' ? report.value.sources : [];
+      if (report.status === 'rejected' && (feed.status === 'rejected' || !feed.value)) throw report.reason;
+      const sources = feed.status === 'fulfilled' && feed.value
+        ? applyWbOrderFeed(orderSources, feed.value.statuses, new Map(catalogLinks.filter(link => link.storeId === connection.id)
+            .map(link => [link.externalId, link.marketplaceSku])), from, to)
+        : feed.status === 'rejected' ? [...orderSources, { source: 'Лента ВБ', lines: [], error: errorMessage(feed.reason) }] : orderSources;
+      return { ...store, sourceFrom, sync: report.status === 'fulfilled' ? report.value.sync : undefined,
+        error: report.status === 'rejected' ? errorMessage(report.reason) : undefined, sources: sources.map(source => ({
         ...source, lines: source.lines.map(line => {
           const link = catalogByStore.get(connection.id + ':' + line.sku) ?? linked.get(connection.marketplace + ':' + line.sku);
           return {
@@ -873,7 +890,7 @@ router.delete(
   },
 );
 
-router.get("/marketplace/dashboard", async (req, res): Promise<void> => {
+router.get(["/marketplace/dashboard", "/marketplace/sales/dashboard", "/marketplace/promotion/dashboard"], async (req, res): Promise<void> => {
   const query = GetMarketplaceDashboardQueryParams.safeParse(req.query);
   if (!query.success) {
     res.status(400).json({ error: "Выберите корректный период и площадку." });
@@ -902,6 +919,7 @@ router.get("/marketplace/dashboard", async (req, res): Promise<void> => {
   const snapshots = new Map<Marketplace, MarketplaceSnapshot>();
   const partialErrors: string[] = [];
   const storeDetails: Array<{id:number;storeName:string;marketplace:Marketplace;data:ReturnType<typeof dashboardStoreData>}> = [];
+  const syncByStore: Record<number, SyncStatus> = {};
 
   const targets: Marketplace[] =
     marketplace === "all"
@@ -919,6 +937,7 @@ router.get("/marketplace/dashboard", async (req, res): Promise<void> => {
           const requestTo = target === 'ozon' && req.query.layout === 'prototype'
             ? [to, new Date().toISOString().slice(0, 10)].sort()[0] : to;
           const snapshot = await sharedSnapshot(connection, from, requestTo);
+          syncByStore[connection.id] = snapshot.sync;
           if (snapshot.sync.stale) {
             const asOf = snapshot.sync.updatedAt ? new Date(snapshot.sync.updatedAt).toLocaleString('ru-RU', {timeZone:'Asia/Yekaterinburg'}) : 'частичной загрузки';
             const update = snapshot.sync.state==='blocked' ? 'Обновление остановлено: нужна проверка ответа площадки и прав ключа.' : `Следующая проверка — ${new Date(snapshot.sync.nextAttemptAt).toLocaleString('ru-RU', {timeZone:'Asia/Yekaterinburg'})}.`;
@@ -945,6 +964,11 @@ router.get("/marketplace/dashboard", async (req, res): Promise<void> => {
           combined.funnel.orders += snapshot.funnel.orders; combined.funnel.units += snapshot.funnel.units;
 
         } catch (error) {
+          if (error instanceof SyncDeferred) {
+            syncByStore[connection.id] = {
+              state: 'waiting', stale: true, updatedAt: null, nextAttemptAt: new Date(error.retryAt).toISOString(),
+            };
+          }
           partialErrors.push(`${target === "ozon" ? "Ozon" : "ВБ"} · ${connection.storeName}: ${errorMessage(error)}`);
         }
       }
@@ -953,7 +977,7 @@ router.get("/marketplace/dashboard", async (req, res): Promise<void> => {
   );
 
   if (req.query.layout === 'prototype') {
-    res.json({from,to,stores:storeDetails,partialErrors}); return;
+    res.json({from,to,stores:storeDetails,partialErrors,syncByStore}); return;
   }
   const salesSeries = datesInRange(from, to).map((date) => {
     const ozonRevenue =

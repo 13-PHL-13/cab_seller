@@ -4,9 +4,11 @@ export const getDashboardWindow = (
   view: "current" | "previous",
   marketplace = "all",
   storeId = "",
+  section: "dashboard" | "sales" | "funnel" = "dashboard",
 ) =>
   workspaceRequest<DashboardWindow>(
-    "/api/marketplace/dashboard?" +
+    (section === "sales" ? "/api/marketplace/sales/dashboard?"
+      : section === "funnel" ? "/api/marketplace/promotion/dashboard?" : "/api/marketplace/dashboard?") +
       new URLSearchParams({
         layout: "prototype",
         period: "30d",

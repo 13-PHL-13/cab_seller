@@ -34,7 +34,7 @@ export function isOzonReportFile(value: string) {
   try {
     const url = new URL(value);
     return url.protocol === 'https:' && !url.username && !url.password && !url.port
-      && /^(?:(?:cdn\d+|s3|storage|ir-\d+)\.ozone\.ru|(?:cdn\d+|storage|s3|seller-report)\.ozon\.ru)$/.test(url.hostname);
+      && /^(?:(?:cdn\d+|s3|storage|ir(?:-\d+)?)\.ozone\.ru|(?:cdn\d+|storage|s3|seller-report)\.ozon\.ru)$/.test(url.hostname);
   } catch { return false; }
 }
 

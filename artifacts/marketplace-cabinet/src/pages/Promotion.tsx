@@ -195,7 +195,9 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
         </section>)}
       </>)}
     {view === "actions" && shops.map(shop => <article className="card" key={shop.id}>
-      <h2>{shopLabel(shop)}</h2>
+      <div className="card-head"><h2>{shopLabel(shop)}</h2>
+        {!storeId && <Link href={`/promotion/actions/${shop.id}`}>Акции магазина →</Link>}
+      </div>
       {placement && <div className="header-actions">
         <Link href={`/inventory/ozon-placement/${shop.id}`}>К стоимости размещения →</Link>
         <Link href={`/promotion/actions/${shop.id}`}>Все акции магазина</Link>

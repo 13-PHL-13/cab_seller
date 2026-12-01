@@ -468,10 +468,11 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
   const member = workspace?.members.find(
       (m) => m.userId === workspace.currentUserId,
     ),
-    canFinance = view === "dashboard" && (
+    canSeeMoney = (
       workspace?.role === "owner" ||
       workspace?.role === "admin" ||
       !!member?.canSeeFinance);
+  const canFinance = view === "dashboard" && canSeeMoney;
   const heading = storeId ? "Дашборд магазина" : view === "sales" ? "Продажи" : view === "funnel" ? "Воронка ВБ" : "Главная (Дашборд)";
   useEffect(() => {
     let active = true;
@@ -528,10 +529,14 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
       return !point || point.orders === null || (item.marketplace === "wildberries" &&
         view !== "sales" && [point.views, point.carts, point.bought].some((value) => value === null));
     });
-    return { item, missing, through: dates[missing.length ? dates.indexOf(missing[0]) - 1 : dates.length - 1] };
+    const sync = currentWindow?.syncByStore?.[item.id];
+    const retry = sync?.stale && missing.length && sync.state !== "blocked" ? Date.parse(sync.nextAttemptAt) : NaN;
+    return { item, missing, retry, through: dates[missing.length ? dates.indexOf(missing[0]) - 1 : dates.length - 1] };
   });
   const coverageDates = coverage.map((entry) => entry.through).filter(Boolean).sort();
   const fullThrough = coverageDates.length === coverage.length ? coverageDates[0] : undefined;
+  const nextRetry = Math.min(...coverage.map(entry => entry.retry).filter(time => time > Date.now()));
+  const retryLabel = (time: number) => new Date(time).toLocaleString("ru-RU", { timeZone: "Asia/Yekaterinburg", dateStyle: "short", timeStyle: "short" });
   const storeName = selected[0]?.storeName;
   const storeHref = (item: MarketplaceStore, block: string) => "/dashboard/" + item.id + "?" + new URLSearchParams({
     period, returnPlatform: platform, returnStore: store, returnBlock: block,
@@ -547,8 +552,8 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
     setLoading(true);
     setWindows({});
     const refresh = () => { void Promise.allSettled([
-      getDashboardWindow("current", platform, store),
-      getDashboardWindow("previous", platform, store),
+      getDashboardWindow("current", platform, store, view),
+      getDashboardWindow("previous", platform, store, view),
     ]).then((results) => {
       if (!active) return;
       const next: typeof windows = {},
@@ -570,7 +575,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
       active = false;
       window.clearInterval(timer);
     };
-  }, [platform, store]);
+  }, [platform, store, view]);
   useEffect(() => {
     let active = true;
     setReports({});
@@ -807,7 +812,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
           ?.scrollIntoView({ block: "start" }),
       );
   }
-  const unitControls = (id: string) => (
+  const unitControls = (id: string) => !canSeeMoney ? null : (
     <div className="chart-unit-bar">
       <div
         className="chart-unit-switch"
@@ -832,22 +837,27 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
       </div>
     </div>
   );
+  function groupMetrics(kind: "orders" | "bought" | "funnel"): DashboardMetric[] {
+    if (kind === "funnel") return ["views", "carts", "orders", "bought"];
+    if (!canSeeMoney) return [kind];
+    return kind === "orders" ? ["orders", "orderAmount"] : ["bought", "boughtAmount"];
+  }
   function chart(
     kind: "orders" | "bought" | "funnel",
     own: MarketplaceStore[],
     id: string,
     aggregate: boolean,
   ) {
-    const groupMetrics:DashboardMetric[]=kind==='funnel'?['views','carts','orders','bought']:kind==='orders'?['orders','orderAmount']:['bought','boughtAmount'];
-    const currentOwn=aggregate?chartCoverage(own,chosen,groupMetrics).included:own;
-    const previousOwn=aggregate?chartCoverage(own,previous,groupMetrics).included:own;
+    const coverageMetrics = groupMetrics(kind);
+    const currentOwn=aggregate?chartCoverage(own,chosen,coverageMetrics).included:own;
+    const previousOwn=aggregate?chartCoverage(own,previous,coverageMetrics).included:own;
     const sameGroup=!aggregate||currentOwn.length>0&&currentOwn.map(s=>s.id).sort().join(',')===previousOwn.map(s=>s.id).sort().join(',');
     const currentPoints = dayPoints(currentOwn, chosen, dates,!aggregate),
       previousDates = previous
         ? calendarDays(previous.from, previous.to)
         : dates,
       previousPoints = dayPoints(previousOwn, previous, previousDates,!aggregate),
-      unit = units[id] ?? "count",
+      unit = canSeeMoney ? units[id] ?? "count" : "count",
       label =
         kind === "funnel"
           ? "Воронка продаж"
@@ -896,7 +906,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
     ]);
     return (
       <>
-      {!loading && <CoverageNotice stores={own} window={chosen} metrics={aggregate?groupMetrics:metrics} previous={previous} coherent={aggregate} />}
+      {!loading && <CoverageNotice stores={own} window={chosen} metrics={aggregate?coverageMetrics:metrics} previous={previous} coherent={aggregate} />}
       <DashboardChart
         title={label}
         dates={dates}
@@ -1080,10 +1090,12 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
           <p role="status">Загружаем данные подключённых магазинов…</p>
         )}
         {!loading && selected.length > 0 && <details className="dashboard-source-status">
-          <summary>{fullThrough ? "Данные по " + dateLabel(fullThrough) : "Данные загружены частично"} · Подробнее</summary>
-          {coverage.map(({ item, missing, through }) => <div key={item.id}>
+          <summary>{fullThrough ? "Данные по " + dateLabel(fullThrough) : "Данные загружены частично"}
+            {Number.isFinite(nextRetry) && " · Следующая попытка " + retryLabel(nextRetry)} · Подробнее</summary>
+          {coverage.map(({ item, missing, through, retry }) => <div key={item.id}>
             <p><strong>{platformName(item.marketplace)} · {item.storeName}</strong> · {through ? "Данные по " + dateLabel(through) : "Начало периода не покрыто"}</p>
             {missing.length > 0 && <p>Неполные дни: {missing.map(dateLabel).join(", ")}</p>}
+            {retry > Date.now() && <p>Следующая попытка {retryLabel(retry)}</p>}
           </div>)}
           {coverage.some(({ missing }) => missing.length > 0) && <p>Время завершения загрузки пока неизвестно.</p>}
           {errors.map(error => <p key={error}>{error}</p>)}
@@ -1100,7 +1112,13 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
       )}
       {view === "dashboard" && selected.length > 0 && <SalesAttention dashboard platform={platform} store={store} />}
       {view !== "funnel" && (["orders", "bought"] as const).map((kind) => {
-        const graphStores = kind === "bought" && view === "dashboard" ? wbStores : selected;
+        const graphStores = kind !== "bought" ? selected : view === "dashboard" ? wbStores : selected.filter(item => {
+          const data = chosen.stores.find(store => store.id === item.id)?.data;
+          return item.marketplace === "wildberries" || data?.subscription?.advancedAnalytics === true
+            || data?.daily.some(point => typeof point.bought === "number");
+        });
+        const chartTitle = view === "sales" ? kind === "orders" ? "Динамика заказов" : "Динамика выкупов"
+          : kind === "orders" ? "Заказы" : "Выкупы";
         const breakdown = view === "sales" ? graphStores.map(item => ({
           p: item.marketplace, own: [item], label: platformName(item.marketplace) + " · " + item.storeName, key: String(item.id),
         })) : [...new Set(graphStores.map(item => item.marketplace))].map(p => ({
@@ -1112,14 +1130,14 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
         <Fragment key={kind}>
           <Block
             id={kind + "-chart"}
-            title={kind === "orders" ? "Заказы" : "Выкупы"}
+            title={chartTitle}
             stores={graphStores}
             period={datesLabel(chosen)}
             sourceData={contextData(graphStores)}
             headerUnits={unitControls(kind + "-total")}
             headerSummary={
               <Summary
-                stores={chartCoverage(graphStores,chosen,kind==='orders'?['orders','orderAmount']:['bought','boughtAmount']).included}
+                stores={chartCoverage(graphStores,chosen,groupMetrics(kind)).included}
                 window={chosen}
                 previous={previous}
                 current={windows.current}

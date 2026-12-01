@@ -10,7 +10,7 @@ type Filters = { from: string; to: string; platform: string; store: string };
 type Line = {
   id: string; orderNumber: string; date: string; source: string; sku: string; sellerSku: string;
   productId: string | null; name: string; units: number; amount: number | null; location: string;
-  status: string; category: "order" | "cancelled" | "return"; reason: string;
+  status: string; category: "order" | "cancelled" | "refusal" | "return"; reason: string;
 };
 type Shop = {
   id: number; name: string; marketplace: string; sourceFrom?: string; error?: string;
@@ -116,17 +116,25 @@ function ProductRow({ item, finance }: { item: Summary; finance: boolean }) {
 const orderStatuses: Record<string, string> = {
   delivering: "В доставке", delivered: "Доставлен", cancelled: "Отменён", awaiting_packaging: "На сборке",
   awaiting_deliver: "Ожидает отгрузки", awaiting_registration: "Ожидает регистрации", arbitration: "Спорный",
+  wb_created: "Создан", wb_buyout: "Выкуплен", wb_refusal: "Невыкуп", wb_return: "Возвращён",
 };
+const activeOrderStatuses = new Set(["wb_created", "awaiting_packaging", "awaiting_deliver", "awaiting_registration",
+  "delivering", "awaiting_approve", "acceptance_in_progress", "sent_by_seller", "arbitration"]);
 const orderView = [
-  { id: "all", name: "Все заказы" }, { id: "order", name: "Без отмен" },
-  { id: "cancelled", name: "Отмены" }, { id: "return", name: "Возвраты по API" },
+  { id: "all", name: "Все заказы" }, { id: "active", name: "Активные заказы" },
+  { id: "buyouts", name: "Выкупы ВБ" }, { id: "delivered", name: "Доставлено Ozon" },
+  { id: "cancelled", name: "Отмены" }, { id: "refusal", name: "Невыкупы" }, { id: "return", name: "Возвраты" },
 ] as const;
 
 function OrdersTable({ items, finance }: { items: Row[]; finance: boolean }) {
   const [status, setStatus] = useState<(typeof orderView)[number]["id"]>("all");
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(50);
-  const filtered = items.filter(row => (status === "all" ? row.category !== "return" : row.category === status) &&
+  const filtered = items.filter(row => (status === "all" ? row.category !== "return"
+    : status === "active" ? activeOrderStatuses.has(row.status)
+    : status === "buyouts" ? row.status === "wb_buyout"
+    : status === "delivered" ? row.shop.marketplace === "ozon" && row.status === "delivered"
+    : row.category === status) &&
     (row.orderNumber + " " + row.sellerSku + " " + row.name).toLocaleLowerCase("ru").includes(query.trim().toLocaleLowerCase("ru")));
   return <>
     <div className="header-actions">
@@ -151,12 +159,12 @@ function OrdersTable({ items, finance }: { items: Row[]; finance: boolean }) {
 
 function Reasons({ items }: { items: Row[] }) {
   return <div className="table-wrap"><table className="table"><thead><tr><th>Событие</th><th>Товар</th><th>Единиц</th><th>Основная причина</th></tr></thead><tbody>
-    {(["cancelled", "return"] as const).flatMap(category => summaries(items.filter(item => item.category === category)).map(summary => {
+    {(["cancelled", "refusal", "return"] as const).flatMap(category => summaries(items.filter(item => item.category === category)).map(summary => {
       const counts = new Map<string, number>();
       for (const row of summary.rows) if (row.reason) counts.set(row.reason, (counts.get(row.reason) ?? 0) + row.units);
       const ordered = [...counts].sort((left, right) => right[1] - left[1]).slice(0, 5);
       const label = (entry: [string, number]) => entry[0] + " · " + Math.round(entry[1] / summary.units * 100) + "%";
-      return <tr key={category + summary.key}><td>{category === "cancelled" ? "Отмена" : "Возврат"}</td><td>{summary.name}</td><td>{summary.units}</td><td>
+      return <tr key={category + summary.key}><td>{category === "cancelled" ? "Отмена" : category === "refusal" ? "Невыкуп" : "Возврат"}</td><td>{summary.name}</td><td>{summary.units}</td><td>
         {ordered.length ? <ReasonList labels={ordered.map(label)} /> : "Площадка не передала причину"}
       </td></tr>;
     }))}
@@ -172,20 +180,43 @@ function ReasonList({ labels }: { labels: string[] }) {
 }
 
 function Geography({ items }: { items: Row[] }) {
-  const places = new Map<string, Row[]>();
-  for (const row of items) if (row.location) places.set(row.location, [...(places.get(row.location) ?? []), row]);
-  const groups = [...places].map(([name, rows]) => ({ name, rows, units: rows.reduce((sum, row) => sum + row.units, 0) }))
-    .sort((left, right) => right.units - left.units);
-  return <>
-    <Bars label="Заказано по регионам и кластерам" data={groups} />
-    {groups.map(group => <details className="sales-region" key={group.name}>
-      <summary>{group.name} · {quantity(group.units)} шт.</summary>
-      {[...new Map(group.rows.map(row => [row.shop.id, row.shop])).values()].map(shop => <details key={shop.id}>
+  const withLocation = items.filter(row => row.location);
+  const shops = [...new Map(withLocation.map(row => [row.shop.id, row.shop])).values()];
+  const [expanded, setExpanded] = useState<number[]>([]);
+  const byPlace = (rows: Row[]) => {
+    const places = new Map<string, { name: string; units: number; rows: Row[] }>();
+    for (const row of rows) {
+      const point = places.get(row.location) ?? { name: row.location, units: 0, rows: [] };
+      point.units += row.units;
+      point.rows.push(row);
+      places.set(row.location, point);
+    }
+    return [...places.values()].sort((a, b) => b.units - a.units);
+  };
+  if (!shops.length) return <p className="card-sub">Нет данных о географии за выбранный период.</p>;
+  return ["ozon", "wildberries"].filter(platform => shops.some(shop => shop.marketplace === platform)).map(platform => {
+    const place = platform === "ozon" ? "кластерам доставки" : "регионам доставки";
+    return <div key={platform} className="sales-region">
+      <h3>{platformLabel(platform)}</h3>
+      <Bars label={"Заказано по " + place} data={byPlace(withLocation.filter(row => row.shop.marketplace === platform))} />
+      {shops.filter(shop => shop.marketplace === platform).map(shop => <details key={shop.id}
+        onToggle={event => {
+          const open = event.currentTarget.open;
+          setExpanded(current => open ? [...new Set([...current, shop.id])] : current.filter(id => id !== shop.id));
+        }}>
         <summary>{shopLabel(shop)}</summary>
-        <ProductRows items={summaries(group.rows.filter(row => row.shop.id === shop.id))} finance={false} />
+        {expanded.includes(shop.id) && (() => {
+          const groups = byPlace(withLocation.filter(row => row.shop.id === shop.id));
+          return <>
+            <Bars label={"Заказано по " + place + " · " + shop.name} data={groups} />
+            {groups.map(group => <details key={group.name}><summary>{group.name} · {quantity(group.units)} шт.</summary>
+              <ProductRows items={summaries(group.rows)} finance={false} />
+            </details>)}
+          </>;
+        })()}
       </details>)}
-    </details>)}
-  </>;
+    </div>;
+  });
 }
 
 const periodKey = "navigator-abc-period";
@@ -199,12 +230,14 @@ function AbcXyz({ filters }: { filters: Filters }) {
   });
   const [ask, setAsk] = useState(false);
   const [hide, setHide] = useState(false);
+  const [defaultPeriod, setDefaultPeriod] = useState(period);
   const [mode, setMode] = useState("ABC/XYZ");
   const from = new Date(Date.parse(filters.to) - (period - 1) * 86400_000).toISOString().slice(0, 10);
   const { value, error } = useOrders({ ...filters, from }, open);
   const items = summaries(resultRows(value).filter(row => row.category === "order"));
   const total = items.reduce((acc, item) => acc + item.units, 0);
-  const canCompare = value?.shops.length && value.shops.every(shop => shop.sourceFrom === from && !shop.error && !shop.sync?.stale && shop.sources.every(source => source.source === "Возвраты Ozon" || !source.error));
+  const canCompare = value?.shops.length && value.shops.every(shop => shop.sourceFrom === from && !shop.error && !shop.sync?.stale &&
+    shop.sources.every(source => ["Возвраты Ozon", "Лента ВБ"].includes(source.source) || !source.error));
   let cumulative = 0;
   return <details className="card" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary><strong>ABC/XYZ-анализ</strong></summary>
@@ -214,13 +247,19 @@ function AbcXyz({ filters }: { filters: Filters }) {
           setPeriod(Number(event.target.value));
           setAsk(localStorage.getItem(noPromptKey) !== "yes");
         }}>{periods.map(item => <option key={item.days} value={item.days}>{item.title}</option>)}</select>
-        <button className="btn" onClick={() => { localStorage.setItem(periodKey, String(period)); setAsk(false); }}>Сохранить как основной период</button>
         <select className="select" aria-label="Таблица анализа" value={mode} onChange={event => setMode(event.target.value)}>
           {["ABC/XYZ", "ABC", "XYZ"].map(item => <option key={item}>{item}</option>)}
         </select>
       </div>
+      <details className="section-data-action">
+        <summary>Настройки</summary>
+        <label>Выбрать основной период <select className="select" value={defaultPeriod} onChange={event => setDefaultPeriod(Number(event.target.value))}>
+          {periods.map(item => <option key={item.days} value={item.days}>{item.title}</option>)}
+        </select></label>
+        <button className="btn" onClick={() => { localStorage.setItem(periodKey, String(defaultPeriod)); setPeriod(defaultPeriod); setAsk(false); }}>Сохранить основной период</button>
+      </details>
       {ask && <div className="info-banner">Сохранить выбранный период как основной?
-        <button className="btn" onClick={() => { localStorage.setItem(periodKey, String(period)); setAsk(false); }}>Да</button>
+        <button className="btn" onClick={() => { localStorage.setItem(periodKey, String(period)); setDefaultPeriod(period); setAsk(false); }}>Да</button>
         <button className="btn" onClick={() => { if (hide) localStorage.setItem(noPromptKey, "yes"); setAsk(false); }}>Нет</button>
         <label><input type="checkbox" checked={hide} onChange={event => setHide(event.target.checked)} /> Больше не спрашивать</label>
       </div>}
@@ -288,7 +327,7 @@ export default function SalesDetails(filters: Filters) {
     </section>
     <SalesAttention platform={filters.platform} store={filters.store} />
     <section className="card" id="all-orders"><h2>Все заказы</h2><OrdersTable items={all} finance={Boolean(value?.finance)} /></section>
-    <section className="card" id="returns"><h2>Причины отмен и возвратов</h2>
+    <section className="card" id="returns"><h2>Причины отмен, невыкупов и возвратов</h2>
       {all.some(row => row.category !== "order") ? <Reasons items={all} /> : <p className="card-sub">Доступных записей за выбранный период нет.</p>}
     </section>
     <AbcXyz filters={filters} />

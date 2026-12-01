@@ -3,7 +3,7 @@ import { providerFetch } from './sync-context';
 type Json = Record<string, unknown>;
 type Platform = 'ozon' | 'wildberries';
 type Credentials = { apiKey: string; clientId?: string };
-type Source = 'ВБ' | 'Ozon FBO' | 'Ozon FBS' | 'Возвраты Ozon';
+type Source = 'ВБ' | 'Лента ВБ' | 'Ozon FBO' | 'Ozon FBS' | 'Возвраты Ozon';
 
 export type OrderLine = {
   id: string;
@@ -16,7 +16,7 @@ export type OrderLine = {
   amount: number | null;
   location: string;
   status: string;
-  category: 'order' | 'cancelled' | 'return';
+  category: 'order' | 'cancelled' | 'refusal' | 'return';
   reason: string;
 };
 
@@ -32,6 +32,14 @@ function pick(input: Json, keys: string[]): Json {
 
 // Store only the fields required for sales reporting.
 export function safeOrderPage(path: string, value: unknown): unknown {
+  if (path === '/api/analytics/v1/order-feed') {
+    const input = record(record(value).data);
+    if (!Array.isArray(input.orders)) return {};
+    return { data: {
+      ...pick(input, ['currency', 'snapshotTime']),
+      orders: rows(input.orders).map(item => pick(item, ['srid', 'createdAt', 'updatedAt', 'status', 'cancelType', 'nmId', 'destinationDistrict', 'sellerPrice'])),
+    } };
+  }
   if (path === '/api/v1/supplier/orders') {
     if (!Array.isArray(value)) return {};
     return rows(value).map(item => pick(item, ['srid', 'date', 'lastChangeDate', 'supplierArticle', 'subject', 'priceWithDisc', 'regionName', 'isCancel']));
@@ -59,6 +67,67 @@ export function safeOrderPage(path: string, value: unknown): unknown {
       products: rows(item.products).map(product => pick(product, ['offer_id', 'sku', 'name', 'quantity', 'price'])),
     })),
   };
+}
+
+type WbOrderStatus = { id: string; date: string; changed: string; status: string; reason: string; sku: string; location: string };
+const wbCancelReasons: Record<string, string> = {
+  app: 'Отказ до получения', receipt: 'Отказ при получении',
+  expire: 'Истёк срок хранения в ПВЗ', other: 'Техническая отмена',
+};
+
+export function wbOrderFeedWindow(now = Date.now()) {
+  const today = new Date(now + 3 * 3600000).toISOString().slice(0, 10);
+  return { from: new Date(Date.parse(today) - 30 * 86400000).toISOString().slice(0, 10), to: today };
+}
+
+export async function loadWbOrderFeed(credentials: Credentials, from: string, to: string) {
+  const path = '/api/analytics/v1/order-feed';
+  const limit = 5000;
+  const statuses = new Map<string, WbOrderStatus>();
+  let snapshotTime = '';
+  for (let offset = 0; offset < limit * 60; offset += limit) {
+    const response = record(record(await getJson('https://seller-analytics-api.wildberries.ru' + path, credentials, {
+      selectedPeriod: { start: from + 'T00:00:00+03:00', ...(to < wbOrderFeedWindow().to ? { end: to + 'T23:59:59+03:00' } : {}) },
+      pagination: { offset, limit, ...(snapshotTime ? { snapshotTime } : {}) },
+    })).data);
+    if (!Array.isArray(response.orders)) throw new Error('ВБ: неожиданный ответ ленты заказов.');
+    const items = rows(response.orders);
+    for (const item of items) {
+      const id = str(item.srid), status = str(item.status);
+      if (!id || !['created', 'buyout', 'cancel', 'return', 'returnDefective'].includes(status)) continue;
+      const reason = status === 'cancel' && Object.hasOwn(wbCancelReasons, str(item.cancelType)) ? wbCancelReasons[str(item.cancelType)]
+        : status === 'returnDefective' ? 'Возврат по браку' : '';
+      statuses.set(id, { id, status, reason, date: str(item.createdAt).slice(0, 10), changed: str(item.updatedAt).slice(0, 10),
+        sku: str(item.nmId), location: str(item.destinationDistrict) });
+    }
+    if (items.length < limit) return { statuses: [...statuses.values()] };
+    const next = str(response.snapshotTime);
+    if (!next || (snapshotTime && next !== snapshotTime)) break;
+    snapshotTime = next;
+  }
+  throw new Error('ВБ: ленту заказов не удалось загрузить полностью.');
+}
+
+export function applyWbOrderFeed(sources: OrderSource[], feed: WbOrderStatus[], articles: Map<string, string>, from: string, to: string): OrderSource[] {
+  const orders = new Map(sources.flatMap(source => source.lines.map(line => [line.id, line] as const)));
+  const statuses = new Map(feed.map(item => [item.id, item]));
+  const matched = sources.map(source => ({ ...source, lines: source.lines.map(line => {
+    const item = statuses.get(line.id);
+    if (!item) return line;
+    if (item.status === 'cancel') {
+      const refusal = item.reason === wbCancelReasons.receipt || item.reason === wbCancelReasons.expire;
+      return { ...line, status: refusal ? 'wb_refusal' : 'cancelled', category: refusal ? 'refusal' as const : 'cancelled' as const, reason: item.reason };
+    }
+    return { ...line, status: item.status === 'created' ? 'wb_created' : item.status === 'buyout' ? 'wb_buyout' : 'wb_return' };
+  }) }));
+  const returns = feed.flatMap((item): OrderLine[] => {
+    if (!['return', 'returnDefective'].includes(item.status) || item.changed < from || item.changed > to) return [];
+    const original = orders.get(item.id);
+    return [{ id: item.id, orderNumber: item.id, date: item.changed, source: 'Лента ВБ',
+      sku: original?.sku ?? articles.get(item.sku) ?? '', name: original?.name ?? '',
+      units: 1, amount: null, location: original?.location ?? item.location, status: 'wb_return', category: 'return', reason: item.reason }];
+  });
+  return [...matched, { source: 'Лента ВБ', lines: returns }];
 }
 
 async function getJson(url: string, credentials: Credentials, body?: object): Promise<unknown> {
