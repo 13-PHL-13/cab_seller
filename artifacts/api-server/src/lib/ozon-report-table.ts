@@ -1,0 +1,159 @@
+import { inflateRawSync } from 'node:zlib';
+
+const MAX_ENTRY = 24_000_000;
+const decoder = new TextDecoder('utf-8', { fatal: true });
+
+function xlsxEntries(content: Buffer) {
+  let end = content.length - 22;
+  while (end >= Math.max(0, content.length - 65557) && content.readUInt32LE(end) !== 0x06054b50) end--;
+  if (end < Math.max(0, content.length - 65557)) throw new Error('Повреждён архив XLSX.');
+  const count = content.readUInt16LE(end + 10);
+  let offset = content.readUInt32LE(end + 16);
+  const entries = new Map<string, { method: number; size: number; raw: number; start: number }>();
+  if (count > 2048) throw new Error('Слишком много файлов внутри отчёта.');
+  for (let i = 0; i < count; i++) {
+    if (offset + 46 > end || content.readUInt32LE(offset) !== 0x02014b50) throw new Error('Повреждён каталог XLSX.');
+    const flags = content.readUInt16LE(offset + 8);
+    const method = content.readUInt16LE(offset + 10);
+    const size = content.readUInt32LE(offset + 20);
+    const raw = content.readUInt32LE(offset + 24);
+    const nameSize = content.readUInt16LE(offset + 28);
+    const local = content.readUInt32LE(offset + 42);
+    const name = decoder.decode(content.subarray(offset + 46, offset + 46 + nameSize));
+    offset += 46 + nameSize + content.readUInt16LE(offset + 30) + content.readUInt16LE(offset + 32);
+    if (!/^xl\/(?:sharedStrings\.xml|worksheets\/sheet\d+\.xml|workbook\.xml|_rels\/workbook\.xml\.rels)$/.test(name)) continue;
+    if (flags & 1 || raw > MAX_ENTRY || local + 30 > end || content.readUInt32LE(local) !== 0x04034b50) throw new Error('Лист XLSX защищён, повреждён или слишком велик.');
+    const start = local + 30 + content.readUInt16LE(local + 26) + content.readUInt16LE(local + 28);
+    if (start + size > end) throw new Error('Повреждён лист XLSX.');
+    entries.set(name, { method, size, raw, start });
+  }
+  return {
+    names: [...entries.keys()],
+    read(name: string) {
+      const entry = entries.get(name);
+      if (!entry) return '';
+      const compressed = content.subarray(entry.start, entry.start + entry.size);
+      const data = entry.method === 0 ? compressed : entry.method === 8
+        ? inflateRawSync(compressed, { maxOutputLength: MAX_ENTRY }) : null;
+      if (!data || data.length !== entry.raw) throw new Error('Не удалось распаковать лист XLSX.');
+      const xml = decoder.decode(data);
+      if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw new Error('В XLSX обнаружен неподдерживаемый XML.');
+      return xml;
+    },
+  };
+}
+
+function unescapeXml(value: string) {
+  const special: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  return value.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (match, key: string) => {
+    if (!key.startsWith('#')) return special[key] ?? match;
+    const cp = key[1] === 'x' ? Number.parseInt(key.slice(2), 16) : Number(key.slice(1));
+    return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+  });
+}
+
+const attribute = (tag: string, name: string) => tag.match(new RegExp(`(?:^|\\s)${name}="([^"]*)"`))?.[1];
+const elements = (xml: string, name: string) => xml.matchAll(new RegExp(`<${name}(?=\\s|>)([^>]*)(?<!/)>([\\s\\S]*?)<\/${name}>`, 'g'));
+const richText = (fragment: string) => [...elements(fragment, 't')].map(match => unescapeXml(match[2])).join('');
+
+function readXlsx(content: Buffer) {
+  const zip = xlsxEntries(content);
+  const first = zip.read('xl/workbook.xml').match(/<sheet(?=\s)[^>]+>/)?.[0] ?? '';
+  const relationship = attribute(first, 'r:id');
+  const target = [...zip.read('xl/_rels/workbook.xml.rels').matchAll(/<Relationship(?=\s)[^>]+>/g)]
+    .map(match => match[0]).find(tag => attribute(tag, 'Id') === relationship);
+  const path = target && attribute(target, 'Target');
+  const name = path ? path.replace(/^\/?xl\//, '').replace(/^\//, '') : 'worksheets/sheet1.xml';
+  const sheet = zip.read('xl/' + name);
+  if (!sheet) throw new Error('Первый лист отчёта Ozon недоступен.');
+  const shared = [...elements(zip.read('xl/sharedStrings.xml'), 'si')].map(match => richText(match[2]));
+  return [...elements(sheet, 'row')].map(row => {
+    const cells: string[] = [];
+    for (const [, tag, contents] of elements(row[2], 'c')) {
+      const column = attribute(tag, 'r')?.match(/^[A-Z]{1,3}/)?.[0];
+      if (!column) continue;
+      let index = 0;
+      for (const char of column) index = index * 26 + char.charCodeAt(0) - 64;
+      if (index > 160) continue;
+      const type = attribute(tag, 't');
+      const value = elements(contents, 'v').next().value?.[2] ?? '';
+      cells[index - 1] = type === 's' ? shared[Number(value)] ?? '' : type === 'inlineStr' ? richText(contents) : unescapeXml(value);
+    }
+    return cells;
+  });
+}
+
+function readCsv(text: string) {
+  const first = text.slice(0, 8000).split(/\r?\n/, 5).join('\n');
+  const delimiter = first.includes(';') ? ';' : first.includes('\t') ? '\t' : ',';
+  const rows: string[][] = [];
+  let row: string[] = [], cell = '', quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '"' && quoted && text[i + 1] === '"') { cell += '"'; i++; }
+    else if (char === '"') quoted = !quoted;
+    else if (!quoted && char === delimiter) { row.push(cell); cell = ''; }
+    else if (!quoted && char === '\n') { rows.push([...row, cell.replace(/\r$/, '')]); row = []; cell = ''; }
+    else cell += char;
+  }
+  if (quoted) throw new Error('Некорректное поле CSV в отчёте Ozon.');
+  if (row.length || cell) rows.push([...row, cell]);
+  return rows;
+}
+
+export function readOzonReportTable(content: Buffer) {
+  return content.subarray(0, 2).toString() === 'PK' ? readXlsx(content) : readCsv(decoder.decode(content));
+}
+
+function columns(rows: string[][], amountColumn: RegExp) {
+  for (let i = 0; i < Math.min(rows.length, 40); i++) {
+    const header = rows[i].map(value => value.trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' '));
+    const sku = header.findIndex(value => /^(?:(?:ozon )?sku(?: id| ozon)?|артикул ozon|id товара ozon)$/.test(value));
+    const seller = header.findIndex(value => /^(артикул(?: продавца| товара)?|offer[_ ]id)$/.test(value));
+    const amount = header.findIndex(value => amountColumn.test(value));
+    if (amount >= 0 && (sku >= 0 || seller >= 0)) {
+      return { sku, seller, amount, name: header.findIndex(x => /^(название|наименование)(?: товара)?$/.test(x)), start: i + 1 };
+    }
+  }
+  throw new Error('Не удалось найти нужные столбцы в отчёте Ozon.');
+}
+
+function money(value: string | undefined) {
+  const clean = (value ?? '').trim().replace(/[\s₽]/g, '').replace(/(?:руб\.?|rub)$/i, '').replace(',', '.');
+  if (!/^-?\d+(\.\d+)?$/.test(clean)) return null;
+  const numeric = Number(clean);
+  return Math.abs(numeric) <= 1e10 ? Math.round(numeric * 100) : null;
+}
+
+export type OzonTableAmount = { sku: string; sellerSku: string; name: string; amount: number };
+
+export function parseOzonTableAmounts(content: Buffer, kind: 'placement' | 'buyer-price'): OzonTableAmount[] {
+  const rows = readOzonReportTable(content);
+  const fields = columns(rows, kind === 'placement'
+    ? /^(?:(?:итого )?(?:сумма|стоимость|затраты)(?: за| на)? (?:платн(?:ое|ого) )?размещени[ея](?: товаров)?(?: на складах ozon)?|плата за размещение)(?:[, (].*)?$/
+    : /^цена на сайте(?:[, (].*)?$/);
+  const result = new Map<string, OzonTableAmount>();
+  let recognized = 0;
+  let invalid = 0;
+  for (const row of rows.slice(fields.start)) {
+    const candidateSku = (row[fields.sku] ?? '').trim();
+    const sku = /^[1-9]\d{0,18}$/.test(candidateSku) ? candidateSku : '';
+    const sellerSku = (row[fields.seller] ?? '').trim();
+    if (!sku && (!sellerSku || /^(итого|всего)(?:$|[\s:,.])/i.test(sellerSku))) continue;
+    const cents = money(row[fields.amount]);
+    if (cents === null) {
+      if ((row[fields.amount] ?? '').trim()) invalid++;
+      continue;
+    }
+    recognized++;
+    if (kind === 'buyer-price' && cents <= 0) continue;
+    const key = sku || sellerSku;
+    const previous = result.get(key);
+    if (kind === 'buyer-price' && previous && previous.amount !== cents) {
+      throw new Error('Ozon вернул разные цены на сайте для одного SKU.');
+    }
+    result.set(key, { sku, sellerSku, name: (row[fields.name] ?? '').trim(), amount: kind === 'placement' ? (previous?.amount ?? 0) + cents : cents });
+  }
+  if (!recognized && invalid) throw new Error('В отчёте Ozon не распознаны суммы.');
+  return [...result.values()].filter(row => row.amount > 0).map(row => ({ ...row, amount: row.amount / 100 }));
+}

@@ -94,6 +94,16 @@
 .prototype-dashboard .dashboard-source-status { flex-basis:100%; font-size:12px; color:#806020; line-height:1.5; }
 .prototype-dashboard .dashboard-source-status summary { cursor:pointer; width:fit-content; }
 .prototype-dashboard .dashboard-source-status p { margin:6px 0; }
+.prototype-dashboard .dashboard-store-links { display:flex; flex-wrap:wrap; gap:8px 16px; margin:8px 0; }
+.prototype-dashboard .dashboard-store-links a { color:var(--accent); text-decoration:underline; text-underline-offset:3px; }
+.prototype-dashboard .sales-details { display:grid; gap:16px; margin-top:20px; }
+.prototype-dashboard .sales-details .card { display:grid; gap:12px; min-width:0; }
+.prototype-dashboard .sales-details summary { cursor:pointer; padding:8px 0; }
+.prototype-dashboard .sales-product-list { display:grid; gap:6px; }
+.prototype-dashboard .sales-product-list details { border-bottom:1px solid #dbe7e1; padding:4px 0; min-width:0; }
+.prototype-dashboard .sales-product-list summary span { color:#50655d; margin-left:6px; }
+.prototype-dashboard .sales-region > details { padding-left:16px; }
+.prototype-dashboard .sales-details .table-wrap { overflow-x:auto; }
 
 /* Keep store finance amounts, comparisons and shares separate. */
 .prototype-dashboard .store-panel .expense-amount{display:flex;align-items:baseline;justify-content:flex-end;flex-wrap:wrap;gap:8px 12px;font-variant-numeric:tabular-nums;white-space:normal}

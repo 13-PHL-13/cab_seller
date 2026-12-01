@@ -6,15 +6,74 @@ import type { OzonBuyouts } from './ozon-buyouts';
 import {metricAccessReason,safeSellerInfo,type OzonSubscription} from './ozon-subscription';
 import { dashboardWindow } from './dashboard-layout';
 import { SyncDeferred, SyncRejected, syncContext, syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, type SyncContext } from './sync-context';
+import { safeOrderPage } from './marketplace-orders';
+import { applyCatalogSnapshot } from './store-catalog';
+import type { ImportedMarketplaceProduct } from './marketplace-catalog';
+import { safeAttentionPage } from './marketplace-attention';
 
-export type DatasetKind = 'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription';
-type Params = { from?: string; to?: string; sourceVersion?: number };
-type Job = { id: string; connection_id: number; revision: string; kind: DatasetKind; params: Params; generation: Date; lease_token: string; failures: number };
+export type DatasetKind = 'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed';
+type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number };
+type Job = { id: string; connection_id: number; revision: string; kind: DatasetKind; params: Params; generation: Date; lease_token: string; failures: number; result: string | null; partial_result: string | null; updated_at: Date | null };
 type Handler = (connection: MarketplaceConnection, params: Params) => Promise<unknown>;
-type Handlers = Record<DatasetKind, Handler>;
+type Handlers = Record<'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription', Handler> & Partial<Record<DatasetKind, Handler>>;
 export type SyncStatus = { state: string; updatedAt: string | null; nextAttemptAt: string; stale: boolean };
 const revisionOf = (ciphertext: string) => createHash('sha256').update(ciphertext).digest('hex');
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+const jobId = (connection: MarketplaceConnection, revision: string, kind: DatasetKind, params: Params) =>
+  hash(`${connection.companyId}:${connection.id}:${revision}:${kind}:${JSON.stringify(params)}`);
+const wbToday = () => new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
+
+type DayFunnel = { orders: number; views: number; cartAdds: number; orderAmount: number | null };
+
+async function storeWbDays(connection: MarketplaceConnection, values: [string, DayFunnel][], sourceAt: Date, authoritative = false) {
+  if (!values.length) return;
+  const revision = revisionOf(connection.credentialsCiphertext);
+  const days = values.map(([date, result]) => ({
+    id: jobId(connection, revision, 'wb-funnel-day', { from: date, to: date }), date, result: packSyncResult(result),
+  }));
+  await pool.query(`
+    INSERT INTO marketplace_sync_jobs(id,connection_id,revision,kind,params,state,result,updated_at,next_attempt_at)
+    SELECT day.id,$1,$2,'wb-funnel-day',jsonb_build_object('from',day.date,'to',day.date),'ready',day.result,$4,GREATEST($4::timestamptz + interval '6 hours',now())
+    FROM jsonb_to_recordset($3) AS day(id text,date text,result text)
+    ON CONFLICT(id) DO UPDATE SET result=EXCLUDED.result,updated_at=EXCLUDED.updated_at,
+      next_attempt_at=CASE WHEN $5 OR marketplace_sync_jobs.state='queued'
+        THEN EXCLUDED.next_attempt_at ELSE marketplace_sync_jobs.next_attempt_at END,
+      state=CASE WHEN $5 OR marketplace_sync_jobs.state='queued' THEN 'ready' ELSE marketplace_sync_jobs.state END,
+      last_error=CASE WHEN $5 THEN NULL ELSE marketplace_sync_jobs.last_error END
+    WHERE marketplace_sync_jobs.state<>'running' AND (marketplace_sync_jobs.result IS NULL OR ($5 AND marketplace_sync_jobs.updated_at<EXCLUDED.updated_at))
+  `, [connection.id, revision, JSON.stringify(days), sourceAt, authoritative]);
+}
+
+async function getWbDays(connection: MarketplaceConnection, dates: string[]) {
+  const revision = revisionOf(connection.credentialsCiphertext);
+  const today = wbToday();
+  const yesterday = new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10);
+  const cutoff = new Date(Date.parse(today) - 30 * 86400000).toISOString().slice(0, 10);
+  const week = { from: new Date(Date.parse(today) - 6 * 86400000).toISOString().slice(0, 10), to: today };
+  let weekPending: SyncDeferred | undefined;
+  if (dates.some(date => date >= week.from && date <= week.to)) {
+    try { await sharedDataset(connection, 'wb-funnel-week', week); }
+    catch (error) { if (error instanceof SyncDeferred) weekPending = error; }
+  }
+  const queue = dates.filter(date => date >= cutoff && date <= today && (!weekPending || date < week.from)).reverse().map(date => ({
+    id: jobId(connection, revision, 'wb-funnel-day', { from: date, to: date }), date,
+  }));
+  if (queue.length) await pool.query(`
+    INSERT INTO marketplace_sync_jobs(id,connection_id,revision,kind,params)
+    SELECT day.id,$1,$2,'wb-funnel-day',jsonb_build_object('from',day.date,'to',day.date)
+    FROM jsonb_to_recordset($3) AS day(id text,date text)
+    ON CONFLICT(id) DO UPDATE SET accessed_at=now(),
+      state=CASE WHEN marketplace_sync_jobs.state='ready' AND marketplace_sync_jobs.params->>'from'>=$4 AND marketplace_sync_jobs.next_attempt_at<=now()
+        THEN 'queued' ELSE marketplace_sync_jobs.state END,
+      generation=CASE WHEN marketplace_sync_jobs.state='ready' AND marketplace_sync_jobs.params->>'from'>=$4 AND marketplace_sync_jobs.next_attempt_at<=now()
+        THEN now() ELSE marketplace_sync_jobs.generation END
+  `, [connection.id, revision, JSON.stringify(queue), yesterday]);
+  const { rows } = await pool.query<{ date: string; result: string | null; updated_at: Date | null; state: string; next_attempt_at: Date; last_error: string | null }>(`
+    SELECT params->>'from' AS date,result,updated_at,state,next_attempt_at,last_error
+    FROM marketplace_sync_jobs WHERE connection_id=$1 AND revision=$2 AND kind='wb-funnel-day' AND params->>'from'=ANY($3::text[])
+  `, [connection.id, revision, dates]);
+  return { days: rows, weekPending };
+}
 
 export async function datasetStatuses(connectionIds: number[]) {
   if (!connectionIds.length) return [];
@@ -85,11 +144,12 @@ export async function sharedSnapshot(connection: MarketplaceConnection, from: st
 async function sharedWildberriesSnapshot(connection: MarketplaceConnection, from: string, to: string) {
   let snapshot: (MarketplaceSnapshot & { sync: SyncStatus }) | undefined;
   let deferred: SyncDeferred | undefined;
+  let sourceError: unknown;
   try {
     snapshot = await sharedDataset<MarketplaceSnapshot>(connection, 'snapshot', { from, to });
   } catch (error) {
-    if (!(error instanceof SyncDeferred)) throw error;
-    deferred = error;
+    sourceError = error;
+    if (error instanceof SyncDeferred) deferred = error;
   }
   const dates: string[] = [];
   for (let day = Date.parse(from); day <= Date.parse(to); day += 86400000) {
@@ -99,11 +159,9 @@ async function sharedWildberriesSnapshot(connection: MarketplaceConnection, from
     const point = snapshot?.daily.get(date);
     return !snapshot?.wbDailyFunnel || !point || point.missing?.orders || point.missing?.views || point.missing?.carts;
   }));
-  if (snapshot && !missingDates.size) return snapshot;
-
   // A finished day remains useful even after its query cache expires.
   // Keep the pending job and its provider budget intact while serving those days.
-  const { rows } = await pool.query(`SELECT result,partial_result,updated_at FROM marketplace_sync_jobs
+  const { rows } = !missingDates.size ? { rows: [] } : await pool.query(`SELECT result,partial_result,updated_at FROM marketplace_sync_jobs
     WHERE connection_id=$1 AND revision=$2 AND kind='snapshot'
     AND params->>'from' <= $4 AND params->>'to' >= $3
     AND (result IS NOT NULL OR partial_result IS NOT NULL)
@@ -111,6 +169,7 @@ async function sharedWildberriesSnapshot(connection: MarketplaceConnection, from
     [connection.id, revisionOf(connection.credentialsCiphertext), from, to]);
   let savedAt: string | null = null;
   let reused = false;
+  const legacyDays: [string, DayFunnel][] = [];
   for (const row of rows) {
     for (const stored of [row.partial_result, row.result]) {
       if (!stored || !missingDates.size) continue;
@@ -126,7 +185,7 @@ async function sharedWildberriesSnapshot(connection: MarketplaceConnection, from
           snapshot = {
             daily: new Map(), funnel: { orders: 0, units: 0, views: 0, cartAdds: 0 },
             unavailable: { funnel: reason, sales: 'Данные продаж ВБ пока загружаются.' },
-            sync: { state: 'waiting', stale: true, updatedAt: null, nextAttemptAt: new Date(deferred!.retryAt).toISOString() },
+            sync: { state: 'waiting', stale: true, updatedAt: null, nextAttemptAt: new Date(deferred?.retryAt ?? Date.now()).toISOString() },
           };
         }
         savedAt ??= row.updated_at?.toISOString() ?? null;
@@ -137,11 +196,30 @@ async function sharedWildberriesSnapshot(connection: MarketplaceConnection, from
           orders: point.orders,
           orderAmount: point.orderAmount ?? null,
         });
+        legacyDays.push([date, { views: point.views, cartAdds: point.cartAdds, orders: point.orders, orderAmount: point.orderAmount ?? null }]);
         reused = true;
       }
     }
   }
-  if (!snapshot) throw deferred!;
+  if (legacyDays.length && savedAt) await storeWbDays(connection, legacyDays, new Date(savedAt));
+  const { days: daily, weekPending } = await getWbDays(connection, dates);
+  for (const row of daily) {
+    if (!row.result) continue;
+    if (!snapshot) {
+      snapshot = {
+        daily: new Map(), funnel: { orders: 0, units: 0, views: 0, cartAdds: 0 },
+        unavailable: { funnel: deferred?.message, sales: 'Данные продаж ВБ пока загружаются.' },
+        sync: { state: 'waiting', stale: true, updatedAt: null, nextAttemptAt: new Date(deferred?.retryAt ?? Date.now()).toISOString() },
+      };
+    }
+    const day = unpackSyncResult<DayFunnel>(row.result);
+    const existing = snapshot.daily.get(row.date);
+    snapshot.daily.set(row.date, { ...existing, date: row.date, revenue: existing?.revenue ?? 0, units: existing?.units ?? 0, ...day, missing: {} });
+    savedAt ??= row.updated_at?.toISOString() ?? null;
+    missingDates.delete(row.date);
+    reused = true;
+  }
+  if (!snapshot) throw sourceError ?? new Error('ВБ: данные по этому периоду недоступны.');
   if (reused) {
     if (!snapshot.wbDailyFunnel) {
       for (const point of snapshot.daily.values()) {
@@ -150,6 +228,30 @@ async function sharedWildberriesSnapshot(connection: MarketplaceConnection, from
       snapshot.wbDailyFunnel = true;
     }
     snapshot.sync.updatedAt ??= savedAt;
+  }
+  if (dates.length && !missingDates.size && snapshot.unavailable?.funnel) {
+    const complete = dates.map(date => snapshot!.daily.get(date)!);
+    snapshot.funnel.orders = complete.reduce((total, day) => total + day.orders, 0);
+    snapshot.funnel.views = complete.reduce((total, day) => total + day.views, 0);
+    snapshot.funnel.cartAdds = complete.reduce((total, day) => total + day.cartAdds, 0);
+    snapshot.orderAmount = complete.every(day => typeof day.orderAmount === 'number')
+      ? complete.reduce((total, day) => total + day.orderAmount!, 0) : null;
+    delete snapshot.unavailable.funnel;
+    delete snapshot.unavailable.funnelDays;
+  }
+  if (missingDates.size && (daily.length || weekPending)) {
+    const waiting = daily.filter(row => missingDates.has(row.date) && ['queued','waiting','running'].includes(row.state))
+      .sort((a, b) => a.next_attempt_at.getTime() - b.next_attempt_at.getTime())[0];
+    const retryAt = Math.min(waiting?.next_attempt_at.getTime() ?? Infinity, weekPending?.retryAt ?? Infinity);
+    snapshot.unavailable ??= {};
+    if (Number.isFinite(retryAt)) {
+      const pending = new SyncDeferred(Math.max(Date.now() + 5000, retryAt), 'budget', 'ВБ: догружаем дневную воронку.');
+      snapshot.unavailable.funnelDays = pending.message;
+      snapshot.sync = { ...snapshot.sync, stale: true, nextAttemptAt: new Date(pending.retryAt).toISOString() };
+    } else {
+      snapshot.unavailable.funnelDays = daily.find(row => missingDates.has(row.date) && row.state === 'blocked')?.last_error
+        ?? snapshot.unavailable.funnelDays;
+    }
   }
   return snapshot;
 }
@@ -201,7 +303,7 @@ export async function ensureMarketplaceSyncSchema(): Promise<void> {
 // Neither user roles nor mutable lastSyncAt are part of a provider dataset identity.
 export async function sharedDataset<T>(connection: MarketplaceConnection, kind: DatasetKind, params: Params): Promise<T & { sync: SyncStatus }> {
   const revision = revisionOf(connection.credentialsCiphertext);
-  const id = hash(`${connection.companyId}:${connection.id}:${revision}:${kind}:${JSON.stringify(params)}`);
+  const id = jobId(connection, revision, kind, params);
   const ttl = kind==='subscription'?3600_000:kind === 'snapshot' ? 2 * 3600_000 : kind === 'finance' ? 12 * 3600_000 : 6 * 3600_000;
   const { rows } = await pool.query(`
     INSERT INTO marketplace_sync_jobs(id,connection_id,revision,kind,params) VALUES($1,$2,$3,$4,$5)
@@ -275,6 +377,9 @@ async function reserveBudget(id: string, interval: number, dailyLimit?:number): 
 async function pageFetch(job: Job, connection: MarketplaceConnection, url: string, init: RequestInit): Promise<Response> {
   assertReplaySafe(url, init.method ?? 'GET');
   const policy = syncPolicy(url);
+  const path = new URL(url).pathname;
+  const csv = path === '/api/client/statistics/daily';
+  const responseHeaders = { 'Content-Type': csv ? 'text/csv; charset=utf-8' : 'application/json' };
   const sourceLabel:Record<string,string>={'wb:funnel':'ВБ — воронка','wb:sales':'ВБ — продажи','wb:finance':'ВБ — финансовый отчёт','wb:prices':'ВБ — цены','ozon:analytics':'Ozon — аналитика','ozon:subscription':'Ozon — тариф'};
   const source=sourceLabel[policy.group]??(connection.marketplace==='ozon'?'Ozon':'ВБ');
   const pageId = hash(`${connection.companyId}:${connection.id}:${job.revision}:${init.method ?? 'GET'}:${url}:${String(init.body ?? '')}`);
@@ -282,7 +387,7 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   if (cached.rows[0]) {
     if (cached.rows[0].status >= 400) throw new SyncRejected(cached.rows[0].status,JSON.parse(cached.rows[0].payload).reason==='subscription'?'subscription':'other');
     syncContext.getStore()?.sourceTimes?.push(cached.rows[0].fetched_at.getTime());
-    return new Response(cached.rows[0].status === 204 ? null : cached.rows[0].payload, { status: cached.rows[0].status, headers: { 'Content-Type': 'application/json' } });
+    return new Response(cached.rows[0].status === 204 ? null : cached.rows[0].payload, { status: cached.rows[0].status, headers: responseHeaders });
   }
   const budget = hash(`${budgetScope(connection)}:${policy.group}`);
   try {await reserveBudget(budget, policy.interval,policy.group==='ozon:analytics'?50:undefined);}
@@ -315,23 +420,25 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
     await pool.query('UPDATE marketplace_sync_budgets SET next_allowed_at=GREATEST(next_allowed_at,$2) WHERE id=$1', [budget, new Date(retryAt)]);
   }
   let payload = response.status === 204 ? '' : await response.text();
-  if (response.status !== 204) {
+  if (response.status !== 204 && !csv) {
     const parsed=JSON.parse(payload);
-    if(new URL(url).pathname==='/v1/seller/info')payload=JSON.stringify(safeSellerInfo(parsed));
+    if (path === '/v1/seller/info') payload = JSON.stringify(safeSellerInfo(parsed));
+    if (job.kind === 'orders' || job.kind === 'wb-order-feed') payload = JSON.stringify(safeOrderPage(path, parsed));
+    if (job.kind === 'attention') payload = JSON.stringify(safeAttentionPage(path, parsed));
   }
   await pool.query(`INSERT INTO marketplace_sync_pages(id,connection_id,revision,payload,status,expires_at) VALUES($1,$2,$3,$4,$5,$6)
     ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload,status=EXCLUDED.status,fetched_at=now(),expires_at=EXCLUDED.expires_at`,
   [pageId, connection.id, job.revision, payload, response.status, new Date(Date.now() + policy.ttl)]);
   syncContext.getStore()?.sourceTimes?.push(Date.now());
-  return new Response(response.status === 204 ? null : payload, { status: response.status, headers: { 'Content-Type': 'application/json' } });
+  return new Response(response.status === 204 ? null : payload, { status: response.status, headers: responseHeaders });
 }
 
 export async function workOne(handlers: Handlers): Promise<boolean> {
   const token = randomUUID();
   const { rows } = await pool.query(`UPDATE marketplace_sync_jobs SET state='running',lease_until=now()+interval '2 minutes',lease_token=$1
-    WHERE id=(SELECT id FROM marketplace_sync_jobs WHERE
-      (state IN ('queued','waiting') AND next_attempt_at<=now()) OR (state='running' AND lease_until<now())
-      ORDER BY next_attempt_at,accessed_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`, [token]);
+    WHERE id=(SELECT id FROM marketplace_sync_jobs WHERE kind=ANY($2::text[]) AND
+      ((state IN ('queued','waiting') AND next_attempt_at<=now()) OR (state='running' AND lease_until<now()))
+      ORDER BY CASE WHEN kind='wb-funnel-week' THEN 0 ELSE 1 END,next_attempt_at,accessed_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`, [token, Object.keys(handlers)]);
   const job = rows[0] as Job | undefined;
   if (!job) return false;
   const heartbeat = setInterval(() => { void pool.query("UPDATE marketplace_sync_jobs SET lease_until=now()+interval '2 minutes' WHERE id=$1 AND lease_token=$2", [job.id, token]).catch(() => {}); }, 20_000);
@@ -353,9 +460,25 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
       await pool.query('DELETE FROM marketplace_sync_jobs WHERE id=$1 AND lease_token=$2', [job.id, token]);
       return true;
     }
-    connection = { id: raw.id, companyId: raw.company_id, marketplace: raw.marketplace, storeName: raw.store_name, credentialsCiphertext: raw.credentials_ciphertext } as MarketplaceConnection;
-    const value = await syncContext.run(context, () => handlers[job.kind](connection!, job.params));
+    connection = { id: raw.id, ownerId: raw.owner_id, companyId: raw.company_id, marketplace: raw.marketplace, storeName: raw.store_name, credentialsCiphertext: raw.credentials_ciphertext } as MarketplaceConnection;
+    if (job.kind === 'snapshot' && connection.marketplace === 'wildberries' && job.updated_at) {
+      const saved = new Map<string, DayFunnel>();
+      for (const source of [job.result, job.partial_result]) {
+        if (!source) continue;
+        const previous = unpackSyncResult<MarketplaceSnapshot>(source);
+        if (!previous.wbDailyFunnel) continue;
+        for (const [date, point] of previous.daily) {
+          if (point.missing?.orders || point.missing?.views || point.missing?.carts) continue;
+          saved.set(date, { views: point.views, cartAdds: point.cartAdds, orders: point.orders, orderAmount: point.orderAmount ?? null });
+        }
+      }
+      await storeWbDays(connection, [...saved], job.updated_at);
+    }
+    const handler = handlers[job.kind];
+    if (!handler) throw new Error('Нет обработчика для этого набора данных.');
+    const value = await syncContext.run(context, () => handler(connection!, job.params));
     const sourceAt = new Date(context.sourceTimes?.length ? Math.min(...context.sourceTimes) : Date.now());
+    if (job.kind === 'wb-funnel-week') await storeWbDays(connection, (value as { days: [string, DayFunnel][] }).days, sourceAt, true);
     if(job.kind==='subscription'){
       const subscription=value as OzonSubscription;subscription.checkedAt=sourceAt.toISOString();
       if(subscription.advancedAnalytics===true){
@@ -368,6 +491,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
     if (context.deferredUntil.length) {
       await pool.query(`UPDATE marketplace_sync_jobs SET partial_result=$3,state='waiting',next_attempt_at=$4,updated_at=CASE WHEN result IS NULL THEN $5 ELSE updated_at END,lease_until=NULL,lease_token=NULL,last_error=$6 WHERE id=$1 AND lease_token=$2`, [job.id, token, serialized, new Date(Math.min(...context.deferredUntil)),sourceAt,context.deferredMessages?.at(-1)??null]);
     } else {
+      if (job.kind === 'catalog') await applyCatalogSnapshot(connection, value as ImportedMarketplaceProduct[], sourceAt.toISOString());
       const ttl = job.kind==='subscription'?3600_000:job.kind === 'snapshot' ? 2 * 3600_000 : job.kind === 'finance' ? 12 * 3600_000 : 6 * 3600_000;
       await pool.query(`UPDATE marketplace_sync_jobs SET result=$3,partial_result=NULL,state='ready',updated_at=$5,next_attempt_at=$4,lease_until=NULL,lease_token=NULL,failures=0,last_error=NULL WHERE id=$1 AND lease_token=$2`, [job.id, token, serialized, new Date(Math.max(Date.now()+5000, sourceAt.getTime()+ttl)), sourceAt]);
       await pool.query('UPDATE marketplace_connections SET last_sync_at=GREATEST(last_sync_at,$2) WHERE id=$1', [connection.id,sourceAt]);
@@ -399,7 +523,7 @@ export function startMarketplaceSync(handlers: Handlers): () => void {
       await seedCommonDatasets();
       // Refresh historic ranges only while they have recent consumers.
       await pool.query(`UPDATE marketplace_sync_jobs SET state='queued',generation=now()
-        WHERE state='ready' AND next_attempt_at<=now() AND accessed_at>now()-interval '10 minutes'`);
+        WHERE state='ready' AND kind<>'wb-funnel-day' AND next_attempt_at<=now() AND accessed_at>now()-interval '10 minutes'`);
     } catch {
       console.warn('Marketplace dataset scheduling failed; existing jobs can still run.');
     } finally {
@@ -435,12 +559,13 @@ async function seedCommonDatasets(): Promise<void> {
   for (const raw of rows) {
     const connection = { id: raw.id, companyId: raw.company_id, marketplace: raw.marketplace, storeName: raw.store_name, credentialsCiphertext: raw.credentials_ciphertext } as MarketplaceConnection;
     const to = raw.marketplace === 'ozon' ? [current.to,new Date().toISOString().slice(0,10)].sort()[0] : current.to;
-    // Seed read-only sources. Importing catalog rows into editable products remains manual.
+    // Maintain the current dashboard and refresh the connected stores' catalog.
     await Promise.allSettled([
       sharedSnapshot(connection,current.from,to), sharedSnapshot(connection,previous.from,previous.to),
       sharedDataset(connection,'finance',{from:monthFrom,to}),
       sharedDataset(connection,'finance',{from:previousMonthTo.slice(0,7)+'-01',to:previousMonthTo}),
       sharedDataset(connection,'catalog',{}),
+      ...(connection.marketplace === 'ozon' ? [sharedDataset(connection,'catalog-prices',{})] : []),
     ]);
   }
 }

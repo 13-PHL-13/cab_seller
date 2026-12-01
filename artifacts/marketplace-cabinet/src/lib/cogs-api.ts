@@ -69,32 +69,35 @@ export interface WildberriesSubject extends Record<string, unknown> {
   parentName?: string;
 }
 
-export function getOzonCategoryTypes(): Promise<{ categories: OzonCategoryType[] }> {
-  return request("/api/cogs/ozon/categories");
+export function getOzonCategoryTypes(storeId?: number): Promise<{ categories: OzonCategoryType[] }> {
+  return request("/api/cogs/ozon/categories" + (storeId ? "?storeId=" + storeId : ""), undefined, !storeId);
 }
 
-export function getOzonCategoryAttributes(categoryId: number, typeId: number): Promise<{ attributes: MarketplaceAttribute[] }> {
+export function getOzonCategoryAttributes(categoryId: number, typeId: number, storeId?: number): Promise<{ attributes: MarketplaceAttribute[] }> {
   const query = new URLSearchParams({ categoryId: String(categoryId), typeId: String(typeId) });
-  return request(`/api/cogs/ozon/attributes?${query}`);
+  if (storeId) query.set("storeId", String(storeId));
+  return request(`/api/cogs/ozon/attributes?${query}`, undefined, !storeId);
 }
 
-export function searchOzonAttributeValues(categoryId: number, typeId: number, attributeId: number, search: string): Promise<{ values: OzonAttributeValue[] }> {
+export function searchOzonAttributeValues(categoryId: number, typeId: number, attributeId: number, search: string, storeId?: number): Promise<{ values: OzonAttributeValue[] }> {
   const query = new URLSearchParams({ categoryId: String(categoryId), typeId: String(typeId), attributeId: String(attributeId), search });
-  return request(`/api/cogs/ozon/attribute-values?${query}`);
+  if (storeId) query.set("storeId", String(storeId));
+  return request(`/api/cogs/ozon/attribute-values?${query}`, undefined, !storeId);
 }
 
-export function searchWildberriesSubjects(search: string): Promise<{ subjects: WildberriesSubject[] }> {
+export function searchWildberriesSubjects(search: string, storeId?: number): Promise<{ subjects: WildberriesSubject[] }> {
   const query = new URLSearchParams({ search });
-  return request(`/api/cogs/wildberries/subjects?${query}`);
+  if (storeId) query.set("storeId", String(storeId));
+  return request(`/api/cogs/wildberries/subjects?${query}`, undefined, !storeId);
 }
 
-export function getWildberriesSubjectCharacteristics(subjectId: number): Promise<{ characteristics: MarketplaceAttribute[] }> {
-  return request(`/api/cogs/wildberries/subjects/${subjectId}/characteristics`);
+export function getWildberriesSubjectCharacteristics(subjectId: number, storeId?: number): Promise<{ characteristics: MarketplaceAttribute[] }> {
+  return request(`/api/cogs/wildberries/subjects/${subjectId}/characteristics` + (storeId ? "?storeId=" + storeId : ""), undefined, !storeId);
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, useActiveStore = true): Promise<T> {
   const selectedStoreId = localStorage.getItem("navigator-active-store-id") ?? "";
-  if (selectedStoreId) {
+  if (selectedStoreId && useActiveStore) {
     const [pathname, search = ""] = path.split("?", 2);
     const query = new URLSearchParams(search);
     query.set("storeId", selectedStoreId);
@@ -129,6 +132,82 @@ export function listCogsProducts(): Promise<CogsProduct[]> {
   return request("/api/cogs");
 }
 
+export interface StoreCatalogCard {
+  storeId: number;
+  sellerSku: string;
+  externalId: string;
+  productId: string | null;
+  productName: string | null;
+  cardName: string;
+  productSku: string | null;
+  manual: boolean;
+  archived: boolean;
+  image: string | null;
+  marketplaceData: string;
+  sellerPrice: string | null;
+  buyerPrice?: number | null;
+  buyerPriceAt?: string | null;
+  promotionPrice?: string | null;
+  promotion?: { id: string; name: string } | null;
+  marketplaceMinimum?: string;
+  minimumPrice: string | null;
+  history: { capturedAt: string; sellerPrice: string }[] | null;
+}
+
+export interface StoreCatalog {
+  shops: { id: number; name: string; marketplace: "ozon" | "wildberries"; error?: string; sync?: { updatedAt: string | null; stale: boolean } }[];
+  cards: StoreCatalogCard[];
+  products: { id: string; name: string; sku: string }[];
+  canEdit: boolean;
+  canSeeFinance: boolean;
+  buyerStatus?: { storeId: number; detail: string }[];
+}
+
+export function getStoreCatalog(signal?: AbortSignal, withBuyerPrices = false): Promise<StoreCatalog> {
+  return request("/api/cogs/store-catalog" + (withBuyerPrices ? "?prices=1" : ""), { signal }, false);
+}
+
+type CardTarget = { storeId: number; sellerSku: string };
+export function previewCardChanges(productId: string, target: CardTarget) {
+  return request<{ fields: { field: string; before: string; after: string }[]; fingerprint: string }>(
+    `/api/cogs/${productId}/update-card`, { method: "POST", body: JSON.stringify(target) }, false
+  );
+}
+
+export function sendCardChanges(productId: string, target: CardTarget, fingerprint: string) {
+  return request<{ submitted: boolean; message: string }>(
+    `/api/cogs/${productId}/update-card`, { method: "POST", body: JSON.stringify({ ...target, fingerprint }) }, false
+  );
+}
+
+export function setStoreCatalogLink(storeId: number, sellerSku: string, productId: string | null): Promise<void> {
+  return request(`/api/cogs/store-catalog/${storeId}/link`, {
+    method: "PATCH", body: JSON.stringify({ sellerSku, productId }),
+  }, false);
+}
+
+export function setStoreMinimum(storeId: number, sellerSku: string, minimum: string): Promise<void> {
+  return request(`/api/cogs/store-catalog/${storeId}/minimum`, {
+    method: "PUT", body: JSON.stringify({ sellerSku, minimum }),
+  }, false);
+}
+
+export function setStoreCatalogVisibility(storeId: number, sellerSku: string, archive: boolean): Promise<void> {
+  return request(`/api/cogs/store-catalog/${storeId}/visibility`, {
+    method: "POST", body: JSON.stringify({ sellerSku, archive }),
+  }, false);
+}
+
+export function uploadOzonCertificate(storeId: number, input: FormData): Promise<{ id: string }> {
+  return request(`/api/cogs/documents/ozon?storeId=${storeId}`, { method: "POST", body: input }, false);
+}
+
+export function bindOzonCertificate(storeId: number, certificateId: string, skus: string[]): Promise<{ submitted: boolean }> {
+  return request(`/api/cogs/documents/ozon/${encodeURIComponent(certificateId)}/products?storeId=${storeId}`, {
+    method: "POST", body: JSON.stringify({ skus }),
+  }, false);
+}
+
 export function getCogsMinPrices(targetMarginPercent: number): Promise<CogsMinPriceResult> {
   const query = new URLSearchParams({ targetMarginPercent: String(targetMarginPercent) });
   return request(`/api/cogs/min-prices?${query}`);
@@ -141,9 +220,10 @@ export function importMarketplaceProducts(marketplace: "ozon" | "wildberries"): 
 export function publishCogsProduct(
   id: string,
   marketplace: "ozon" | "wildberries",
-  input: { categoryId: string; typeId?: string; attributes: unknown[] },
+  input: { categoryId: string; typeId?: string; attributes: unknown[]; storePrice?: string; package?: { width: string; height: string; depth: string; weight: string; vat: string } },
+  storeId?: number,
 ): Promise<{ marketplace: string; externalProductId: string; publicationStatus: string }> {
-  return request(`/api/cogs/${id}/publish/${marketplace}`, { method: "POST", body: JSON.stringify(input) });
+  return request(`/api/cogs/${id}/publish/${marketplace}` + (storeId ? "?storeId=" + storeId : ""), { method: "POST", body: JSON.stringify(input) }, !storeId);
 }
 
 export function uploadWildberriesProductMedia(id: string): Promise<{ nmId: number; photosUploaded: number; publicationStatus: string }> {

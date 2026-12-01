@@ -20,6 +20,7 @@ export interface DashboardWindow {
   to: string;
   stores: DashboardStore[];
   partialErrors: string[];
+  syncByStore?: Record<number, { state: string; stale: boolean; updatedAt: string | null; nextAttemptAt: string }>;
 }
 export interface BlockContext {
   sectionId?: 'products';

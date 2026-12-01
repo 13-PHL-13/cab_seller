@@ -1,14 +1,65 @@
 import { decryptCredentials } from './marketplace-credentials';
-import { getOzonSnapshot, getWildberriesSnapshot } from './marketplace-data';
+import { getOzonSnapshot, getWildberriesFunnelDay, getWildberriesFunnelWeek, getWildberriesSnapshot } from './marketplace-data';
 import { getOzonFinanceReport } from './marketplace-finance-ozon';
 import { getWildberriesFinanceReport } from './marketplace-finance';
-import { loadProductsForImport } from './marketplace-catalog';
+import { loadOzonCatalogPrices, loadProductsForImport } from './marketplace-catalog';
 import { sharedDataset,type startMarketplaceSync } from './marketplace-sync';
 import {getOzonSubscription,type OzonSubscription} from './ozon-subscription';
 import {SyncRejected} from './sync-context';
 import { getOzonBuyouts } from './ozon-buyouts';
+import { loadMarketplaceOrders, loadWbOrderFeed } from './marketplace-orders';
+import { loadActionProducts, loadMarketing } from './marketplace-promotion';
+import { loadAttention } from './marketplace-attention';
+import { loadOzonProductDocuments } from './marketplace-documents';
+import { loadOzonGeneratedReport } from './ozon-generated-reports';
+
+const ozonReport = (kind: 'placement' | 'buyer-price') =>
+  (connection: Parameters<typeof loadOzonGeneratedReport>[0], params: { from?: string; to?: string }) => {
+    if (connection.marketplace !== 'ozon' || !params.from || !params.to) throw new Error('Ozon: не задан период отчёта.');
+    return loadOzonGeneratedReport(connection, kind, params.from, params.to);
+  };
 
 export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
+  'wb-funnel-day': (connection, params) => {
+    if (connection.marketplace !== 'wildberries' || !params.from || params.from !== params.to) throw new Error('ВБ: не задан день воронки.');
+    return getWildberriesFunnelDay(decryptCredentials(connection.credentialsCiphertext), params.from);
+  },
+  'wb-funnel-week': (connection, params) => {
+    if (connection.marketplace !== 'wildberries' || !params.from || !params.to) throw new Error('ВБ: не задана неделя воронки.');
+    return getWildberriesFunnelWeek(decryptCredentials(connection.credentialsCiphertext), params.from, params.to);
+  },
+  'wb-order-feed': (connection, params) => {
+    if (connection.marketplace !== 'wildberries' || !params.from || !params.to) throw new Error('ВБ: не задан период ленты заказов.');
+    return loadWbOrderFeed(decryptCredentials(connection.credentialsCiphertext), params.from, params.to);
+  },
+  placement: ozonReport('placement'),
+  'buyer-price': ozonReport('buyer-price'),
+  documents: (connection) => {
+    if (connection.marketplace !== 'ozon') throw new Error('Этот источник документов поддерживает Ozon.');
+    return loadOzonProductDocuments(decryptCredentials(connection.credentialsCiphertext));
+  },
+  attention: (connection) => {
+    if (connection.marketplace !== 'ozon' && connection.marketplace !== 'wildberries') throw new Error('Неизвестная площадка.');
+    return loadAttention(connection.marketplace, decryptCredentials(connection.credentialsCiphertext));
+  },
+  'catalog-prices': async connection => {
+    if (connection.marketplace !== 'ozon') throw new Error('Источник цен доступен только для Ozon.');
+    return { rows: await loadOzonCatalogPrices(decryptCredentials(connection.credentialsCiphertext)) };
+  },
+  'action-products': (connection, params) => {
+    if (!params.actionId || (connection.marketplace !== 'ozon' && connection.marketplace !== 'wildberries')) throw new Error('Не выбрана акция.');
+    return loadActionProducts(connection.marketplace, decryptCredentials(connection.credentialsCiphertext), params.actionId);
+  },
+  promotion: (connection, params) => {
+    if (!params.from || !params.to) throw new Error('Не задан период продвижения.');
+    if (connection.marketplace !== 'ozon' && connection.marketplace !== 'wildberries') throw new Error('Неизвестная площадка.');
+    return loadMarketing(connection.marketplace, decryptCredentials(connection.credentialsCiphertext), params.from, params.to);
+  },
+  orders: (connection, params) => {
+    if (!params.from || !params.to) throw new Error('Не задан период заказов.');
+    if (connection.marketplace !== 'ozon' && connection.marketplace !== 'wildberries') throw new Error('Неизвестная площадка.');
+    return loadMarketplaceOrders(connection.marketplace, decryptCredentials(connection.credentialsCiphertext), params.from, params.to);
+  },
   subscription:(connection)=>getOzonSubscription(decryptCredentials(connection.credentialsCiphertext)),
   buyouts: async(connection,params)=>{
     if(connection.marketplace!=='ozon' || !params.from || !params.to)throw new Error('Не задан период реализации Ozon.');
@@ -21,7 +72,7 @@ export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
     if (!params.from || !params.to) throw new Error('Не задан период выгрузки.');
     return connection.marketplace === 'ozon'
       ? getOzonSnapshot(credentials, params.from, params.to)
-      : getWildberriesSnapshot(credentials, params.from, params.to, true);
+      : getWildberriesSnapshot(credentials, params.from, params.to, true, false);
   },
   finance: (connection, params) => {
     const credentials = decryptCredentials<{ clientId: string; apiKey: string }>(connection.credentialsCiphertext);

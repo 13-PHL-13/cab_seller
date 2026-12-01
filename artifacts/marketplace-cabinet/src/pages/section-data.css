@@ -1,0 +1,30 @@
+.section-data-page { display:grid; gap:16px; min-width:0; }
+.section-data-page > .card, .section-data-campaign { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; min-width:0; }
+.section-data-page .table-wrap, .sales-details .table-wrap { min-width:0; max-width:100%; overflow:auto; }
+.section-data-chart { min-width:0; }
+.section-data-chart h3 { margin:8px 0; }
+.section-data-graph { position:relative; padding-top:8px; }
+.section-data-graph > button { margin-bottom:6px; }
+.section-data-collapse { justify-self:end; }
+.section-data-action { border-top:1px solid #dbe7e1; padding:10px 0; }
+.section-data-action summary, .section-data-page summary { cursor:pointer; }
+.section-data-page .header-actions { flex-wrap:wrap; }
+.section-data-campaign dl { display:grid; gap:6px; }
+.section-data-campaign dl div { display:grid; grid-template-columns:minmax(110px, 180px) 1fr; gap:10px; }
+.section-data-campaign dd { margin:0; overflow-wrap:anywhere; }
+.section-data-page .screen-reader-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+.catalog-store-cards { display:grid; gap:8px; padding:0; list-style:none; }
+.catalog-store-card { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.catalog-store-card small { margin-inline-start:6px; }
+.catalog-sparkline { display:block; min-width:105px; }
+.catalog-edit form { display:grid; gap:10px; }
+.catalog-edit label { display:grid; gap:4px; max-width:420px; }
+.certificate-form { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; padding:12px 0; max-width:500px; min-width:0; }
+.certificate-form label { display:grid; grid-template-columns:minmax(0,1fr); gap:4px; }
+.certificate-form select[multiple] { min-height:150px; }
+.dashboard-attention { margin-bottom:16px; }
+.dashboard-attention h3 { margin-top:12px; }
+.sales-reasons { position:relative; }
+.sales-reasons ol { display:none; z-index:2; min-width:210px; margin:0; padding:12px 14px 12px 30px; border:1px solid #d2e3d9; border-radius:8px; background:#f1f8f4; }
+.sales-reasons-open ol, .sales-reasons:hover ol, .sales-reasons:focus-within ol { display:block; }
+.sales-reasons:not(.sales-reasons-open):hover ol, .sales-reasons:not(.sales-reasons-open):focus-within ol { position:absolute; top:100%; right:0; }

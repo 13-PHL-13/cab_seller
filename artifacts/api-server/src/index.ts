@@ -4,6 +4,8 @@ import { ensureCollaborationSchema } from './lib/collaboration-schema';
 import { ensureCommerceSchema } from './routes/commerce';
 import { ensureMarketplaceSyncSchema, startMarketplaceSync } from './lib/marketplace-sync';
 import { syncHandlers } from './lib/sync-handlers';
+import { ensureStoreCatalogSchema } from './lib/store-catalog';
+import { ensureGeneratedReportsSchema } from './lib/ozon-generated-reports';
 
 const rawPort = process.env["PORT"];
 
@@ -22,6 +24,8 @@ if (Number.isNaN(port) || port <= 0) {
 await ensureCollaborationSchema();
 await ensureCommerceSchema();
 await ensureMarketplaceSyncSchema();
+await ensureStoreCatalogSchema();
+await ensureGeneratedReportsSchema();
 const stopMarketplaceSync = startMarketplaceSync(syncHandlers);
 process.once('SIGTERM', stopMarketplaceSync);
 
