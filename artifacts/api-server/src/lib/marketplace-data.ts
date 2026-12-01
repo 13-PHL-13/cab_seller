@@ -376,6 +376,7 @@ export async function getWildberriesSnapshot(
   from: string,
   to: string,
   allowPartial = false,
+  loadDaily = true,
 ): Promise<MarketplaceSnapshot> {
   const [funnelResult, salesResult] = await Promise.allSettled([
     requestWildberriesFunnel(credentials, from, to),
@@ -429,9 +430,9 @@ export async function getWildberriesSnapshot(
   if (allowPartial) {
     snapshot.wbDailyFunnel=true;
     for (const point of snapshot.daily.values()) point.missing={views:true,carts:true,orders:true};
-    for (const date of [...snapshot.daily.keys()].sort().reverse()) {
+    for (const date of loadDaily ? [...snapshot.daily.keys()].sort().reverse() : []) {
       try {
-        const funnel=readWildberriesFunnel(await requestWildberriesFunnel(credentials,date,date));
+        const funnel=await getWildberriesFunnelDay(credentials,date);
         const point=snapshot.daily.get(date)!;
         point.views=funnel.views;point.cartAdds=funnel.cartAdds;point.orders=funnel.orders;
         point.orderAmount=funnel.orderAmount??null;point.missing={};
@@ -445,6 +446,47 @@ export async function getWildberriesSnapshot(
     }
   }
   return snapshot;
+}
+
+export async function getWildberriesFunnelDay(credentials: WildberriesCredentials, date: string) {
+  return readWildberriesFunnel(await requestWildberriesFunnel(credentials, date, date));
+}
+
+export async function getWildberriesFunnelWeek(credentials: WildberriesCredentials, from: string, to: string) {
+  const data = await requestJson('https://seller-analytics-api.wildberries.ru/api/analytics/v3/sales-funnel/grouped/history', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: credentials.apiKey },
+    body: JSON.stringify({
+      selectedPeriod: { start: from, end: to }, brandNames: [], subjectIds: [], tagIds: [],
+      skipDeletedNm: false, aggregationLevel: 'day',
+    }),
+  });
+  if (!Array.isArray(data.data)) throw new Error('ВБ: не получена дневная история за неделю.');
+  const totals = new Map<string, { orders: number; views: number; cartAdds: number; orderAmount: number | null }>();
+  const seen = new Set<string>();
+  for (const raw of data.data) {
+    const row = asRecord(raw);
+    const product = String(asRecord(row.product).nmId ?? '');
+    if (!product || !Array.isArray(row.history)) throw new Error('ВБ: не удалось подтвердить состав недельной истории.');
+    for (const value of row.history) {
+      const metric = asRecord(value);
+      const date = dateKey(metric.date);
+      if (!date || date < from || date > to) continue;
+      const key = `${product}:${date}`;
+      if (seen.has(key)) throw new Error('ВБ: недельная история содержит повторяющиеся показатели.');
+      seen.add(key);
+      if (![metric.openCount, metric.cartCount, metric.orderCount].every(value => typeof value === 'number' && Number.isFinite(value))) {
+        throw new Error('ВБ: в недельной истории отсутствуют обязательные показатели.');
+      }
+      const total = totals.get(date) ?? { orders: 0, views: 0, cartAdds: 0, orderAmount: 0 };
+      total.orders += Number(metric.orderCount);
+      total.views += Number(metric.openCount);
+      total.cartAdds += Number(metric.cartCount);
+      total.orderAmount = total.orderAmount !== null && row.currency === 'RUB' && typeof metric.orderSum === 'number'
+        ? total.orderAmount + metric.orderSum : null;
+      totals.set(date, total);
+    }
+  }
+  return { days: [...totals.entries()] };
 }
 
 export function periodDates(period: "7d" | "30d" | "90d"): {

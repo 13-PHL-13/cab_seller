@@ -162,6 +162,44 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     assert.equal(shifted.totals.bought, null);
     assert.equal(wbCalls, 4); // reading the replacement window does not call WB
 
+    // The new weekly worker gives the current rolling window durable daily rows.
+    // A different requested window can use them before its period totals arrive.
+    await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');
+    const moscowDay = new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
+    const weekStart = new Date(Date.parse(moscowDay) - 6 * 86400000).toISOString().slice(0, 10);
+    await assert.rejects(sharedSnapshot(connection, weekStart, moscowDay), SyncDeferred);
+    const weekHandlers = { ...handlers, 'wb-funnel-week': async () => ({ days: [
+      [weekStart, { orders: 11, views: 30, cartAdds: 15, orderAmount: 1500 }],
+      [moscowDay, { orders: 4, views: 16, cartAdds: 9, orderAmount: 800 }],
+    ] }) };
+    await workOne(weekHandlers);
+    const weekData = dashboardStoreData(await sharedSnapshot(connection, weekStart, moscowDay), 'wildberries');
+    assert.equal(weekData.daily.find(point => point.date === moscowDay)?.orders, 4);
+    assert.equal(weekData.daily.find(point => point.date === weekStart)?.orders, 11);
+    assert.equal(weekData.totals.orders, null);
+    assert.equal(Number((await pool.query("SELECT count(*) FROM marketplace_sync_jobs WHERE kind='wb-funnel-day' AND result IS NOT NULL")).rows[0].count), 2);
+
+    // A missing date outside the grouped window stays queued across requests.
+    // Its persisted retry deadline survives a later overlapping dashboard read.
+    const missingDay = new Date(Date.parse(weekStart) - 86400000).toISOString().slice(0, 10);
+    const overdue = { from: missingDay, to: missingDay };
+    const uncovered = dashboardStoreData(await sharedSnapshot(connection, missingDay, moscowDay), 'wildberries');
+    assert.equal(uncovered.daily.find(point => point.date === missingDay)?.orders ?? null, null);
+    const pause = new Date(Date.now() + 30 * 60_000);
+    await pool.query("UPDATE marketplace_sync_jobs SET state='waiting',next_attempt_at=$2 WHERE kind='wb-funnel-day' AND params->>'from'=$1", [missingDay, pause]);
+    await sharedSnapshot(connection, missingDay, moscowDay);
+    const { rows: dailyJobs } = await pool.query("SELECT state,next_attempt_at FROM marketplace_sync_jobs WHERE kind='wb-funnel-day' AND params->>'from'=$1", [missingDay]);
+    assert.equal(dailyJobs[0].state, 'waiting');
+    assert.equal(dailyJobs[0].next_attempt_at.getTime(), pause.getTime());
+    await pool.query("UPDATE marketplace_sync_jobs SET next_attempt_at=now()-interval '1 minute' WHERE kind='wb-funnel-day' AND params->>'from'=$1", [missingDay]);
+    await workOne({ ...weekHandlers, 'wb-funnel-day': async (_connection, params) => {
+      assert.deepEqual(params, overdue);
+      return { orders: 17, views: 35, cartAdds: 9, orderAmount: 2500 };
+    } });
+    const recovered = dashboardStoreData(await sharedSnapshot(connection, missingDay, moscowDay), 'wildberries');
+    assert.equal(recovered.daily.find(point => point.date === missingDay)?.orders, 17);
+    assert.equal(recovered.daily.find(point => point.date === weekStart)?.orders, 11);
+
     // On startup, a failed refresh must not prevent already queued work
     // from running. Jobs whose persisted deadline is in the future still wait.
     await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');

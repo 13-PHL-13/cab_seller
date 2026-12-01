@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useSearch } from "wouter";
+import { Link, useSearch } from "wouter";
 import { ArrowUp, ChevronDown, ClipboardPen, Sparkles } from "lucide-react";
 import {
   getMarketplaceStores,
@@ -18,6 +18,8 @@ import {
 } from "@/lib/marketplace-api";
 import { workspaceRequest as request } from "@/lib/collaboration-api";
 import { getDashboardWindow } from "@/lib/dashboard-api";
+import SalesDetails from "./SalesDetails";
+import SalesAttention from "./SalesAttention";
 import {previousFinancePeriod,financePeriodAmounts,financeComparisonBaseline} from '@/lib/finance-comparison';
 import {
   completeSum,
@@ -418,16 +420,19 @@ function Block({
     </section>
   );
 }
-export default function DashboardPage() {
+export default function DashboardPage({ storeId, view = "dashboard" }: {
+  storeId?: string;
+  view?: "dashboard" | "sales" | "funnel";
+} = {}) {
   const search = useSearch(),
     initial = new URLSearchParams(search);
-  const [platform, setPlatform] = useState(initial.get("platform") ?? "all"),
+  const [platform, setPlatform] = useState(view === "funnel" ? "wildberries" : initial.get("platform") ?? "all"),
     [store, setStore] = useState(
-      initial.get("store") ??
-        localStorage.getItem("navigator-active-store-id") ??
+      storeId ?? initial.get("store") ??
+        (view === "funnel" ? "" : localStorage.getItem("navigator-active-store-id")) ??
         "",
     ),
-    [period, setPeriod] = useState<"current" | "previous">("current");
+    [period, setPeriod] = useState<"current" | "previous">(initial.get("period") === "previous" ? "previous" : "current");
   const [stores, setStores] = useState<MarketplaceStore[]>([]),
     [windows, setWindows] = useState<{
       current?: DashboardWindow;
@@ -455,6 +460,7 @@ export default function DashboardPage() {
     [topVisible, setTopVisible] = useState(false),
     [fixed, setFixed] = useState(false),
     [controlRight, setControlRight] = useState(20);
+  const [storesLoaded, setStoresLoaded] = useState(false);
   const root = useRef<HTMLDivElement>(null),
     anchor = useRef<HTMLDivElement>(null),
     { workspace } = useCollaboration(),
@@ -462,17 +468,19 @@ export default function DashboardPage() {
   const member = workspace?.members.find(
       (m) => m.userId === workspace.currentUserId,
     ),
-    canFinance =
+    canFinance = view === "dashboard" && (
       workspace?.role === "owner" ||
       workspace?.role === "admin" ||
-      !!member?.canSeeFinance;
+      !!member?.canSeeFinance);
+  const heading = storeId ? "Дашборд магазина" : view === "sales" ? "Продажи" : view === "funnel" ? "Воронка ВБ" : "Главная (Дашборд)";
   useEffect(() => {
     let active = true;
     void getMarketplaceStores()
       .then((result) => {
         if (active) {
           setStores(result.stores);
-          if (store && !result.stores.some((s) => String(s.id) === store))
+          setStoresLoaded(true);
+          if (!storeId && store && !result.stores.some((s) => String(s.id) === store))
             setStore("");
         }
       })
@@ -486,8 +494,10 @@ export default function DashboardPage() {
   useEffect(() => {
     const params = new URLSearchParams(search);
     if (params.has("block")) {
-      setPlatform(params.get("platform") ?? "all");
-      setStore(params.get("store") ?? "");
+      if (!storeId) {
+        setPlatform(view === "funnel" ? "wildberries" : params.get("platform") ?? "all");
+        setStore(params.get("store") ?? "");
+      }
       setTimeout(
         () =>
           document
@@ -496,7 +506,7 @@ export default function DashboardPage() {
         100,
       );
     }
-  }, [search]);
+  }, [search, storeId, view]);
   const available = stores.filter(
       (s) => platform === "all" || s.marketplace === platform,
     ),
@@ -508,6 +518,30 @@ export default function DashboardPage() {
     chosen = windows[period] ?? fallbackWindow(),
     previous = period === "current" ? windows.previous : undefined,
     dates = calendarDays(chosen.from, chosen.to);
+  const wbStores = selected.filter((item) => item.marketplace === "wildberries");
+  const currentWindow = windows[period];
+  const coverage = selected.map((item) => {
+    const data = currentWindow?.stores.find((entry) => entry.id === item.id)?.data;
+    const byDate = new Map(data?.daily.map((point) => [point.date, point]));
+    const missing = dates.filter((date) => {
+      const point = byDate.get(date);
+      return !point || point.orders === null || (item.marketplace === "wildberries" &&
+        view !== "sales" && [point.views, point.carts, point.bought].some((value) => value === null));
+    });
+    return { item, missing, through: dates[missing.length ? dates.indexOf(missing[0]) - 1 : dates.length - 1] };
+  });
+  const coverageDates = coverage.map((entry) => entry.through).filter(Boolean).sort();
+  const fullThrough = coverageDates.length === coverage.length ? coverageDates[0] : undefined;
+  const storeName = selected[0]?.storeName;
+  const storeHref = (item: MarketplaceStore, block: string) => "/dashboard/" + item.id + "?" + new URLSearchParams({
+    period, returnPlatform: platform, returnStore: store, returnBlock: block,
+  });
+  const returnHref = "/?" + new URLSearchParams({
+    period: initial.get("period") ?? "current",
+    platform: initial.get("returnPlatform") ?? "all",
+    store: initial.get("returnStore") ?? "",
+    block: initial.get("returnBlock") ?? "dashboard-view",
+  });
   useEffect(() => {
     let active = true;
     setLoading(true);
@@ -652,7 +686,7 @@ export default function DashboardPage() {
   useEffect(() => {
     ai.setAnalytics(
       JSON.stringify({
-        section: "Главная (Дашборд)",
+        section: heading,
         stores: selected.map((s) => s.storeName).join(", "),
         period: datesLabel(chosen),
         data: chosen.stores,
@@ -661,7 +695,7 @@ export default function DashboardPage() {
         missingValues: "null означает отсутствие данных",
       }),
     );
-  }, [windows, period, platform, store, reports, extra, canFinance]);
+  }, [windows, period, platform, store, reports, extra, canFinance, heading]);
   useEffect(() => {
     const update = () => {
       const button = anchor.current?.querySelector("button");
@@ -952,8 +986,9 @@ export default function DashboardPage() {
       <header className="page-header">
         <div className="page-title">
           <h1>
-            Главная <span>(Дашборд)</span>
+            {heading}
           </h1>
+          {storeId && <><p>{storeName}</p><Link href={returnHref}>К общему дашборду</Link></>}
         </div>
         <div className="toolbar">
           <div className="filters">
@@ -973,7 +1008,7 @@ export default function DashboardPage() {
                 </option>
               </select>
             </label>
-            <label className="filter">
+            {!storeId && view !== "funnel" && <label className="filter">
               <span>Площадки</span>
               <select
                 value={platform}
@@ -991,8 +1026,8 @@ export default function DashboardPage() {
                   </option>
                 ))}
               </select>
-            </label>
-            <label className="filter">
+            </label>}
+            {!storeId && <label className="filter">
               <span>Магазины</span>
               <select
                 value={store}
@@ -1014,7 +1049,7 @@ export default function DashboardPage() {
                   </option>
                 ))}
               </select>
-            </label>
+            </label>}
           </div>
           <div
             ref={anchor}
@@ -1044,27 +1079,47 @@ export default function DashboardPage() {
         {loading && (
           <p role="status">Загружаем данные подключённых магазинов…</p>
         )}
-        {errors.length>0 && <details className="dashboard-source-status"><summary>Не все данные доступны · Подробнее</summary>{errors.map(error=><p key={error}>{error}</p>)}</details>}
+        {!loading && selected.length > 0 && <details className="dashboard-source-status">
+          <summary>{fullThrough ? "Данные по " + dateLabel(fullThrough) : "Данные загружены частично"} · Подробнее</summary>
+          {coverage.map(({ item, missing, through }) => <div key={item.id}>
+            <p><strong>{platformName(item.marketplace)} · {item.storeName}</strong> · {through ? "Данные по " + dateLabel(through) : "Начало периода не покрыто"}</p>
+            {missing.length > 0 && <p>Неполные дни: {missing.map(dateLabel).join(", ")}</p>}
+          </div>)}
+          {coverage.some(({ missing }) => missing.length > 0) && <p>Время завершения загрузки пока неизвестно.</p>}
+          {errors.map(error => <p key={error}>{error}</p>)}
+        </details>}
+        {!loading && !selected.length && errors.map(error => <p key={error} role="status">{error}</p>)}
       </header>
-      {!loading && !stores.length && (
+      {storeId && storesLoaded && !selected.length && <div className="acc-empty" role="status">Магазин недоступен.</div>}
+      {!storeId && !loading && !stores.length && (
         <div className="acc-empty">
           <h3>Начнём с магазина</h3>
           <p>Подключите магазин или попросите владельца открыть доступ.</p>
           <a href="/settings">Магазины и подключения →</a>
         </div>
       )}
-      {(["orders", "bought"] as const).map((kind) => (
+      {view === "dashboard" && selected.length > 0 && <SalesAttention dashboard platform={platform} store={store} />}
+      {view !== "funnel" && (["orders", "bought"] as const).map((kind) => {
+        const graphStores = kind === "bought" && view === "dashboard" ? wbStores : selected;
+        const breakdown = view === "sales" ? graphStores.map(item => ({
+          p: item.marketplace, own: [item], label: platformName(item.marketplace) + " · " + item.storeName, key: String(item.id),
+        })) : [...new Set(graphStores.map(item => item.marketplace))].map(p => ({
+          p, own: graphStores.filter(item => item.marketplace === p), label: platformName(p), key: p,
+        }));
+        const grouping = view === "sales" ? " по магазинам" : " по площадкам";
+        if (kind === "bought" && !graphStores.length) return null;
+        return (
         <Fragment key={kind}>
           <Block
             id={kind + "-chart"}
             title={kind === "orders" ? "Заказы" : "Выкупы"}
-            stores={selected}
+            stores={graphStores}
             period={datesLabel(chosen)}
-            sourceData={contextData(selected)}
+            sourceData={contextData(graphStores)}
             headerUnits={unitControls(kind + "-total")}
             headerSummary={
               <Summary
-                stores={chartCoverage(selected,chosen,kind==='orders'?['orders','orderAmount']:['bought','boughtAmount']).included}
+                stores={chartCoverage(graphStores,chosen,kind==='orders'?['orders','orderAmount']:['bought','boughtAmount']).included}
                 window={chosen}
                 previous={previous}
                 current={windows.current}
@@ -1072,18 +1127,18 @@ export default function DashboardPage() {
               />
             }
           >
-            {chart(kind, selected, kind + "-total", true)}
+            {chart(kind, graphStores, kind + "-total", true)}
           </Block>
           <section className="breakdown-section" data-primary={kind + "-chart"}>
             <div className="section-heading">
-              <h2>{kind === "orders" ? "Заказы" : "Выкупы"} по площадкам</h2>
+              <h2>{kind === "orders" ? "Заказы" : "Выкупы"}{grouping}</h2>
               <Toggle
                 open={groups[kind]}
                 primary
                 label={
                   "графики " +
                   (kind === "orders" ? "заказов" : "выкупов") +
-                  " по площадкам"
+                  grouping
                 }
                 onClick={() => {
                   setGroups((g) => ({ ...g, [kind]: !g[kind] }));
@@ -1096,18 +1151,17 @@ export default function DashboardPage() {
             </div>
             {groups[kind] && (
               <div className="platform-charts">
-                {platforms.map((p) => {
-                  const own = selected.filter((s) => s.marketplace === p),
-                    id = kind + "-" + p,
+                {breakdown.map(({ p, own, label, key }) => {
+                  const id = kind + "-" + key,
                     open = !collapsed.has(id);
                   return (
                     <Block
-                      key={p}
+                      key={key}
                       id={id}
                       title={
                         (kind === "orders" ? "Заказы" : "Выкупы") +
                         " · " +
-                        platformName(p)
+                        label
                       }
                       stores={own}
                       period={datesLabel(chosen)}
@@ -1120,12 +1174,15 @@ export default function DashboardPage() {
                           label={
                             (kind === "orders" ? "заказы" : "выкупы") +
                             " " +
-                            platformName(p)
+                            label
                           }
                           onClick={() => toggleOne(id)}
                         />
                       }
                     >
+                      {view === "dashboard" && !storeId && <div className="dashboard-store-links">{own.map(item => (
+                        <Link key={item.id} href={storeHref(item, id)}>Дашборд магазина «{item.storeName}»</Link>
+                      ))}</div>}
                       <div className="platform-commerce">
                         <Summary
                           stores={own}
@@ -1160,16 +1217,16 @@ export default function DashboardPage() {
             )}
           </section>
         </Fragment>
-      ))}
-      <Block
+      );})}
+      {view !== "sales" && wbStores.length > 0 && <><Block
         id="funnel-chart"
         title="Воронка продаж"
-        stores={selected}
+        stores={wbStores}
         period={datesLabel(chosen)}
-        sourceData={contextData(selected)}
+        sourceData={contextData(wbStores)}
       >
-        {funnelMetrics(selected,true)}
-        {chart("funnel", selected, "funnel-total", true)}
+        {funnelMetrics(wbStores,true)}
+        {chart("funnel", wbStores, "funnel-total", true)}
       </Block>
       <section className="breakdown-section" data-primary="funnel-chart">
         <div className="section-heading">
@@ -1189,8 +1246,8 @@ export default function DashboardPage() {
         </div>
         {groups.funnel && (
           <div className="platform-charts">
-            {platforms.map((p) => {
-              const own = selected.filter((s) => s.marketplace === p),
+            {["wildberries"].map((p) => {
+              const own = wbStores,
                 id = "funnel-" + p,
                 open = !collapsed.has(id);
               return (
@@ -1225,7 +1282,8 @@ export default function DashboardPage() {
             })}
           </div>
         )}
-      </section>
+      </section></>}
+      {view === "sales" && !loading && <SalesDetails from={chosen.from} to={chosen.to} platform={platform} store={store} />}
       {canFinance && (
         <>
           <section className="finance-section" id="finance-summary">

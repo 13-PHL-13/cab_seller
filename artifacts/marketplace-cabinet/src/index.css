@@ -93,7 +93,10 @@ input, select, textarea { font-family: inherit; }
 
 .sidebar .brand.brand-approved { flex-direction: column; align-items: flex-start; gap: 7px; }
 .brand-logo-on-dark { filter: grayscale(1) invert(1) contrast(2); mix-blend-mode: screen; }
-.sidebar-bottom-nav { margin-top: auto; padding-top: 24px; display: flex; flex-direction: column; gap: 4px; }
+.sidebar-main-nav, .sidebar-bottom-nav { display: flex; flex-direction: column; gap: 4px; }
+.sidebar-bottom-nav { margin-top: auto; padding-top: 24px; }
+.sidebar .nav-item-unavailable { cursor: default; }
+.sidebar .nav-item-unavailable:hover { background: transparent; }
 
 .nav-item {
   display: flex;
@@ -537,11 +540,14 @@ input, select, textarea { font-family: inherit; }
   .sidebar { position: fixed; z-index: 30; left: 0; top: 0; bottom: 0; transform: translateX(-100%); transition: transform 0.2s; }
   .sidebar.open { transform: none; }
   .main { padding: 16px 14px 40px; }
-  .app-topbar { justify-content: space-between; margin: -4px 0 8px; }
+  .app-topbar { justify-content: space-between; gap: 8px; margin: -4px 0 8px; }
+  .account-bar { min-width: 0; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  .account-bar select { min-width: 0; max-width: 100%; }
   .account-bar span { max-width: 42vw; }
   .conn-fields { grid-template-columns: 1fr; }
   .mobile-menu-btn {
     display: inline-flex;
+    flex: 0 0 38px;
     align-items: center; justify-content: center;
     width: 38px; height: 38px;
     border-radius: 10px; border: 1px solid var(--border);

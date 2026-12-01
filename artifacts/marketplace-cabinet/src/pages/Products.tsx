@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
+import { useLocation } from "wouter";
+import UpdateMarketplaceCards from "./UpdateMarketplaceCards";
 import { ArrowLeft, Clock3, Download, ExternalLink, ImagePlus, PackagePlus, Pencil, Plus, Save, Search, Trash2, Video } from "lucide-react";
 import {
   deleteCogsProduct,
@@ -17,6 +19,8 @@ import {
   searchWildberriesSubjects,
   getWildberriesSubjectCharacteristics,
   getCogsMinPrices,
+  getStoreCatalog,
+  type StoreCatalog,
   type CogsMarketplace,
   type CogsProduct,
   type CogsHistoryEntry,
@@ -32,6 +36,12 @@ type ProductForm = {
   unit: string; countryOfOrigin: string; brand: string; salePrice: string; unitCost: string;
   description: string; images: string[]; videoUrl: string;
 };
+type Prepared = {
+  store: StoreCatalog["shops"][number];
+  input: Parameters<typeof publishCogsProduct>[2];
+  result?: { sent: boolean; message: string };
+};
+const emptyPackage = { width: "", height: "", depth: "", weight: "", vat: "" };
 const empty: ProductForm = {
   marketplaces: ["ozon", "wildberries"], marketplaceSkus: {}, sellerSku: "", productName: "", characteristics: "", unit: "шт.",
   countryOfOrigin: "", brand: "", salePrice: "0", unitCost: "0", description: "",
@@ -53,12 +63,13 @@ function toForm(product: CogsProduct): ProductForm {
     videoUrl: product.videoUrl ?? "",
   };
 }
-export default function ProductsPage() {
+export default function ProductsPage({ productId, newProduct }: { productId?: string; newProduct?: boolean } = {}) {
+  const [, navigate] = useLocation();
   const [products, setProducts] = useState<CogsProduct[]>([]);
   const [selected, setSelected] = useState<CogsProduct | null>(null);
   const [form, setForm] = useState<ProductForm>(empty);
   const [editing, setEditing] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(Boolean(newProduct));
   const [filter, setFilter] = useState<"all" | CogsMarketplace>("all");
   const [search, setSearch] = useState("");
   const [history, setHistory] = useState<CogsHistoryEntry[]>([]);
@@ -71,7 +82,12 @@ export default function ProductsPage() {
   const [imagePreviews, setImagePreviews] = useState<string[]>([]);
   const [importing, setImporting] = useState<"ozon" | "wildberries" | null>(null);
   const [publishing, setPublishing] = useState<"ozon" | "wildberries" | null>(null);
-  const [publishTarget, setPublishTarget] = useState<{ product: CogsProduct; marketplace: "ozon" | "wildberries" } | null>(null);
+  const [publishTarget, setPublishTarget] = useState<{ product: CogsProduct; marketplace: "ozon" | "wildberries"; storeId?: number } | null>(null);
+  const [targetPrice, setTargetPrice] = useState("");
+  const [targetPackage, setTargetPackage] = useState(emptyPackage);
+  const [storeCatalog, setStoreCatalog] = useState<StoreCatalog | null>(null);
+  const [prepared, setPrepared] = useState<Prepared[]>([]);
+  const [sending, setSending] = useState(false);
   const [publishBusy, setPublishBusy] = useState(false);
   const [publishSearch, setPublishSearch] = useState("");
   const [ozonCategoryTypes, setOzonCategoryTypes] = useState<OzonCategoryType[]>([]);
@@ -145,7 +161,17 @@ export default function ProductsPage() {
     catch (e) { setError(e instanceof Error ? e.message : "Не удалось загрузить каталог."); return []; }
     finally { setLoading(false); }
   }
-  useEffect(() => { void refresh(); }, []);
+  useEffect(() => {
+    void refresh().then(rows => {
+      if (productId) setSelected(rows.find(row => row.id === productId) ?? null);
+    });
+  }, [productId]);
+  useEffect(() => {
+    if (!productId && !newProduct) return;
+    const controller = new AbortController();
+    void getStoreCatalog(controller.signal).then(setStoreCatalog).catch(() => undefined);
+    return () => controller.abort();
+  }, [productId, newProduct]);
   const visible = useMemo(() => products.filter(p => {
     const linked = p.marketplaces?.map((item) => item.marketplace) ?? (p.marketplace === "both" ? ["ozon", "wildberries"] : [p.marketplace]);
     const matchesFilter = filter === "all" || (filter === "both" ? linked.length === 2 : linked.includes(filter));
@@ -303,8 +329,11 @@ export default function ProductsPage() {
     catch (e) { setError(e instanceof Error ? e.message : "Не удалось получить финансовую основу цены."); }
     finally { setMinPriceBusy(false); }
   }
-  async function publishProduct(product: CogsProduct, marketplace: "ozon" | "wildberries") {
-    setPublishTarget({ product, marketplace });
+  async function publishProduct(product: CogsProduct, marketplace: "ozon" | "wildberries", storeId?: number) {
+    setPublishTarget({ product, marketplace, storeId });
+    const prior = prepared.find(item => item.store.id === storeId);
+    setTargetPrice(prior?.input.storePrice ?? "");
+    setTargetPackage(prior?.input.package ?? emptyPackage);
     setPublishSearch(product.productName);
     setOzonCategoryTypes([]); setWbSubjects([]);
     setSelectedCategoryType(""); setSelectedWbSubject("");
@@ -312,7 +341,7 @@ export default function ProductsPage() {
     if (marketplace === "ozon") {
       setPublishBusy(true);
       try {
-        const result = await getOzonCategoryTypes();
+        const result = await getOzonCategoryTypes(storeId);
         setOzonCategoryTypes(result.categories);
         if (!result.categories.length) setPublishError("Ozon не вернул доступных категорий. Проверьте права API-ключа.");
       } catch (e) { setPublishError(e instanceof Error ? e.message : "Не удалось загрузить категории Ozon."); }
@@ -323,7 +352,7 @@ export default function ProductsPage() {
   async function searchPublishSubjects() {
     setPublishBusy(true); setPublishError(""); setWbSubjects([]); setSelectedWbSubject(""); setPublishAttributes([]);
     try {
-      const result = await searchWildberriesSubjects(publishSearch.trim());
+      const result = await searchWildberriesSubjects(publishSearch.trim(), publishTarget?.storeId);
       setWbSubjects(result.subjects);
       if (!result.subjects.length) setPublishError("Предметы по этому запросу не найдены.");
     } catch (e) { setPublishError(e instanceof Error ? e.message : "Не удалось найти предмет Wildberries."); }
@@ -337,7 +366,7 @@ export default function ProductsPage() {
     if (!categoryId || !typeId) return;
     setPublishBusy(true);
     try {
-      const result = await getOzonCategoryAttributes(categoryId, typeId);
+      const result = await getOzonCategoryAttributes(categoryId, typeId, publishTarget?.storeId);
       setPublishAttributes(result.attributes);
       const required = result.attributes.filter((item) => item.is_required === true || item.required === true);
       const template = [
@@ -358,7 +387,7 @@ export default function ProductsPage() {
     if (!value) return;
     setPublishBusy(true);
     try {
-      const result = await getWildberriesSubjectCharacteristics(Number(value));
+      const result = await getWildberriesSubjectCharacteristics(Number(value), publishTarget?.storeId);
       setPublishAttributes(result.characteristics);
       const required = result.characteristics.filter((item) => item.required === true || item.is_required === true);
       setPublishAttributeJson(JSON.stringify(required.map((item) => ({ id: Number(item.charcID ?? item.id), value: "" })), null, 2));
@@ -398,7 +427,7 @@ export default function ProductsPage() {
     if (!categoryType || term.length < 2) return;
     setOzonDictionaryBusy(attributeId); setPublishError("");
     try {
-      const result = await searchOzonAttributeValues(categoryType.categoryId, categoryType.typeId, attributeId, term);
+      const result = await searchOzonAttributeValues(categoryType.categoryId, categoryType.typeId, attributeId, term, publishTarget?.storeId);
       setOzonDictionaryOptions((current) => ({ ...current, [attributeId]: result.values }));
       if (!result.values.length) setPublishError("Для этого значения Ozon не нашёл вариантов в справочнике.");
     } catch (e) { setPublishError(e instanceof Error ? e.message : "Не удалось найти значение в справочнике Ozon."); }
@@ -407,7 +436,7 @@ export default function ProductsPage() {
 
   async function submitPublishProduct() {
     if (!publishTarget) return;
-    const { product, marketplace } = publishTarget;
+    const { product, marketplace, storeId } = publishTarget;
     const categoryType = ozonCategoryTypes.find((item) => `${item.categoryId}:${item.typeId}` === selectedCategoryType);
     const selectedSubject = wbSubjects.find((item) => String(item.subjectID) === selectedWbSubject);
     const categoryId = marketplace === "ozon" ? categoryType?.categoryId : selectedSubject?.subjectID;
@@ -419,9 +448,25 @@ export default function ProductsPage() {
       if (!Array.isArray(parsed)) throw new Error();
       attributes = parsed;
     } catch { setPublishError("Проверьте JSON атрибутов: требуется корректный массив."); return; }
+    const input = { categoryId: String(categoryId), ...(typeId ? { typeId: String(typeId) } : {}), attributes };
+    if (storeId) {
+      const store = storeCatalog?.shops.find(item => item.id === storeId);
+      const storePrice = targetPrice.trim().replace(",", ".");
+      if (!store || !/^\d{1,12}(?:\.\d{1,2})?$/.test(storePrice) || Number(storePrice) <= 0 ||
+          (marketplace === "wildberries" && !Number.isInteger(Number(storePrice)))) {
+        setPublishError(marketplace === "wildberries" ? "Укажите цену в целых рублях для этого магазина." : "Укажите цену для этого магазина больше нуля."); return;
+      }
+      if (marketplace === "ozon" && (!targetPackage.vat ||
+          ![targetPackage.width, targetPackage.height, targetPackage.depth, targetPackage.weight].every(value => /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= 1000000))) {
+        setPublishError("Укажите габариты упаковки, вес и ставку НДС."); return;
+      }
+      setPrepared(current => [...current.filter(item => item.store.id !== storeId), { store, input: { ...input, storePrice, ...(marketplace === "ozon" ? { package: targetPackage } : {}) } }]);
+      setPublishTarget(null);
+      return;
+    }
     setPublishing(marketplace); setPublishBusy(true); setPublishError("");
     try {
-      await publishCogsProduct(product.id, marketplace, { categoryId: String(categoryId), ...(typeId ? { typeId: String(typeId) } : {}), attributes });
+      await publishCogsProduct(product.id, marketplace, input);
       await refresh();
       const updated = (await listCogsProducts()).find((item) => item.id === product.id);
       if (updated) setSelected(updated);
@@ -429,6 +474,24 @@ export default function ProductsPage() {
       window.alert("Карточка отправлена на площадку. Проверьте статус обработки в кабинете продавца.");
     } catch (e) { setPublishError(e instanceof Error ? e.message : "Не удалось отправить карточку."); }
     finally { setPublishing(null); setPublishBusy(false); }
+  }
+
+  async function submitToStores(product: CogsProduct) {
+    if (sending) return;
+    setSending(true);
+    try {
+      // Send once per selected shop. A response from one shop must not undo another.
+      for (const target of prepared.filter(item => !item.result?.sent)) {
+        let result: NonNullable<Prepared["result"]>;
+        try {
+          await publishCogsProduct(product.id, target.store.marketplace, target.input, target.store.id);
+          result = { sent: true, message: "Отправлено. Площадка проверяет карточку." };
+        } catch (error) {
+          result = { sent: false, message: error instanceof Error ? error.message : "Ответ не получен. Проверьте статус в магазине." };
+        }
+        setPrepared(current => current.map(item => item.store.id === target.store.id ? { ...item, result } : item));
+      }
+    } finally { setSending(false); }
   }
 
   async function uploadWildberriesMedia(product: CogsProduct) {
@@ -450,12 +513,11 @@ export default function ProductsPage() {
     <div className="page-header">
       <div><h1>Товары</h1><div className="subtitle">Единый каталог товаров, себестоимости и размещения на маркетплейсах</div></div>
     </div>
-    <div className="info-banner">Импорт добавляет товары из подключённого кабинета в общий каталог. Себестоимость импортированной карточки равна 0 ₽. Для Wildberries цена также может быть 0 ₽, если у API-ключа нет доступа к ценам.</div>
     {error && <div className="info-banner" role="alert">{error}</div>}
     {creating || selected || editing ? (
       <div className="card">
         <div className="card-head">
-          <div><button className="btn btn-outline btn-sm" onClick={() => { setSelected(null); setEditing(null); setCreating(false); setHistoryOpen(false); }}><ArrowLeft size={14}/> К каталогу</button><h2 className="card-title" style={{marginTop:12}}>{editing ? "Редактирование карточки" : selected ? selected.productName : "Новый товар"}</h2></div>
+          <div><button className="btn btn-outline btn-sm" onClick={() => { if (productId || newProduct) navigate("/products"); else { setSelected(null); setEditing(null); setCreating(false); setHistoryOpen(false); } }}><ArrowLeft size={14}/> К каталогу</button><h2 className="card-title" style={{marginTop:12}}>{editing ? "Редактирование карточки" : selected ? selected.productName : "Новый товар"}</h2></div>
           {selected && !editing && <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button className="btn btn-outline btn-sm" onClick={() => void showHistory(selected)}><Clock3 size={14}/> История себестоимости</button><button className="btn btn-outline btn-sm" onClick={() => startEdit(selected)}><Pencil size={14}/> Изменить</button><button className="btn btn-danger btn-sm" onClick={() => void remove(selected)}><Trash2 size={14}/> Удалить</button></div>}
         </div>
         {historyOpen && <div style={{padding:12,background:"var(--bg)",borderRadius:10,marginBottom:16}}><strong>История себестоимости</strong>{history.map(item => <div key={item.id} style={{display:"flex",justifyContent:"space-between",padding:"7px 0"}}><span>{new Date(item.effectiveAt).toLocaleString("ru-RU")}</span><b>{money(item.unitCost)}</b></div>)}{!history.length && <p>История пока пуста.</p>}</div>}
@@ -629,9 +691,46 @@ export default function ProductsPage() {
         </tr>)}</tbody></table></div>}
       </div>
     </>}
+    {selected && !editing && storeCatalog?.canEdit && <section className="card section-data-page">
+      <h2>Карточки по магазинам</h2>
+      <UpdateMarketplaceCards key={selected.id} productId={selected.id} catalog={storeCatalog} />
+      {storeCatalog.shops.map(item => {
+        const current = prepared.find(target => target.store.id === item.id);
+        const connected = storeCatalog.cards.some(card => card.storeId === item.id && card.productId === selected.id);
+        return <div key={item.id} className="catalog-store-card">
+          <strong>{item.marketplace === "ozon" ? "Ozon" : "ВБ"} · {item.name}</strong>
+          {connected ? <span>Карточка в магазине</span> : current?.result?.sent ? <span>{current.result.message}</span> : <>
+            <button type="button" className="btn btn-outline" disabled={sending} onClick={() => void publishProduct(selected, item.marketplace, item.id)}>
+              {current ? "Изменить перед отправкой" : "Подготовить карточку"}
+            </button>
+            {current && <><span>{money(current.input.storePrice ?? "")}</span><button className="btn btn-outline btn-sm" type="button" disabled={sending} onClick={() => setPrepared(choices => choices.filter(target => target.store.id !== item.id))}>Исключить</button></>}
+            {current?.result && <span role="status">{current.result.message}</span>}
+          </>}
+        </div>;
+      })}
+      {prepared.some(item => !item.result?.sent) && <button type="button" className="btn btn-primary" disabled={sending} onClick={() => void submitToStores(selected)}>
+        {sending ? "Отправляем…" : prepared.some(item => item.result) ? "Повторить для магазинов с ошибкой" : "Отправить в выбранные магазины"}
+      </button>}
+    </section>}
     {publishTarget && <div className="publish-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget && !publishBusy) setPublishTarget(null); }}>
       <section className="publish-dialog" role="dialog" aria-modal="true" aria-labelledby="publish-dialog-title">
         <header><div><h2 id="publish-dialog-title">Публикация на {publishTarget.marketplace === "ozon" ? "Ozon" : "Wildberries"}</h2><p>{publishTarget.product.productName}</p></div><button className="btn btn-outline btn-sm" disabled={publishBusy} onClick={() => setPublishTarget(null)}>Закрыть</button></header>
+        {publishTarget.storeId && <label className="field">
+          Цена продажи, ₽ · {storeCatalog?.shops.find(item => item.id === publishTarget.storeId)?.name}
+          <input className="input" inputMode="decimal" value={targetPrice} onChange={event => setTargetPrice(event.target.value)} />
+        </label>}
+        {publishTarget.storeId && publishTarget.marketplace === "ozon" && <div className="grid-2-even">
+          {([["width", "Ширина, мм"], ["height", "Высота, мм"], ["depth", "Глубина, мм"], ["weight", "Вес упаковки с товаром, г"]] as const).map(([key, label]) =>
+            <label className="field" key={key}>{label}
+              <input className="input" inputMode="numeric" value={targetPackage[key]} onChange={event => setTargetPackage(current => ({ ...current, [key]: event.target.value }))} />
+            </label>)}
+          <label className="field">Ставка НДС
+            <select className="input" value={targetPackage.vat} onChange={event => setTargetPackage(current => ({ ...current, vat: event.target.value }))}>
+              <option value="">Выберите ставку</option><option value="0">Без НДС</option>
+              <option value="0.05">5%</option><option value="0.07">7%</option><option value="0.1">10%</option><option value="0.2">20%</option><option value="0.22">22%</option>
+            </select>
+          </label>
+        </div>}
         {publishTarget.marketplace === "ozon" ? <>
           <div className="field"><label htmlFor="publish-category-search">Поиск категории или типа</label><input id="publish-category-search" className="input" value={publishSearch} onChange={(event) => setPublishSearch(event.target.value)} placeholder="Например, коврики для ванной" /></div>
           <div className="field"><label htmlFor="publish-ozon-category">Категория и тип Ozon</label><select id="publish-ozon-category" className="input" size={6} value={selectedCategoryType} onChange={(event) => void selectPublishCategory(event.target.value)} disabled={publishBusy}>
@@ -662,7 +761,7 @@ export default function ProductsPage() {
         {publishAttributes.length > 0 && <details className="publish-advanced-json"><summary>Показать JSON атрибутов</summary><textarea id="publish-attributes-json" className="input publish-json" spellCheck={false} value={publishAttributeJson} onChange={(event) => setPublishAttributeJson(event.target.value)} rows={8} /></details>}
         <p className="card-sub">Публикация отправляет карточку на площадку. Фотографии должны быть общедоступны по HTTPS. Сам факт отправки не означает, что карточка прошла проверку площадки.</p>
         {publishError && <div className="info-banner" role="alert" style={{ color: "#9b2c2c", background: "#fff5f5", borderColor: "#f2caca" }}>{publishError}</div>}
-        <footer><button className="btn btn-outline" disabled={publishBusy} onClick={() => setPublishTarget(null)}>Отмена</button><button className="btn btn-primary" disabled={publishBusy || !publishAttributes.length} onClick={() => void submitPublishProduct()}>{publishBusy ? "Подождите…" : "Отправить карточку"}</button></footer>
+        <footer><button className="btn btn-outline" disabled={publishBusy} onClick={() => setPublishTarget(null)}>Отмена</button><button className="btn btn-primary" disabled={publishBusy || !(selectedCategoryType || selectedWbSubject)} onClick={() => void submitPublishProduct()}>{publishBusy ? "Подождите…" : publishTarget.storeId ? "Сохранить для отправки" : "Отправить карточку"}</button></footer>
       </section>
     </div>}
   </>;

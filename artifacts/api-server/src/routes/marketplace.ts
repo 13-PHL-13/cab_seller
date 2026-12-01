@@ -12,9 +12,14 @@ import {
   GetMarketplaceDashboardResponse,
   ListMarketplaceConnectionsResponse,
 } from "@workspace/api-zod";
-import { db, aiConversationsTable, aiMessagesTable, cogsProductsTable, marketplaceConnectionsTable, sellerExpensesTable } from "@workspace/db";
+import { db, pool, aiConversationsTable, aiMessagesTable, cogsProductsTable, marketplaceConnectionsTable, sellerExpensesTable } from "@workspace/db";
 import { routerBalance } from '../lib/ai-balance';
 import { dashboardWindow, dashboardStoreData } from '../lib/dashboard-layout';
+import type { OrderSource } from '../lib/marketplace-orders';
+import type { loadAttention } from '../lib/marketplace-attention';
+import type { loadActionProducts, MarketingData } from '../lib/marketplace-promotion';
+import { loadOzonGeneratedReport, ozonReportWindow } from '../lib/ozon-generated-reports';
+import type { MarketplaceConnection } from '@workspace/db';
 import { cogsProductMarketplacesTable } from "@workspace/db/schema";
 import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { Router, type IRouter } from "express";
@@ -47,6 +52,8 @@ const router: IRouter = Router();
 router.use("/marketplace", requireUser);
 router.use("/marketplace/finance", requireCompanyFinance);
 router.use("/marketplace/dashboard", requireCompanySection("dashboard"));
+router.use("/marketplace/sales", requireCompanySection("analytics"));
+router.use("/marketplace/promotion", requireCompanySection("funnel"));
 router.use("/marketplace/connections", requireMarketplaceAccess);
 router.use("/marketplace/stores", requireMarketplaceAccess);
 router.use("/marketplace/ai-config", requireCompanySection("settings"));
@@ -399,6 +406,236 @@ router.get('/marketplace/sync-status', requireCompanySection('dashboard'), async
   ))).flatMap(connections=>connections??[]);
   res.setHeader('Cache-Control','private, no-store');
   res.json({datasets:await datasetStatuses(visible.map(connection=>connection.id))});
+});
+
+router.get('/marketplace/sales', async (req, res): Promise<void> => {
+  const from = typeof req.query.from === 'string' ? req.query.from : '';
+  const to = typeof req.query.to === 'string' ? req.query.to : '';
+  const start = Date.parse(from), end = Date.parse(to);
+  const today = dashboardWindow('current').to;
+  const validDate = (value: string, timestamp: number) => Number.isFinite(timestamp) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(timestamp).toISOString().slice(0, 10) === value;
+  const storeId = storeIdFromRequest(req);
+  const platform = req.query.marketplace ?? 'all';
+  if (!validDate(from, start) || !validDate(to, end) || end < start || end - start > 90 * 86400_000 || to > today ||
+      (req.query.storeId !== undefined && !storeId) || !['all', 'ozon', 'wildberries'].includes(String(platform))) {
+    res.status(400).json({ error: 'Выберите период до 13 недель и корректный магазин.' });
+    return;
+  }
+  const allowed = allowedStoreIds(req);
+  if (storeId && Array.isArray(allowed) && !allowed.includes(String(storeId))) {
+    res.status(403).json({ error: 'У вашей роли нет доступа к этому магазину.' });
+    return;
+  }
+  const finance = ['owner', 'admin'].includes(req.companyRole ?? '') || Boolean(req.companyPermissions?.canSeeFinance);
+  const company = companyIdFromRequest(req);
+  const [links, ...connectionGroups] = await Promise.all([
+    db.select({
+      id: cogsProductsTable.id, name: cogsProductsTable.productName, sku: cogsProductsTable.sellerSku,
+      marketplace: cogsProductMarketplacesTable.marketplace, marketplaceSku: cogsProductMarketplacesTable.marketplaceSku,
+    }).from(cogsProductMarketplacesTable)
+      .innerJoin(cogsProductsTable, and(eq(cogsProductsTable.id, cogsProductMarketplacesTable.productId), eq(cogsProductsTable.companyId, company)))
+      .where(eq(cogsProductMarketplacesTable.companyId, company)),
+    ...(['ozon', 'wildberries'] as const).filter(target => platform === 'all' || platform === target)
+      .map(target => findConnections(company, target, storeId, allowed)),
+  ]);
+  const linked = new Map(links.map(link => [link.marketplace + ':' + link.marketplaceSku, link]));
+  const minimumWbDate = new Date(Date.parse(today) - 89 * 86400_000).toISOString().slice(0, 10);
+  const connections = connectionGroups.flatMap(group => group ?? []);
+  const { rows: catalogLinks } = await pool.query<{ storeId: number; marketplaceSku: string; id: string | null; name: string | null; sku: string | null }>(`
+    SELECT l.connection_id AS "storeId",l.seller_sku AS "marketplaceSku",p.id,p.product_name AS name,p.seller_sku AS sku
+    FROM marketplace_product_links l
+    JOIN marketplace_connections c ON c.id=l.connection_id
+    LEFT JOIN cogs_products p ON p.id=l.product_id AND p.company_id=c.company_id
+    WHERE c.company_id=$1 AND c.id=ANY($2)
+  `, [company, connections.map(connection => connection.id)]);
+  const catalogByStore = new Map(catalogLinks.map(link => [link.storeId + ':' + link.marketplaceSku, link]));
+  const shops = await Promise.all(connections.map(async connection => {
+    const store = { id: connection.id, name: connection.storeName, marketplace: connection.marketplace };
+    try {
+      const sourceFrom = connection.marketplace === 'wildberries' && from < minimumWbDate ? minimumWbDate : from;
+      if (sourceFrom > to) return { ...store, error: 'Даты за пределами доступной истории заказов ВБ.', sources: [] };
+      const result = await sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from: sourceFrom, to });
+      return { ...store, sourceFrom, sync: result.sync, sources: result.sources.map(source => ({
+        ...source, lines: source.lines.map(line => {
+          const link = catalogByStore.get(connection.id + ':' + line.sku) ?? linked.get(connection.marketplace + ':' + line.sku);
+          return {
+            ...line, amount: finance ? line.amount : null, productId: link?.id ?? null,
+            sellerSku: link?.sku ?? line.sku, name: link?.name ?? line.name,
+          };
+        }),
+      })) };
+    } catch (error) {
+      return { ...store, sources: [], error: errorMessage(error) };
+    }
+  }));
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ from, to, finance, shops });
+});
+
+async function placementForStore(connection: MarketplaceConnection) {
+  return sharedDataset<Awaited<ReturnType<typeof loadOzonGeneratedReport>>>(connection, 'placement', ozonReportWindow());
+}
+
+async function placementCatalog(connection: MarketplaceConnection) {
+  const { rows } = await pool.query<{ productId: string; sku: string; sellerSku: string; name: string }>(`
+    SELECT (l.item->>'marketplaceData')::jsonb->>'productId' AS "productId",
+      (l.item->>'marketplaceData')::jsonb->>'ozonSku' AS sku, l.seller_sku AS "sellerSku",
+      COALESCE(p.product_name,l.item->>'productName') AS name
+    FROM marketplace_product_links l
+    JOIN marketplace_connections c ON c.id=l.connection_id
+    LEFT JOIN cogs_products p ON p.id=l.product_id AND p.company_id=c.company_id
+    WHERE l.connection_id=$1 AND c.company_id=$2
+  `, [connection.id, connection.companyId]);
+  return rows;
+}
+
+async function placementActionAmounts(connection: MarketplaceConnection) {
+  const [report, catalog] = await Promise.all([placementForStore(connection), placementCatalog(connection)]);
+  const bySku = new Map(report.rows.filter(row => row.sku).map(row => [row.sku, row.amount]));
+  const bySellerSku = new Map(report.rows.filter(row => !row.sku).map(row => [row.sellerSku, row.amount]));
+  return new Map(catalog.filter(card => card.productId).flatMap(card => {
+    const amount = bySku.get(card.sku) ?? bySellerSku.get(card.sellerSku);
+    return amount !== undefined ? [[card.productId, amount] as const] : [];
+  }));
+}
+
+router.get('/marketplace/dashboard/placement', requireCompanyFinance, async (req, res): Promise<void> => {
+  const storeId = storeIdFromRequest(req);
+  if (!storeId) { res.status(400).json({ error: 'Выберите магазин Ozon.' }); return; }
+  const [connection] = await findConnections(companyIdFromRequest(req), 'ozon', storeId, allowedStoreIds(req)) ?? [];
+  if (!connection) { res.status(404).json({ error: 'Магазин Ozon недоступен.' }); return; }
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    const [report, catalog] = await Promise.all([placementForStore(connection), placementCatalog(connection)]);
+    const bySku = new Map(catalog.map(row => [row.sku, row]));
+    res.json({ ...report, store: { id: connection.id, name: connection.storeName },
+      rows: report.rows.map(row => ({ ...row, name: row.name || bySku.get(row.sku)?.name || '',
+        sellerSku: row.sellerSku || bySku.get(row.sku)?.sellerSku || '' })) });
+  } catch (error) {
+    if (error instanceof SyncDeferred) {
+      res.status(202).json({ store: { id: connection.id, name: connection.storeName }, nextAttemptAt: new Date(error.retryAt).toISOString(), status: error.message }); return;
+    }
+    res.status(502).json({ error: errorMessage(error) });
+  }
+});
+
+router.get(['/marketplace/dashboard/attention', '/marketplace/sales/attention'], async (req, res): Promise<void> => {
+  const storeId = storeIdFromRequest(req);
+  const platform = req.query.marketplace ?? 'all';
+  if ((req.query.storeId !== undefined && !storeId) || !['all', 'ozon', 'wildberries'].includes(String(platform))) {
+    res.status(400).json({ error: 'Выберите магазин или площадку.' }); return;
+  }
+  const allowed = allowedStoreIds(req);
+  const type = (['ozon', 'wildberries'] as const).filter(market => platform === 'all' || platform === market);
+  const connections = (await Promise.all(type.map(market =>
+    findConnections(companyIdFromRequest(req), market, storeId, allowed)
+  ))).flatMap(group => group ?? []);
+  const withPlacement = req.path === '/marketplace/dashboard/attention' &&
+    (['owner', 'admin'].includes(req.companyRole ?? '') || Boolean(req.companyPermissions?.canSeeFinance));
+  const shops = await Promise.all(connections.map(async connection => {
+    const shop = { id: connection.id, marketplace: connection.marketplace, name: connection.storeName };
+    const [attention, placement] = await Promise.all([
+      sharedDataset<Awaited<ReturnType<typeof loadAttention>>>(connection, 'attention', {})
+        .then(result => result, error => ({ groups: [], error: errorMessage(error) })),
+      withPlacement && connection.marketplace === 'ozon'
+        ? placementForStore(connection).then(result => ({
+          from: result.from, to: result.to,
+          amount: result.rows.reduce((sum, row) => sum + Math.round(row.amount * 100), 0) / 100,
+        }), error => ({ amount: null, detail: errorMessage(error) })) : null,
+    ]);
+    return { ...shop, ...attention, placement };
+  }));
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ shops });
+});
+
+router.get('/marketplace/promotion', async (req, res): Promise<void> => {
+  const storeId = storeIdFromRequest(req);
+  if (req.query.storeId !== undefined && !storeId) { res.status(400).json({ error: 'Выберите корректный магазин.' }); return; }
+  const allowed = allowedStoreIds(req);
+  if (storeId && Array.isArray(allowed) && !allowed.includes(String(storeId))) {
+    res.status(403).json({ error: 'У вашей роли нет доступа к этому магазину.' }); return;
+  }
+  const window = dashboardWindow(req.query.period === 'previous' ? 'previous' : 'current');
+  const connections = (await Promise.all((['ozon', 'wildberries'] as const).map(platform =>
+    findConnections(companyIdFromRequest(req), platform, storeId, allowed)
+  ))).flatMap(group => group ?? []);
+  const canSeeFinance = ['owner', 'admin'].includes(req.companyRole ?? '') || Boolean(req.companyPermissions?.canSeeFinance);
+  const placementOnly = Boolean(storeId && req.query.placement === '1' && canSeeFinance);
+  const shops = await Promise.all(connections.map(async connection => {
+    const shop = { id: connection.id, marketplace: connection.marketplace, name: connection.storeName };
+    try {
+      const data = await sharedDataset<MarketingData>(connection, 'promotion', window);
+      const visible = { ...shop, ...data, days: data.days.map(day => canSeeFinance ? day : { ...day, expense: null, orderAmount: null }) };
+      if (!placementOnly || connection.marketplace !== 'ozon') return visible;
+      let paid: Map<string, number>;
+      try { paid = await placementActionAmounts(connection); }
+      catch (error) { return { ...visible, actions: [], placementNote: errorMessage(error) }; }
+      if (!paid.size) return { ...visible, actions: [], placementNote: 'По данным отчёта и каталога нет сопоставленных товаров с платным размещением.' };
+      const active = data.actions.filter(action => Number.isSafeInteger(Number(action.id)) && Date.parse(action.to) > Date.now());
+      const results = await Promise.allSettled(active.map(action => sharedDataset<Awaited<ReturnType<typeof loadActionProducts>>>(
+        connection, 'action-products', { actionId: Number(action.id) }
+      )));
+      const actions = active.filter((_, index) => {
+        const result = results[index];
+        return result.status === 'fulfilled' && result.value.products.some(product => !product.inAction && paid.has(product.id));
+      });
+      const uncertain = results.filter(result => result.status === 'rejected' || result.value.errors.some(error => !error.inAction)).length;
+      return { ...visible, actions, placementNote: uncertain ? `Проверяем список подходящих товаров ещё для акций: ${uncertain}.` : null };
+    } catch (error) {
+      return { ...shop, campaigns: [], days: [], actions: [], errors: [errorMessage(error)] };
+    }
+  }));
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ ...window, canSeeFinance, shops });
+});
+
+router.get('/marketplace/promotion/actions/:actionId', async (req, res): Promise<void> => {
+  const storeId = storeIdFromRequest(req);
+  const actionId = Number(req.params.actionId);
+  if (!storeId || !Number.isSafeInteger(actionId) || actionId <= 0) {
+    res.status(400).json({ error: 'Укажите магазин и акцию.' }); return;
+  }
+  const allowed = allowedStoreIds(req);
+  const company = companyIdFromRequest(req);
+  const [connection] = (await Promise.all((['ozon', 'wildberries'] as const).map(platform =>
+    findConnections(company, platform, storeId, allowed)
+  ))).flatMap(list => list ?? []);
+  if (!connection) { res.status(404).json({ error: 'Магазин недоступен.' }); return; }
+  const window = dashboardWindow(req.query.period === 'previous' ? 'previous' : 'current');
+  const canSeeFinance = ['owner', 'admin'].includes(req.companyRole ?? '') || Boolean(req.companyPermissions?.canSeeFinance);
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    const source = await sharedDataset<MarketingData>(connection, 'promotion', window);
+    const action = source.actions.find(candidate => candidate.id === String(actionId));
+    if (!action) { res.status(404).json({ error: 'Акция недоступна за этот период.' }); return; }
+    if (connection.marketplace === 'wildberries' && action.type === 'auto') {
+      res.json({ products: [], errors: [{ detail: 'Календарь ВБ не передаёт список товаров для автоакций.' }] }); return;
+    }
+    const result = await sharedDataset<Awaited<ReturnType<typeof loadActionProducts>>>(connection, 'action-products', { actionId });
+    const { rows } = await pool.query<{ id: string; sku: string; name: string; minimum: string | null }>(`
+      SELECT CASE WHEN c.marketplace='ozon' THEN (l.item->>'marketplaceData')::jsonb->>'productId' ELSE l.external_id END AS id,
+        l.seller_sku AS sku, COALESCE(p.product_name,l.item->>'productName') AS name,
+        CASE WHEN $3 THEN m.minimum_price::text END AS minimum
+      FROM marketplace_product_links l
+      JOIN marketplace_connections c ON c.id=l.connection_id
+      LEFT JOIN cogs_products p ON p.id=l.product_id AND p.company_id=c.company_id
+      LEFT JOIN product_store_prices m ON m.product_id=p.id AND m.connection_id=c.id
+      WHERE c.id=$1 AND c.company_id=$2
+    `, [connection.id, company, canSeeFinance]);
+    const catalog = new Map(rows.map(row => [row.id, row]));
+    const paid = connection.marketplace === 'ozon' && canSeeFinance
+      ? await placementActionAmounts(connection).catch(() => new Map<string, number>()) : new Map<string, number>();
+    res.json({ ...result, products: result.products.map(product => {
+      const card = catalog.get(product.id);
+      return { ...product, price: canSeeFinance ? product.price : null, limit: canSeeFinance ? product.limit : null,
+        name: card?.name ?? null, sku: card?.sku ?? null, minimum: card?.minimum ?? null, placementAmount: paid.get(product.id) ?? null };
+    }) });
+  } catch (error) {
+    if (error instanceof SyncDeferred) { res.status(202).json({ products: [], errors: [], nextAttemptAt: new Date(error.retryAt).toISOString() }); return; }
+    res.status(502).json({ error: errorMessage(error) });
+  }
 });
 
 async function saveConnection(

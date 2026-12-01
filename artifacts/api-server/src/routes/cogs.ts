@@ -3,9 +3,10 @@ import { sharedDataset, sharedSnapshot } from '../lib/marketplace-sync';
 
 import { and, desc, eq, inArray, or } from "drizzle-orm";
 import { Router, type IRouter, type RequestHandler } from "express";
+import multer from "multer";
 import { writeFile, unlink } from "node:fs/promises";
 import path from "node:path";
-import { db, cogsCostHistoryTable, cogsProductsTable, marketplaceConnectionsTable } from "@workspace/db";
+import { db, pool, cogsCostHistoryTable, cogsProductsTable, marketplaceConnectionsTable } from "@workspace/db";
 import { cogsProductMarketplacesTable } from "@workspace/db/schema";
 import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
 import { getOzonFinanceReport } from "../lib/marketplace-finance-ozon";
@@ -13,6 +14,13 @@ import { getOzonSnapshot } from "../lib/marketplace-data";
 import { requireUser } from "../middlewares/requireUser";
 import { requireCompanySection, requireCogsEditor, requireCompanyFinance } from "../middlewares/requireCompanyAccess";
 import { decryptCredentials } from "../lib/marketplace-credentials";
+import { applyCatalogSnapshot } from "../lib/store-catalog";
+import type { loadOzonCatalogPrices } from "../lib/marketplace-catalog";
+import type { MarketingData } from "../lib/marketplace-promotion";
+import type { loadOzonProductDocuments } from "../lib/marketplace-documents";
+import { loadOzonGeneratedReport, ozonReportWindow } from "../lib/ozon-generated-reports";
+import { prepareCardChanges, sendCardChanges } from "../lib/marketplace-card-update";
+import { dashboardWindow } from "../lib/dashboard-layout";
 import {
   createMediaFilename,
   ensureProductMediaDirectory,
@@ -28,6 +36,7 @@ import {
 
 const router: IRouter = Router();
 router.use("/cogs", requireUser, requireCompanySection("products"), requireCogsEditor);
+const receiveCertificate = multer({ storage: multer.memoryStorage(), limits: { files: 1, fileSize: 10 * 1024 * 1024, fields: 10, fieldSize: 2000 } }).single("file");
 
 type Marketplace = "ozon" | "wildberries" | "both";
 type Product = typeof cogsProductsTable.$inferSelect;
@@ -293,7 +302,7 @@ async function marketplaceJson(url: string, credentials: Record<string, string>,
   }
   const payload: unknown = await response.json();
   const result = record(payload);
-  if (result["error"] || result["errors"]) throw new Error("Площадка отклонила запрос. Проверьте права API-ключа.");
+  if (result["error"] || array(result["errors"]).length) throw new Error("Площадка отклонила запрос. Проверьте права API-ключа.");
   return result;
 }
 
@@ -303,6 +312,7 @@ type MinPriceSource = { revenue: number; payout: number; payoutRate: number } | 
 async function findMarketplaceConnection(req: import("express").Request, marketplace: "ozon" | "wildberries") {
   const value = typeof req.query.storeId === "string" ? Number(req.query.storeId) : null;
   const storeId = value && Number.isInteger(value) && value > 0 ? value : null;
+  if (req.query.storeId !== undefined && (!storeId || storeId > 2147483647)) return undefined;
   const allowed = req.companyPermissions?.storeAccess;
   if (storeId && Array.isArray(allowed) && !allowed.includes(String(storeId))) return undefined;
   if (Array.isArray(allowed) && !allowed.length) return undefined;
@@ -522,6 +532,329 @@ router.get("/cogs/wildberries/subjects/:subjectId/characteristics", async (req, 
 });
 
 
+router.get("/cogs/documents", async (req, res): Promise<void> => {
+  const allowed = req.companyPermissions?.storeAccess;
+  const connections = Array.isArray(allowed) && !allowed.length ? [] : await db.select().from(marketplaceConnectionsTable).where(and(
+    eq(marketplaceConnectionsTable.companyId, companyId(req)),
+    eq(marketplaceConnectionsTable.marketplace, "ozon"),
+    ...(Array.isArray(allowed) ? [inArray(marketplaceConnectionsTable.id, allowed.map(Number))] : []),
+  ));
+  const shops = await Promise.all(connections.map(async connection => {
+    const shop = { id: connection.id, name: connection.storeName };
+    try {
+      return { ...shop, ...await sharedDataset<Awaited<ReturnType<typeof loadOzonProductDocuments>>>(connection, "documents", {}) };
+    } catch (error) {
+      return { ...shop, error: error instanceof SyncDeferred ? error.message : "Не удалось получить документы Ozon. Проверьте доступ API." };
+    }
+  }));
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ shops, canEdit: ["owner", "admin"].includes(req.companyRole ?? "") || Boolean(req.companyPermissions?.canEditCogs) });
+});
+
+router.post("/cogs/documents/ozon", (req, res, next) => {
+  receiveCertificate(req, res, error => {
+    if (error) { res.status(400).json({ error: "Выберите один файл документа размером до 10 МБ." }); return; }
+    next();
+  });
+}, async (req, res): Promise<void> => {
+  const connection = typeof req.query.storeId === "string" ? await findMarketplaceConnection(req, "ozon") : undefined;
+  if (!connection) { res.status(404).json({ error: "Магазин Ozon недоступен." }); return; }
+  const file = req.file;
+  const pdf = file?.mimetype === "application/pdf" && file.buffer.toString("ascii", 0, 5) === "%PDF-";
+  const image = file && ["image/jpeg", "image/png"].includes(file.mimetype) && validateImageSignature(file);
+  if (!file || !pdf && !image) { res.status(400).json({ error: "Выберите PDF, PNG или JPEG размером до 10 МБ." }); return; }
+  const body = record(req.body);
+  const name = String(body.name ?? "").trim(), number = String(body.number ?? "").trim();
+  const certificate_type = String(body.type ?? ""), accordance_type = String(body.accordance ?? "");
+  const certificate_country = String(body.country ?? "").trim().toUpperCase();
+  const issued = String(body.issued ?? ""), expires = String(body.expires ?? ""), registry = String(body.registry ?? "").trim();
+  const date = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().startsWith(value);
+  if (!name || !number || name.length > 100 || number.length > 100 || !/^[A-Z]{2}$/.test(certificate_country) ||
+      !["CERTIFICATE_OF_CONFORMITY", "DECLARATION"].includes(certificate_type) ||
+      !["EAEU", "NATIONAL"].includes(accordance_type) || !date(issued) || expires && (!date(expires) || expires < issued) ||
+      registry && !/^https?:\/\//i.test(registry)) {
+    res.status(400).json({ error: "Проверьте тип, номер, страну, даты и ссылку на реестр." }); return;
+  }
+  const [year, month, day] = expires.split("-").map(Number);
+  const extension = pdf ? "pdf" : file.mimetype === "image/png" ? "png" : "jpg";
+  const credentials = decryptCredentials<Record<string, string>>(connection.credentialsCiphertext);
+  try {
+    const response = await fetch("https://api-seller.ozon.ru/v2/product/certificate/create", {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(45_000),
+      headers: { "Client-Id": credentials.clientId, "Api-Key": credentials.apiKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ params: {
+        name, number, certificate_type, accordance_type, certificate_country,
+        issue_date: new Date(issued).toISOString(), expired_date: expires ? { date: { year, month, day } } : { infinite: true },
+        ...(registry ? { link_to_registry: registry } : {}),
+        files: [{ name: "certificate." + extension, file_content: file.buffer.toString("base64") }],
+      } }),
+    });
+    if (!response.ok) { res.status(response.status === 429 ? 429 : 502).json({ error: `Ozon отклонил документ (HTTP ${response.status}).` }); return; }
+    const result = record(await response.json());
+    const fields = array(result.params).map(record).filter(field => field.state !== "VALID")
+      .map(field => ({ field: String(field.name ?? "").slice(0, 140), error: String(field.error ?? "").slice(0, 240) }));
+    if (result.status !== "COMPLETED" || !/^[1-9]\d*$/.test(String(result.certificate_id))) {
+      res.status(422).json({ error: fields.length ? fields.map(field => `${field.field} — ${field.error || "проверьте значение"}`).join(". ") : "Ozon не завершил создание документа." }); return;
+    }
+    res.status(201).json({ id: String(result.certificate_id) });
+  } catch {
+    res.status(502).json({ error: "Ответ Ozon не получен. Перед повторной отправкой проверьте документы в кабинете." });
+  }
+});
+
+router.post("/cogs/documents/ozon/:certificateId/products", async (req, res): Promise<void> => {
+  const connection = typeof req.query.storeId === "string" ? await findMarketplaceConnection(req, "ozon") : undefined;
+  if (!connection) { res.status(404).json({ error: "Магазин Ozon недоступен." }); return; }
+  const certificateId = Number(req.params.certificateId);
+  const skus = [...new Set(array(req.body?.skus))];
+  if (!Number.isSafeInteger(certificateId) || certificateId <= 0 || !skus.length || skus.length > 1000 ||
+      !skus.every(sku => typeof sku === "string" && /^[1-9]\d{0,18}$/.test(sku))) {
+    res.status(400).json({ error: "Выберите документ и товары Ozon из этого магазина." }); return;
+  }
+  const { rows } = await pool.query<{ sku: string }>(`
+    SELECT (item->>'marketplaceData')::jsonb->>'ozonSku' AS sku FROM marketplace_product_links
+    WHERE connection_id=$1 AND ((item->>'marketplaceData')::jsonb->>'ozonSku')=ANY($2::text[])
+  `, [connection.id, skus]);
+  if (new Set(rows.map(row => row.sku)).size !== skus.length) {
+    res.status(400).json({ error: "Часть товаров отсутствует в каталоге выбранного магазина." }); return;
+  }
+  const credentials = decryptCredentials<Record<string, string>>(connection.credentialsCiphertext);
+  try {
+    const response = await fetch("https://api-seller.ozon.ru/v1/product/certificate/bind", {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(25_000),
+      headers: { "Client-Id": credentials.clientId, "Api-Key": credentials.apiKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ certificate_id: certificateId, skus }),
+    });
+    const result = record(await response.json().catch(() => null));
+    if (!response.ok || result.result === false || array(result.errors).length) {
+      res.status(response.status === 429 ? 429 : 502).json({ error: "Ozon не подтвердил привязку всех товаров." }); return;
+    }
+    res.json({ submitted: true });
+  } catch {
+    res.status(502).json({ error: "Ответ Ozon не получен. Проверьте привязку в кабинете перед повторной отправкой." });
+  }
+});
+
+router.get("/cogs/store-catalog", async (req, res): Promise<void> => {
+  const company = companyId(req);
+  const allowed = req.companyPermissions?.storeAccess;
+  const roles = ["owner", "admin"];
+  const canEdit = roles.includes(req.companyRole ?? "") || Boolean(req.companyPermissions?.canEditCogs);
+  const canSeeFinance = roles.includes(req.companyRole ?? "") || Boolean(req.companyPermissions?.canSeeFinance);
+  const connections = Array.isArray(allowed) && !allowed.length ? [] : await db.select().from(marketplaceConnectionsTable).where(and(
+    eq(marketplaceConnectionsTable.companyId, company),
+    inArray(marketplaceConnectionsTable.marketplace, ["ozon", "wildberries"]),
+    ...(Array.isArray(allowed) ? [inArray(marketplaceConnectionsTable.id, allowed.map(Number))] : []),
+  ));
+  const shops = await Promise.all(connections.map(async connection => {
+    const shop = { id: connection.id, name: connection.storeName, marketplace: connection.marketplace };
+    try {
+      const result = await sharedDataset<Awaited<ReturnType<typeof import("../lib/marketplace-catalog").loadProductsForImport>>>(connection, "catalog", {});
+      if (result.sync.state === "ready" && result.sync.updatedAt) await applyCatalogSnapshot(connection, result, result.sync.updatedAt);
+      return { ...shop, sync: result.sync };
+    } catch (error) {
+      return { ...shop, error: error instanceof SyncDeferred ? error.message : "Не удалось загрузить каталог. Проверьте доступ API." };
+    }
+  }));
+  const ozonPrices = new Map<number, Map<string, Awaited<ReturnType<typeof loadOzonCatalogPrices>>[number]>>();
+  const buyerPrices = new Map<number, { bySku: Map<string, number>; bySeller: Map<string, number>; updatedAt: string | null }>();
+  const buyerStatus: { storeId: number; detail: string }[] = [];
+  const withBuyerPrices = canSeeFinance && req.query.prices === "1";
+  const promotions = new Map<number, MarketingData["actions"]>();
+  if (canSeeFinance) await Promise.all(connections.filter(connection => connection.marketplace === "ozon").map(async connection => {
+    const [priceResult, promotionResult, buyerResult] = await Promise.allSettled([
+      sharedDataset<{ rows: Awaited<ReturnType<typeof loadOzonCatalogPrices>> }>(connection, "catalog-prices", {}),
+      sharedDataset<MarketingData>(connection, "promotion", dashboardWindow("current")),
+      withBuyerPrices ? sharedDataset<Awaited<ReturnType<typeof loadOzonGeneratedReport>>>(connection, "buyer-price", ozonReportWindow()) : null,
+    ]);
+    if (priceResult.status === "fulfilled") ozonPrices.set(connection.id, new Map(priceResult.value.rows.map(row => [row.sku, row])));
+    if (promotionResult.status === "fulfilled") promotions.set(connection.id, promotionResult.value.actions);
+    if (buyerResult.status === "fulfilled" && buyerResult.value) {
+      buyerPrices.set(connection.id, {
+        bySku: new Map(buyerResult.value.rows.filter(row => row.sku).map(row => [row.sku, row.amount])),
+        bySeller: new Map(buyerResult.value.rows.filter(row => row.sellerSku && !row.sku).map(row => [row.sellerSku, row.amount])),
+        updatedAt: buyerResult.value.sync.updatedAt,
+      });
+    } else if (buyerResult.status === "rejected") {
+      buyerStatus.push({ storeId: connection.id, detail: buyerResult.reason instanceof SyncDeferred
+        ? buyerResult.reason.message : "Цена на сайте недоступна в отчёте Ozon." });
+    }
+  }));
+  const { rows: cards } = await pool.query(`
+    SELECT l.connection_id AS "storeId",l.seller_sku AS "sellerSku",l.external_id AS "externalId",
+      p.id AS "productId",p.product_name AS "productName",p.seller_sku AS "productSku",l.manual,
+      l.item->>'productName' AS "cardName",l.item->'images'->>0 AS image,l.item->>'marketplaceData' AS "marketplaceData",
+      (l.item->>'marketplaceData')::jsonb->>'ozonSku' AS "ozonSku",
+      COALESCE((l.item->>'archived')::boolean,false) AS archived,
+      CASE WHEN $3 THEN l.item->>'price' END AS "sellerPrice",
+      CASE WHEN $3 THEN m.minimum_price::text END AS "minimumPrice",
+      CASE WHEN $3 THEN h.prices END AS history
+    FROM marketplace_product_links l
+    JOIN marketplace_connections c ON c.id=l.connection_id
+    LEFT JOIN cogs_products p ON p.id=l.product_id AND p.company_id=c.company_id
+    LEFT JOIN product_store_prices m ON m.product_id=p.id AND m.connection_id=c.id
+    LEFT JOIN LATERAL (
+      SELECT jsonb_agg(x ORDER BY x."capturedAt") AS prices FROM (
+        SELECT captured_at AS "capturedAt",seller_price::text AS "sellerPrice"
+        FROM marketplace_price_history WHERE connection_id=c.id AND seller_sku=l.seller_sku
+        ORDER BY captured_at DESC LIMIT 90
+      ) x
+    ) h ON $3
+    WHERE c.company_id=$1 AND c.id=ANY($2::integer[]) ORDER BY l.seller_sku,c.id
+  `, [company, connections.map(connection => connection.id), canSeeFinance]);
+  const products = await db.select({ id: cogsProductsTable.id, name: cogsProductsTable.productName, sku: cogsProductsTable.sellerSku })
+    .from(cogsProductsTable).where(eq(cogsProductsTable.companyId, company)).orderBy(cogsProductsTable.productName);
+  const linkedIds = new Set(cards.map(card => card.productId));
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ shops, cards: cards.map(card => {
+    const prices = ozonPrices.get(card.storeId)?.get(card.sellerSku);
+    const buyer = buyerPrices.get(card.storeId);
+    const out = { ...card, buyerPrice: buyer?.bySku.get(card.ozonSku) ?? buyer?.bySeller.get(card.sellerSku) ?? null,
+      buyerPriceAt: buyer?.updatedAt ?? null };
+    if (!prices) return out;
+    const normalize = (title: string) => title.trim().toLocaleLowerCase("ru");
+    const compare = new Set(prices.activePromotions.map(normalize));
+    const matches = (promotions.get(card.storeId) ?? []).filter(action => compare.has(normalize(action.name)));
+    return { ...out, sellerPrice: prices.price, promotionPrice: prices.activePromotions.length ? prices.promotionPrice : null,
+      marketplaceMinimum: prices.marketplaceMinimum, promotion: matches.length === 1 ? { id: matches[0].id, name: matches[0].name } : null };
+  }), products: Array.isArray(allowed) ? products.filter(product => linkedIds.has(product.id)) : products, canEdit, canSeeFinance, buyerStatus });
+});
+
+router.patch("/cogs/store-catalog/:storeId/link", async (req, res): Promise<void> => {
+  const storeId = Number(req.params.storeId);
+  const sellerSku = typeof req.body?.sellerSku === "string" ? req.body.sellerSku.trim() : "";
+  const productId = req.body?.productId;
+  const allowed = req.companyPermissions?.storeAccess;
+  if (!Number.isSafeInteger(storeId) || storeId <= 0 || storeId > 2147483647 || !sellerSku ||
+      (productId !== null && (typeof productId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(productId)))) {
+    res.status(400).json({ error: "Выберите карточку и товар." }); return;
+  }
+  if (Array.isArray(allowed) && !allowed.includes(String(storeId))) {
+    res.status(403).json({ error: "У вашей роли нет доступа к этому магазину." }); return;
+  }
+  const result = await pool.query(`
+    UPDATE marketplace_product_links l SET product_id=$4,manual=true FROM marketplace_connections c
+    WHERE l.connection_id=c.id AND c.id=$1 AND c.company_id=$2 AND l.seller_sku=$3
+      AND ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM cogs_products p WHERE p.id=$4 AND p.company_id=c.company_id))
+      AND ($4::uuid IS NULL OR $5::integer[] IS NULL OR EXISTS (
+        SELECT 1 FROM marketplace_product_links p WHERE p.product_id=$4 AND p.connection_id=ANY($5)
+      ))
+  `, [storeId, companyId(req), sellerSku, productId, Array.isArray(allowed) ? allowed.map(Number) : null]);
+  if (!result.rowCount) { res.status(404).json({ error: "Карточка или товар недоступны." }); return; }
+  res.status(204).end();
+});
+
+router.put("/cogs/store-catalog/:storeId/minimum", requireCompanyFinance, async (req, res): Promise<void> => {
+  const storeId = Number(req.params.storeId);
+  const sellerSku = typeof req.body?.sellerSku === "string" ? req.body.sellerSku.trim() : "";
+  const minimum = typeof req.body?.minimum === "string" ? req.body.minimum.replace(",", ".").trim() : "";
+  const allowed = req.companyPermissions?.storeAccess;
+  if (!Number.isSafeInteger(storeId) || storeId <= 0 || storeId > 2147483647 || !sellerSku ||
+      (minimum && (!/^\d{1,12}(?:\.\d{1,2})?$/.test(minimum) || Number(minimum) <= 0))) {
+    res.status(400).json({ error: "Укажите минимальную цену больше нуля или очистите поле." }); return;
+  }
+  if (Array.isArray(allowed) && !allowed.includes(String(storeId))) {
+    res.status(403).json({ error: "У вашей роли нет доступа к этому магазину." }); return;
+  }
+  const { rows } = await pool.query(`
+    SELECT p.id FROM marketplace_product_links l JOIN marketplace_connections c ON c.id=l.connection_id
+    JOIN cogs_products p ON p.id=l.product_id AND p.company_id=c.company_id
+    WHERE c.id=$1 AND c.company_id=$2 AND l.seller_sku=$3
+  `, [storeId, companyId(req), sellerSku]);
+  if (!rows[0]) { res.status(404).json({ error: "Сначала свяжите карточку с товаром." }); return; }
+  await (minimum ? pool.query(`
+    INSERT INTO product_store_prices(product_id,connection_id,minimum_price) VALUES($1,$2,$3)
+    ON CONFLICT(product_id,connection_id) DO UPDATE SET minimum_price=EXCLUDED.minimum_price
+  `, [rows[0].id, storeId, minimum]) : pool.query(
+    "DELETE FROM product_store_prices WHERE product_id=$1 AND connection_id=$2", [rows[0].id, storeId],
+  ));
+  res.status(204).end();
+});
+
+router.post("/cogs/store-catalog/:storeId/visibility", async (req, res): Promise<void> => {
+  const storeId = Number(req.params.storeId);
+  const sellerSku = typeof req.body?.sellerSku === "string" ? req.body.sellerSku.trim() : "";
+  const archive = req.body?.archive;
+  const allowed = req.companyPermissions?.storeAccess;
+  if (!Number.isSafeInteger(storeId) || storeId <= 0 || storeId > 2147483647 || !sellerSku || typeof archive !== "boolean") {
+    res.status(400).json({ error: "Укажите карточку и действие." }); return;
+  }
+  if (Array.isArray(allowed) && !allowed.includes(String(storeId))) {
+    res.status(403).json({ error: "У вашей роли нет доступа к этому магазину." }); return;
+  }
+  const { rows } = await pool.query<{ marketplace: string; ciphertext: string; externalId: string; productId: string; archived: boolean }>(`
+    SELECT c.marketplace,c.credentials_ciphertext AS ciphertext,l.external_id AS "externalId",
+      (l.item->>'marketplaceData')::jsonb->>'productId' AS "productId",COALESCE((l.item->>'archived')::boolean,false) AS archived
+    FROM marketplace_product_links l JOIN marketplace_connections c ON c.id=l.connection_id
+    WHERE c.id=$1 AND c.company_id=$2 AND l.seller_sku=$3
+  `, [storeId, companyId(req), sellerSku]);
+  const card = rows[0];
+  if (!card) { res.status(404).json({ error: "Карточка недоступна." }); return; }
+  if (card.archived === archive) { res.status(409).json({ error: "Карточка уже в выбранном состоянии." }); return; }
+  const ozon = card.marketplace === "ozon";
+  const id = Number(ozon ? card.productId : card.externalId);
+  if (!Number.isSafeInteger(id) || id <= 0) { res.status(409).json({ error: "Площадка ещё не передала идентификатор карточки." }); return; }
+  const credentials = decryptCredentials<Record<string, string>>(card.ciphertext);
+  const url = ozon
+    ? "https://api-seller.ozon.ru/v1/product/" + (archive ? "archive" : "unarchive")
+    : "https://content-api.wildberries.ru/content/v2/cards/" + (archive ? "delete/trash" : "recover");
+  try {
+    const response = await fetch(url, {
+      method: "POST", body: JSON.stringify(ozon ? { product_id: [id] } : { nmIDs: [id] }),
+      headers: { "Content-Type": "application/json", ...(ozon ? { "Client-Id": credentials.clientId, "Api-Key": credentials.apiKey } : { Authorization: credentials.apiKey }) },
+      signal: AbortSignal.timeout(20_000), redirect: "error",
+    });
+    const body = record(await response.json().catch(() => null));
+    if (!response.ok || (ozon ? body.result !== true : body.error !== false && response.status !== 204)) {
+      const status = response.status === 429 ? "Площадка ограничила запросы. Повторите позже." : "Площадка не подтвердила изменение карточки.";
+      res.status(response.status === 429 ? 429 : 502).json({ error: status }); return;
+    }
+    await pool.query(`
+      UPDATE marketplace_product_links l SET item=jsonb_set(item,'{archived}',to_jsonb($4::boolean)),visibility_changed_at=now()
+      FROM marketplace_connections c WHERE l.connection_id=c.id AND c.id=$1 AND c.company_id=$2 AND l.seller_sku=$3 AND c.credentials_ciphertext=$5
+    `, [storeId, companyId(req), sellerSku, archive, card.ciphertext]);
+    res.status(204).end();
+  } catch {
+    res.status(502).json({ error: "Результат неизвестен. Сверьте статус карточки в кабинете площадки перед повторной отправкой." });
+  }
+});
+
+router.post("/cogs/:id/update-card", async (req, res): Promise<void> => {
+  const productId = String(req.params.id);
+  const { storeId, sellerSku, fingerprint } = record(req.body);
+  const allowed = req.companyPermissions?.storeAccess;
+  if (!validProductId(productId) || typeof storeId !== "number" || !Number.isSafeInteger(storeId) || storeId <= 0 || storeId > 2147483647 ||
+      typeof sellerSku !== "string" || !sellerSku || (fingerprint !== undefined && (typeof fingerprint !== "string" || !/^[a-f\d]{64}$/.test(fingerprint)))) {
+    res.status(400).json({ error: "Выберите опубликованную карточку магазина." }); return;
+  }
+  if (Array.isArray(allowed) && !allowed.includes(String(storeId))) {
+    res.status(403).json({ error: "У вашей роли нет доступа к этому магазину." }); return;
+  }
+  const { rows } = await pool.query<{ marketplace: "ozon" | "wildberries"; ciphertext: string; externalId: string; name: string; description: string; brand: string }>(`
+    SELECT c.marketplace,c.credentials_ciphertext AS ciphertext,l.external_id AS "externalId",
+      p.product_name AS name,p.description,p.brand
+    FROM marketplace_product_links l JOIN marketplace_connections c ON c.id=l.connection_id
+    JOIN cogs_products p ON p.id=l.product_id AND p.company_id=c.company_id
+    WHERE c.id=$1 AND c.company_id=$2 AND l.seller_sku=$3 AND p.id=$4
+      AND c.marketplace IN ('ozon','wildberries') AND COALESCE((l.item->>'archived')::boolean,false)=false
+  `, [storeId, companyId(req), sellerSku, productId]);
+  const target = rows[0];
+  if (!target) { res.status(404).json({ error: "Опубликованная карточка этого магазина недоступна." }); return; }
+  try {
+    const keys = decryptCredentials<{ apiKey: string; clientId?: string }>(target.ciphertext);
+    const plan = await prepareCardChanges(target.marketplace, keys, sellerSku, target.externalId, target);
+    if (fingerprint === undefined) { res.json({ fields: plan.fields, fingerprint: plan.fingerprint }); return; }
+    if (fingerprint !== plan.fingerprint) {
+      res.status(409).json({ error: "Карточка изменилась после предпросмотра. Откройте предпросмотр снова." }); return;
+    }
+    const message = await sendCardChanges(target.marketplace, keys, sellerSku, plan);
+    res.json({ submitted: true, message });
+  } catch (error) {
+    res.status(error instanceof SyncDeferred ? 429 : 502).json({ error: error instanceof Error
+      ? error.message : "Не удалось проверить состояние карточки." });
+  }
+});
+
 router.get("/cogs", async (req, res): Promise<void> => {
   const userId = ownerId(req);
   const rows = await db.select().from(cogsProductsTable)
@@ -651,6 +984,12 @@ router.post("/cogs/:id/publish/:marketplace", async (req, res): Promise<void> =>
   if (!product) { res.status(404).json({ error: "Товар не найден." }); return; }
 
   const body = record(req.body);
+  const explicitShop = typeof req.query.storeId === "string" && body.storePrice !== undefined;
+  const storePrice = explicitShop ? String(body.storePrice ?? "").replace(",", ".").trim() : product.salePrice;
+  if (explicitShop && (!/^\d{1,12}(?:\.\d{1,2})?$/.test(storePrice) || Number(storePrice) <= 0 ||
+      (marketplace === "wildberries" && !Number.isSafeInteger(Number(storePrice))))) {
+    res.status(400).json({ error: marketplace === "wildberries" ? "Укажите цену для этого магазина ВБ в целых рублях." : "Укажите цену для этого магазина Ozon больше нуля." }); return;
+  }
   const categoryId = String(body["categoryId"] ?? "").trim();
   const typeId = String(body["typeId"] ?? "").trim();
   let attributes: unknown;
@@ -665,6 +1004,14 @@ router.post("/cogs/:id/publish/:marketplace", async (req, res): Promise<void> =>
   if (!/^\d+$/.test(categoryId) || (typeId && !/^\d+$/.test(typeId))) {
     res.status(400).json({ error: "ID категории, типа или предмета должен быть числом." });
     return;
+  }
+  const packageFields = record(body.package);
+  const width = Number(packageFields.width), height = Number(packageFields.height), depth = Number(packageFields.depth), weight = Number(packageFields.weight);
+  const vat = String(packageFields.vat ?? "");
+  if (explicitShop && marketplace === "ozon" &&
+      (![width, height, depth, weight].every(value => Number.isInteger(value) && value > 0 && value <= 1000000) ||
+        !["0", "0.05", "0.07", "0.1", "0.2", "0.22"].includes(vat))) {
+    res.status(400).json({ error: "Укажите габариты упаковки, вес и ставку НДС для Ozon." }); return;
   }
   const images = readImages(product.images);
   if (!images.length) {
@@ -684,9 +1031,17 @@ router.post("/cogs/:id/publish/:marketplace", async (req, res): Promise<void> =>
     eq(cogsProductMarketplacesTable.marketplace, marketplace),
   )).limit(1);
   const marketplaceSku = link?.marketplaceSku || product.sellerSku;
+  if (explicitShop) {
+    const { rows: duplicate } = await pool.query(`
+      SELECT 1 FROM marketplace_product_links WHERE connection_id=$1 AND (product_id=$2 OR seller_sku=$3)
+      UNION ALL SELECT 1 FROM marketplace_product_submissions WHERE connection_id=$1 AND product_id=$2
+    `, [connection.id, productId, marketplaceSku]);
+    if (duplicate.length) { res.status(409).json({ error: "Карточка уже есть в магазине или отправлена на обработку." }); return; }
+  }
   const configuration = { categoryId, ...(typeId ? { typeId } : {}), attributes };
 
-  let response: Record<string, unknown>;
+  let publicationUrl: string;
+  let publicationPayload: object;
   if (marketplace === "ozon") {
     const ozonAttributes = attributes.map((value) => record(value));
     const ozonImportAttributes = [
@@ -697,25 +1052,28 @@ router.post("/cogs/:id/publish/:marketplace", async (req, res): Promise<void> =>
         values: [{ dictionary_value_id: Number(typeId) }],
       },
     ];
-    response = await marketplaceJson("https://api-seller.ozon.ru/v3/product/import", credentials, {
+    publicationUrl = "https://api-seller.ozon.ru/v3/product/import";
+    publicationPayload = {
       items: [{
         offer_id: marketplaceSku,
         name: product.productName,
-        description: product.description,
         description_category_id: Number(categoryId),
-        price: product.salePrice,
+        type_id: Number(typeId),
+        price: storePrice,
         currency_code: product.currency,
+        ...(explicitShop ? { width, height, depth, weight, weight_unit: "g", dimension_unit: "mm", vat } : {}),
         images,
         attributes: ozonImportAttributes,
       }],
-    });
+    };
   } else {
     const subjectID = Number(categoryId);
     if (!Number.isInteger(subjectID) || subjectID <= 0) {
       res.status(400).json({ error: "ID предмета Wildberries должен быть положительным числом." });
       return;
     }
-    response = await marketplaceJson("https://content-api.wildberries.ru/content/v2/cards/upload", credentials, [{
+    publicationUrl = "https://content-api.wildberries.ru/content/v2/cards/upload";
+    publicationPayload = [{
       subjectID,
       variants: [{
         vendorCode: marketplaceSku,
@@ -723,11 +1081,52 @@ router.post("/cogs/:id/publish/:marketplace", async (req, res): Promise<void> =>
         description: product.description,
         brand: product.brand,
         characteristics: attributes,
-        sizes: [{ techSize: "0", skus: [marketplaceSku] }],
+        sizes: [{ techSize: "0", ...(explicitShop ? { price: Number(storePrice) } : {}), ...(explicitShop ? {} : { skus: [marketplaceSku] }) }],
       }],
-    }]);
+    }];
   }
 
+  if (explicitShop) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query<{ locked: boolean }>("SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked", [`publish:${connection.id}:${marketplaceSku}`]);
+      if (!rows[0]?.locked) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: "Карточка уже отправляется в этот магазин." }); return;
+      }
+      const duplicate = await client.query(`
+        SELECT 1 FROM marketplace_product_submissions WHERE connection_id=$1 AND (product_id=$2 OR seller_sku=$3)
+      `, [connection.id, productId, marketplaceSku]);
+      if (duplicate.rowCount) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: "Карточка уже отправлена в этот магазин." }); return;
+      }
+      const response = await marketplaceJson(publicationUrl, credentials, publicationPayload);
+      const provider = record(response.result);
+      const taskId = String(provider.task_id ?? provider.taskId ?? "");
+      if (marketplace === "ozon" && !/^[1-9]\d*$/.test(taskId)) {
+        await client.query("ROLLBACK");
+        res.status(502).json({ error: "Ozon не вернул номер задания. Проверьте карточку в кабинете перед повторной отправкой." }); return;
+      }
+      await client.query(`
+        INSERT INTO marketplace_product_submissions(product_id,connection_id,seller_sku,task_id,requested_price)
+        VALUES($1,$2,$3,$4,$5)
+        ON CONFLICT(product_id,connection_id) DO UPDATE SET seller_sku=EXCLUDED.seller_sku,task_id=EXCLUDED.task_id,
+          requested_price=EXCLUDED.requested_price,submitted_at=now()
+      `, [productId, connection.id, marketplaceSku, taskId, storePrice]);
+      await client.query("COMMIT");
+      res.json({ marketplace, externalProductId: taskId, publicationStatus: "submitted" });
+    } catch (error) {
+      await client.query("ROLLBACK");
+      const knownRejection = error instanceof Error && /^Площадка (вернула ошибку|отклонила)/.test(error.message);
+      res.status(502).json({ error: knownRejection ? error.message : "Результат неизвестен. Проверьте карточку в кабинете перед повторной отправкой." });
+    } finally {
+      client.release();
+    }
+    return;
+  }
+  const response = await marketplaceJson(publicationUrl, credentials, publicationPayload);
   const resultRecord = record(response["result"]);
   const externalProductId = String(resultRecord["task_id"] ?? resultRecord["taskId"] ?? link?.externalProductId ?? "");
   let existingData: Record<string, unknown> = {};
