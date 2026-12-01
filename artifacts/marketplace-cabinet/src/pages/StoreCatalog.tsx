@@ -1,11 +1,15 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "wouter";
-import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { LabelList, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { chartNumber, useChartValueLabels } from "@/components/chart-value-labels";
 import { CostsPage } from "@/pages/Commerce";
-import { getStoreCatalog, setStoreCatalogLink, setStoreCatalogVisibility, setStoreMinimum, type StoreCatalog as Catalog, type StoreCatalogCard } from "@/lib/cogs-api";
+import { getCogsMinPrices, getStoreCatalog, setStoreCatalogLink, setStoreCatalogVisibility, setStoreMinimum, type StoreCatalog as Catalog, type StoreCatalogCard } from "@/lib/cogs-api";
 import "./section-data.css";
 
 const rubles = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", maximumFractionDigits: 2 });
+const priceLabel = new Intl.NumberFormat("ru-RU", {
+  style: "currency", currency: "RUB", minimumFractionDigits: 0, maximumFractionDigits: 2,
+});
 const date = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short" });
 const price = (value: string | null | undefined) => Number(value) > 0 ? rubles.format(Number(value)) : "Нет данных";
 const platformName = (value: string) => value === "ozon" ? "Ozon" : "ВБ";
@@ -24,22 +28,60 @@ function PriceChart({ card, compact }: { card: StoreCatalogCard; compact?: boole
   const history = card.history?.flatMap(point => Number(point.sellerPrice) > 0 ? [{
     label: date.format(new Date(point.capturedAt)), price: Number(point.sellerPrice),
   }] : []) ?? [];
+  const labels = useChartValueLabels(history, point => point.price, (value, shorten) =>
+    shorten && value >= 10_000 ? chartNumber(value, true) + " ₽" : priceLabel.format(value), 80, 30);
   if (!history.length) return <span>Нет данных</span>;
-  return (
-    <ResponsiveContainer width="100%" height={compact ? 34 : 275}>
-      <LineChart data={history} margin={{ top: 4, left: 0, right: compact ? 3 : 12, bottom: 4 }}>
-        {!compact && <><XAxis dataKey="label" /><YAxis width={86} tickFormatter={value => rubles.format(value)} /><Tooltip formatter={value => rubles.format(Number(value))} /></>}
-        <Line type="stepAfter" dataKey="price" name="Цена продавца" stroke="#14705c" strokeWidth={2} dot={history.length === 1} />
+  return <>
+    {compact && <strong className="catalog-sparkline-value" aria-label={"Последняя цена " + rubles.format(history.at(-1)!.price)}>
+      {rubles.format(history.at(-1)!.price)}
+    </strong>}
+    <ResponsiveContainer width="100%" height={compact ? 34 : 275} onResize={compact ? undefined : labels.onResize}>
+      <LineChart data={compact ? history : labels.data} margin={{ top: compact ? 4 : 23, left: 0, right: compact ? 3 : 10, bottom: 4 }}>
+        {!compact && <XAxis dataKey="label" minTickGap={18} padding={{ left: 30, right: 30 }} />}
+        {!compact && <YAxis width={70} tickFormatter={value => chartNumber(value, true) + " ₽"} />}
+        {!compact && <Tooltip formatter={value => rubles.format(Number(value))} />}
+        <Line type="stepAfter" dataKey="price" name="Цена продавца" stroke="#14705c" strokeWidth={2} dot={history.length === 1}>
+          {!compact && <LabelList dataKey="chartLabel" position="top" offset={6} className="chart-value-label" fill="#18312b" />}
+        </Line>
       </LineChart>
     </ResponsiveContainer>
-  );
+  </>;
 }
 
-function StoreMinimumForm({ card, storeName }: { card: StoreCatalogCard; storeName: string }) {
+function StoreMinimumForm({ card, store }: { card: StoreCatalogCard; store: Catalog["shops"][number] }) {
   const [value, setValue] = useState(card.minimumPrice ?? "");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [margin, setMargin] = useState("0");
+  const [calculating, setCalculating] = useState(false);
+  const [estimate, setEstimate] = useState<{ from: string; to: string; minimumPrice: number | null; error: string | null }>();
+  const [calculationError, setCalculationError] = useState("");
+
+  async function calculate() {
+    if (!card.productId || calculating) return;
+    const marginValue = Number(margin);
+    if (!margin.trim() || !Number.isFinite(marginValue) || marginValue < 0 || marginValue > 60) {
+      setCalculationError("Введите целевую маржу от 0 до 60%.");
+      return;
+    }
+    setCalculating(true);
+    setEstimate(undefined);
+    setCalculationError("");
+    try {
+      const result = await getCogsMinPrices(marginValue, { storeId: card.storeId, productId: card.productId });
+      const selected = result.rows.find(row => row.productId === card.productId)
+        ?.marketplaces.find(row => row.marketplace === store.marketplace);
+      setEstimate({ from: result.from, to: result.to,
+        minimumPrice: selected?.minimumPrice ?? null,
+        error: selected?.error ?? (selected ? null : "Расчёт для магазина недоступен."),
+      });
+    } catch (reason) {
+      setCalculationError(reason instanceof Error ? reason.message : "Не удалось рассчитать цену.");
+    } finally {
+      setCalculating(false);
+    }
+  }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -59,7 +101,27 @@ function StoreMinimumForm({ card, storeName }: { card: StoreCatalogCard; storeNa
 
   return <form className="card" onSubmit={save}>
     <h2>Минимальная цена товара в магазине</h2>
-    <p>{card.productName ?? card.cardName} · {card.sellerSku} · {storeName}</p>
+    <p>{card.productName ?? card.cardName} · {card.sellerSku} · {store.name}</p>
+    <p className="card-sub">Расчёт использует отчёт магазина за последние 30 завершённых дней, включая вчера.</p>
+    <div className="header-actions">
+      <label>Целевая маржа, % <input className="input" type="number" min={0} max={60} step="any" value={margin}
+        disabled={calculating} onChange={event => {
+          setMargin(event.target.value);
+          setEstimate(undefined);
+          setCalculationError("");
+        }} /></label>
+      <button className="btn btn-outline" type="button" disabled={calculating} onClick={() => void calculate()}>
+        {calculating ? "Считаем…" : "Рассчитать минимум"}
+      </button>
+    </div>
+    {calculationError && <p role="alert">{calculationError}</p>}
+    {estimate && <div role="status">
+      <p>Период {date.format(new Date(estimate.from + "T12:00:00"))} — {date.format(new Date(estimate.to + "T12:00:00"))}</p>
+      {estimate.minimumPrice !== null ? <div className="header-actions">
+        <strong>{rubles.format(estimate.minimumPrice)}</strong>
+        <button className="btn btn-outline" type="button" onClick={() => setValue(String(estimate.minimumPrice))}>Подставить в поле</button>
+      </div> : <p>{estimate.error ?? "Расчёт пока недоступен."}</p>}
+    </div>}
     <div className="header-actions">
       <label>Наш минимум, ₽ <input className="input" inputMode="decimal" value={value}
         onChange={event => { setValue(event.target.value); setMessage(""); }} /></label>
@@ -120,13 +182,14 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
 
   const shopMap = new Map(data?.shops.map(item => [item.id, item]));
   const selectedCard = data?.cards.find(card => String(card.storeId) === storeId && card.sellerSku === sellerSku);
+  const selectedShop = selectedCard && shopMap.get(selectedCard.storeId);
   if (view === "minimum") return <div className="section-data-page">
     <Link href="/products/prices">← К ценам</Link>
     {storeId && sellerSku && (loadingError ? <p role="alert">{loadingError}</p>
       : !data ? <p role="status">Загружаем выбранный товар…</p>
-      : !selectedCard?.productId || !data.canEdit || !data.canSeeFinance
+      : !selectedCard?.productId || !selectedShop || !data.canEdit || !data.canSeeFinance
         ? <p>Минимальная цена для этой карточки недоступна.</p>
-        : <StoreMinimumForm key={cardKey(selectedCard)} card={selectedCard} storeName={shopMap.get(selectedCard.storeId)?.name ?? ""} />)}
+        : <StoreMinimumForm key={cardKey(selectedCard)} card={selectedCard} store={selectedShop} />)}
     <CostsPage />
   </div>;
 

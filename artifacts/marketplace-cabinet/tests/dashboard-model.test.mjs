@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { completeSum,change,calendarDays,metricCoverage,metricSum,sameMetricCohort,chartCoverage,dailyMetricSum,sameDailyMetricCohort } from '../src/lib/dashboard-model.ts';
-import {previousFinancePeriod,financePeriodAmounts,financeComparisonBaseline} from '../src/lib/finance-comparison.ts';
+import {completedFinanceWindows,financePeriodAmounts,financeComparisonBaseline} from '../src/lib/finance-comparison.ts';
 import { platformPeriodMetric } from '../src/lib/dashboard-model.ts';
 
 test('WB shows saved days as partial without replacing official totals or filling missing days', () => {
@@ -15,11 +15,17 @@ test('WB shows saved days as partial without replacing official totals or fillin
  assert.deepEqual(platformPeriodMetric([store], window, 'orders', true), { value: 5, partial: false });
 });
 
-test('monthly finance compares matched elapsed days including year boundaries and shorter months',()=>{
- assert.deepEqual(previousFinancePeriod('2026-11-20'),{from:'2026-10-01',to:'2026-10-20',sourceTo:'2026-10-31',comparable:true});
- assert.equal(previousFinancePeriod('2026-01-20').from,'2025-12-01');
- assert.equal(previousFinancePeriod('2024-03-29').comparable,true);
- assert.equal(previousFinancePeriod('2026-03-31').comparable,false);
+test('rolling finance excludes today and uses two adjacent 30-day windows across month and year boundaries',()=>{
+ assert.deepEqual(completedFinanceWindows('2026-12-01'),{
+   current:{from:'2026-11-01',to:'2026-11-30'},previous:{from:'2026-10-02',to:'2026-10-31'},
+ });
+ for(const today of ['2026-01-20','2024-03-01','2026-03-31']){
+   const { current, previous }=completedFinanceWindows(today);
+   assert.equal(calendarDays(current.from,current.to).length,30);
+   assert.equal(calendarDays(previous.from,previous.to).length,30);
+   assert.equal(calendarDays(previous.to,current.from).length,2);
+   assert.equal(calendarDays(current.to,today).length,2);
+ }
 });
 
 test('finance projections never compare a partial month against a full month or mismatched stores',()=>{

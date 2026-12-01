@@ -1,5 +1,5 @@
 import { SyncDeferred } from '../lib/sync-context';
-import { sharedDataset, sharedSnapshot } from '../lib/marketplace-sync';
+import { sharedDataset } from '../lib/marketplace-sync';
 
 import { and, desc, eq, inArray, or } from "drizzle-orm";
 import { Router, type IRouter, type RequestHandler } from "express";
@@ -10,7 +10,6 @@ import { db, pool, cogsCostHistoryTable, cogsProductsTable, marketplaceConnectio
 import { cogsProductMarketplacesTable } from "@workspace/db/schema";
 import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
 import { getOzonFinanceReport } from "../lib/marketplace-finance-ozon";
-import { getOzonSnapshot } from "../lib/marketplace-data";
 import { requireUser } from "../middlewares/requireUser";
 import { requireCompanySection, requireCogsEditor, requireCompanyFinance } from "../middlewares/requireCompanyAccess";
 import { decryptCredentials } from "../lib/marketplace-credentials";
@@ -20,7 +19,7 @@ import type { MarketingData } from "../lib/marketplace-promotion";
 import type { loadOzonProductDocuments } from "../lib/marketplace-documents";
 import { loadOzonGeneratedReport, ozonReportWindow } from "../lib/ozon-generated-reports";
 import { prepareCardChanges, sendCardChanges } from "../lib/marketplace-card-update";
-import { dashboardWindow } from "../lib/dashboard-layout";
+import { completedFinanceWindows, dashboardWindow } from "../lib/dashboard-layout";
 import {
   createMediaFilename,
   ensureProductMediaDirectory,
@@ -352,27 +351,6 @@ function flattenOzonCategoryTree(value: unknown): Array<Record<string, unknown>>
   return result;
 }
 
-function previousCompleteMonth(): { from: string; to: string } {
-  const now = new Date();
-  const firstOfCurrent = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-  const lastOfPrevious = new Date(firstOfCurrent.getTime() - 86_400_000);
-  const firstOfPrevious = new Date(Date.UTC(lastOfPrevious.getUTCFullYear(), lastOfPrevious.getUTCMonth(), 1));
-  return { from: firstOfPrevious.toISOString().slice(0, 10), to: lastOfPrevious.toISOString().slice(0, 10) };
-}
-
-function dateChunks(from: string, to: string, maxDays: number): Array<{ from: string; to: string }> {
-  const chunks: Array<{ from: string; to: string }> = [];
-  const cursor = new Date(`${from}T00:00:00.000Z`);
-  const final = new Date(`${to}T00:00:00.000Z`);
-  while (cursor <= final) {
-    const end = new Date(cursor.getTime() + (maxDays - 1) * 86_400_000);
-    if (end > final) end.setTime(final.getTime());
-    chunks.push({ from: cursor.toISOString().slice(0, 10), to: end.toISOString().slice(0, 10) });
-    cursor.setTime(end.getTime() + 86_400_000);
-  }
-  return chunks;
-}
-
 async function getMinPriceSource(req: import("express").Request, marketplace: "ozon" | "wildberries", from: string, to: string) {
   const rawStoreId = typeof req.query.storeId === "string" ? Number(req.query.storeId) : null;
   const storeId = rawStoreId && Number.isInteger(rawStoreId) && rawStoreId > 0 ? rawStoreId : null;
@@ -388,41 +366,41 @@ async function getMinPriceSource(req: import("express").Request, marketplace: "o
   let revenue = 0;
   let payout = 0;
   for (const connection of connections) {
-    const credentials = decryptCredentials<Record<string, string>>(connection.credentialsCiphertext);
-    let storeRevenue = 0;
-    let storePayout = 0;
     if (marketplace === "wildberries") {
       const report = await sharedDataset<Awaited<ReturnType<typeof getWildberriesFinanceReport>>>(connection, "finance", { from, to });
-      if(report.incomplete)throw new Error('Предыдущий месяц загружен не полностью. Минимальные цены пока не рассчитаны.');
-      storeRevenue = report.totals.retailAmount;
-      storePayout = report.totals.sellerPayout;
+      if (report.incomplete) throw new Error('Финансовый период ВБ загружен не полностью.');
+      if (report.rowsCount === 0) throw new Error('ВБ пока не вернул строки финансового отчёта за выбранные 30 дней.');
+      revenue += report.totals.retailAmount;
+      payout += report.totals.sellerPayout;
     } else {
-      const sales = await sharedSnapshot(connection, from, to);
-      if (sales.unavailable?.revenue) throw new Error('В суммах Ozon есть пропуски. Минимальные цены пока не рассчитаны.');
-      storeRevenue = [...sales.daily.values()].reduce((sum, point) => sum + point.revenue, 0);
-      const reports = [];
-      for (const period of dateChunks(from, to, 7)) reports.push(await sharedDataset<Awaited<ReturnType<typeof getOzonFinanceReport>>>(connection, "finance", { from: period.from, to: period.to }));
-      if(reports.some(r=>r.totals.missingAmountRows>0))throw new Error('В финансовом отчёте отсутствуют суммы. Минимальные цены пока не рассчитаны.');
-      storePayout = reports.reduce((sum, report) => sum + report.totals.accrued, 0);
+      const report = await sharedDataset<Awaited<ReturnType<typeof getOzonFinanceReport>>>(connection, "finance", { from, to });
+      const realized = report.dashboard?.revenue;
+      if (realized == null || report.totals.missingAmountRows > 0) {
+        throw new Error('В начислениях Ozon за выбранные 30 дней есть пропуски.');
+      }
+      revenue += realized;
+      payout += report.totals.accrued;
     }
-    const payoutRate = storeRevenue > 0 ? storePayout / storeRevenue : 0;
-    revenue += storeRevenue;
-    payout += storePayout;
   }
   return connections.length && revenue > 0 ? { revenue, payout, payoutRate: payout / revenue } : null;
 }
 
 router.get("/cogs/min-prices", requireCompanyFinance, async (req, res): Promise<void> => {
-  const { from, to } = previousCompleteMonth();
+  const { from, to } = completedFinanceWindows().current;
   const targetMarginPercent = typeof req.query.targetMarginPercent === "string" ? Number(req.query.targetMarginPercent) : 0;
   if (!Number.isFinite(targetMarginPercent) || targetMarginPercent < 0 || targetMarginPercent > 60) {
     res.status(400).json({ error: "Целевая маржа должна быть от 0 до 60%." }); return;
   }
+  const productId = typeof req.query.productId === "string" ? req.query.productId : undefined;
+  if (req.query.productId !== undefined && (!productId || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(productId))) {
+    res.status(400).json({ error: "Выберите корректный товар." }); return;
+  }
   try {
     const [products, links] = await Promise.all([
-      db.select().from(cogsProductsTable).where(eq(cogsProductsTable.companyId, companyId(req))).orderBy(desc(cogsProductsTable.productName)),
-      db.select().from(cogsProductMarketplacesTable).where(eq(cogsProductMarketplacesTable.companyId, companyId(req))),
+      db.select().from(cogsProductsTable).where(and(eq(cogsProductsTable.companyId, companyId(req)), productId ? eq(cogsProductsTable.id, productId) : undefined)).orderBy(desc(cogsProductsTable.productName)),
+      db.select().from(cogsProductMarketplacesTable).where(and(eq(cogsProductMarketplacesTable.companyId, companyId(req)), productId ? eq(cogsProductMarketplacesTable.productId, productId) : undefined)),
     ]);
+    if (productId && !products.length) { res.status(404).json({ error: "Товар недоступен." }); return; }
     const sources: Array<["ozon" | "wildberries", MinPriceSource]> = await Promise.all(((["ozon", "wildberries"] as const).map(async (marketplace) => {
       try { return [marketplace, await getMinPriceSource(req, marketplace, from, to)] as [typeof marketplace, MinPriceSource]; }
       catch (error) { return [marketplace, { error: error instanceof Error ? error.message : "Не удалось получить финансовые данные." }] as [typeof marketplace, MinPriceSource]; }
@@ -440,14 +418,15 @@ router.get("/cogs/min-prices", requireCompanyFinance, async (req, res): Promise<
         unitCost: Number(product.unitCost), salePrice: Number(product.salePrice),
         marketplaces: [...new Set(marketplaces)].map((marketplace) => {
           const source = sourceByMarketplace.get(marketplace);
-          if (!source) return { marketplace, payoutRate: null, minimumPrice: null, error: "Нет финансовых данных за предыдущий полный месяц." };
+          if (!source) return { marketplace, payoutRate: null, minimumPrice: null, error: "Нет данных о реализации за последние 30 завершённых дней." };
           if ("error" in source) return { marketplace, payoutRate: null, minimumPrice: null, error: source.error };
+          if (Number(product.unitCost) <= 0) return { marketplace, payoutRate: source.payoutRate, minimumPrice: null, error: "Укажите себестоимость товара." };
           const effectiveRate = source.payoutRate - targetMargin;
           return { marketplace, payoutRate: source.payoutRate, minimumPrice: effectiveRate > 0 ? Math.ceil((Number(product.unitCost) / effectiveRate) * 100) / 100 : null, error: effectiveRate > 0 ? null : "Доля выплаты ниже заданной целевой маржи." };
         }),
       };
     });
-    res.json({ from, to, targetMarginPercent, formula: "unitCost / (прошломесячная выплата / выручка − целевая маржа)", rows,
+    res.json({ from, to, targetMarginPercent, formula: "unitCost / (выплата / выручка за 30 завершённых дней − целевая маржа)", rows,
       sources: Object.fromEntries(sources.map(([marketplace, value]) => [marketplace, value && "error" in value ? { error: value.error } : value])) });
   } catch (error) {
     res.status(502).json({ error: error instanceof Error ? error.message : "Не удалось рассчитать минимальные цены." });

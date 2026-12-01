@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dashboardWindow, dashboardStoreData } from "./dashboard-layout.ts";
+import { completedFinanceWindows, dashboardWindow, dashboardStoreData } from "./dashboard-layout.ts";
 test("14-day windows are contiguous and use the company local calendar", () => {
   const now = new Date("2026-11-19T21:00:00Z");
   assert.deepEqual(dashboardWindow("current", now), {
@@ -11,6 +11,14 @@ test("14-day windows are contiguous and use the company local calendar", () => {
     from: "2026-10-24",
     to: "2026-11-06",
   });
+});
+test("finance periods exclude the current local day and contain consecutive 30-day windows", () => {
+  assert.deepEqual(completedFinanceWindows(new Date("2026-11-30T19:00:00Z")), {
+    current: { from: "2026-11-01", to: "2026-11-30" },
+    previous: { from: "2026-10-02", to: "2026-10-31" },
+  });
+  assert.deepEqual(completedFinanceWindows(new Date("2026-12-15T09:00:00Z")).current,
+    { from: "2026-11-15", to: "2026-12-14" });
 });
 test("unsupported metrics remain missing, never become zero or a different metric", () => {
   const snapshot = {

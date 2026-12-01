@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useSearch } from "wouter";
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { chartNumber, useChartValueLabels } from "@/components/chart-value-labels";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { completeSum, money, quantity } from "@/lib/dashboard-model";
 import "./section-data.css";
@@ -17,11 +18,22 @@ type ActionDetail = {
 type Shop = { id: number; name: string; marketplace: string; campaigns: Campaign[]; days: Day[]; actions: Action[]; errors: string[]; sync?: { state: string }; placementNote?: string | null };
 type Marketing = { from: string; to: string; canSeeFinance: boolean; shops: Shop[] };
 type View = "overview" | "campaigns" | "actions" | "search";
+type SearchReport = {
+  sku?: string;
+  products: { sku: string; sellerSku: string; name: string }[];
+  terms?: { text: string; views: number | null; clicks: number | null; buyers: number | null; orders: number | null }[];
+  partial?: boolean;
+  from?: string;
+  to?: string;
+  detail?: string;
+  pending?: boolean;
+  sync?: { stale: boolean };
+};
 
 const SECTIONS = [
   ["campaigns", "Продвижение", "Заказы из рекламы"],
   ["actions", "Акции", "Акции по магазинам"],
-  ["search", "Поисковые запросы", "Показы рекламы в поиске ВБ"],
+  ["search", "Поисковые запросы", "Показы рекламы"],
 ] as const;
 const shopLabel = (shop: Shop) => (shop.marketplace === "ozon" ? "Ozon" : "ВБ") + " · " + shop.name;
 const campaignTypes: Record<string, string> = { cpc: "Оплата за клик", cpm: "Оплата за показы", cpo: "Оплата за заказ", SKU: "Продвижение товаров", SEARCH_PROMO: "Оплата за заказ", BANNER: "Баннеры", VIDEO_BANNER: "Видеобаннеры" };
@@ -45,13 +57,79 @@ function series(rows: Day[], metric: "orders" | "expense" | "drr" | "views") {
 
 function Chart({ title, data, unit }: { title: string; data: Array<{ name: string; value: number }>; unit?: "money" | "percent" }) {
   const format = (value: number) => unit === "money" ? money(value) : unit === "percent" ? value.toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + "%" : quantity(value);
+  const labelFormat = (value: number, compact: boolean) => !compact || unit === "percent" ? format(value)
+    : chartNumber(value, true) + (unit === "money" ? " ₽" : "");
+  const labels = useChartValueLabels(data, point => point.value, labelFormat, 72);
   return <section className="section-data-chart">
     <h3>{title}</h3>
-    {data.length > 0 ? <div role="img" aria-label={title}><ResponsiveContainer width="100%" height={220}>
-      <BarChart data={data}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="name" /><YAxis tickFormatter={format} width={76} />
-        <Tooltip formatter={value => [format(Number(value)), title]} /><Bar dataKey="value" fill="#298376" radius={[3, 3, 0, 0]} />
+    {data.length > 0 ? <div role="img" aria-label={title}><ResponsiveContainer width="100%" height={220} onResize={labels.onResize}>
+      <BarChart data={labels.data} margin={{ top: 20, left: 0, right: 8, bottom: 2 }}>
+        <CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="name" minTickGap={14} />
+        <YAxis tickFormatter={value => labelFormat(value, true)} width={64} />
+        <Tooltip formatter={value => [format(Number(value)), title]} />
+        <Bar dataKey="value" fill="#298376" radius={[3, 3, 0, 0]}>
+          <LabelList dataKey="chartLabel" position="top" offset={5} className="chart-value-label" fill="#18312b" />
+        </Bar>
       </BarChart>
     </ResponsiveContainer></div> : <p className="card-sub">Нет доступных данных за выбранный период.</p>}
+  </section>;
+}
+
+function ShopImpressions({ shop }: { shop: Shop }) {
+  const isOzon = shop.marketplace === "ozon";
+  const title = isOzon ? "Показы рекламы · все места размещения" : "Показы рекламы в поиске";
+  const days = isOzon ? shop.days : shop.days.filter(day => day.placement === "search");
+  return <Chart title={title} data={series(days, "views")} />;
+}
+
+function ShopSearchTerms({ shop, period }: { shop: Shop; period: "current" | "previous" }) {
+  const [sku, setSku] = useState("");
+  const [report, setReport] = useState<SearchReport>();
+  const [error, setError] = useState("");
+  const isOzon = shop.marketplace === "ozon";
+  useEffect(() => {
+    const controller = new AbortController();
+    const query = new URLSearchParams({ storeId: String(shop.id), period, ...(sku ? { sku } : {}) });
+    let busy = false;
+    const refresh = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const result = await workspaceRequest<SearchReport>("/api/marketplace/promotion/search-terms?" + query, { signal: controller.signal });
+        if (!controller.signal.aborted) { setReport(result); setError(""); }
+      } catch (reason) {
+        if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Не удалось загрузить запросы.");
+      } finally {
+        busy = false;
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 30_000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [shop.id, period, sku]);
+  return <section>
+    <h3>{isOzon ? "Поисковые запросы по товару" : "Поисковые кластеры рекламы ВБ"}</h3>
+    {isOzon && Boolean(report?.products.length) && <select className="select" aria-label="Товар для поисковых запросов"
+      value={sku || report?.sku || ""} onChange={event => {
+        setSku(event.target.value);
+        setError("");
+        setReport(current => current && { products: current.products });
+      }}>
+      {report?.products.map(item => <option key={item.sku} value={item.sku}>{item.sellerSku} · {item.name}</option>)}
+    </select>}
+    {error && <p className="card-sub" role="alert">{error}</p>}
+    {report?.detail && <p className="card-sub" role={report.pending ? "status" : undefined}>{report.detail}</p>}
+    {!error && !report?.detail && !report?.terms && <p className="card-sub" role="status">Загружаем поисковые запросы…</p>}
+    {report?.from && report.to && <p className="card-sub">{report.from} — {report.to}</p>}
+    {(report?.partial || report?.sync?.stale) && <p className="card-sub">Показана доступная часть отчёта. Загрузка продолжается.</p>}
+    {report?.terms?.length === 0 && <p className="card-sub">За этот период площадка не вернула поисковых запросов.</p>}
+    {Boolean(report?.terms?.length) && <div className="table-wrap"><table>
+      <thead><tr><th scope="col">{isOzon ? "Запрос" : "Кластер"}</th><th scope="col">{isOzon ? "Искали товар" : "Показы"}</th>
+        {!isOzon && <th scope="col">Клики</th>}<th scope="col">Заказы</th></tr></thead>
+      <tbody>{report?.terms?.map(({ text, buyers, views, clicks, orders }, index) => <tr key={index + ":" + text}>
+        <td>{text}</td><td>{quantity(isOzon ? buyers : views)}</td>{!isOzon && <td>{quantity(clicks)}</td>}<td>{quantity(orders)}</td>
+      </tr>)}</tbody>
+    </table></div>}
   </section>;
 }
 
@@ -152,7 +230,6 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
   const title = view === "overview" ? "Продвижение и акции" : SECTIONS.find(item => item[0] === view)?.[1];
   const shops = data?.shops ?? [];
   const advertisement = shops.flatMap(shop => shop.days);
-  const search = advertisement.filter(day => day.placement === "search");
   const campaign = campaignId ? shops[0]?.campaigns.find(item => item.id === campaignId) : undefined;
   return <div className="section-data-page">
     <header className="page-header">
@@ -174,9 +251,12 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
       {shops.flatMap(shop => shop.errors.map(note => <p key={shop.id + ":" + note}>{shopLabel(shop)} · {note}</p>))}
     </details>}
     {view === "overview" && data && SECTIONS.map(([id, label, graphTitle]) => {
-      const points = id === "campaigns" ? series(advertisement, "orders") : id === "search" ? series(search, "views")
+      const points = id === "campaigns" ? series(advertisement, "orders")
         : shops.filter(shop => shop.actions.length > 0 || (shop.sync && !shop.errors.some(note => note.startsWith("Акции")))).map(shop => ({ name: shopLabel(shop), value: shop.actions.length }));
-      return <article className="card" key={id}><h2>{label}</h2><Chart title={graphTitle} data={points} /><Link href={`/promotion/${id}`}>Подробнее →</Link></article>;
+      return <article className="card" key={id}><h2>{label}</h2>
+        {id === "search" ? shops.map(shop => <div key={shop.id}><p className="card-sub">{shopLabel(shop)}</p><ShopImpressions shop={shop} /></div>)
+          : <Chart title={graphTitle} data={points} />}
+        <Link href={`/promotion/${id}`}>Подробнее →</Link></article>;
     })}
     {view === "campaigns" && !storeId && shops.map(shop => <article className="card" key={shop.id}>
       <div className="card-head"><h2>{shopLabel(shop)}</h2><Link href={`/promotion/campaigns/${shop.id}`}>Подробнее →</Link></div>
@@ -219,8 +299,8 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     </article>)}
     {view === "search" && data && shops.map(shop => <article className="card" key={shop.id}>
       <h2>{shopLabel(shop)}</h2>
-      <Chart title="Показы рекламы в поиске" data={series(shop.days.filter(day => day.placement === "search"), "views")} />
-      <p className="card-sub">Тексты поисковых запросов в этом источнике недоступны.</p>
+      <ShopImpressions shop={shop} />
+      <ShopSearchTerms key={period + ":" + shop.id} shop={shop} period={period} />
     </article>)}
   </div>;
 }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useRoute } from "wouter";
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Area, AreaChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { chartNumber, useChartValueLabels } from "@/components/chart-value-labels";
 import { getMarketplaceDashboard, formatApiError } from "@/lib/marketplace-api";
 import type { MarketplaceDashboard, MarketplaceId } from "@/lib/marketplace-api";
 import { formatMoney, formatNumber } from "@/lib/format";
@@ -14,6 +15,9 @@ export default function MarketplaceDetailPage() {
   const [data, setData] = useState<MarketplaceDashboard | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const revenueKey = marketplace === "ozon" ? "ozonRevenue" : "wildberriesRevenue";
+  const labels = useChartValueLabels(data?.salesSeries ?? [], day => day[revenueKey],
+    (value, compact) => compact ? chartNumber(value, true) + " ₽" : formatMoney(value), 80, 34);
 
   useEffect(() => {
     if (!valid) { setLoading(false); return; }
@@ -39,7 +43,17 @@ export default function MarketplaceDetailPage() {
       {[["Выручка", formatMoney(revenue)], ["Заказы", formatNumber(funnel?.orders ?? 0)], ["Выкуплено, шт.", formatNumber(funnel?.purchases ?? 0)], ["Просмотры", formatNumber(funnel?.views ?? 0)]].map(([label, value]) => <div className="kpi-card" key={label}><div><div className="kpi-label">{label}</div><div className="kpi-value">{loading ? "…" : value}</div></div></div>)}
     </div>
     <div className="card"><div className="card-head"><div><h2 className="card-title">Выручка по дням</h2><div className="card-sub">Источник: API {name}</div></div></div>
-      {data?.salesSeries.length ? <ResponsiveContainer width="100%" height={280}><AreaChart data={data.salesSeries}><CartesianGrid strokeDasharray="4 6" stroke="#edf0f3" vertical={false}/><XAxis dataKey="date" tickLine={false} axisLine={false} minTickGap={28}/><YAxis tickFormatter={(v) => `${Math.round(Number(v)/1000)}k`} tickLine={false} axisLine={false}/><Tooltip formatter={(v) => formatMoney(Number(v))}/><Area dataKey={marketplace === "ozon" ? "ozonRevenue" : "wildberriesRevenue"} name="Выручка" stroke={marketplace === "ozon" ? "#005BFF" : "#A73AFD"} fillOpacity={0.12}/></AreaChart></ResponsiveContainer> : <div className="empty-state">{loading ? "Загружаем…" : "Нет данных за выбранный период."}</div>}
+      {data?.salesSeries.length ? <ResponsiveContainer width="100%" height={280} onResize={labels.onResize}>
+        <AreaChart data={labels.data} margin={{ top: 22, left: 0, right: 10, bottom: 2 }}>
+          <CartesianGrid strokeDasharray="4 6" stroke="#edf0f3" vertical={false} />
+          <XAxis dataKey="date" tickLine={false} axisLine={false} minTickGap={28} padding={{ left: 34, right: 34 }} />
+          <YAxis tickFormatter={value => chartNumber(value, true) + " ₽"} width={70} tickLine={false} axisLine={false} />
+          <Tooltip formatter={value => formatMoney(Number(value))} />
+          <Area dataKey={revenueKey} name="Выручка" stroke={marketplace === "ozon" ? "#005BFF" : "#A73AFD"} fillOpacity={0.12}>
+            <LabelList dataKey="chartLabel" position="top" offset={6} className="chart-value-label" fill="#18312b" />
+          </Area>
+        </AreaChart>
+      </ResponsiveContainer> : <div className="empty-state">{loading ? "Загружаем…" : "Нет данных за выбранный период."}</div>}
     </div>
     <div className="info-banner">Список товаров, остатки и география пока не поддерживаются API этого кабинета. Демонстрационные данные удалены из этой страницы.</div>
   </>;

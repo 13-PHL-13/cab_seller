@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearch } from "wouter";
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { chartNumber, useChartValueLabels } from "@/components/chart-value-labels";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { calendarDays, money, quantity } from "@/lib/dashboard-model";
 import SalesAttention from "./SalesAttention";
@@ -77,15 +78,24 @@ function summaries(rows: Row[]) {
   return [...groups.values()].sort((left, right) => right.units - left.units || left.name.localeCompare(right.name, "ru"));
 }
 
-function Bars({ data, label }: { data: Array<{ name: string; units: number }>; label: string }) {
+function Bars({ data, label, ranked = false }: {
+  data: Array<{ name: string; units: number; title?: string }>;
+  label: string;
+  ranked?: boolean;
+}) {
+  const labels = useChartValueLabels(data, row => row.units, chartNumber, 44);
   if (!data.length) return <p className="card-sub">Нет данных за выбранный период.</p>;
-  return <div aria-label={label} role="img" style={{ minWidth: 0 }}>
-    <ResponsiveContainer width="100%" height={240}><BarChart data={data}>
+  const description = ranked ? label + ". " + data.map(item => item.name + " — " + quantity(item.units) + " шт.").join(", ") : label;
+  return <div aria-label={description} role="img" style={{ minWidth: 0 }}>
+    <ResponsiveContainer width="100%" height={240} onResize={labels.onResize}>
+    <BarChart data={labels.data} margin={{ top: 20, right: 6, left: 0, bottom: 8 }}>
       <CartesianGrid strokeDasharray="3 3" vertical={false} />
-      <XAxis dataKey="name" minTickGap={10} />
-      <YAxis allowDecimals={false} />
-      <Tooltip formatter={value => [quantity(Number(value)), "Единиц"]} />
-      <Bar dataKey="units" name={label} fill="#298376" radius={[3, 3, 0, 0]} />
+      <XAxis dataKey="name" minTickGap={10} interval={ranked ? 0 : undefined} tick={ranked ? { fontSize: 11 } : undefined} />
+      <YAxis allowDecimals={false} width={38} tickFormatter={value => chartNumber(value, true)} />
+      <Tooltip labelFormatter={(label, rows) => rows[0]?.payload?.title ?? label} formatter={value => [quantity(Number(value)), "Единиц"]} />
+      <Bar dataKey="units" name={label} fill="#298376" radius={[3, 3, 0, 0]}>
+        <LabelList dataKey="chartLabel" position="top" offset={5} className="chart-value-label" fill="#18312b" />
+      </Bar>
     </BarChart></ResponsiveContainer>
   </div>;
 }
@@ -95,22 +105,67 @@ function ProductRows({ items, finance }: { items: Summary[]; finance: boolean })
   return <div className="sales-product-list">{items.map(item => <ProductRow key={item.key} item={item} finance={finance} />)}</div>;
 }
 
+const shopChartColor = (marketplace: string) => marketplace === "ozon" ? "#157bee" : "#a02edd";
+
+function ProductDailyBars({ rows }: { rows: Row[] }) {
+  const shopsById = new Map<number, { shop: Shop; units: number }>();
+  const days = new Map<string, { name: string; units: number; stores: Record<number, number>; topStore?: number }>();
+  for (const { date, units, shop } of rows) {
+    const day = days.get(date) ?? { name: date.slice(8) + "." + date.slice(5, 7), units: 0, stores: {} };
+    day.units += units;
+    day.stores[shop.id] = (day.stores[shop.id] ?? 0) + units;
+    days.set(date, day);
+    shopsById.set(shop.id, { shop, units: (shopsById.get(shop.id)?.units ?? 0) + units });
+  }
+  const shops = [...shopsById.values()].sort((a, b) =>
+    a.shop.marketplace.localeCompare(b.shop.marketplace) || a.shop.id - b.shop.id);
+  const chartDays = [...days].sort(([a], [b]) => a.localeCompare(b)).map(([, day]) => ({
+    ...day, topStore: shops.findLast(({ shop }) => day.stores[shop.id] > 0)?.shop.id,
+  }));
+  const labels = useChartValueLabels(chartDays, day => day.units, chartNumber, 44);
+  return <>
+    <ul className="product-chart-stores">{shops.map(({ shop, units }) => <li key={shop.id}>
+      <span aria-hidden="true" style={{ backgroundColor: shopChartColor(shop.marketplace) }} />
+      {shopLabel(shop)} · {quantity(units)} шт.
+    </li>)}</ul>
+    <div role="img" aria-label="Заказано по дням с разбивкой по магазинам">
+      <ResponsiveContainer width="100%" height={250} onResize={labels.onResize}>
+        <BarChart data={labels.data} margin={{ top: 20, right: 6, left: 0, bottom: 8 }}>
+          <CartesianGrid strokeDasharray="3 3" vertical={false} />
+          <XAxis dataKey="name" minTickGap={14} />
+          <YAxis allowDecimals={false} width={38} tickFormatter={value => chartNumber(value, true)} />
+          <Tooltip formatter={(value, name) => [quantity(Number(value)) + " шт.", name]} />
+          {shops.map(({ shop }) => <Bar key={shop.id} stackId="orders" name={shopLabel(shop)}
+            dataKey={day => day.stores[shop.id]} fill={shopChartColor(shop.marketplace)} stroke="white" strokeWidth={1}>
+            <LabelList dataKey={day => day.stores[shop.id] > 0 ? shop.name : undefined}
+              content={({ viewBox, value }) => {
+                if (!viewBox || !("width" in viewBox) || typeof value !== "string") return null;
+                const { x = 0, y = 0, width = 0, height = 0 } = viewBox;
+                if (height < 12 || width < 13) return null;
+                const vertical = value.length * 6 + 6 > width && height > width;
+                const maxLength = Math.floor(((vertical ? height : width) - 6) / 5.8);
+                if (maxLength < 3) return null;
+                const cx = x + width / 2, cy = y + height / 2;
+                return <text className="product-chart-shop-label" x={cx} y={cy} textAnchor="middle"
+                  dominantBaseline="central" transform={vertical ? `rotate(-90 ${cx} ${cy})` : undefined}>
+                  <title>{value}</title>{value.length <= maxLength ? value : value.slice(0, maxLength - 1) + "…"}
+                </text>;
+              }} />
+            <LabelList dataKey={day => day.topStore === shop.id ? day.chartLabel : undefined}
+              position="top" offset={5} className="chart-value-label" fill="#18312b" />
+          </Bar>)}
+        </BarChart>
+      </ResponsiveContainer>
+    </div>
+  </>;
+}
+
 function ProductRow({ item, finance }: { item: Summary; finance: boolean }) {
-    const [open, setOpen] = useState(false);
-    const byDay = new Map<string, number>();
-    const byShop = new Map<string, number>();
-    if (open) for (const row of item.rows) {
-      byDay.set(row.date, (byDay.get(row.date) ?? 0) + row.units);
-      const key = shopLabel(row.shop);
-      byShop.set(key, (byShop.get(key) ?? 0) + row.units);
-    }
-    return <details onToggle={event => setOpen(event.currentTarget.open)}>
-      <summary><strong>{item.name}</strong> <span>{item.sku} · {quantity(item.units)} шт.{finance ? " · " + money(item.amount) : ""}</span></summary>
-      {open && <>
-      <ul>{[...byShop].map(([shop, units]) => <li key={shop}>{shop} · {quantity(units)} шт.</li>)}</ul>
-      <Bars label="Заказано по дням" data={[...byDay].sort(([a], [b]) => a.localeCompare(b)).map(([date, units]) => ({ name: date.slice(5), units }))} />
-      </>}
-    </details>;
+  const [open, setOpen] = useState(false);
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary><strong>{item.name}</strong> <span>{item.sku} · {quantity(item.units)} шт.{finance ? " · " + money(item.amount) : ""}</span></summary>
+    {open && <ProductDailyBars rows={item.rows} />}
+  </details>;
 }
 
 const orderStatuses: Record<string, string> = {
@@ -314,13 +369,23 @@ export default function SalesDetails(filters: Filters) {
   const all = useMemo(() => resultRows(value).sort((a, b) => b.date.localeCompare(a.date)), [value]);
   const orders = useMemo(() => all.filter(row => row.category === "order"), [all]);
   const products = useMemo(() => summaries(orders), [orders]);
+  const leaders = products.slice(0, 5);
   return <div className="sales-details">
     <Coverage data={value} error={error} from={filters.from} />
+    {value && <section className="card" aria-labelledby="sales-top-products">
+      <h2 id="sales-top-products">Самые продаваемые товары</h2>
+      <p className="card-sub">Заказано за выбранный период, без отмен.</p>
+      <Bars ranked label="Самые продаваемые товары" data={leaders.map(item => ({
+        name: item.sku || item.rows[0]?.sku || "Артикул не указан",
+        units: item.units,
+        title: item.name,
+      }))} />
+    </section>}
     <section className="card" id="sales-products">
       <h2>Продажи по товарам</h2>
       <p className="card-sub">Рейтинг по заказанным единицам без отмен.</p>
       <div className="grid-2-even">
-        <div><h3>Больше всего заказали</h3><ProductRows items={products.slice(0, 5)} finance={Boolean(value?.finance)} /></div>
+        <div><h3>Больше всего заказали</h3><ProductRows items={leaders} finance={Boolean(value?.finance)} /></div>
         <div><h3>Меньше всего заказали</h3><ProductRows items={products.slice(-5).reverse()} finance={Boolean(value?.finance)} /></div>
       </div>
       <Link className="btn btn-outline" href={"/sales/products?" + new URLSearchParams(filters)}>Открыть полную таблицу →</Link>

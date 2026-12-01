@@ -4,15 +4,15 @@ import { decryptCredentials } from './marketplace-credentials';
 import { projectOzonPeriod,type MarketplaceSnapshot } from './marketplace-data';
 import type { OzonBuyouts } from './ozon-buyouts';
 import {metricAccessReason,safeSellerInfo,type OzonSubscription} from './ozon-subscription';
-import { dashboardWindow } from './dashboard-layout';
+import { completedFinanceWindows, dashboardWindow } from './dashboard-layout';
 import { SyncDeferred, SyncRejected, syncContext, syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, type SyncContext } from './sync-context';
 import { safeOrderPage } from './marketplace-orders';
 import { applyCatalogSnapshot } from './store-catalog';
 import type { ImportedMarketplaceProduct } from './marketplace-catalog';
 import { safeAttentionPage } from './marketplace-attention';
 
-export type DatasetKind = 'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed';
-type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number };
+export type DatasetKind = 'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'search-terms' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed';
+type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number; sku?: string };
 type Job = { id: string; connection_id: number; revision: string; kind: DatasetKind; params: Params; generation: Date; lease_token: string; failures: number; result: string | null; partial_result: string | null; updated_at: Date | null };
 type Handler = (connection: MarketplaceConnection, params: Params) => Promise<unknown>;
 type Handlers = Record<'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription', Handler> & Partial<Record<DatasetKind, Handler>>;
@@ -333,6 +333,7 @@ export async function sharedDataset<T>(connection: MarketplaceConnection, kind: 
   // stay 'ready' until the next 12-hour finance refresh.
   const shape=result as Record<string,unknown>;
   const outdated=connection.marketplace==='ozon'&&kind==='finance'&&shape.dashboardVersion!==9
+    || connection.marketplace==='ozon'&&kind==='promotion'&&shape.campaignReportVersion!==2
     ||connection.marketplace==='wildberries'&&kind==='snapshot'&&shape.funnel&&!shape.wbDailyFunnel;
   if(outdated&&row.state==='ready'){
     await pool.query("UPDATE marketplace_sync_jobs SET state='queued',next_attempt_at=now() WHERE id=$1 AND state='ready'",[id]);
@@ -554,16 +555,15 @@ async function seedCommonDatasets(): Promise<void> {
   const { rows } = await pool.query("SELECT * FROM marketplace_connections WHERE marketplace IN ('ozon','wildberries')");
   const current = dashboardWindow('current');
   const previous = dashboardWindow('previous');
-  const monthFrom = current.to.slice(0,7)+'-01';
-  const previousMonthTo = new Date(Date.parse(monthFrom)-86400000).toISOString().slice(0,10);
+  const finance = completedFinanceWindows();
   for (const raw of rows) {
     const connection = { id: raw.id, companyId: raw.company_id, marketplace: raw.marketplace, storeName: raw.store_name, credentialsCiphertext: raw.credentials_ciphertext } as MarketplaceConnection;
     const to = raw.marketplace === 'ozon' ? [current.to,new Date().toISOString().slice(0,10)].sort()[0] : current.to;
     // Maintain the current dashboard and refresh the connected stores' catalog.
     await Promise.allSettled([
       sharedSnapshot(connection,current.from,to), sharedSnapshot(connection,previous.from,previous.to),
-      sharedDataset(connection,'finance',{from:monthFrom,to}),
-      sharedDataset(connection,'finance',{from:previousMonthTo.slice(0,7)+'-01',to:previousMonthTo}),
+      sharedDataset(connection,'finance',finance.current),
+      ...(connection.marketplace === 'ozon' ? [sharedDataset(connection,'finance',finance.previous)] : []),
       sharedDataset(connection,'catalog',{}),
       ...(connection.marketplace === 'ozon' ? [sharedDataset(connection,'catalog-prices',{})] : []),
     ]);
