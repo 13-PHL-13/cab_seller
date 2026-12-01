@@ -164,6 +164,7 @@ input, select, textarea { font-family: inherit; }
 .publish-json { min-height: 190px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; white-space: pre; }
 .publish-dialog > footer { justify-content: flex-end; border-top: 1px solid var(--border); padding-top: 14px; margin-top: 14px; }
 .app-topbar { display: flex; justify-content: flex-end; align-items: center; min-height: 48px; margin: -8px 0 8px; }
+.app-back-link { margin-inline-end: auto; flex: none; }
 .account-bar { display: flex; align-items: center; gap: 12px; max-width: 100%; padding: 6px 8px 6px 14px; border: 1px solid var(--border, #e4e9ee); border-radius: 10px; background: var(--card, #fff); }
 .account-bar span { overflow: hidden; max-width: min(34vw, 260px); text-overflow: ellipsis; white-space: nowrap; }
 

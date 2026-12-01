@@ -46,7 +46,7 @@ async function marketplaceJson(url: string, credentials: Record<string, string>,
 }
 
 export async function loadOzonCatalogPrices(credentials: Record<string, string>) {
-  const prices: { sku: string; price: string; promotionPrice?: string; marketplaceMinimum?: string; activePromotions: string[] }[] = [];
+  const prices: { sku: string; price: string; oldPrice?: string; promotionPrice?: string; marketplaceMinimum?: string; activePromotions: string[] }[] = [];
   const positive = (value: unknown) => {
     const amount = typeof value === 'number' || typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : NaN;
     return Number.isFinite(amount) && amount > 0 && amount < 1e12 ? amount.toFixed(2) : undefined;
@@ -65,7 +65,7 @@ export async function loadOzonCatalogPrices(credentials: Record<string, string>)
       const activePromotions = array(record(item.marketing_actions).actions).map(record)
         .filter(action => Date.parse(String(action.date_from)) <= timestamp && Date.parse(String(action.date_to)) >= timestamp && typeof action.title === "string")
         .map(action => String(action.title));
-      prices.push({ sku, price, activePromotions, marketplaceMinimum: positive(data.min_price), promotionPrice: positive(data.marketing_seller_price) });
+      prices.push({ sku, price, oldPrice: positive(data.old_price), activePromotions, marketplaceMinimum: positive(data.min_price), promotionPrice: positive(data.marketing_seller_price) });
     }
     const next = String(response.cursor ?? "");
     if (!next || !items.length) return prices;
@@ -136,7 +136,7 @@ export async function loadProductsForImport(marketplace: "ozon" | "wildberries",
     if (cards.length < 100) break;
   }
   }
-  const pricesBySku = new Map<string, string>();
+  const pricesBySku = new Map<string, { shown: string; setup: unknown }>();
   {
     for (let offset = 0; ; offset += 1_000) {
       const priceResponse = await marketplaceJson(
@@ -146,14 +146,26 @@ export async function loadProductsForImport(marketplace: "ozon" | "wildberries",
       if (!Array.isArray(record(priceResponse["data"])["listGoods"])) throw new Error("ВБ: отсутствует список цен.");
       const goods = array(record(priceResponse["data"])["listGoods"]).map(record);
       for (const good of goods) {
-        const prices = array(good["sizes"]).map(record)
+        const sizes = array(good["sizes"]).map(record);
+        const prices = sizes
           .map((size) => Number(size["discountedPrice"] ?? size["price"]))
           .filter((price) => Number.isFinite(price) && price > 0);
-        if (prices.length) pricesBySku.set(String(good["vendorCode"] ?? ""), Math.min(...prices).toFixed(2));
+        if (prices.length) pricesBySku.set(String(good["vendorCode"] ?? ""), {
+          shown: Math.min(...prices).toFixed(2),
+          setup: {
+            currency: good.currencyIsoCode4217, discount: good.discount, bySize: good.editableSizePrice === true,
+            sizes: sizes.map(size => ({ id: size.sizeID, label: size.techSizeName, price: size.price })),
+          },
+        });
       }
       if (goods.length < 1_000) break;
     }
   }
-  for (const item of result) item.price = pricesBySku.get(item.marketplaceSku) ?? item.price;
+  for (const item of result) {
+    const quote = pricesBySku.get(item.marketplaceSku);
+    if (!quote) continue;
+    item.price = quote.shown;
+    item.marketplaceData = JSON.stringify({ ...record(JSON.parse(item.marketplaceData)), priceSetup: quote.setup });
+  }
   return result;
 }

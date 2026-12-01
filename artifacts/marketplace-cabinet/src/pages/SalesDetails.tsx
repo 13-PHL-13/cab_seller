@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { Link, useSearch } from "wouter";
 import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { chartNumber, useChartValueLabels } from "@/components/chart-value-labels";
@@ -78,19 +79,17 @@ function summaries(rows: Row[]) {
   return [...groups.values()].sort((left, right) => right.units - left.units || left.name.localeCompare(right.name, "ru"));
 }
 
-function Bars({ data, label, ranked = false }: {
+function Bars({ data, label }: {
   data: Array<{ name: string; units: number; title?: string }>;
   label: string;
-  ranked?: boolean;
 }) {
   const labels = useChartValueLabels(data, row => row.units, chartNumber, 44);
   if (!data.length) return <p className="card-sub">Нет данных за выбранный период.</p>;
-  const description = ranked ? label + ". " + data.map(item => item.name + " — " + quantity(item.units) + " шт.").join(", ") : label;
-  return <div aria-label={description} role="img" style={{ minWidth: 0 }}>
+  return <div aria-label={label} role="img" style={{ minWidth: 0 }}>
     <ResponsiveContainer width="100%" height={240} onResize={labels.onResize}>
     <BarChart data={labels.data} margin={{ top: 20, right: 6, left: 0, bottom: 8 }}>
       <CartesianGrid strokeDasharray="3 3" vertical={false} />
-      <XAxis dataKey="name" minTickGap={10} interval={ranked ? 0 : undefined} tick={ranked ? { fontSize: 11 } : undefined} />
+      <XAxis dataKey="name" minTickGap={10} />
       <YAxis allowDecimals={false} width={38} tickFormatter={value => chartNumber(value, true)} />
       <Tooltip labelFormatter={(label, rows) => rows[0]?.payload?.title ?? label} formatter={value => [quantity(Number(value)), "Единиц"]} />
       <Bar dataKey="units" name={label} fill="#298376" radius={[3, 3, 0, 0]}>
@@ -100,43 +99,58 @@ function Bars({ data, label, ranked = false }: {
   </div>;
 }
 
-function ProductRows({ items, finance }: { items: Summary[]; finance: boolean }) {
+function ProductRows({ items, finance, expandedKeys, onExpandedChange }: {
+  items: Summary[];
+  finance: boolean;
+  expandedKeys?: ReadonlySet<string>;
+  onExpandedChange?: (key: string, open: boolean) => void;
+}) {
   if (!items.length) return <p className="card-sub">Нет данных о заказах за выбранный период.</p>;
-  return <div className="sales-product-list">{items.map(item => <ProductRow key={item.key} item={item} finance={finance} />)}</div>;
+  return <div className="sales-product-list">{items.map(item => <ProductRow key={item.key} item={item} finance={finance}
+    expanded={expandedKeys?.has(item.key)} onExpandedChange={onExpandedChange} />)}</div>;
 }
 
 const shopChartColor = (marketplace: string) => marketplace === "ozon" ? "#157bee" : "#a02edd";
 
-function ProductDailyBars({ rows }: { rows: Row[] }) {
+function ShopOrdersBars({ groups, label, ranked = false }: {
+  groups: Array<{ name: string; title?: string; rows: Row[] }>;
+  label: string;
+  ranked?: boolean;
+}) {
   const shopsById = new Map<number, { shop: Shop; units: number }>();
-  const days = new Map<string, { name: string; units: number; stores: Record<number, number>; topStore?: number }>();
-  for (const { date, units, shop } of rows) {
-    const day = days.get(date) ?? { name: date.slice(8) + "." + date.slice(5, 7), units: 0, stores: {} };
-    day.units += units;
-    day.stores[shop.id] = (day.stores[shop.id] ?? 0) + units;
-    days.set(date, day);
-    shopsById.set(shop.id, { shop, units: (shopsById.get(shop.id)?.units ?? 0) + units });
-  }
+  const points = groups.map(({ name, title, rows }) => {
+    const stores: Record<number, number> = {};
+    let total = 0;
+    for (const { units, shop } of rows) {
+      total += units;
+      stores[shop.id] = (stores[shop.id] ?? 0) + units;
+      shopsById.set(shop.id, { shop, units: (shopsById.get(shop.id)?.units ?? 0) + units });
+    }
+    return { name, title, stores, units: total };
+  });
   const shops = [...shopsById.values()].sort((a, b) =>
     a.shop.marketplace.localeCompare(b.shop.marketplace) || a.shop.id - b.shop.id);
-  const chartDays = [...days].sort(([a], [b]) => a.localeCompare(b)).map(([, day]) => ({
-    ...day, topStore: shops.findLast(({ shop }) => day.stores[shop.id] > 0)?.shop.id,
+  const chartData = points.map(point => ({
+    ...point, topStore: shops.findLast(({ shop }) => point.stores[shop.id] > 0)?.shop.id,
   }));
-  const labels = useChartValueLabels(chartDays, day => day.units, chartNumber, 44);
+  const labels = useChartValueLabels(chartData, point => point.units, chartNumber, 44);
+  if (!points.length) return <p className="card-sub">Нет данных за выбранный период.</p>;
+  const description = ranked ? label + ". " + points.map(point => point.name + " — " + quantity(point.units) + " шт.").join(", ") : label;
   return <>
     <ul className="product-chart-stores">{shops.map(({ shop, units }) => <li key={shop.id}>
       <span aria-hidden="true" style={{ backgroundColor: shopChartColor(shop.marketplace) }} />
       {shopLabel(shop)} · {quantity(units)} шт.
     </li>)}</ul>
-    <div role="img" aria-label="Заказано по дням с разбивкой по магазинам">
-      <ResponsiveContainer width="100%" height={250} onResize={labels.onResize}>
+    <div role="img" aria-label={description} style={{ minWidth: 0 }}>
+      <ResponsiveContainer width="100%" height={ranked ? 240 : 250} onResize={labels.onResize}>
         <BarChart data={labels.data} margin={{ top: 20, right: 6, left: 0, bottom: 8 }}>
           <CartesianGrid strokeDasharray="3 3" vertical={false} />
-          <XAxis dataKey="name" minTickGap={14} />
+          <XAxis dataKey="name" minTickGap={ranked ? 10 : 14} interval={ranked ? 0 : undefined} tick={ranked ? { fontSize: 11 } : undefined} />
           <YAxis allowDecimals={false} width={38} tickFormatter={value => chartNumber(value, true)} />
-          <Tooltip formatter={(value, name) => [quantity(Number(value)) + " шт.", name]} />
+          <Tooltip labelFormatter={(label, rows) => rows[0]?.payload?.title ?? label}
+            formatter={(value, name) => [quantity(Number(value)) + " шт.", name]} />
           {shops.map(({ shop }) => <Bar key={shop.id} stackId="orders" name={shopLabel(shop)}
-            dataKey={day => day.stores[shop.id]} fill={shopChartColor(shop.marketplace)} stroke="white" strokeWidth={1}>
+            dataKey={`stores.${shop.id}`} fill={shopChartColor(shop.marketplace)} stroke="white" strokeWidth={1}>
             <LabelList dataKey={day => day.stores[shop.id] > 0 ? shop.name : undefined}
               content={({ viewBox, value }) => {
                 if (!viewBox || !("width" in viewBox) || typeof value !== "string") return null;
@@ -160,9 +174,33 @@ function ProductDailyBars({ rows }: { rows: Row[] }) {
   </>;
 }
 
-function ProductRow({ item, finance }: { item: Summary; finance: boolean }) {
-  const [open, setOpen] = useState(false);
-  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+function ProductDailyBars({ rows, label = "Заказано по дням с разбивкой по магазинам" }: { rows: Row[]; label?: string }) {
+  const byDate = new Map<string, Row[]>();
+  for (const row of rows) {
+    const day = byDate.get(row.date);
+    if (day) day.push(row);
+    else byDate.set(row.date, [row]);
+  }
+  const groups = [...byDate].sort(([a], [b]) => a.localeCompare(b)).map(([date, rows]) => ({
+    name: date.slice(8) + "." + date.slice(5, 7), rows,
+  }));
+  return <ShopOrdersBars label={label} groups={groups} />;
+}
+
+function ProductRow({ item, finance, expanded, onExpandedChange }: {
+  item: Summary;
+  finance: boolean;
+  expanded?: boolean;
+  onExpandedChange?: (key: string, open: boolean) => void;
+}) {
+  const [locallyOpen, setLocallyOpen] = useState(false);
+  const open = expanded ?? locallyOpen;
+  return <details open={open} onToggle={event => {
+    const next = event.currentTarget.open;
+    if (next === open) return;
+    if (onExpandedChange) onExpandedChange(item.key, next);
+    else setLocallyOpen(next);
+  }}>
     <summary><strong>{item.name}</strong> <span>{item.sku} · {quantity(item.units)} шт.{finance ? " · " + money(item.amount) : ""}</span></summary>
     {open && <ProductDailyBars rows={item.rows} />}
   </details>;
@@ -344,14 +382,48 @@ function AbcXyz({ filters }: { filters: Filters }) {
 function FullProductTable({ filters }: { filters: Filters }) {
   const { value, error } = useOrders(filters);
   const [ascending, setAscending] = useState(false);
-  const products = summaries(resultRows(value).filter(row => row.category === "order"));
+  const [overviewOpen, setOverviewOpen] = useState(true);
+  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const orders = useMemo(() => resultRows(value).filter(row => row.category === "order"), [value]);
+  const products = useMemo(() => summaries(orders), [orders]);
+  const anyExpanded = overviewOpen || products.some(item => expandedKeys.has(item.key));
+
+  function changeExpanded(key: string, open: boolean) {
+    setExpandedKeys(current => {
+      if (current.has(key) === open) return current;
+      const next = new Set(current);
+      if (open) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }
+
+  function toggleAllCharts() {
+    setOverviewOpen(!anyExpanded);
+    setExpandedKeys(new Set(anyExpanded ? [] : products.map(item => item.key)));
+  }
+
   return <div className="sales-details">
-    <div className="page-header"><h1>Продажи по всем товарам</h1><Link href={"/sales?" + new URLSearchParams({ platform: filters.platform, store: filters.store, block: "sales-products" })}>← К продажам</Link></div>
+    <div className="page-header"><h1>Продажи по всем товарам</h1></div>
     <Coverage data={value} error={error} from={filters.from} />
-    <section className="card">
-      <button className="btn" onClick={() => setAscending(current => !current)}>{ascending ? "Сначала наиболее продаваемые" : "Сначала наименее продаваемые"}</button>
-      <ProductRows items={ascending ? [...products].reverse() : products} finance={Boolean(value?.finance)} />
-    </section>
+    {products.length > 0 && <div className="sales-product-chart-control">
+      <button className="btn btn-primary" type="button" aria-controls="sales-product-charts" aria-expanded={anyExpanded}
+        onClick={toggleAllCharts}>
+        {anyExpanded ? "Свернуть всё" : "Развернуть всё"} <ChevronDown size={15} aria-hidden="true" />
+      </button>
+    </div>}
+    <div id="sales-product-charts">
+      {value && <details className="card sales-product-overview" open={overviewOpen} onToggle={event => setOverviewOpen(event.currentTarget.open)}>
+        <summary><strong>Динамика заказов по всем товарам</strong></summary>
+        <p className="card-sub">Заказано за выбранный период, без отмен.</p>
+        {overviewOpen && <ProductDailyBars rows={orders} label="Заказы по всем товарам по дням с разбивкой по магазинам" />}
+      </details>}
+      <section className="card">
+        <button className="btn" onClick={() => setAscending(current => !current)}>{ascending ? "Сначала наиболее продаваемые" : "Сначала наименее продаваемые"}</button>
+        <ProductRows items={ascending ? [...products].reverse() : products} finance={Boolean(value?.finance)}
+          expandedKeys={expandedKeys} onExpandedChange={changeExpanded} />
+      </section>
+    </div>
   </div>;
 }
 
@@ -364,7 +436,7 @@ export function SalesProductPage() {
   return <FullProductTable filters={{ from, to, platform: params.get("platform") ?? "all", store: params.get("store") ?? "" }} />;
 }
 
-export default function SalesDetails(filters: Filters) {
+export default function SalesDetails({ period = "current", ...filters }: Filters & { period?: string }) {
   const { value, error } = useOrders(filters);
   const all = useMemo(() => resultRows(value).sort((a, b) => b.date.localeCompare(a.date)), [value]);
   const orders = useMemo(() => all.filter(row => row.category === "order"), [all]);
@@ -375,9 +447,9 @@ export default function SalesDetails(filters: Filters) {
     {value && <section className="card" aria-labelledby="sales-top-products">
       <h2 id="sales-top-products">Самые продаваемые товары</h2>
       <p className="card-sub">Заказано за выбранный период, без отмен.</p>
-      <Bars ranked label="Самые продаваемые товары" data={leaders.map(item => ({
+      <ShopOrdersBars ranked label="Самые продаваемые товары" groups={leaders.map(item => ({
         name: item.sku || item.rows[0]?.sku || "Артикул не указан",
-        units: item.units,
+        rows: item.rows,
         title: item.name,
       }))} />
     </section>}
@@ -388,7 +460,7 @@ export default function SalesDetails(filters: Filters) {
         <div><h3>Больше всего заказали</h3><ProductRows items={leaders} finance={Boolean(value?.finance)} /></div>
         <div><h3>Меньше всего заказали</h3><ProductRows items={products.slice(-5).reverse()} finance={Boolean(value?.finance)} /></div>
       </div>
-      <Link className="btn btn-outline" href={"/sales/products?" + new URLSearchParams(filters)}>Открыть полную таблицу →</Link>
+      <Link className="btn btn-outline" href={"/sales/products?" + new URLSearchParams({ ...filters, period })}>Открыть полную таблицу →</Link>
     </section>
     <SalesAttention platform={filters.platform} store={filters.store} />
     <section className="card" id="all-orders"><h2>Все заказы</h2><OrdersTable items={all} finance={Boolean(value?.finance)} /></section>

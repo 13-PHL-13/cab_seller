@@ -4,6 +4,7 @@ import { LabelList, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis 
 import { chartNumber, useChartValueLabels } from "@/components/chart-value-labels";
 import { CostsPage } from "@/pages/Commerce";
 import { getCogsMinPrices, getStoreCatalog, setStoreCatalogLink, setStoreCatalogVisibility, setStoreMinimum, type StoreCatalog as Catalog, type StoreCatalogCard } from "@/lib/cogs-api";
+import PriceEditor from "./PriceEditor";
 import "./section-data.css";
 
 const rubles = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", maximumFractionDigits: 2 });
@@ -143,6 +144,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
   const [loadingError, setLoadingError] = useState("");
   const [interactionError, setInteractionError] = useState("");
   const [edit, setEdit] = useState<{ card: StoreCatalogCard; type: "link" | "visibility"; value: string } | null>(null);
+  const [priceCard, setPriceCard] = useState<StoreCatalogCard>();
   const [saving, setSaving] = useState(false);
   const withBuyerPrices = view === "prices";
 
@@ -269,9 +271,9 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
           <table className="data-table">
             <thead><tr><th>Товар</th><th>Магазин</th><th>Цена продавца</th><th>Цена по акции</th><th>Цена покупателя</th><th>Минимум в кабинете</th><th>Наш минимум</th><th>История цен</th></tr></thead>
             <tbody>{visible.map(card => <tr key={cardKey(card)}>
-              <td>{card.productName ?? card.cardName}<br /><small>{card.sellerSku}</small></td><td>{shopMap.get(card.storeId)?.name}</td>
-              <td>{price(card.sellerPrice)}</td><td>{card.promotion && Number(card.promotionPrice) > 0
-                ? <Link href={`/promotion/actions/${card.storeId}/${card.promotion.id}`} title={card.promotion.name}>{price(card.promotionPrice)} →</Link>
+              <td>{card.productName ?? card.cardName}<br /><small>{card.sellerSku}</small></td><td>{shopMap.get(card.storeId)?.marketplace === "ozon" ? "Ozon" : "ВБ"} · {shopMap.get(card.storeId)?.name}</td>
+              <td>{price(card.sellerPrice)} {data.canEdit && <button className="btn btn-outline btn-sm" type="button" onClick={() => setPriceCard(card)}>Изменить цену</button>}</td><td>{card.promotion && Number(card.promotionPrice) > 0
+                ? <Link href={`/promotion/actions/${card.storeId}/${card.promotion.id}?return=prices`} title={card.promotion.name}>{price(card.promotionPrice)} →</Link>
                 : price(card.promotionPrice)}</td><td>{card.buyerPrice != null ? <>
                   {rubles.format(card.buyerPrice)}
                   {card.buyerPriceAt && <small className="card-sub"> · {date.format(new Date(card.buyerPriceAt))}</small>}
@@ -289,6 +291,8 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
       </section>
     </>)}
     {interactionError && !edit && <p role="alert">{interactionError}</p>}
+    {priceCard && <PriceEditor card={priceCard} storeName={`${shopMap.get(priceCard.storeId)?.marketplace === "ozon" ? "Ozon" : "ВБ"} · ${shopMap.get(priceCard.storeId)?.name ?? ""}`}
+      onClose={() => setPriceCard(undefined)} />}
     {edit && <div className="card catalog-edit" id="catalog-edit">
       <form onSubmit={save}>
         <h2>{edit.type === "link" ? "Изменить связь карточки" : edit.card.archived ? "Восстановить карточку?" : "Скрыть карточку на площадке?"}</h2>

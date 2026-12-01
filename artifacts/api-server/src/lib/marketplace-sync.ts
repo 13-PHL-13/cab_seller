@@ -11,8 +11,8 @@ import { applyCatalogSnapshot } from './store-catalog';
 import type { ImportedMarketplaceProduct } from './marketplace-catalog';
 import { safeAttentionPage } from './marketplace-attention';
 
-export type DatasetKind = 'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'search-terms' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed';
-type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number; sku?: string };
+export type DatasetKind = 'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'campaign-details' | 'search-terms' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed';
+type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number; sku?: string; campaignId?: string; campaignMode?: string; strategy?: string };
 type Job = { id: string; connection_id: number; revision: string; kind: DatasetKind; params: Params; generation: Date; lease_token: string; failures: number; result: string | null; partial_result: string | null; updated_at: Date | null };
 type Handler = (connection: MarketplaceConnection, params: Params) => Promise<unknown>;
 type Handlers = Record<'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription', Handler> & Partial<Record<DatasetKind, Handler>>;
@@ -333,7 +333,7 @@ export async function sharedDataset<T>(connection: MarketplaceConnection, kind: 
   // stay 'ready' until the next 12-hour finance refresh.
   const shape=result as Record<string,unknown>;
   const outdated=connection.marketplace==='ozon'&&kind==='finance'&&shape.dashboardVersion!==9
-    || connection.marketplace==='ozon'&&kind==='promotion'&&shape.campaignReportVersion!==2
+    || kind==='promotion'&&shape.campaignReportVersion!==3
     ||connection.marketplace==='wildberries'&&kind==='snapshot'&&shape.funnel&&!shape.wbDailyFunnel;
   if(outdated&&row.state==='ready'){
     await pool.query("UPDATE marketplace_sync_jobs SET state='queued',next_attempt_at=now() WHERE id=$1 AND state='ready'",[id]);
@@ -373,6 +373,17 @@ async function reserveBudget(id: string, interval: number, dailyLimit?:number): 
     await client.query('COMMIT');
   } catch (error) { await client.query('ROLLBACK'); throw error; }
   finally { client.release(); }
+}
+
+export async function reserveMarketplaceRequest(connection: MarketplaceConnection, url: string) {
+  const { group, interval } = syncPolicy(url);
+  const id = hash(`${budgetScope(connection)}:${group}`);
+  await reserveBudget(id, interval);
+  return async (headers: Headers) => {
+    const until = retryAtFromHeaders(headers, Date.now(), interval);
+    await pool.query("UPDATE marketplace_sync_budgets SET next_allowed_at=GREATEST(next_allowed_at,$2) WHERE id=$1", [id, new Date(until)]);
+    return until;
+  };
 }
 
 async function pageFetch(job: Job, connection: MarketplaceConnection, url: string, init: RequestInit): Promise<Response> {

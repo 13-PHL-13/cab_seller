@@ -534,12 +534,6 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
   const storeHref = (item: MarketplaceStore, block: string) => "/dashboard/" + item.id + "?" + new URLSearchParams({
     period, returnPlatform: platform, returnStore: store, returnBlock: block,
   });
-  const returnHref = "/?" + new URLSearchParams({
-    period: initial.get("period") ?? "current",
-    platform: initial.get("returnPlatform") ?? "all",
-    store: initial.get("returnStore") ?? "",
-    block: initial.get("returnBlock") ?? "dashboard-view",
-  });
   useEffect(() => {
     let active = true;
     setLoading(true);
@@ -912,6 +906,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
         previous={previousPoints.map((p,index)=>Object.fromEntries(Object.entries(p).map(([key,value])=>[key,key==='date'||comparable(key as DashboardMetric,index)?value:null])) as DashboardPoint)}
         unit={kind === "funnel" ? "count" : unit}
         bar={kind === "bought" || (aggregate && kind === "orders")}
+        height={view === "funnel" ? 126 : undefined}
       />
       </>
     );
@@ -991,7 +986,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
           <h1>
             {heading}
           </h1>
-          {storeId && <><p>{storeName}</p><Link href={returnHref}>К общему дашборду</Link></>}
+          {storeId && <p>{storeName}</p>}
         </div>
         <div className="toolbar">
           <div className="filters">
@@ -1247,7 +1242,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
         {chart("funnel", wbStores, "funnel-total", false)}
         <p className="card-sub">* Ozon на стандартном тарифе не передаёт все этапы воронки для этого графика.</p>
       </Block>}
-      {view === "sales" && !loading && <SalesDetails from={chosen.from} to={chosen.to} platform={platform} store={store} />}
+      {view === "sales" && !loading && <SalesDetails from={chosen.from} to={chosen.to} platform={platform} store={store} period={period} />}
       {canFinance && (
         <>
           <section className="finance-section" id="finance-summary">

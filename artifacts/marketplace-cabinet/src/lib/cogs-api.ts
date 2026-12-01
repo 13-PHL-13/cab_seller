@@ -1,5 +1,15 @@
 
 export type CogsMarketplace = "ozon" | "wildberries" | "both";
+export type ProductPlatform = Exclude<CogsMarketplace, "both">;
+export type ProductPackage = { width: string; height: string; depth: string; weight: string; vat: string };
+export type PublicationDraft = {
+  categoryId?: string; typeId?: string; categoryLabel?: string;
+  attributes: Array<{ id: number; value?: number | string[]; complex_id?: number; values?: Array<{ value?: string; dictionary_value_id?: number }> }>;
+  package?: ProductPackage;
+  barcode?: string; oldPrice?: string; colorImage?: string;
+  dimensions?: Omit<ProductPackage, "vat">;
+  sizes?: Array<{ techSize: string; wbSize: string; barcodes: string }>;
+};
 
 export interface CogsProduct {
   id: string;
@@ -25,6 +35,7 @@ export interface CogsProduct {
     marketplaceSku: string;
     externalProductId: string;
     publicationStatus: string;
+    marketplaceData?: string;
     importedAt?: string | null;
     lastPublishedAt?: string | null;
   }>;
@@ -192,6 +203,26 @@ export function setStoreMinimum(storeId: number, sellerSku: string, minimum: str
   }, false);
 }
 
+export type PriceChangeReceipt = {
+  status: "sending" | "pending" | "applied" | "rejected" | "unknown"; taskId?: string;
+  requestedPrice: string; message?: string;
+};
+export type StorePriceQuote = {
+  marketplace: "ozon" | "wildberries"; current?: number;
+  sizes?: { id: string; label: string; price: number }[];
+  discount?: number; ourMinimum?: number; marketplaceMinimum?: number; oldPrice?: number;
+  receipt?: PriceChangeReceipt; detail?: string;
+};
+export function getStorePriceQuote(storeId: number, sellerSku: string, sizeId: string, signal?: AbortSignal) {
+  return request<StorePriceQuote>(`/api/cogs/store-catalog/${storeId}/price?` + new URLSearchParams({ sellerSku, sizeId }), { signal }, false);
+}
+export function setMarketplacePrice(storeId: number, body: {
+  sellerSku: string; sizeId: string; price: string; expectedPrice: number; expectedDiscount?: number; requestId: string;
+  allowBelowMinimum: boolean; verifiedInCabinet: boolean;
+}) {
+  return request<PriceChangeReceipt>(`/api/cogs/store-catalog/${storeId}/price`, { method: "POST", body: JSON.stringify(body) }, false);
+}
+
 export function setStoreCatalogVisibility(storeId: number, sellerSku: string, archive: boolean): Promise<void> {
   return request(`/api/cogs/store-catalog/${storeId}/visibility`, {
     method: "POST", body: JSON.stringify({ sellerSku, archive }),
@@ -224,7 +255,7 @@ export function importMarketplaceProducts(marketplace: "ozon" | "wildberries"): 
 export function publishCogsProduct(
   id: string,
   marketplace: "ozon" | "wildberries",
-  input: { categoryId: string; typeId?: string; attributes: unknown[]; storePrice?: string; package?: { width: string; height: string; depth: string; weight: string; vat: string } },
+  input: PublicationDraft & { categoryId: string; storePrice?: string },
   storeId?: number,
 ): Promise<{ marketplace: string; externalProductId: string; publicationStatus: string }> {
   return request(`/api/cogs/${id}/publish/${marketplace}` + (storeId ? "?storeId=" + storeId : ""), { method: "POST", body: JSON.stringify(input) }, !storeId);
@@ -237,6 +268,7 @@ export function uploadWildberriesProductMedia(id: string): Promise<{ nmId: numbe
 export function saveCogsProduct(
   input: Omit<CogsProduct, "id" | "currency" | "createdAt" | "updatedAt" | "marketplaces"> & {
     marketplaces?: Array<"ozon" | "wildberries">;
+    publicationDrafts?: Partial<Record<ProductPlatform, PublicationDraft>>;
   },
   id?: string,
 ): Promise<CogsProduct> {

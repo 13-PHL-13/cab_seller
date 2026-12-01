@@ -2,7 +2,7 @@ import { SyncDeferred } from '../lib/sync-context';
 import { sharedDataset } from '../lib/marketplace-sync';
 
 import { and, desc, eq, inArray, or } from "drizzle-orm";
-import { Router, type IRouter, type RequestHandler } from "express";
+import { Router, type IRouter, type Request, type RequestHandler, type Response } from "express";
 import multer from "multer";
 import { writeFile, unlink } from "node:fs/promises";
 import path from "node:path";
@@ -14,6 +14,7 @@ import { requireUser } from "../middlewares/requireUser";
 import { requireCompanySection, requireCogsEditor, requireCompanyFinance } from "../middlewares/requireCompanyAccess";
 import { decryptCredentials } from "../lib/marketplace-credentials";
 import { applyCatalogSnapshot } from "../lib/store-catalog";
+import { decimalPrice, wbPriceSetup, refreshWbPriceReceipt, sendMarketplacePrice, type PriceReceipt } from "../lib/marketplace-price-edit";
 import type { loadOzonCatalogPrices } from "../lib/marketplace-catalog";
 import type { MarketingData } from "../lib/marketplace-promotion";
 import type { loadOzonProductDocuments } from "../lib/marketplace-documents";
@@ -44,6 +45,7 @@ type ProductInput = {
   marketplace: Marketplace;
   marketplaces: Array<"ozon" | "wildberries">;
   marketplaceSkus: Partial<Record<"ozon" | "wildberries", string>>;
+  publicationDrafts: Record<string, unknown>;
   sellerSku: string;
   productName: string;
   unitCost: string;
@@ -168,6 +170,7 @@ function parseBody(body: unknown, productId?: string): ProductInput | null {
       wildberries: typeof (value.marketplaceSkus as Record<string, unknown> | undefined)?.wildberries === "string"
         ? String((value.marketplaceSkus as Record<string, unknown>).wildberries).trim().slice(0, 120) : "",
     },
+    publicationDrafts: record(value.publicationDrafts),
     sellerSku,
     productName,
     unitCost: Number(unitCost).toFixed(2),
@@ -278,6 +281,61 @@ function record(value: unknown): Record<string, unknown> {
 
 function array(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
+}
+
+function publicationDraft(input: unknown, marketplace: "ozon" | "wildberries") {
+  const raw = record(input);
+  const field = (value: unknown, max = 128) => typeof value === "string" ? value.trim().slice(0, max) : "";
+  const pack = (value: unknown) => {
+    const data = record(value);
+    return { width: field(data.width), height: field(data.height), depth: field(data.depth), weight: field(data.weight) };
+  };
+  const attributes = array(raw.attributes).slice(0, 500).flatMap<Record<string, unknown>>(value => {
+    const item = record(value);
+    const id = Number(item.id);
+    if (!Number.isSafeInteger(id) || id <= 0 || marketplace === "ozon" && id === 8229) return [];
+    if (marketplace === "wildberries") {
+      const clean = typeof item.value === "number" && Number.isFinite(item.value) ? item.value
+        : (Array.isArray(item.value) ? item.value : [item.value]).slice(0, 100).map(value => field(value, 2048)).filter(Boolean);
+      return typeof clean === "number" || clean.length ? [{ id, value: clean }] : [];
+    }
+    const values = array(item.values).slice(0, 100).flatMap(value => {
+      const entry = record(value);
+      const dictionaryId = Number(entry.dictionary_value_id);
+      const label = field(entry.value, 4096);
+      return Number.isSafeInteger(dictionaryId) && dictionaryId > 0 ? [{ dictionary_value_id: dictionaryId, value: label }]
+        : label ? [{ dictionary_value_id: 0, value: label }] : [];
+    });
+    const complexId = Number(item.complex_id);
+    return values.length ? [{ id, complex_id: Number.isSafeInteger(complexId) && complexId > 0 ? complexId : 0, values }] : [];
+  });
+  return {
+    categoryId: field(raw.categoryId, 24), typeId: field(raw.typeId, 24), categoryLabel: field(raw.categoryLabel, 500), attributes,
+    ...(marketplace === "ozon" ? {
+      package: { ...pack(raw.package), vat: field(record(raw.package).vat) },
+      barcode: field(raw.barcode, 64), oldPrice: field(raw.oldPrice, 32), colorImage: field(raw.colorImage, 2048),
+    } : {
+      dimensions: pack(raw.dimensions),
+      sizes: array(raw.sizes).slice(0, 30).map(item => {
+        const size = record(item);
+        return { techSize: field(size.techSize, 48), wbSize: field(size.wbSize, 48), barcodes: field(size.barcodes, 1500) };
+      }),
+    }),
+  };
+}
+
+function marketplaceDraftData(current: string | undefined, draft: unknown, marketplace: "ozon" | "wildberries") {
+  if (draft === undefined) return current ?? "{}";
+  let previous: Record<string, unknown> = {};
+  try { previous = record(JSON.parse(current ?? "{}")); } catch { /* allow older imported links */ }
+  return JSON.stringify({ ...previous, publicationDraft: publicationDraft(draft, marketplace) });
+}
+
+function publicMarketplaceData(raw: string) {
+  try {
+    const { priceSetup: _priceSetup, ...data } = record(JSON.parse(raw));
+    return JSON.stringify(data);
+  } catch { return "{}"; }
 }
 
 async function marketplaceJson(url: string, credentials: Record<string, string>, body?: unknown) {
@@ -686,6 +744,8 @@ router.get("/cogs/store-catalog", async (req, res): Promise<void> => {
   const linkedIds = new Set(cards.map(card => card.productId));
   res.setHeader("Cache-Control", "private, no-store");
   res.json({ shops, cards: cards.map(card => {
+    // Pricing inputs are returned only by the finance-gated price endpoint.
+    if (typeof card.marketplaceData === "string") card.marketplaceData = publicMarketplaceData(card.marketplaceData);
     const prices = ozonPrices.get(card.storeId)?.get(card.sellerSku);
     const buyer = buyerPrices.get(card.storeId);
     const out = { ...card, buyerPrice: buyer?.bySku.get(card.ozonSku) ?? buyer?.bySeller.get(card.sellerSku) ?? null,
@@ -749,6 +809,100 @@ router.put("/cogs/store-catalog/:storeId/minimum", requireCompanyFinance, async 
   ));
   res.status(204).end();
 });
+
+router.get("/cogs/store-catalog/:storeId/price", requireCompanyFinance, handleStorePrice);
+router.post("/cogs/store-catalog/:storeId/price", requireCompanyFinance, handleStorePrice);
+
+async function handleStorePrice(req: Request, res: Response): Promise<void> {
+  const write = req.method === "POST";
+  const input = write ? req.body : req.query;
+  const sellerSku = typeof input?.sellerSku === "string" ? input.sellerSku.trim() : "";
+  const sizeId = typeof input?.sizeId === "string" ? input.sizeId : "";
+  const storeId = Number(req.params.storeId);
+  if (!Number.isSafeInteger(storeId) || storeId <= 0 || storeId > 2147483647 || !sellerSku || sellerSku.length > 256 || (sizeId && !/^[1-9]\d*$/.test(sizeId))) {
+    res.status(400).json({ error: "Укажите магазин, артикул и размер товара." }); return;
+  }
+  const allowed = req.companyPermissions?.storeAccess;
+  if (Array.isArray(allowed) && !allowed.includes(String(storeId))) {
+    res.status(403).json({ error: "У вашей роли нет доступа к этому магазину." }); return;
+  }
+  const [connection] = await db.select().from(marketplaceConnectionsTable).where(and(eq(marketplaceConnectionsTable.id, storeId),
+    eq(marketplaceConnectionsTable.companyId, companyId(req)), inArray(marketplaceConnectionsTable.marketplace, ["ozon", "wildberries"])));
+  if (!connection) { res.status(404).json({ error: "Магазин недоступен." }); return; }
+  const { rows: [card] } = await pool.query<{ externalId: string; item: Record<string, unknown>; minimum: string | null; updatedAt: Date }>(`
+    SELECT l.external_id AS "externalId", l.item, m.minimum_price::text AS minimum, l.updated_at AS "updatedAt"
+    FROM marketplace_product_links l LEFT JOIN product_store_prices m ON m.product_id=l.product_id AND m.connection_id=l.connection_id
+    WHERE l.connection_id=$1 AND l.seller_sku=$2 AND NOT COALESCE((l.item->>'archived')::boolean,false)
+  `, [storeId, sellerSku]);
+  if (!card) { res.status(404).json({ error: "Активная карточка недоступна." }); return; }
+  res.setHeader("Cache-Control", "private, no-store");
+  const wb = connection.marketplace === "wildberries";
+  try {
+    const metadata = typeof card.item.marketplaceData === "string" ? record(JSON.parse(card.item.marketplaceData)) : {};
+    const setup = wb ? wbPriceSetup(metadata.priceSetup) : undefined;
+    const source = wb ? undefined : await sharedDataset<{ rows: Awaited<ReturnType<typeof loadOzonCatalogPrices>> }>(connection, "catalog-prices", {});
+    const matches = source?.rows.filter(item => item.sku === sellerSku) ?? [];
+    const listed = matches.length === 1 ? matches[0] : undefined;
+    const size = setup?.sizes.find(item => item.id === sizeId);
+    const reported = wb ? size?.price : decimalPrice(listed?.price);
+    const receipt = !write && wb ? await refreshWbPriceReceipt(connection, sellerSku, sizeId, card.externalId)
+      : (await pool.query<PriceReceipt>('SELECT status,task_id AS "taskId",requested_price::text AS "requestedPrice",message,submitted_at AS "submittedAt" FROM marketplace_price_changes WHERE connection_id=$1 AND seller_sku=$2 AND size_id=$3', [storeId, sellerSku, sizeId])).rows[0];
+    const lastReport = wb ? card.updatedAt.getTime() : Date.parse(source?.sync.updatedAt ?? "");
+    const current = reported && receipt?.status === "applied" && receipt.submittedAt.getTime() > lastReport
+      ? decimalPrice(receipt.requestedPrice) ?? reported : reported;
+    const ourMinimum = decimalPrice(card.minimum);
+    const marketplaceMinimum = decimalPrice(listed?.marketplaceMinimum);
+    const oldPrice = decimalPrice(listed?.oldPrice);
+    if (!write) {
+      res.json({ marketplace: connection.marketplace, current, sizes: setup?.sizes, discount: setup?.discount,
+        ourMinimum, marketplaceMinimum, oldPrice, receipt,
+        ...(matches.length > 1 ? { detail: "Ozon вернул несколько цен для одного артикула. Уточните нужный вариант в кабинете Ozon." } : {}),
+      }); return;
+    }
+    const requestId = input?.requestId;
+    const price = decimalPrice(input?.price);
+    if (typeof requestId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requestId) || !price || (wb && !Number.isInteger(price))) {
+      res.status(400).json({ error: wb ? "Введите цену в целых рублях." : "Введите цену больше нуля, до двух знаков после запятой." }); return;
+    }
+    if (!current || (!wb && sizeId) || (wb && (!/^[1-9]\d*$/.test(card.externalId) || !Number.isSafeInteger(Number(card.externalId))))) {
+      res.status(409).json({ error: "Дождитесь загрузки текущей цены и выберите нужный размер." }); return;
+    }
+    if (current !== decimalPrice(input?.expectedPrice) || (wb && setup?.discount !== input?.expectedDiscount) || price === current) {
+      res.status(409).json({ error: "Сверьте текущую цену и скидку перед отправкой. Новая цена должна отличаться от текущей." }); return;
+    }
+    if (marketplaceMinimum && price < marketplaceMinimum || oldPrice && price >= oldPrice) {
+      res.status(409).json({ error: "Новая цена должна быть не ниже минимума Ozon и ниже зачёркнутой цены, если она задана." }); return;
+    }
+    const afterDiscount = wb ? Math.round(price * (100 - setup!.discount)) / 100 : price;
+    if (ourMinimum && afterDiscount < ourMinimum && input?.allowBelowMinimum !== true) {
+      res.status(409).json({ error: "Цена ниже вашего минимума. Подтвердите это в форме." }); return;
+    }
+    const params = [storeId, sellerSku, sizeId, requestId];
+    const claimed = await pool.query(`
+      INSERT INTO marketplace_price_changes(connection_id,seller_sku,size_id,request_id,requested_price,status)
+      VALUES($1,$2,$3,$4,$5,'sending')
+      ON CONFLICT(connection_id,seller_sku,size_id) DO UPDATE
+      SET request_id=$4,requested_price=$5,submitted_at=now(),next_check_at=now(),status='sending',task_id=NULL,message=NULL
+      WHERE marketplace_price_changes.request_id<>$4 AND (marketplace_price_changes.status IN ('applied','rejected')
+        OR ($6 AND (marketplace_price_changes.status='unknown' OR
+          (marketplace_price_changes.status='sending' AND marketplace_price_changes.submitted_at<now()-interval '2 minutes'))))
+    `, [...params, price, input?.verifiedInCabinet === true]);
+    if (!claimed.rowCount) { res.status(409).json({ error: "Заявка уже отправлена. Проверьте её статус." }); return; }
+    let result;
+    try { result = await sendMarketplacePrice(connection, { sellerSku, externalId: card.externalId }, price, sizeId, { oldPrice, marketplaceMinimum }); }
+    catch (error) {
+      result = error instanceof SyncDeferred ? { status: "rejected", message: error.message }
+        : { status: "unknown", message: "Результат не подтверждён. Сверьте цену в кабинете площадки." };
+    }
+    await pool.query(`
+      UPDATE marketplace_price_changes SET status=$5,task_id=$6,message=$7,next_check_at=now()+interval '1 minute'
+      WHERE connection_id=$1 AND seller_sku=$2 AND size_id=$3 AND request_id=$4
+    `, [...params, result.status, result.taskId ?? null, result.message ?? null]);
+    res.json({ ...result, requestedPrice: price.toFixed(2) });
+  } catch (error) {
+    res.status(error instanceof SyncDeferred ? 409 : 502).json({ error: error instanceof SyncDeferred ? error.message : "Не удалось проверить цену. Откройте форму повторно." });
+  }
+}
 
 router.post("/cogs/store-catalog/:storeId/visibility", async (req, res): Promise<void> => {
   const storeId = Number(req.params.storeId);
@@ -844,7 +998,7 @@ router.get("/cogs", async (req, res): Promise<void> => {
   const linksByProduct = new Map<string, typeof links>();
   for (const link of links) linksByProduct.set(link.productId, [...(linksByProduct.get(link.productId) ?? []), link]);
   res.json(rows.map((product) => {
-    const savedLinks = linksByProduct.get(product.id);
+    const savedLinks = linksByProduct.get(product.id)?.map(link => ({ ...link, marketplaceData: publicMarketplaceData(link.marketplaceData) }));
     const marketplaces = savedLinks?.length ? savedLinks : (product.marketplace === "both"
       ? [{ marketplace: "ozon", marketplaceSku: product.sellerSku, externalProductId: "", publicationStatus: product.publicationStatus }, { marketplace: "wildberries", marketplaceSku: product.sellerSku, externalProductId: "", publicationStatus: product.publicationStatus }]
       : [{ marketplace: product.marketplace, marketplaceSku: product.sellerSku, externalProductId: "", publicationStatus: product.publicationStatus }]);
@@ -893,7 +1047,7 @@ router.post("/cogs/import/:marketplace", async (req, res): Promise<void> => {
         externalProductId: item.externalProductId,
         publicationStatus: "published",
         importedAt: new Date(),
-        marketplaceData: item.marketplaceData,
+        marketplaceData: publicMarketplaceData(item.marketplaceData),
         updatedAt: new Date(),
       }).where(eq(cogsProductMarketplacesTable.id, linked.id));
       existing += 1;
@@ -933,10 +1087,10 @@ router.post("/cogs/import/:marketplace", async (req, res): Promise<void> => {
         externalProductId: item.externalProductId,
         publicationStatus: "published",
         importedAt: new Date(),
-        marketplaceData: item.marketplaceData,
+        marketplaceData: publicMarketplaceData(item.marketplaceData),
       }).onConflictDoUpdate({
         target: [cogsProductMarketplacesTable.productId, cogsProductMarketplacesTable.marketplace],
-        set: { marketplaceSku: item.marketplaceSku, externalProductId: item.externalProductId, publicationStatus: "published", importedAt: new Date(), marketplaceData: item.marketplaceData, updatedAt: new Date() },
+        set: { marketplaceSku: item.marketplaceSku, externalProductId: item.externalProductId, publicationStatus: "published", importedAt: new Date(), marketplaceData: publicMarketplaceData(item.marketplaceData), updatedAt: new Date() },
       });
       return productId;
     });
@@ -987,9 +1141,9 @@ router.post("/cogs/:id/publish/:marketplace", async (req, res): Promise<void> =>
   const packageFields = record(body.package);
   const width = Number(packageFields.width), height = Number(packageFields.height), depth = Number(packageFields.depth), weight = Number(packageFields.weight);
   const vat = String(packageFields.vat ?? "");
-  if (explicitShop && marketplace === "ozon" &&
-      (![width, height, depth, weight].every(value => Number.isInteger(value) && value > 0 && value <= 1000000) ||
-        !["0", "0.05", "0.07", "0.1", "0.2", "0.22"].includes(vat))) {
+  const validOzonPackage = [width, height, depth, weight].every(value => Number.isInteger(value) && value > 0 && value <= 1000000)
+    && ["0", "0.05", "0.07", "0.1", "0.2", "0.22"].includes(vat);
+  if (marketplace === "ozon" && (explicitShop || body.package !== undefined) && !validOzonPackage) {
     res.status(400).json({ error: "Укажите габариты упаковки, вес и ставку НДС для Ozon." }); return;
   }
   const images = readImages(product.images);
@@ -1017,20 +1171,25 @@ router.post("/cogs/:id/publish/:marketplace", async (req, res): Promise<void> =>
     `, [connection.id, productId, marketplaceSku]);
     if (duplicate.length) { res.status(409).json({ error: "Карточка уже есть в магазине или отправлена на обработку." }); return; }
   }
-  const configuration = { categoryId, ...(typeId ? { typeId } : {}), attributes };
+  const draft = publicationDraft({ ...body, attributes }, marketplace);
+  const configuration = { categoryId, ...(typeId ? { typeId } : {}), attributes: draft.attributes };
 
   let publicationUrl: string;
   let publicationPayload: object;
-  if (marketplace === "ozon") {
-    const ozonAttributes = attributes.map((value) => record(value));
-    const ozonImportAttributes = [
-      ...ozonAttributes.filter((attribute) => Number(attribute["id"] ?? attribute["attribute_id"]) !== 8229),
-      {
-        id: 8229,
-        complex_id: 0,
-        values: [{ dictionary_value_id: Number(typeId) }],
-      },
-    ];
+  if ("barcode" in draft) {
+    const ozonImportAttributes = draft.attributes.filter(item => !item.complex_id);
+    const complex = new Map<number, Record<string, unknown>[]>();
+    for (const item of draft.attributes) {
+      const id = Number(item.complex_id);
+      if (!id) continue;
+      complex.set(id, [...complex.get(id) ?? [], item]);
+    }
+    if (draft.oldPrice && (!decimalPrice(draft.oldPrice) || Number(draft.oldPrice.replace(",", ".")) <= Number(storePrice))) {
+      res.status(400).json({ error: "Зачёркнутая цена Ozon должна быть выше предельной." }); return;
+    }
+    if (draft.colorImage && !/^https:\/\/\S+$/i.test(draft.colorImage)) {
+      res.status(400).json({ error: "Укажите общедоступную HTTPS-ссылку на изображение цвета Ozon." }); return;
+    }
     publicationUrl = "https://api-seller.ozon.ru/v3/product/import";
     publicationPayload = {
       items: [{
@@ -1040,9 +1199,13 @@ router.post("/cogs/:id/publish/:marketplace", async (req, res): Promise<void> =>
         type_id: Number(typeId),
         price: storePrice,
         currency_code: product.currency,
-        ...(explicitShop ? { width, height, depth, weight, weight_unit: "g", dimension_unit: "mm", vat } : {}),
+        ...(validOzonPackage ? { width, height, depth, weight, weight_unit: "g", dimension_unit: "mm", vat } : {}),
         images,
         attributes: ozonImportAttributes,
+        ...(complex.size ? { complex_attributes: [...complex.values()].map(attributes => ({ attributes })) } : {}),
+        ...(draft.barcode ? { barcode: draft.barcode } : {}),
+        ...(draft.oldPrice ? { old_price: draft.oldPrice.replace(",", ".") } : {}),
+        ...(draft.colorImage ? { color_image: draft.colorImage } : {}),
       }],
     };
   } else {
@@ -1051,6 +1214,21 @@ router.post("/cogs/:id/publish/:marketplace", async (req, res): Promise<void> =>
       res.status(400).json({ error: "ID предмета Wildberries должен быть положительным числом." });
       return;
     }
+    const dimensions = draft.dimensions;
+    const length = Number(dimensions?.depth), height = Number(dimensions?.height), width = Number(dimensions?.width);
+    const weightBrutto = Number(dimensions?.weight.replace(",", "."));
+    const hasDimensions = dimensions && Object.values(dimensions).some(Boolean);
+    if (hasDimensions && (![length, height, width].every(value => Number.isSafeInteger(value) && value > 0)
+      || !/^\d+(?:[.,]\d{1,3})?$/.test(dimensions.weight) || weightBrutto <= 0)) {
+      res.status(400).json({ error: "Укажите габариты упаковки ВБ целыми сантиметрами, вес в килограммах до трёх знаков." }); return;
+    }
+    const sizes = (draft.sizes ?? []).filter(size => size.techSize || size.wbSize || size.barcodes);
+    if (sizes.some(size => !size.techSize)) { res.status(400).json({ error: "Укажите размер для каждой строки ВБ." }); return; }
+    if (new Set(sizes.map(size => size.techSize.toLocaleLowerCase("ru"))).size !== sizes.length) {
+      res.status(400).json({ error: "Размеры ВБ должны различаться." }); return;
+    }
+    const barcodes = sizes.flatMap(size => size.barcodes.split(/[\s,;]+/).filter(Boolean));
+    if (new Set(barcodes).size !== barcodes.length) { res.status(400).json({ error: "Баркоды ВБ должны различаться у разных размеров." }); return; }
     publicationUrl = "https://content-api.wildberries.ru/content/v2/cards/upload";
     publicationPayload = [{
       subjectID,
@@ -1059,8 +1237,13 @@ router.post("/cogs/:id/publish/:marketplace", async (req, res): Promise<void> =>
         title: product.productName,
         description: product.description,
         brand: product.brand,
-        characteristics: attributes,
-        sizes: [{ techSize: "0", ...(explicitShop ? { price: Number(storePrice) } : {}), ...(explicitShop ? {} : { skus: [marketplaceSku] }) }],
+        characteristics: draft.attributes,
+        ...(hasDimensions ? { dimensions: { length, width, height, weightBrutto } } : {}),
+        sizes: sizes.length ? sizes.map(size => ({
+          techSize: size.techSize, ...(size.wbSize ? { wbSize: size.wbSize } : {}),
+          ...(size.barcodes ? { skus: size.barcodes.split(/[\s,;]+/).filter(Boolean) } : {}),
+          ...(explicitShop ? { price: Number(storePrice) } : {}),
+        })) : [{ techSize: "0", ...(explicitShop ? { price: Number(storePrice) } : {}) }],
       }],
     }];
   }
@@ -1195,7 +1378,7 @@ router.post("/cogs", async (req, res): Promise<void> => {
   }
 
   const userId = ownerId(req);
-  const { marketplaces, marketplaceSkus, ...productValues } = parsed;
+  const { marketplaces, marketplaceSkus, publicationDrafts, ...productValues } = parsed;
 
   const [existing] = await db.select({ id: cogsProductsTable.id })
     .from(cogsProductsTable)
@@ -1229,11 +1412,13 @@ router.post("/cogs", async (req, res): Promise<void> => {
       productId: product.id,
       marketplace,
       marketplaceSku: marketplaceSkus[marketplace] || parsed.sellerSku,
+      marketplaceData: marketplaceDraftData(undefined, publicationDrafts[marketplace], marketplace),
     }))).onConflictDoNothing();
 
     return [{ ...product, marketplaces: marketplaces.map((marketplace) => ({
       marketplace,
       marketplaceSku: marketplaceSkus[marketplace] || parsed.sellerSku,
+      marketplaceData: marketplaceDraftData(undefined, publicationDrafts[marketplace], marketplace),
       externalProductId: "",
       publicationStatus: "draft",
     })) }];
@@ -1258,7 +1443,7 @@ router.put("/cogs/:id", async (req, res): Promise<void> => {
   }
 
   const userId = ownerId(req);
-  const { marketplaces, marketplaceSkus, ...productValues } = parsed;
+  const { marketplaces, marketplaceSkus, publicationDrafts, ...productValues } = parsed;
   const existing = await findOwnedProduct(productId, companyId(req));
 
   if (!existing) {
@@ -1307,11 +1492,13 @@ router.put("/cogs/:id", async (req, res): Promise<void> => {
     }
     for (const marketplace of marketplaces) {
       const marketplaceSku = marketplaceSkus[marketplace] || parsed.sellerSku;
+      const existingLink = currentLinks.find(link => link.marketplace === marketplace);
+      const marketplaceData = marketplaceDraftData(existingLink?.marketplaceData, publicationDrafts[marketplace], marketplace);
       await tx.insert(cogsProductMarketplacesTable).values({
-        ownerId: userId, companyId: companyId(req), productId: existing.id, marketplace, marketplaceSku,
+        ownerId: userId, companyId: companyId(req), productId: existing.id, marketplace, marketplaceSku, marketplaceData,
       }).onConflictDoUpdate({
         target: [cogsProductMarketplacesTable.productId, cogsProductMarketplacesTable.marketplace],
-        set: { marketplaceSku, updatedAt: new Date() },
+        set: { marketplaceSku, marketplaceData, updatedAt: new Date() },
       });
     }
 
