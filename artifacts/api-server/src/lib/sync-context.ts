@@ -63,6 +63,7 @@ export function syncPolicy(url: string): { group: string; interval: number; ttl:
     if (pathname === '/api/analytics/v1/order-feed') return { group: 'wb:order-feed', interval: 3 * 3600_000, ttl: 6 * 3600_000 };
     if (hostname === 'returns-api.wildberries.ru') return { group: 'wb:claims', interval: 3600_000, ttl: 3600_000 };
     if (hostname === 'advert-api.wildberries.ru' && pathname === '/api/advert/v4/fullstats') return { group: 'wb:ads-stats', interval: 3600_000, ttl: 6 * 3600_000 };
+    if (hostname === 'advert-api.wildberries.ru' && pathname === '/adv/v1/normquery/stats') return { group: 'wb:search-clusters', interval: 30 * 60_000, ttl: 6 * 3600_000 };
     if (hostname === 'advert-api.wildberries.ru' && pathname === '/api/advert/v3/adverts') return { group: 'wb:ads-list', interval: 60 * 60_000, ttl: 6 * 3600_000 };
     if (hostname === 'dp-calendar-api.wildberries.ru') return { group: 'wb:calendar', interval: 60 * 60_000, ttl: 6 * 3600_000 };
     if (pathname.includes('/sales-reports/')) return { group: 'wb:finance', interval: 12 * 3600_000, ttl: 12 * 3600_000 };
@@ -93,6 +94,7 @@ export function assertReplaySafe(url: string, method: string): void {
     'GET https://returns-api.wildberries.ru/api/v1/claims',
     'GET https://advert-api.wildberries.ru/api/advert/v3/adverts',
     'GET https://advert-api.wildberries.ru/api/advert/v4/fullstats',
+    'POST https://advert-api.wildberries.ru/adv/v1/normquery/stats',
     'GET https://dp-calendar-api.wildberries.ru/api/v1/calendar/promotions',
     'GET https://dp-calendar-api.wildberries.ru/api/v1/calendar/promotions/nomenclatures',
     'POST https://finance-api.wildberries.ru/api/finance/v1/sales-reports/detailed',
@@ -100,6 +102,7 @@ export function assertReplaySafe(url: string, method: string): void {
     'POST https://content-api.wildberries.ru/content/v2/get/cards/trash',
     'GET https://discounts-prices-api.wildberries.ru/api/v2/list/goods/filter',
     'POST https://api-seller.ozon.ru/v1/analytics/data',
+    'POST https://api-seller.ozon.ru/v1/analytics/product-queries/details',
     'POST https://api-seller.ozon.ru/v1/seller/info',
     'POST https://api-seller.ozon.ru/v1/finance/accrual/by-day',
     'POST https://api-seller.ozon.ru/v1/finance/accrual/types',

@@ -208,9 +208,13 @@ export function bindOzonCertificate(storeId: number, certificateId: string, skus
   }, false);
 }
 
-export function getCogsMinPrices(targetMarginPercent: number): Promise<CogsMinPriceResult> {
+export function getCogsMinPrices(targetMarginPercent: number, selection?: { storeId: number; productId: string }): Promise<CogsMinPriceResult> {
   const query = new URLSearchParams({ targetMarginPercent: String(targetMarginPercent) });
-  return request(`/api/cogs/min-prices?${query}`);
+  if (selection) {
+    query.set("storeId", String(selection.storeId));
+    query.set("productId", selection.productId);
+  }
+  return request(`/api/cogs/min-prices?${query}`, undefined, !selection);
 }
 
 export function importMarketplaceProducts(marketplace: "ozon" | "wildberries"): Promise<{ imported: number; existing: number }> {

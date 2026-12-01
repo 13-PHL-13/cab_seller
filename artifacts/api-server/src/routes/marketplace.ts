@@ -1,4 +1,4 @@
-import { SyncDeferred, mergeSyncStatuses } from '../lib/sync-context';
+import { SyncDeferred, SyncRejected, mergeSyncStatuses } from '../lib/sync-context';
 import { sharedDataset, sharedSnapshot, datasetStatuses, type SyncStatus } from '../lib/marketplace-sync';
 import { getOzonFinanceReport } from "../lib/marketplace-finance-ozon";
 import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
@@ -17,7 +17,7 @@ import { routerBalance } from '../lib/ai-balance';
 import { dashboardWindow, dashboardStoreData } from '../lib/dashboard-layout';
 import { applyWbOrderFeed, wbOrderFeedWindow, type loadWbOrderFeed, type OrderSource } from '../lib/marketplace-orders';
 import type { loadAttention } from '../lib/marketplace-attention';
-import type { loadActionProducts, MarketingData } from '../lib/marketplace-promotion';
+import type { loadActionProducts, loadOzonSearchTerms, MarketingData } from '../lib/marketplace-promotion';
 import { loadOzonGeneratedReport, ozonReportWindow } from '../lib/ozon-generated-reports';
 import type { MarketplaceConnection } from '@workspace/db';
 import { cogsProductMarketplacesTable } from "@workspace/db/schema";
@@ -606,6 +606,45 @@ router.get('/marketplace/promotion', async (req, res): Promise<void> => {
   }));
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ ...window, canSeeFinance, shops });
+});
+
+router.get('/marketplace/promotion/search-terms', async (req, res): Promise<void> => {
+  const storeId = storeIdFromRequest(req);
+  if (!storeId) { res.status(400).json({ error: 'Выберите магазин.' }); return; }
+  const allowed = allowedStoreIds(req);
+  const company = companyIdFromRequest(req);
+  const [connection] = (await Promise.all((['ozon', 'wildberries'] as const).map(platform =>
+    findConnections(company, platform, storeId, allowed)
+  ))).flatMap(rows => rows ?? []);
+  if (!connection) { res.status(404).json({ error: 'Магазин недоступен.' }); return; }
+
+  res.setHeader('Cache-Control', 'private, no-store');
+  const window = dashboardWindow(req.query.period === 'previous' ? 'previous' : 'current');
+  const isOzon = connection.marketplace === 'ozon';
+  const products = isOzon ? (await placementCatalog(connection)).filter(row => /^[1-9]\d*$/.test(row.sku ?? ''))
+    .map(({ sku, sellerSku, name }) => ({ sku, sellerSku, name }))
+    .sort((a, b) => a.sellerSku.localeCompare(b.sellerSku, 'ru')) : [];
+  const requestedSku = req.query.sku;
+  const product = requestedSku === undefined ? products[0] : products.find(row => row.sku === requestedSku);
+  if (isOzon && requestedSku !== undefined && !product) {
+    res.status(404).json({ error: 'Товар недоступен в этом магазине.' }); return;
+  }
+  if (isOzon && !product) {
+    res.json({ products, detail: 'Для отчёта нужен загруженный каталог Ozon с витринными SKU.' }); return;
+  }
+  const today = dashboardWindow('current').to;
+  const yesterday = new Date(Date.parse(today + 'T00:00:00Z') - 86400_000).toISOString().slice(0, 10);
+  const to = isOzon && window.to > yesterday ? yesterday : window.to;
+  try {
+    const report = await sharedDataset<Awaited<ReturnType<typeof loadOzonSearchTerms>>>(connection, 'search-terms',
+      { from: window.from, to, ...(product ? { sku: product.sku } : {}) });
+    res.json({ ...report, products, sku: product?.sku });
+  } catch (error) {
+    const detail = error instanceof SyncRejected && [401, 403].includes(error.status)
+      ? 'Площадка ограничила доступ к отчёту. Проверьте права API-ключа и доступность аналитики в кабинете.'
+      : errorMessage(error);
+    res.json({ products, sku: product?.sku, detail, ...(error instanceof SyncDeferred ? { pending: true } : {}) });
+  }
 });
 
 router.get('/marketplace/promotion/actions/:actionId', async (req, res): Promise<void> => {

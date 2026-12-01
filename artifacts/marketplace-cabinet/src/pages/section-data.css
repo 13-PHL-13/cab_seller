@@ -17,6 +17,19 @@
 .catalog-store-card { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
 .catalog-store-card small { margin-inline-start:6px; }
 .catalog-sparkline { display:block; min-width:105px; }
+.catalog-sparkline-value { display:block; font-size:11px; line-height:1.25; font-variant-numeric:tabular-nums; color:#18312b; }
+.product-chart-stores { margin: 4px 0 10px; padding: 0; list-style: none; }
+.product-chart-stores li { display:flex; align-items:center; gap:7px; }
+.product-chart-stores li > span { width:8px; height:8px; border-radius:50%; flex:none; }
+.product-chart-shop-label {
+  font: 650 10px system-ui, sans-serif;
+  fill: #fff;
+  stroke: #15324a;
+  stroke-width: 1.8px;
+  paint-order: stroke;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
 .catalog-edit form { display:grid; gap:10px; }
 .catalog-edit label { display:grid; gap:4px; max-width:420px; }
 .certificate-form { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; padding:12px 0; max-width:500px; min-width:0; }

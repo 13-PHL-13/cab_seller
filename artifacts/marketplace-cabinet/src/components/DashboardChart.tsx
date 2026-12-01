@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { chartNumber, placeValueLabels } from "./chart-value-labels";
 import {
   change,
   money,
@@ -73,19 +74,22 @@ export default function DashboardChart({
     hits = useRef<Array<SVGGElement | null>>([]);
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) =>
-      setWidth(Math.max(520, entry.contentRect.width)),
+      setWidth(Math.max(1, Math.floor(entry.contentRect.width))),
     );
     if (container.current) observer.observe(container.current);
     return () => observer.disconnect();
   }, []);
+  const compact = width < 520;
   const W = width,
     H = bar ? 166 : 150,
-    left = 62,
-    right = 18,
+    left = compact ? 42 : 62,
+    right = compact ? 12 : 18,
     top = bar ? 25 : 16,
     bottom = H - 34,
-    step = (W - left - right) / 14,
+    step = Math.max(1, W - left - right) / Math.max(1, dates.length),
     x = (i: number) => left + (i + 0.5) * step;
+  const lastDate = dates.length - 1;
+  const dateSpacing = compact ? Math.ceil(37 / step) : 1;
   const all = series
       .flatMap((s) => s.values)
       .filter((v): v is number => v !== null && Number.isFinite(v)),
@@ -106,13 +110,22 @@ export default function DashboardChart({
             ? 1000
             : 1
         : 1;
-  const format = (n: number | null) =>
-      unit === "money" ? money(n) : quantity(n),
-    label = (date: string) =>
+  const label = (date: string) =>
       new Date(date + "T12:00:00Z").toLocaleDateString("ru-RU", {
         day: "2-digit",
         month: "2-digit",
       });
+  const valueLabels = placeValueLabels(series.flatMap((line, lineIndex) => {
+    const last = line.values.findLastIndex(value => value !== null && Number.isFinite(value));
+    const peak = line.values.reduce<number>((max, value) => value === null ? max : Math.max(max, value), -Infinity);
+    return line.values.flatMap((value, index) => value === null || !Number.isFinite(value) ? [] : [{
+      key: lineIndex + ":" + index,
+      x: x(index), y: Math.max(11, y(value) - 8),
+      text: unit === "money" ? chartNumber(value / divisor) : chartNumber(value, compact),
+      priority: (line.previous ? -10 : 0) + (index === last ? 4 : value === peak ? 3 : 0),
+      color: line.previous ? "#596a62" : "#18312b",
+    }]);
+  }), left - 7, W - 2);
   function segments(values: Array<number | null>) {
     const parts: Array<Array<[number, number]>> = [];
     let part: Array<[number, number]> = [];
@@ -146,9 +159,8 @@ export default function DashboardChart({
   return (
     <div
       className="dashboard-chart"
-      ref={container}
     >
-      <div className="plot">
+      <div className="plot" ref={container}>
         <svg
           className="time-chart"
           data-chart-unit={unit}
@@ -203,14 +215,14 @@ export default function DashboardChart({
                 y2={bottom}
                 className="vertical-grid"
               />
-              <text
+              {(i === lastDate || i % dateSpacing === 0 && lastDate - i >= dateSpacing) && <text
                 x={x(i)}
                 y={H - 11}
                 textAnchor="middle"
                 className="date-label"
               >
                 {label(date)}
-              </text>
+              </text>}
             </g>
           ))}
           {(bar
@@ -229,21 +241,9 @@ export default function DashboardChart({
                         y={y(v)}
                         width={step * 0.6}
                         height={Math.max(0, bottom - y(v))}
-                        rx={8}
+                        rx={Math.min(8, step * 0.25)}
                         fill={s.color}
                       />
-                      <text
-                        x={x(i)}
-                        y={y(v) - 8}
-                        textAnchor="middle"
-                        className="bar-value"
-                      >
-                        {unit === "money"
-                          ? (v / divisor).toLocaleString("ru-RU", {
-                              maximumFractionDigits: 1,
-                            })
-                          : quantity(v)}
-                      </text>
                     </g>
                   ),
                 )
@@ -280,6 +280,8 @@ export default function DashboardChart({
               )}
             </g>
           ))}
+          {valueLabels.map(item => <text key={item.key} x={item.x} y={item.y}
+            fill={item.color} textAnchor="middle" className="chart-value-label" aria-hidden="true">{item.text}</text>)}
           {!all.length && (
             <text
               x={W / 2}
@@ -300,16 +302,16 @@ export default function DashboardChart({
               tabIndex={0}
               role="button"
               aria-label={label(date) + ": показать все показатели"}
-              onPointerEnter={() => setActive(i)}
+              onPointerEnter={event => { if (event.pointerType !== "touch") setActive(i); }}
               onClick={() => setActive(i)}
               onFocus={() => setActive(i)}
               onBlur={() => setActive(null)}
               onKeyDown={(e) => {
                 let next: number | null = null;
                 if (e.key === "ArrowLeft") next = Math.max(0, i - 1);
-                if (e.key === "ArrowRight") next = Math.min(13, i + 1);
+                if (e.key === "ArrowRight") next = Math.min(lastDate, i + 1);
                 if (e.key === "Home") next = 0;
-                if (e.key === "End") next = 13;
+                if (e.key === "End") next = lastDate;
                 if (next !== null) {
                   e.preventDefault();
                   hits.current[next]?.focus();
@@ -341,7 +343,8 @@ export default function DashboardChart({
       >
         {active === null ? (
           <p className="chart-detail-hint">
-            Наведите на дату графика, чтобы увидеть показатели
+            <span className="chart-hover-hint">Наведите на дату графика, чтобы увидеть показатели</span>
+            <span className="chart-tap-hint">Нажмите на график, чтобы увидеть показатели за день</span>
           </p>
         ) : (
           <div

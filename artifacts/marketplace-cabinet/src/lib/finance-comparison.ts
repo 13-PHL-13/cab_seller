@@ -1,11 +1,12 @@
 import {calendarDays,completeSum} from './dashboard-model.ts';
 
-export function previousFinancePeriod(today:string){
-  const current=new Date(today+'T00:00:00Z');
-  const last=new Date(Date.UTC(current.getUTCFullYear(),current.getUTCMonth(),0));
-  const from=last.toISOString().slice(0,7)+'-01';
-  const comparable=current.getUTCDate()<=last.getUTCDate();
-  return {from,to:from.slice(0,8)+String(Math.min(current.getUTCDate(),last.getUTCDate())).padStart(2,'0'),sourceTo:last.toISOString().slice(0,10),comparable};
+export function completedFinanceWindows(today: string) {
+  const midnight = Date.parse(today + 'T00:00:00Z');
+  const date = (daysAgo: number) => new Date(midnight - daysAgo * 86400_000).toISOString().slice(0, 10);
+  return {
+    current: { from: date(30), to: date(1) },
+    previous: { from: date(60), to: date(31) },
+  };
 }
 
 type Amounts={revenue:number|null;expenses:number|null;commission:number|null;logistics:number|null;other:number|null};

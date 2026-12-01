@@ -139,7 +139,7 @@ export async function getWildberriesFinanceReport(
   for (;;) {
     const page = await financeRequest(
       "https://finance-api.wildberries.ru/api/finance/v1/sales-reports/detailed", apiKey,
-      { dateFrom: `${from}T00:00:00`, dateTo: `${to}T23:59:59`, period: "daily", limit: 100000, rrdId, fields: FIELDS },
+      { dateFrom: `${from}T00:00:00+03:00`, dateTo: `${to}T23:59:59+03:00`, period: "daily", limit: 100000, rrdId, fields: FIELDS },
     );
     for (let i=0; i<page.length; i++) {
       const id = record(page[i]).rrdId;

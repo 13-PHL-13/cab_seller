@@ -53,6 +53,16 @@ body {
 button { font-family: inherit; }
 input, select, textarea { font-family: inherit; }
 
+.chart-value-label {
+  font: 650 11px system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  paint-order: stroke;
+  stroke: #fff;
+  stroke-width: 2px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
 /* ---------- Каркас ---------- */
 .app { display: flex; min-height: 100vh; }
 

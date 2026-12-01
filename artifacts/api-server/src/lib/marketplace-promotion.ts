@@ -5,10 +5,12 @@ import { parsePerformanceCredentials, type OzonStoreCredentials } from './ozon-p
 type Json = Record<string, unknown>;
 export type Campaign = {
   id: string; name: string; type: string; status: string; settings: Array<{ name: string; value: string }>;
+  searchItems?: number[];
 };
 export type CampaignDay = { id: string; date: string; orders: number | null; expense: number | null; orderAmount: number | null; placement?: string; views?: number | null; clicks?: number | null };
+export type SearchTerm = { text: string; views: number | null; clicks: number | null; buyers: number | null; orders: number | null };
 export type Action = { id: string; name: string; type: string; from: string; to: string; eligible: number | null; participating: number | null };
-export type MarketingData = { campaigns: Campaign[]; days: CampaignDay[]; actions: Action[]; errors: string[] };
+export type MarketingData = { campaigns: Campaign[]; days: CampaignDay[]; actions: Action[]; errors: string[]; campaignReportVersion?: number };
 export type ActionProduct = { id: string; inAction: boolean; price: number | null; limit: number | null };
 
 const record = (value: unknown): Json => value !== null && typeof value === 'object' ? value as Json : {};
@@ -64,6 +66,7 @@ async function wbCampaigns(apiKey: string) {
       const times = record(row.timestamps);
       result.set(id, {
         id, name: text(info.name) || 'Кампания ' + id, status: text(row.status), type,
+        searchItems: list(row.nms).map(item => Number(item.nmId ?? item.nm_id)).filter(id => Number.isSafeInteger(id) && id > 0),
         settings: [
           { name: 'Тип оплаты', value: type },
           { name: 'Зоны показов', value: Array.isArray(info.placements) ? info.placements.map(text).join(', ') : '' },
@@ -153,9 +156,8 @@ function csvCells(line: string, separator: string) {
   return [...cells, current.trim()];
 }
 
-async function ozonDays(headers: Record<string, string>, from: string, to: string) {
-  const response = await request('https://api-performance.ozon.ru/api/client/statistics/daily?' + new URLSearchParams({ dateFrom: from, dateTo: to }), headers);
-  const [header, ...lines] = (await response.text()).replace(/^\uFEFF/, '').trim().split(/\r?\n/);
+export function parseOzonCampaignDays(csv: string): CampaignDay[] {
+  const [header, ...lines] = csv.replace(/^\uFEFF/, '').trim().split(/\r?\n/);
   if (!header) throw new Error('Ozon не вернул статистику кампаний.');
   const separator = header.includes(';') ? ';' : header.includes('\t') ? '\t' : ',';
   const titles = csvCells(header, separator).map(cell => cell.toLocaleLowerCase('ru'));
@@ -164,13 +166,75 @@ async function ozonDays(headers: Record<string, string>, from: string, to: strin
   const expense = titles.findIndex(cell => /^расход/.test(cell));
   const orders = titles.findIndex(cell => /заказы.*(шт|штук)/.test(cell));
   const total = titles.findIndex(cell => /заказы.*(₽|руб)/.test(cell));
-  if (id < 0 || day < 0 || expense < 0 || orders < 0) throw new Error('Ozon вернул неизвестный формат отчёта по кампаниям.');
+  const views = titles.findIndex(cell => cell === 'показы');
+  const clicks = titles.findIndex(cell => cell === 'клики');
+  if (id < 0 || day < 0 || [expense, orders, views, clicks].every(index => index < 0)) {
+    throw new Error('Ozon вернул неизвестный формат отчёта по кампаниям.');
+  }
   return lines.flatMap(line => {
     const cells = csvCells(line, separator);
     const date = cells[day]?.replace(/^(\d{2})\.(\d{2})\.(\d{4})$/, '$3-$2-$1');
     return cells[id] && /^\d{4}-\d{2}-\d{2}$/.test(date ?? '')
-      ? [{ id: cells[id], date, orders: number(cells[orders]), expense: number(cells[expense]), orderAmount: number(cells[total]) }] : [];
+      ? [{ id: cells[id], date, orders: number(cells[orders]), expense: number(cells[expense]), orderAmount: number(cells[total]),
+          views: number(cells[views]), clicks: number(cells[clicks]) }] : [];
   });
+}
+
+async function ozonDays(headers: Record<string, string>, from: string, to: string) {
+  const response = await request('https://api-performance.ozon.ru/api/client/statistics/daily?' + new URLSearchParams({ dateFrom: from, dateTo: to }), headers);
+  return parseOzonCampaignDays(await response.text());
+}
+
+export async function loadWbSearchTerms(apiKey: string, from: string, to: string) {
+  const campaigns = await wbCampaigns(apiKey);
+  const items = campaigns.filter(campaign => ['7', '9', '11'].includes(campaign.status))
+    .flatMap(campaign => [...new Set(campaign.searchItems)].map(nmId => ({ advertId: Number(campaign.id), nmId })))
+    .filter(item => Number.isSafeInteger(item.advertId) && item.advertId > 0)
+    .sort((a, b) => a.advertId - b.advertId || a.nmId - b.nmId);
+  const terms = new Map<string, SearchTerm>();
+  let partial = false;
+  for (let offset = 0; offset < items.length; offset += 100) {
+    const response = await providerFetch('https://advert-api.wildberries.ru/adv/v1/normquery/stats', {
+      method: 'POST', headers: { Authorization: apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from, to, items: items.slice(offset, offset + 100) }),
+    }).catch(error => {
+      if (offset && error instanceof SyncDeferred) return null;
+      throw error;
+    });
+    if (!response) { partial = true; break; }
+    if (response.status === 204) continue;
+    if (!response.ok) throw new SyncRejected(response.status);
+    const data = record(await response.json());
+    if (!Array.isArray(data.items)) throw new Error('ВБ: в ответе нет статистики по поисковым кластерам.');
+    for (const item of list(data.items)) for (const day of list(item.dailyStats)) {
+      const stat = record(day.stat);
+      const phrase = text(stat.normQuery).trim();
+      if (!phrase) continue;
+      const prior = terms.get(phrase);
+      const sum = (field: 'views' | 'clicks' | 'orders') => {
+        const value = number(stat[field]);
+        return value === null || prior?.[field] === null ? null : (prior?.[field] ?? 0) + value;
+      };
+      terms.set(phrase, { text: phrase, views: sum('views'), clicks: sum('clicks'), orders: sum('orders'), buyers: null });
+    }
+  }
+  return { terms: [...terms.values()].sort((a, b) => (b.views ?? -1) - (a.views ?? -1)).slice(0, 15), partial, from, to };
+}
+
+export async function loadOzonSearchTerms(credentials: OzonStoreCredentials, sku: string, from: string, to: string) {
+  const response = await providerFetch('https://api-seller.ozon.ru/v1/analytics/product-queries/details', {
+    method: 'POST', headers: { 'Client-Id': credentials.clientId, 'Api-Key': credentials.apiKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ skus: [sku], date_from: from + 'T00:00:00Z', date_to: to + 'T23:59:59Z',
+      page: 0, page_size: 15, limit_by_sku: 15, sort_by: 'BY_SEARCHES', sort_dir: 'DESCENDING' }),
+  });
+  if (!response.ok) throw new SyncRejected(response.status);
+  const data = record(await response.json());
+  if (!Array.isArray(data.queries)) throw new Error('Ozon: в ответе нет поисковых запросов товара.');
+  const period = record(data.analytics_period);
+  return { terms: list(data.queries).flatMap((item): SearchTerm[] => {
+    const phrase = text(item.query).trim();
+    return phrase ? [{ text: phrase, buyers: number(item.unique_search_users), orders: number(item.order_count), views: null, clicks: null }] : [];
+  }), partial: false, from: text(period.date_from).slice(0, 10) || from, to: text(period.date_to).slice(0, 10) || to };
 }
 
 async function ozonActions(credentials: OzonStoreCredentials) {
@@ -278,5 +342,5 @@ export async function loadMarketing(
   const days = campaigns.length
     ? await recover('Статистика', isWb ? wbDays(credentials.apiKey, campaigns, from, to) : headers!.then(value => ozonDays(value, from, to)))
     : [];
-  return { campaigns, days, actions, errors };
+  return { campaigns, days, actions, errors, campaignReportVersion: 2 };
 }

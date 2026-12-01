@@ -14,6 +14,16 @@ export function dashboardWindow(
     ? { from: shift(-27), to: shift(-14) }
     : { from: shift(-13), to: today };
 }
+
+export function completedFinanceWindows(now = new Date()) {
+  const today = dashboardWindow("current", now).to;
+  const midnight = Date.parse(today + "T00:00:00Z");
+  const date = (daysAgo: number) => new Date(midnight - daysAgo * 86400_000).toISOString().slice(0, 10);
+  return {
+    current: { from: date(30), to: date(1) },
+    previous: { from: date(60), to: date(31) },
+  };
+}
 export function dashboardStoreData(
   snapshot: MarketplaceSnapshot,
   platform: "ozon" | "wildberries",

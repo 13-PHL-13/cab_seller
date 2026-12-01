@@ -20,7 +20,7 @@ import { workspaceRequest as request } from "@/lib/collaboration-api";
 import { getDashboardWindow } from "@/lib/dashboard-api";
 import SalesDetails from "./SalesDetails";
 import SalesAttention from "./SalesAttention";
-import {previousFinancePeriod,financePeriodAmounts,financeComparisonBaseline} from '@/lib/finance-comparison';
+import {completedFinanceWindows,financePeriodAmounts,financeComparisonBaseline} from '@/lib/finance-comparison';
 import {
   completeSum,
   change,
@@ -440,15 +440,9 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
     }>({}),
     [loading, setLoading] = useState(true),
     [errors, setErrors] = useState<string[]>([]);
-  const [groups, setGroups] = useState({
-      orders: true,
-      bought: true,
-      funnel: true,
-    }),
-    [collapsed, setCollapsed] = useState<Set<string>>(new Set()),
-    [financeOpen, setFinanceOpen] = useState<Set<string>>(
-      new Set(metricLabels.map((m) => m[0])),
-    ),
+  const [ordersExpanded, setOrdersExpanded] = useState(true);
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set()),
+    [financeOpen, setFinanceOpen] = useState<Set<string>>(new Set(metricLabels.map((m) => m[0]))),
     [units, setUnits] = useState<Record<string, "count" | "money">>({});
   const [reports, setReports] = useState<
       Record<number, WildberriesFinanceReport>
@@ -513,9 +507,8 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
     ),
     selected = available.filter((s) => !store || String(s.id) === store),
     platforms = [...new Set(selected.map((s) => s.marketplace))];
-  const companyMonth = localToday().slice(0, 7) + "-01",
-    today = localToday(),
-    financePrevious=previousFinancePeriod(today),
+  const today = localToday(),
+    { current: financeCurrent, previous: financePrevious } = completedFinanceWindows(today),
     chosen = windows[period] ?? fallbackWindow(),
     previous = period === "current" ? windows.previous : undefined,
     dates = calendarDays(chosen.from, chosen.to);
@@ -590,8 +583,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
         request<WildberriesFinanceReport>(
           "/api/marketplace/finance/wildberries?" +
             new URLSearchParams({
-              from: companyMonth,
-              to: today,
+              ...financeCurrent,
               storeId: String(s.id),
             }),
         ),
@@ -608,8 +600,8 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
       setFinanceErrors(current=>[...current.filter(message=>message.startsWith('Ozon · ')),...warnings]);
     });
     void Promise.all(ozon.map(async s=>({store:s,results:await Promise.allSettled([
-      request<OzonFinanceReport>('/api/marketplace/finance/ozon?'+new URLSearchParams({from:companyMonth,to:today,storeId:String(s.id)})),
-      request<OzonFinanceReport>('/api/marketplace/finance/ozon?'+new URLSearchParams({from:financePrevious.from,to:financePrevious.sourceTo,storeId:String(s.id)})),
+      request<OzonFinanceReport>('/api/marketplace/finance/ozon?'+new URLSearchParams({...financeCurrent,storeId:String(s.id)})),
+      request<OzonFinanceReport>('/api/marketplace/finance/ozon?'+new URLSearchParams({...financePrevious,storeId:String(s.id)})),
     ])}))).then(results=>{
       if(!active)return;
       const next:Record<number,OzonFinanceReport>={};
@@ -624,7 +616,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
     if (platform === "all" && !store)
       void request<SellerExpensesReport>(
         "/api/marketplace/finance/expenses?" +
-          new URLSearchParams({ from: companyMonth, to: today }),
+          new URLSearchParams(financeCurrent),
       )
         .then((r) => {
           if (active) setExtra(r.total);
@@ -637,7 +629,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
       active = false;
       window.clearInterval(timer);
     };
-  }, [canFinance, stores, platform, store, companyMonth, today]);
+  }, [canFinance, stores, platform, store, today]);
   const finances = useMemo(
     () =>
       Object.fromEntries(
@@ -648,11 +640,12 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
             const ozon=ozonReports[s.id];
             result.revenue=ozon?.dashboard?.revenue??null;
             result.expenses=ozon?.dashboard?.expenses??null;
+            result.ads=ozon?.expenseBreakdown?.ads??null;
             // ordered_units is not financial sold quantity; no COGS substitution.
             if(ozon&&!ozon.productSalesMetric&&ozon.catalogCost?.unmatchedUnits===0)result.cost=ozon.catalogCost.costOfGoods;
             return [s.id,result];
           }
-          if (report && !report.incomplete) {
+          if (report && !report.incomplete && report.rowsCount > 0) {
             result.revenue = report.totals.retailAmount;
             result.expenses = completeSum([
               report.totals.marketplaceReward,
@@ -665,7 +658,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
             ]);
             if (
               report.catalogCost?.unmatchedUnits === 0 &&
-              (report.soldItems.length > 0 || report.rowsCount === 0)
+              report.soldItems.length > 0
             )
               result.cost = report.catalogCost.costOfGoods;
           }
@@ -675,7 +668,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
     [reports,ozonReports, selected.map((s) => s.id).join(",")],
   ) as Record<number, Finance>;
   const previousFinances=Object.fromEntries(selected.map(store=>{
-    const amounts=financePrevious.comparable?financePeriodAmounts(previousOzonReports[store.id],financePrevious.from,financePrevious.to):undefined;
+    const amounts=financePeriodAmounts(previousOzonReports[store.id],financePrevious.from,financePrevious.to);
     return [store.id,{...blankFinance(),revenue:amounts?.revenue??null,expenses:amounts?.expenses??null}];
   })) as Record<number,Finance>;
   const financeBaseline=(own:MarketplaceStore[],key:FinanceKey)=>financeComparisonBaseline(own,finances,previousFinances,key);
@@ -792,7 +785,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
       return next;
     });
   const anyExpanded =
-    groups.orders || groups.bought || groups.funnel || financeOpen.size > 0;
+    ordersExpanded || financeOpen.size > 0;
   function toggleAll() {
     const next = !anyExpanded;
     let destination: string | undefined;
@@ -802,7 +795,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
       ].find((el) => el.getBoundingClientRect().bottom > 96);
       destination = block?.dataset.primary ?? block?.id;
     }
-    setGroups({ orders: next, bought: next, funnel: next });
+    setOrdersExpanded(next);
     setCollapsed(new Set());
     setFinanceOpen(new Set(next ? metricLabels.map((m) => m[0]) : []));
     if (destination)
@@ -918,7 +911,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
         current={currentPoints}
         previous={previousPoints.map((p,index)=>Object.fromEntries(Object.entries(p).map(([key,value])=>[key,key==='date'||comparable(key as DashboardMetric,index)?value:null])) as DashboardPoint)}
         unit={kind === "funnel" ? "count" : unit}
-        bar={aggregate && kind !== "funnel"}
+        bar={kind === "bought" || (aggregate && kind === "orders")}
       />
       </>
     );
@@ -1111,21 +1104,16 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
         </div>
       )}
       {view === "dashboard" && selected.length > 0 && <SalesAttention dashboard platform={platform} store={store} />}
-      {view !== "funnel" && (["orders", "bought"] as const).map((kind) => {
-        const graphStores = kind !== "bought" ? selected : view === "dashboard" ? wbStores : selected.filter(item => {
-          const data = chosen.stores.find(store => store.id === item.id)?.data;
-          return item.marketplace === "wildberries" || data?.subscription?.advancedAnalytics === true
-            || data?.daily.some(point => typeof point.bought === "number");
-        });
-        const chartTitle = view === "sales" ? kind === "orders" ? "Динамика заказов" : "Динамика выкупов"
-          : kind === "orders" ? "Заказы" : "Выкупы";
+      {view !== "funnel" && (() => {
+        const kind = "orders";
+        const graphStores = selected;
+        const chartTitle = view === "sales" ? "Динамика заказов" : "Заказы";
         const breakdown = view === "sales" ? graphStores.map(item => ({
           p: item.marketplace, own: [item], label: platformName(item.marketplace) + " · " + item.storeName, key: String(item.id),
         })) : [...new Set(graphStores.map(item => item.marketplace))].map(p => ({
           p, own: graphStores.filter(item => item.marketplace === p), label: platformName(p), key: p,
         }));
         const grouping = view === "sales" ? " по магазинам" : " по площадкам";
-        if (kind === "bought" && !graphStores.length) return null;
         return (
         <Fragment key={kind}>
           <Block
@@ -1149,25 +1137,25 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
           </Block>
           <section className="breakdown-section" data-primary={kind + "-chart"}>
             <div className="section-heading">
-              <h2>{kind === "orders" ? "Заказы" : "Выкупы"}{grouping}</h2>
+              <h2>Заказы{grouping}</h2>
               <Toggle
-                open={groups[kind]}
+                open={ordersExpanded}
                 primary
                 label={
                   "графики " +
-                  (kind === "orders" ? "заказов" : "выкупов") +
+                  "заказов" +
                   grouping
                 }
                 onClick={() => {
-                  setGroups((g) => ({ ...g, [kind]: !g[kind] }));
+                  setOrdersExpanded(open => !open);
                   setCollapsed(
                     (c) =>
-                      new Set([...c].filter((key) => !key.startsWith(kind))),
+                      new Set([...c].filter((key) => !key.startsWith("orders"))),
                   );
                 }}
               />
             </div>
-            {groups[kind] && (
+            {ordersExpanded && (
               <div className="platform-charts">
                 {breakdown.map(({ p, own, label, key }) => {
                   const id = kind + "-" + key,
@@ -1177,7 +1165,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                       key={key}
                       id={id}
                       title={
-                        (kind === "orders" ? "Заказы" : "Выкупы") +
+                        "Заказы" +
                         " · " +
                         label
                       }
@@ -1190,7 +1178,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                         <Toggle
                           open={open}
                           label={
-                            (kind === "orders" ? "заказы" : "выкупы") +
+                            "заказы" +
                             " " +
                             label
                           }
@@ -1235,72 +1223,30 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
             )}
           </section>
         </Fragment>
-      );})}
-      {view !== "sales" && wbStores.length > 0 && <><Block
+      );})()}
+      {view !== "funnel" && wbStores.length > 0 && <Block
+        id="bought-chart"
+        title={view === "sales" ? "Динамика выкупов · ВБ*" : "Выкупы · ВБ*"}
+        stores={wbStores}
+        period={datesLabel(chosen)}
+        sourceData={contextData(wbStores)}
+        headerUnits={unitControls("bought-total")}
+        headerSummary={<Summary stores={wbStores} partial window={chosen} previous={previous} current={windows.current} kind="bought" />}
+      >
+        {chart("bought", wbStores, "bought-total", false)}
+        <p className="card-sub">* Ozon на стандартном тарифе не передаёт ежедневные выкупы для этого графика.</p>
+      </Block>}
+      {view !== "sales" && wbStores.length > 0 && <Block
         id="funnel-chart"
-        title="Воронка продаж"
+        title="Воронка продаж · ВБ*"
         stores={wbStores}
         period={datesLabel(chosen)}
         sourceData={contextData(wbStores)}
       >
-        {funnelMetrics(wbStores,true)}
-        {chart("funnel", wbStores, "funnel-total", true)}
-      </Block>
-      <section className="breakdown-section" data-primary="funnel-chart">
-        <div className="section-heading">
-          <h2>Воронки по площадкам</h2>
-          <Toggle
-            primary
-            open={groups.funnel}
-            label="воронки по площадкам"
-            onClick={() => {
-              setGroups((g) => ({ ...g, funnel: !g.funnel }));
-              setCollapsed(
-                (c) =>
-                  new Set([...c].filter((key) => !key.startsWith("funnel"))),
-              );
-            }}
-          />
-        </div>
-        {groups.funnel && (
-          <div className="platform-charts">
-            {["wildberries"].map((p) => {
-              const own = wbStores,
-                id = "funnel-" + p,
-                open = !collapsed.has(id);
-              return (
-                <Block
-                  id={id}
-                  key={p}
-                  title={"Воронка продаж · " + platformName(p)}
-                  stores={own}
-                  period={datesLabel(chosen)}
-                  sourceData={contextData(own)}
-                  marketplace={p}
-                  toggle={
-                    <Toggle
-                      open={open}
-                      label={"воронку " + platformName(p)}
-                      onClick={() => toggleOne(id)}
-                    />
-                  }
-                >
-                  {open && (
-                    <>
-                      {funnelMetrics(own)}
-                      {chart("funnel", own, id, false)}
-                      <p className="platform-comparison">
-                        Цветные линии — текущий период, серый пунктир —
-                        предыдущий
-                      </p>
-                    </>
-                  )}
-                </Block>
-              );
-            })}
-          </div>
-        )}
-      </section></>}
+        {funnelMetrics(wbStores)}
+        {chart("funnel", wbStores, "funnel-total", false)}
+        <p className="card-sub">* Ozon на стандартном тарифе не передаёт все этапы воронки для этого графика.</p>
+      </Block>}
       {view === "sales" && !loading && <SalesDetails from={chosen.from} to={chosen.to} platform={platform} store={store} />}
       {canFinance && (
         <>
@@ -1308,13 +1254,8 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
             <div className="section-heading">
               <div>
                 <h2>Сводка по финансам</h2>
-                <div className="month">
-                  {new Date(today + "T12:00:00Z").toLocaleDateString("ru-RU", {
-                    month: "long",
-                    year: "numeric",
-                  })}
-                </div>
-                <p className="month-note">*данные по текущему месяцу</p>
+                <div className="month">Последние 30 завершённых дней</div>
+                <p className="month-note">Начисления с {dateLabel(financeCurrent.from)} по {dateLabel(financeCurrent.to)}. Новые операции появляются после обработки площадкой.</p>
               </div>
               <Toggle
                 primary
@@ -1336,13 +1277,16 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                 {message}
               </p>
             ))}
+            {selected.filter(store => reports[store.id]?.rowsCount === 0).map(store =>
+              <p className="dashboard-warning" key={store.id}>ВБ · {store.storeName}. В финансовом отчёте за этот период пока нет строк.</p>
+            )}
             <div className="finance-grid">
               {metricLabels.map(([key, label]) => (
                 <Block
                   id={"finance-" + key}
                   title={label}
                   stores={selected}
-                  period={companyMonth + " — " + today}
+                  period={financeCurrent.from + " — " + financeCurrent.to}
                   sourceData={{
                     value: totals[key],
                     stores: selected.map((s) => ({
@@ -1382,6 +1326,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                       )}
                     />
                   </div>
+                  {key === "extra" && <p className="card-sub">Расходы, внесённые в сервис. Начисления Ozon за услуги FBO показаны в карточке магазина.</p>}
                   {financeOpen.has(key) && (
                     <div className="finance-breakdown">
                       {platforms.map((p) => (
@@ -1423,11 +1368,11 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                   isOzon = s.marketplace === "ozon",
                   ozonBreakdown = ozonReports[s.id]?.expenseBreakdown,
                   expenses = [
-                    ["Комиссия", report?.totals.marketplaceReward],
-                    ["Логистика", report?.totals.delivery],
+                    ["Комиссия", report?.rowsCount ? report.totals.marketplaceReward : null],
+                    ["Логистика", report?.rowsCount ? report.totals.delivery : null],
                     [
                       "Услуги",
-                      report
+                      report?.rowsCount
                         ? completeSum([
                             report.totals.storage,
                             report.totals.acceptance,
@@ -1437,7 +1382,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                     ],
                     [
                       "Прочее",
-                      report
+                      report?.rowsCount
                         ? completeSum([
                             report.totals.penalties,
                             report.totals.deductions,
@@ -1461,7 +1406,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                         id={"store-" + s.id + "-revenue"}
                         title="Из чего складывается выручка"
                         stores={[s]}
-                        period={companyMonth + " — " + today}
+                        period={financeCurrent.from + " — " + financeCurrent.to}
                         sourceData={isOzon ? { ...finance, expenses: ozonBreakdown?.expenses ?? null, ads: ozonBreakdown?.ads ?? null, extra: null, fbo: ozonBreakdown?.fbo ?? null } : finance}
                         small
                       >
@@ -1479,7 +1424,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                         id={"store-" + s.id + "-expenses"}
                         title="Расходы"
                         stores={[s]}
-                        period={companyMonth + " — " + today}
+                        period={financeCurrent.from + " — " + financeCurrent.to}
                         sourceData={{
                           expenses: isOzon ? ozonBreakdown?.expenses : finance.expenses,
                           items: isOzon ? ozonBreakdown?.articles : expenses,
@@ -1489,7 +1434,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                         {isOzon ? (
                           <OzonExpenseDetails
                             breakdown={ozonBreakdown}
-                            previous={financePrevious.comparable ? previousOzonReports[s.id] : undefined}
+                            previous={previousOzonReports[s.id]}
                             from={financePrevious.from}
                             to={financePrevious.to}
                             comparisonTitle={financeComparisonTitle}
@@ -1620,6 +1565,7 @@ function Waterfall({ finance, name, isOzon, breakdown }: {
   const low = Math.min(0, ...bars.map(bar => bar.to));
   const high = Math.max(0, ...bars.map(bar => bar.to));
   const span = high - low || 1;
+  const largest = Math.max(1, Math.abs(low), high);
   const y = (value: number) => 190 - (value - low) / span * 150;
   const incomplete = bars.some(bar => bar.value === null);
   return <>
@@ -1629,6 +1575,14 @@ function Waterfall({ finance, name, isOzon, breakdown }: {
         : "Расчёт прибыли не завершён. Показаны только известные суммы."
       : "Показаны отдельные финансовые показатели."}</p>
     <div className="store-finance-chart">
+      <ul className="store-finance-mobile-bars" aria-label={"Финансовые показатели магазина " + name}>
+        {rows.map(([label, value], index) => <li key={label}>
+          <div><span>{label}</span><strong>{money(value)}</strong></div>
+          <div className="store-finance-mobile-track" aria-hidden="true">
+            {value !== null && <span className={index === 0 ? "is-revenue" : ""} style={{ width: Math.abs(value) / largest * 100 + "%" }} />}
+          </div>
+        </li>)}
+      </ul>
       <svg className="waterfall" viewBox="0 0 640 245" role="img" aria-label={"Финансовые показатели магазина " + name}>
         <title>Известные суммы показаны отдельными столбцами. Прочерк — данные не загружены.</title>
         {(high === low ? [0] : [0, 1, 2]).map(index => {
