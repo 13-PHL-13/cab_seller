@@ -2,7 +2,7 @@ import { decryptCredentials } from './marketplace-credentials';
 import { getOzonSnapshot, getWildberriesFunnelDay, getWildberriesFunnelWeek, getWildberriesSnapshot } from './marketplace-data';
 import { getOzonFinanceReport } from './marketplace-finance-ozon';
 import { getWildberriesFinanceReport } from './marketplace-finance';
-import { loadOzonCatalogPrices, loadProductsForImport } from './marketplace-catalog';
+import { loadOzonCatalogPrices, loadProductsForImport, loadWbCatalogPrices } from './marketplace-catalog';
 import { sharedDataset,type startMarketplaceSync } from './marketplace-sync';
 import {getOzonSubscription,type OzonSubscription} from './ozon-subscription';
 import {SyncRejected} from './sync-context';
@@ -43,7 +43,8 @@ export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
     return loadAttention(connection.marketplace, decryptCredentials(connection.credentialsCiphertext));
   },
   'catalog-prices': async connection => {
-    if (connection.marketplace !== 'ozon') throw new Error('Источник цен доступен только для Ozon.');
+    if (connection.marketplace === 'wildberries') return { rows: await loadWbCatalogPrices(decryptCredentials(connection.credentialsCiphertext)) };
+    if (connection.marketplace !== 'ozon') throw new Error('Неизвестная площадка.');
     return { rows: await loadOzonCatalogPrices(decryptCredentials(connection.credentialsCiphertext)) };
   },
   'action-products': (connection, params) => {

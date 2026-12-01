@@ -1,6 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { loadWbCatalogPrices } from './marketplace-catalog.ts';
 import { syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, syncContext, providerFetch, SyncDeferred, mergeSyncStatuses } from './sync-context.ts';
+
+test('WB editor can load seller and size prices without a product catalog snapshot', async () => {
+  const priceUrl = 'https://discounts-prices-api.wildberries.ru/api/v2/list/goods/filter?limit=1000&offset=0';
+  const prices = await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
+    assert.equal(url, priceUrl);
+    assert.equal(init.method, 'GET');
+    return Response.json({ data: { listGoods: [{
+      nmID: 789, vendorCode: ' SKU-1 ', currencyIsoCode4217: 'RUB', discount: 20, editableSizePrice: true,
+      sizes: [
+        { sizeID: 10, techSizeName: 'S', price: 1500, discountedPrice: 1200 },
+        { sizeID: 11, techSizeName: 'M', price: 1750, discountedPrice: 1400 },
+      ],
+    }] } });
+  } }, () => loadWbCatalogPrices({ apiKey: 'fixture' }));
+  assert.deepEqual(prices, [{
+    externalId: '789', sku: 'SKU-1', shown: '1200.00',
+    setup: { currency: 'RUB', discount: 20, bySize: true, sizes: [
+      { id: 10, label: 'S', price: 1500 }, { id: 11, label: 'M', price: 1750 },
+    ] },
+  }]);
+});
 
 test('ordinary WB Basic budgets remain independent and conservative', () => {
   assert.equal(syncPolicy('https://seller-analytics-api.wildberries.ru/api/analytics/v3/sales-funnel/products').interval, 1800000);

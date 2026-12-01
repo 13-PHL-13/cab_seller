@@ -15,7 +15,7 @@ import { requireCompanySection, requireCogsEditor, requireCompanyFinance } from 
 import { decryptCredentials } from "../lib/marketplace-credentials";
 import { applyCatalogSnapshot } from "../lib/store-catalog";
 import { decimalPrice, wbPriceSetup, refreshWbPriceReceipt, sendMarketplacePrice, type PriceReceipt } from "../lib/marketplace-price-edit";
-import type { loadOzonCatalogPrices } from "../lib/marketplace-catalog";
+import type { loadOzonCatalogPrices, loadWbCatalogPrices } from "../lib/marketplace-catalog";
 import type { MarketingData } from "../lib/marketplace-promotion";
 import type { loadOzonProductDocuments } from "../lib/marketplace-documents";
 import { loadOzonGeneratedReport, ozonReportWindow } from "../lib/ozon-generated-reports";
@@ -829,8 +829,8 @@ async function handleStorePrice(req: Request, res: Response): Promise<void> {
   const [connection] = await db.select().from(marketplaceConnectionsTable).where(and(eq(marketplaceConnectionsTable.id, storeId),
     eq(marketplaceConnectionsTable.companyId, companyId(req)), inArray(marketplaceConnectionsTable.marketplace, ["ozon", "wildberries"])));
   if (!connection) { res.status(404).json({ error: "Магазин недоступен." }); return; }
-  const { rows: [card] } = await pool.query<{ externalId: string; item: Record<string, unknown>; minimum: string | null; updatedAt: Date }>(`
-    SELECT l.external_id AS "externalId", l.item, m.minimum_price::text AS minimum, l.updated_at AS "updatedAt"
+  const { rows: [card] } = await pool.query<{ externalId: string; minimum: string | null }>(`
+    SELECT l.external_id AS "externalId", m.minimum_price::text AS minimum
     FROM marketplace_product_links l LEFT JOIN product_store_prices m ON m.product_id=l.product_id AND m.connection_id=l.connection_id
     WHERE l.connection_id=$1 AND l.seller_sku=$2 AND NOT COALESCE((l.item->>'archived')::boolean,false)
   `, [storeId, sellerSku]);
@@ -838,8 +838,9 @@ async function handleStorePrice(req: Request, res: Response): Promise<void> {
   res.setHeader("Cache-Control", "private, no-store");
   const wb = connection.marketplace === "wildberries";
   try {
-    const metadata = typeof card.item.marketplaceData === "string" ? record(JSON.parse(card.item.marketplaceData)) : {};
-    const setup = wb ? wbPriceSetup(metadata.priceSetup) : undefined;
+    const wbSource = wb ? await sharedDataset<{ rows: Awaited<ReturnType<typeof loadWbCatalogPrices>> }>(connection, "catalog-prices", {}) : undefined;
+    const wbMatches = wbSource?.rows.filter(item => item.externalId === card.externalId && item.sku === sellerSku) ?? [];
+    const setup = wbMatches.length === 1 ? wbPriceSetup(wbMatches[0].setup) : undefined;
     const source = wb ? undefined : await sharedDataset<{ rows: Awaited<ReturnType<typeof loadOzonCatalogPrices>> }>(connection, "catalog-prices", {});
     const matches = source?.rows.filter(item => item.sku === sellerSku) ?? [];
     const listed = matches.length === 1 ? matches[0] : undefined;
@@ -847,7 +848,7 @@ async function handleStorePrice(req: Request, res: Response): Promise<void> {
     const reported = wb ? size?.price : decimalPrice(listed?.price);
     const receipt = !write && wb ? await refreshWbPriceReceipt(connection, sellerSku, sizeId, card.externalId)
       : (await pool.query<PriceReceipt>('SELECT status,task_id AS "taskId",requested_price::text AS "requestedPrice",message,submitted_at AS "submittedAt" FROM marketplace_price_changes WHERE connection_id=$1 AND seller_sku=$2 AND size_id=$3', [storeId, sellerSku, sizeId])).rows[0];
-    const lastReport = wb ? card.updatedAt.getTime() : Date.parse(source?.sync.updatedAt ?? "");
+    const lastReport = Date.parse((wbSource ?? source)?.sync.updatedAt ?? "");
     const current = reported && receipt?.status === "applied" && receipt.submittedAt.getTime() > lastReport
       ? decimalPrice(receipt.requestedPrice) ?? reported : reported;
     const ourMinimum = decimalPrice(card.minimum);
@@ -856,7 +857,8 @@ async function handleStorePrice(req: Request, res: Response): Promise<void> {
     if (!write) {
       res.json({ marketplace: connection.marketplace, current, sizes: setup?.sizes, discount: setup?.discount,
         ourMinimum, marketplaceMinimum, oldPrice, receipt,
-        ...(matches.length > 1 ? { detail: "Ozon вернул несколько цен для одного артикула. Уточните нужный вариант в кабинете Ozon." } : {}),
+        ...(wb && !setup ? { detail: "ВБ не вернул пригодную для изменения цену по этому артикулу. Проверьте цену в кабинете ВБ." }
+          : matches.length > 1 ? { detail: "Ozon вернул несколько цен для одного артикула. Уточните нужный вариант в кабинете Ozon." } : {}),
       }); return;
     }
     const requestId = input?.requestId;

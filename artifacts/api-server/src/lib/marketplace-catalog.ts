@@ -75,6 +75,34 @@ export async function loadOzonCatalogPrices(credentials: Record<string, string>)
   throw new Error("Ozon: не удалось загрузить все страницы цен.");
 }
 
+export async function loadWbCatalogPrices(credentials: Record<string, string>) {
+  const prices = [];
+  for (let offset = 0; ; offset += 1_000) {
+    const response = await marketplaceJson(
+      `https://discounts-prices-api.wildberries.ru/api/v2/list/goods/filter?limit=1000&offset=${offset}`,
+      credentials,
+    );
+    const list = record(response.data).listGoods;
+    if (!Array.isArray(list)) throw new Error("ВБ: отсутствует список цен.");
+    for (const good of list.map(record)) {
+      const sizes = array(good.sizes).map(record);
+      const discounted = sizes.map(size => Number(size.discountedPrice ?? size.price))
+        .filter(price => Number.isFinite(price) && price > 0);
+      if (!discounted.length) continue;
+      prices.push({
+        externalId: String(good.nmID ?? ""),
+        sku: String(good.vendorCode ?? "").trim(),
+        shown: Math.min(...discounted).toFixed(2),
+        setup: {
+          currency: good.currencyIsoCode4217, discount: good.discount, bySize: good.editableSizePrice === true,
+          sizes: sizes.map(size => ({ id: size.sizeID, label: size.techSizeName, price: size.price })),
+        },
+      });
+    }
+    if (list.length < 1_000) return prices;
+  }
+}
+
 export async function loadProductsForImport(marketplace: "ozon" | "wildberries", credentials: Record<string, string>): Promise<ImportedMarketplaceProduct[]> {
   const result: ImportedMarketplaceProduct[] = [];
   if (marketplace === "ozon") {
@@ -136,31 +164,7 @@ export async function loadProductsForImport(marketplace: "ozon" | "wildberries",
     if (cards.length < 100) break;
   }
   }
-  const pricesBySku = new Map<string, { shown: string; setup: unknown }>();
-  {
-    for (let offset = 0; ; offset += 1_000) {
-      const priceResponse = await marketplaceJson(
-        `https://discounts-prices-api.wildberries.ru/api/v2/list/goods/filter?limit=1000&offset=${offset}`,
-        credentials,
-      );
-      if (!Array.isArray(record(priceResponse["data"])["listGoods"])) throw new Error("ВБ: отсутствует список цен.");
-      const goods = array(record(priceResponse["data"])["listGoods"]).map(record);
-      for (const good of goods) {
-        const sizes = array(good["sizes"]).map(record);
-        const prices = sizes
-          .map((size) => Number(size["discountedPrice"] ?? size["price"]))
-          .filter((price) => Number.isFinite(price) && price > 0);
-        if (prices.length) pricesBySku.set(String(good["vendorCode"] ?? ""), {
-          shown: Math.min(...prices).toFixed(2),
-          setup: {
-            currency: good.currencyIsoCode4217, discount: good.discount, bySize: good.editableSizePrice === true,
-            sizes: sizes.map(size => ({ id: size.sizeID, label: size.techSizeName, price: size.price })),
-          },
-        });
-      }
-      if (goods.length < 1_000) break;
-    }
-  }
+  const pricesBySku = new Map((await loadWbCatalogPrices(credentials)).map(quote => [quote.sku, quote]));
   for (const item of result) {
     const quote = pricesBySku.get(item.marketplaceSku);
     if (!quote) continue;
