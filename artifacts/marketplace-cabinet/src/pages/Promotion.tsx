@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import DashboardChart from "@/components/DashboardChart";
 import { workspaceRequest } from "@/lib/collaboration-api";
@@ -43,7 +43,21 @@ const SECTIONS = [
 const shopLabel = (shop: Shop) => (shop.marketplace === "ozon" ? "Ozon" : "ВБ") + " · " + shop.name;
 const promotionLink = (path: string, period: "current" | "previous") => period === "previous" ? path + "?period=previous" : path;
 const campaignTypes: Record<string, string> = { cpc: "Оплата за клик", cpm: "Оплата за показы", cpo: "Оплата за заказ", SKU: "Продвижение товаров", SEARCH_PROMO: "Оплата за заказ", BANNER: "Баннеры", VIDEO_BANNER: "Видеобаннеры" };
-const states: Record<string, string> = { "7": "Завершена", "9": "Активна", "11": "Приостановлена", CAMPAIGN_STATE_RUNNING: "Активна", CAMPAIGN_STATE_FINISHED: "Завершена", CAMPAIGN_STATE_INACTIVE: "Приостановлена", CAMPAIGN_STATE_ARCHIVED: "В архиве", CAMPAIGN_STATE_PLANNED: "Запланирована" };
+const states: Record<string, string> = {
+  "7": "Завершена", "9": "Активна", "11": "Приостановлена",
+  CAMPAIGN_STATE_RUNNING: "Активна",
+  CAMPAIGN_STATE_INACTIVE: "Остановлена",
+  CAMPAIGN_STATE_STOPPED: "Приостановлена из-за бюджета",
+  CAMPAIGN_STATE_PLANNED: "Запланирована",
+  CAMPAIGN_STATE_MODERATION_DRAFT: "Черновик",
+  CAMPAIGN_STATE_MODERATION_IN_PROGRESS: "На модерации",
+  CAMPAIGN_STATE_MODERATION_FAILED: "Модерация не пройдена",
+  CAMPAIGN_STATE_FINISHED: "Завершена",
+  CAMPAIGN_STATE_ARCHIVED: "В архиве",
+  CAMPAIGN_STATE_UNKNOWN: "Статус не определён",
+};
+const isActiveOzonCampaign = ({ status }: Campaign) => status === "CAMPAIGN_STATE_RUNNING";
+const isPastOzonCampaign = ({ status }: Campaign) => status === "CAMPAIGN_STATE_ARCHIVED" || status === "CAMPAIGN_STATE_FINISHED";
 
 function series(rows: Day[], metric: "orders" | "expense" | "drr" | "views", dates: string[]) {
   const byDay = new Map<string, Day[]>();
@@ -191,6 +205,7 @@ function CampaignDetails({ shop, previous, campaign, full, finance, dates, previ
 }) {
   const [expanded, setExpanded] = useState(full);
   const [hidden, setHidden] = useState<string[]>([]);
+  const Title = !full && shop.marketplace === "ozon" ? "h4" : "h2";
   const days = shop.days.filter(day => day.id === campaign.id);
   const previousDays = previous?.days.filter(day => day.id === campaign.id) ?? [];
   const metricCharts: { id: "orders" | "expense" | "drr"; title: string; unit?: "money" | "percent" }[] = [
@@ -198,7 +213,7 @@ function CampaignDetails({ shop, previous, campaign, full, finance, dates, previ
     ...(finance ? [{ id: "expense", title: "Расходы", unit: "money" }, { id: "drr", title: "ДРР", unit: "percent" }] as const : []),
   ];
   return <article className="card section-data-campaign">
-    <div className="card-head"><h2 className="card-title">{campaign.name}</h2><span>{states[campaign.status] ?? "Статус " + campaign.status}</span></div>
+    <div className="card-head"><Title className="card-title">{campaign.name}</Title><span>{states[campaign.status] ?? "Статус " + campaign.status}</span></div>
     {metricCharts.map((metric) => {
       if (metric.id !== "orders" && !expanded) return null;
       const visible = !hidden.includes(metric.id);
@@ -214,6 +229,62 @@ function CampaignDetails({ shop, previous, campaign, full, finance, dates, previ
     {full ? <CampaignSettings campaign={campaign} finance={finance} /> :
       <Link href={promotionLink(`/promotion/campaigns/${shop.id}/${campaign.id}`, period)}>Открыть настройки кампании →</Link>}
   </article>;
+}
+
+function CampaignDisclosure({ title, count, children }: { title: string; count: number; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <details className="campaign-disclosure" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary className="card campaign-disclosure-summary">{title} <span className="campaign-disclosure-count">({quantity(count)})</span></summary>
+    {open && <div className="section-data-page">{children}</div>}
+  </details>;
+}
+
+function CampaignList({ shop, previous, finance, dates, previousDates, period }: {
+  shop: Shop; previous?: Shop; finance: boolean; dates: string[]; previousDates: string[];
+  period: "current" | "previous";
+}) {
+  const [allCollapsed, setAllCollapsed] = useState(false);
+  const isOzon = shop.marketplace === "ozon";
+  const TypeHeading = isOzon ? "h3" : "h2";
+  const renderTypes = (campaigns: Campaign[]) => {
+    const byType = new Map<string, Campaign[]>();
+    for (const campaign of campaigns) {
+      const group = byType.get(campaign.type) ?? [];
+      group.push(campaign);
+      byType.set(campaign.type, group);
+    }
+    return [...byType].map(([type, items]) => <section className="section-data-page" key={type}>
+      <TypeHeading className={isOzon ? "campaign-type-heading" : undefined}>
+        {campaignTypes[type.toLowerCase()] ?? campaignTypes[type] ?? (type || "Кампании")}
+      </TypeHeading>
+      {items.map(campaign => allCollapsed
+        ? <article className="card" key={campaign.id}>
+            <div className={isOzon ? "card-head" : undefined}>
+              <Link href={promotionLink(`/promotion/campaigns/${shop.id}/${campaign.id}`, period)}>{campaign.name} →</Link>
+              {isOzon && <span>{states[campaign.status] ?? "Статус " + campaign.status}</span>}
+            </div>
+          </article>
+        : <CampaignDetails key={campaign.id} shop={shop} previous={previous} campaign={campaign} full={false}
+            finance={finance} dates={dates} previousDates={previousDates} period={period} />)}
+    </section>);
+  };
+  if (!shop.campaigns.length) return <p>Нет доступных кампаний.</p>;
+  const active = shop.campaigns.filter(isActiveOzonCampaign);
+  const other = shop.campaigns.filter(campaign => !isActiveOzonCampaign(campaign) && !isPastOzonCampaign(campaign));
+  const archive = shop.campaigns.filter(isPastOzonCampaign);
+
+  return <>
+    <button className="btn btn-outline section-data-collapse" aria-expanded={!allCollapsed}
+      onClick={() => setAllCollapsed(value => !value)}>{allCollapsed ? "Развернуть всё" : "Свернуть всё"}</button>
+    {isOzon ? <>
+      <section className="section-data-page">
+        <h2 className="campaign-status-heading">Активные кампании</h2>
+        {active.length ? renderTypes(active) : <p className="card-sub">Нет активных кампаний.</p>}
+      </section>
+      {other.length > 0 && <CampaignDisclosure key="other" title="Другие кампании" count={other.length}>{renderTypes(other)}</CampaignDisclosure>}
+      {archive.length > 0 && <CampaignDisclosure key="archive" title="Архив и завершённые" count={archive.length}>{renderTypes(archive)}</CampaignDisclosure>}
+    </> : renderTypes(shop.campaigns)}
+  </>;
 }
 
 function ActionProducts({ shopId, actionId, period, finance }: { shopId: number; actionId: string; period: string; finance: boolean }) {
@@ -267,7 +338,6 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
   const [data, setData] = useState<Marketing>();
   const [comparison, setComparison] = useState<Marketing>();
   const [error, setError] = useState("");
-  const [allCollapsed, setAllCollapsed] = useState(false);
   const [openActions, setOpenActions] = useState<Set<string>>(() => new Set(storeId && actionId ? [storeId + ":" + actionId] : []));
   const [location, navigate] = useLocation();
   const searchParams = new URLSearchParams(useSearch());
@@ -343,17 +413,8 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     {view === "campaigns" && storeId && shops[0] && (campaignId
       ? campaign ? <CampaignDetails key={campaign.id} shop={shops[0]} previous={previousShops.get(shops[0].id)} campaign={campaign} full
           finance={Boolean(data?.canSeeFinance)} dates={dates} previousDates={previousDates} period={period} /> : <p>Кампания недоступна.</p>
-      : <>
-        <button className="btn btn-outline section-data-collapse" aria-expanded={!allCollapsed} onClick={() => setAllCollapsed(value => !value)}>{allCollapsed ? "Развернуть всё" : "Свернуть всё"}</button>
-        {shops[0].campaigns.length === 0 && <p>Нет доступных кампаний.</p>}
-        {[...new Set(shops[0].campaigns.map(item => item.type))].map(type => <section className="section-data-page" key={type}>
-          <h2>{campaignTypes[type.toLowerCase()] ?? campaignTypes[type] ?? (type || "Кампании")}</h2>
-          {shops[0].campaigns.filter(item => item.type === type).map(item => allCollapsed
-            ? <article className="card" key={item.id}><Link href={promotionLink(`/promotion/campaigns/${storeId}/${item.id}`, period)}>{item.name} →</Link></article>
-            : <CampaignDetails key={item.id} shop={shops[0]} previous={previousShops.get(shops[0].id)} campaign={item} full={false}
-                finance={Boolean(data?.canSeeFinance)} dates={dates} previousDates={previousDates} period={period} />)}
-        </section>)}
-      </>)}
+      : <CampaignList key={shops[0].id} shop={shops[0]} previous={previousShops.get(shops[0].id)} finance={Boolean(data?.canSeeFinance)}
+          dates={dates} previousDates={previousDates} period={period} />)}
     {view === "actions" && shops.map(shop => <article className="card" key={shop.id}>
       <div className="card-head"><h2>{shopLabel(shop)}</h2>
         {!storeId && <Link href={promotionLink(`/promotion/actions/${shop.id}`, period)}>Акции магазина →</Link>}
