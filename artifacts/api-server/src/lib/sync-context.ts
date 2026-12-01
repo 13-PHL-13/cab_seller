@@ -65,6 +65,7 @@ export function syncPolicy(url: string): { group: string; interval: number; ttl:
     if (hostname === 'advert-api.wildberries.ru' && pathname === '/api/advert/v4/fullstats') return { group: 'wb:ads-stats', interval: 3600_000, ttl: 6 * 3600_000 };
     if (hostname === 'advert-api.wildberries.ru' && pathname === '/adv/v1/normquery/stats') return { group: 'wb:search-clusters', interval: 30 * 60_000, ttl: 6 * 3600_000 };
     if (hostname === 'advert-api.wildberries.ru' && pathname === '/api/advert/v3/adverts') return { group: 'wb:ads-list', interval: 60 * 60_000, ttl: 6 * 3600_000 };
+    if (hostname === 'advert-api.wildberries.ru' && pathname === '/api/advert/v2/budget') return { group: 'wb:ads-budget', interval: 15 * 60_000, ttl: 3600_000 };
     if (hostname === 'dp-calendar-api.wildberries.ru') return { group: 'wb:calendar', interval: 60 * 60_000, ttl: 6 * 3600_000 };
     if (pathname.includes('/sales-reports/')) return { group: 'wb:finance', interval: 12 * 3600_000, ttl: 12 * 3600_000 };
     if (hostname.startsWith('discounts-prices-api.')) return { group: 'wb:prices', interval: 15 * 60_000, ttl: 6 * 3600_000 };
@@ -79,12 +80,14 @@ export function syncPolicy(url: string): { group: string; interval: number; ttl:
     if (pathname === '/v1/analytics/data') return { group: 'ozon:analytics', interval: 60_000, ttl: 2 * 3600_000 };
     return { group: `ozon:${pathname}`, interval: 1000, ttl: pathname.includes('/finance/') || pathname.startsWith('/v2/conditional-cancellation/') || pathname.startsWith('/v2/returns/rfbs/') ? 3600_000 : 6 * 3600_000 };
   }
-  if (hostname === 'api-performance.ozon.ru') return { group: 'ozon:performance:' + pathname, interval: 1000, ttl: 6 * 3600_000 };
+  if (hostname === 'api-performance.ozon.ru') return { group: 'ozon:performance:' + pathname.replace(/^(\/api\/client\/campaign\/)[1-9]\d{0,19}(?=\/)/, '$1:id'), interval: 1000, ttl: 6 * 3600_000 };
   throw new Error('Этот адрес не разрешён общему загрузчику.');
 }
 
 export function assertReplaySafe(url: string, method: string): void {
   const target = new URL(url);
+  if (method.toUpperCase() === 'GET' && target.origin === 'https://api-performance.ozon.ru'
+    && /^\/api\/client\/campaign\/[1-9]\d{0,19}\/(?:v2\/products|objects)$/.test(target.pathname)) return;
   const allowed = new Set([
     'POST https://seller-analytics-api.wildberries.ru/api/analytics/v3/sales-funnel/products',
     'POST https://seller-analytics-api.wildberries.ru/api/analytics/v3/sales-funnel/grouped/history',
@@ -93,6 +96,7 @@ export function assertReplaySafe(url: string, method: string): void {
     'POST https://seller-analytics-api.wildberries.ru/api/analytics/v1/order-feed',
     'GET https://returns-api.wildberries.ru/api/v1/claims',
     'GET https://advert-api.wildberries.ru/api/advert/v3/adverts',
+    'POST https://advert-api.wildberries.ru/api/advert/v2/budget',
     'GET https://advert-api.wildberries.ru/api/advert/v4/fullstats',
     'POST https://advert-api.wildberries.ru/adv/v1/normquery/stats',
     'GET https://dp-calendar-api.wildberries.ru/api/v1/calendar/promotions',

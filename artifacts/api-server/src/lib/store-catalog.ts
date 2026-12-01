@@ -26,6 +26,13 @@ export async function ensureStoreCatalogSchema() {
       minimum_price numeric(14,2) NOT NULL CHECK (minimum_price > 0),
       PRIMARY KEY(product_id,connection_id)
     );
+    CREATE TABLE IF NOT EXISTS marketplace_price_changes (
+      connection_id integer NOT NULL REFERENCES marketplace_connections(id) ON DELETE CASCADE,
+      seller_sku text NOT NULL, size_id text NOT NULL DEFAULT '', request_id uuid NOT NULL,
+      requested_price numeric(14,2) NOT NULL, task_id text, status text NOT NULL, message text,
+      submitted_at timestamptz NOT NULL DEFAULT now(), next_check_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (connection_id,seller_sku,size_id)
+    );
     CREATE TABLE IF NOT EXISTS marketplace_price_history (
       connection_id integer NOT NULL,
       seller_sku text NOT NULL,

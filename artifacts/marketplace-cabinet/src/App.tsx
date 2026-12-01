@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, Route, Switch, useLocation } from 'wouter';
+import { Link, Route, Switch, useLocation, useSearch } from 'wouter';
 import CollaborationProvider, { useCollaboration } from '@/components/CollaborationProvider';
 import ChatsPage, { AiProvider, AiPanel, useAiWorkspace } from '@/components/AiWorkspace';
-import { BarChart3, LayoutGrid, Menu, Settings, Store, Wallet, Package, UsersRound, ListTodo, Sparkles, Megaphone, MessagesSquare, Boxes, X } from 'lucide-react';
+import { ArrowLeft, BarChart3, LayoutGrid, Menu, Settings, Store, Wallet, Package, UsersRound, ListTodo, Sparkles, Megaphone, MessagesSquare, Boxes, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { BrandLogo } from '@/components/Logo';
 import DashboardPage from '@/pages/Dashboard';
@@ -22,6 +22,7 @@ import { getWorkspace, switchCompany } from '@/lib/workspace-api';
 import { getMarketplaceStores } from '@/lib/marketplace-api';
 import type { Workspace } from '@/lib/workspace-api';
 import { ErrorBoundary } from '@/components/error-boundary';
+import { parentPage } from '@/lib/parent-page';
 import './index.css';
 
 type NavItem = {
@@ -56,6 +57,7 @@ function Workspace({ children, userEmail, onLogout }: { children: React.ReactNod
   const collaboration = useCollaboration();
   const receivedCount = collaboration.tasks.filter(task => task.assigneeUserId === collaboration.workspace?.currentUserId && !['completed','archived'].includes(task.status)).length;
   const [location] = useLocation();
+  const backLink = parentPage(location, useSearch());
   const [mobile, setMobile] = useState(() => window.matchMedia(MOBILE_NAVIGATION).matches);
   const [open, setOpen] = useState(false);
   const { allowed: aiAllowed, panelOpen, setPanelOpen } = useAiWorkspace();
@@ -167,6 +169,7 @@ function Workspace({ children, userEmail, onLogout }: { children: React.ReactNod
       </aside>
       <main className="main" inert={!!activePanel}>
         <div className="app-topbar">
+          {backLink && <Link href={backLink} className="btn btn-outline app-back-link"><ArrowLeft size={16} aria-hidden="true" /> Назад</Link>}
           <div className="account-bar">{workspace && workspace.companies.length > 1 && <select aria-label="Активная компания" value={workspace.activeCompanyId} onChange={(event) => void changeCompany(event.target.value)}>{workspace.companies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select>}{stores.length > 0 && location !== '/' && !location.startsWith('/dashboard/') && location !== '/sales' && location !== '/promotion/funnel' && <select aria-label="Фильтр по магазину" value={activeStoreId} onChange={(event) => { const id = event.target.value; if (id) localStorage.setItem('navigator-active-store-id', id); else localStorage.removeItem('navigator-active-store-id'); setActiveStoreId(id); window.location.reload(); }}><option value="">Все магазины</option>{stores.map((store) => <option key={store.id} value={store.id}>{store.storeName} · {store.marketplace === 'ozon' ? 'Ozon' : 'Wildberries'}</option>)}</select>}<span title={userEmail}>{userEmail}</span><button className="btn" onClick={onLogout}>Выйти</button></div>
         </div>
         {children}

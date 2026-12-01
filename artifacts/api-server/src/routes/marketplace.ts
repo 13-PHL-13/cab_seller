@@ -17,7 +17,7 @@ import { routerBalance } from '../lib/ai-balance';
 import { dashboardWindow, dashboardStoreData } from '../lib/dashboard-layout';
 import { applyWbOrderFeed, wbOrderFeedWindow, type loadWbOrderFeed, type OrderSource } from '../lib/marketplace-orders';
 import type { loadAttention } from '../lib/marketplace-attention';
-import type { loadActionProducts, loadOzonSearchTerms, MarketingData } from '../lib/marketplace-promotion';
+import type { Campaign, CampaignDetailsData, loadActionProducts, loadOzonSearchTerms, MarketingData } from '../lib/marketplace-promotion';
 import { loadOzonGeneratedReport, ozonReportWindow } from '../lib/ozon-generated-reports';
 import type { MarketplaceConnection } from '@workspace/db';
 import { cogsProductMarketplacesTable } from "@workspace/db/schema";
@@ -495,9 +495,10 @@ async function placementForStore(connection: MarketplaceConnection) {
 }
 
 async function placementCatalog(connection: MarketplaceConnection) {
-  const { rows } = await pool.query<{ productId: string; sku: string; sellerSku: string; name: string }>(`
+  const { rows } = await pool.query<{ productId: string; sku: string; nmId: string; sellerSku: string; name: string }>(`
     SELECT (l.item->>'marketplaceData')::jsonb->>'productId' AS "productId",
-      (l.item->>'marketplaceData')::jsonb->>'ozonSku' AS sku, l.seller_sku AS "sellerSku",
+      (l.item->>'marketplaceData')::jsonb->>'ozonSku' AS sku,
+      (l.item->>'marketplaceData')::jsonb->>'nmId' AS "nmId", l.seller_sku AS "sellerSku",
       COALESCE(p.product_name,l.item->>'productName') AS name
     FROM marketplace_product_links l
     JOIN marketplace_connections c ON c.id=l.connection_id
@@ -567,9 +568,48 @@ router.get(['/marketplace/dashboard/attention', '/marketplace/sales/attention'],
   res.json({ shops });
 });
 
+async function visibleCampaignDetails(connection: MarketplaceConnection, campaign: Campaign, canSeeFinance: boolean) {
+  const isOzon = connection.marketplace === 'ozon';
+  const products = isOzon && (campaign.type === 'SKU' || campaign.type === 'CPC');
+  let loaded: (CampaignDetailsData & { sync: SyncStatus }) | undefined;
+  let detail: string | undefined;
+  let pending = false;
+  if (isOzon || (canSeeFinance && ['4', '9', '11'].includes(campaign.status))) {
+    try {
+      loaded = await sharedDataset<CampaignDetailsData>(connection, 'campaign-details', {
+        campaignId: campaign.id,
+        ...(isOzon ? { campaignMode: products ? 'products' : 'objects', ...(campaign.strategy ? { strategy: campaign.strategy } : {}) } : {}),
+      });
+    } catch (error) {
+      detail = (isOzon ? 'Объекты кампании: ' : 'Остаток бюджета: ') + errorMessage(error);
+      pending = error instanceof SyncDeferred;
+    }
+  }
+  const items = isOzon ? loaded?.items : campaign.items;
+  if (!isOzon && !items && !detail) {
+    detail = 'Товары и ставки появятся после обновления списка кампаний ВБ.';
+    pending = true;
+  }
+  const catalog = items?.length && (!isOzon || products) ? await placementCatalog(connection).catch(() => []) : [];
+  const byId = new Map(catalog.map(item => [isOzon ? item.sku : item.nmId, item]));
+  return {
+    ...(items ? { items: items.map(item => {
+      const listing = byId.get(item.id);
+      return { id: item.id, title: item.title || listing?.name, sellerSku: listing?.sellerSku, settings: canSeeFinance ? item.settings : [] };
+    }) } : {}),
+    settings: canSeeFinance ? loaded?.settings ?? [] : [],
+    detail, pending, stale: loaded?.sync.stale,
+    itemKind: isOzon && !products ? 'objects' : 'products',
+  };
+}
+
 router.get('/marketplace/promotion', async (req, res): Promise<void> => {
   const storeId = storeIdFromRequest(req);
   if (req.query.storeId !== undefined && !storeId) { res.status(400).json({ error: 'Выберите корректный магазин.' }); return; }
+  const campaignId = req.query.campaignId;
+  if (campaignId !== undefined && (!storeId || typeof campaignId !== 'string' || !/^[1-9]\d{0,19}$/.test(campaignId))) {
+    res.status(400).json({ error: 'Выберите магазин и корректную кампанию.' }); return;
+  }
   const allowed = allowedStoreIds(req);
   if (storeId && Array.isArray(allowed) && !allowed.includes(String(storeId))) {
     res.status(403).json({ error: 'У вашей роли нет доступа к этому магазину.' }); return;
@@ -584,7 +624,16 @@ router.get('/marketplace/promotion', async (req, res): Promise<void> => {
     const shop = { id: connection.id, marketplace: connection.marketplace, name: connection.storeName };
     try {
       const data = await sharedDataset<MarketingData>(connection, 'promotion', window);
-      const visible = { ...shop, ...data, days: data.days.map(day => canSeeFinance ? day : { ...day, expense: null, orderAmount: null }) };
+      const visible = {
+        ...shop, ...data,
+        campaigns: await Promise.all(data.campaigns.map(async campaign => {
+          const base = { id: campaign.id, name: campaign.name, type: campaign.type, status: campaign.status, settings: campaign.settings };
+          if (campaign.id !== campaignId) return base;
+          return { ...base, settings: [...campaign.settings, ...(canSeeFinance ? campaign.financeSettings ?? [] : [])],
+            details: await visibleCampaignDetails(connection, campaign, canSeeFinance) };
+        })),
+        days: data.days.map(day => canSeeFinance ? day : { ...day, expense: null, orderAmount: null }),
+      };
       if (!placementOnly || connection.marketplace !== 'ozon') return visible;
       let paid: Map<string, number>;
       try { paid = await placementActionAmounts(connection); }

@@ -8,7 +8,7 @@ import {
   type DashboardMetric,
 } from "@/lib/dashboard-model";
 export interface ChartSeries {
-  key: DashboardMetric;
+  key: string;
   label: string;
   color: string;
   values: Array<number | null>;
@@ -59,19 +59,26 @@ export default function DashboardChart({
   previous,
   bar = false,
   unit = "count",
+  height,
+  categoryLabels,
+  metricOnly = false,
 }: {
   title: string;
   dates: string[];
   series: ChartSeries[];
-  current: DashboardPoint[];
-  previous: DashboardPoint[];
+  current?: DashboardPoint[];
+  previous?: DashboardPoint[];
   bar?: boolean;
-  unit?: "count" | "money";
+  unit?: "count" | "money" | "percent";
+  height?: number;
+  categoryLabels?: string[];
+  metricOnly?: boolean;
 }) {
   const container = useRef<HTMLDivElement>(null),
     [width, setWidth] = useState(800),
-    [active, setActive] = useState<number | null>(null),
+    [selected, setActive] = useState<number | null>(null),
     hits = useRef<Array<SVGGElement | null>>([]);
+  const active = selected !== null && selected < dates.length ? selected : null;
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) =>
       setWidth(Math.max(1, Math.floor(entry.contentRect.width))),
@@ -81,7 +88,7 @@ export default function DashboardChart({
   }, []);
   const compact = width < 520;
   const W = width,
-    H = bar ? 166 : 150,
+    H = height ?? (bar ? 166 : 150),
     left = compact ? 42 : 62,
     right = compact ? 12 : 18,
     top = bar ? 25 : 16,
@@ -89,7 +96,7 @@ export default function DashboardChart({
     step = Math.max(1, W - left - right) / Math.max(1, dates.length),
     x = (i: number) => left + (i + 0.5) * step;
   const lastDate = dates.length - 1;
-  const dateSpacing = compact ? Math.ceil(37 / step) : 1;
+  const dateSpacing = Math.max(1, Math.ceil((categoryLabels ? 64 : compact ? 37 : 0) / step));
   const all = series
       .flatMap((s) => s.values)
       .filter((v): v is number => v !== null && Number.isFinite(v)),
@@ -100,7 +107,7 @@ export default function DashboardChart({
       ([1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6, 8, 10].find(
         (n) => n * power >= upper / 4,
       ) ?? 10) * power,
-    max = tick * 4,
+    max = (metricOnly && unit === "count" ? Math.ceil(tick) : tick) * 4,
     y = (n: number) => bottom - (n / max) * (bottom - top),
     divisor =
       unit === "money"
@@ -110,22 +117,33 @@ export default function DashboardChart({
             ? 1000
             : 1
         : 1;
-  const label = (date: string) =>
-      new Date(date + "T12:00:00Z").toLocaleDateString("ru-RU", {
-        day: "2-digit",
-        month: "2-digit",
-      });
+  const dateLabel = (date: string, full = false) =>
+    new Date(date + "T12:00:00Z").toLocaleDateString("ru-RU", {
+      day: full ? "numeric" : "2-digit",
+      month: full ? "long" : "2-digit",
+    });
+  const slotLabel = (index: number, full = false) => categoryLabels?.[index] ?? dateLabel(dates[index], full);
+  const axisLabel = (index: number) => {
+    const name = slotLabel(index);
+    const maxChars = Math.max(4, Math.floor(step * dateSpacing / 7));
+    return categoryLabels && name.length > maxChars ? name.slice(0, maxChars - 1) + "…" : name;
+  };
+  const formatPercent = (value: number) => chartNumber(value) + "%";
+  const metricValue = (value: number | null) => unit === "money" ? money(value)
+    : unit === "percent" && value !== null ? formatPercent(value) : quantity(value);
   const valueLabels = placeValueLabels(series.flatMap((line, lineIndex) => {
     const last = line.values.findLastIndex(value => value !== null && Number.isFinite(value));
     const peak = line.values.reduce<number>((max, value) => value === null ? max : Math.max(max, value), -Infinity);
     return line.values.flatMap((value, index) => value === null || !Number.isFinite(value) ? [] : [{
       key: lineIndex + ":" + index,
       x: x(index), y: Math.max(11, y(value) - 8),
-      text: unit === "money" ? chartNumber(value / divisor) : chartNumber(value, compact),
+      text: unit === "money"
+        ? metricOnly ? chartNumber(value, compact) + " ₽" : chartNumber(value / divisor)
+        : unit === "percent" ? formatPercent(value) : chartNumber(value, compact),
       priority: (line.previous ? -10 : 0) + (index === last ? 4 : value === peak ? 3 : 0),
       color: line.previous ? "#596a62" : "#18312b",
     }]);
-  }), left - 7, W - 2);
+  }), left - (metricOnly && unit === "money" ? 11 : 7), W - 2);
   function segments(values: Array<number | null>) {
     const parts: Array<Array<[number, number]>> = [];
     let part: Array<[number, number]> = [];
@@ -202,7 +220,7 @@ export default function DashboardChart({
                   ? ((max * k) / 4 / divisor).toLocaleString("ru-RU", {
                       maximumFractionDigits: 2,
                     })
-                  : short((max * k) / 4)}
+                  : unit === "percent" ? formatPercent((max * k) / 4) : short((max * k) / 4)}
               </text>
             </g>
           ))}
@@ -221,7 +239,7 @@ export default function DashboardChart({
                 textAnchor="middle"
                 className="date-label"
               >
-                {label(date)}
+                {axisLabel(i)}
               </text>}
             </g>
           ))}
@@ -301,7 +319,7 @@ export default function DashboardChart({
               className={"chart-date-hit " + (active === i ? "is-active" : "")}
               tabIndex={0}
               role="button"
-              aria-label={label(date) + ": показать все показатели"}
+              aria-label={slotLabel(i) + (metricOnly ? ": показать показатели" : ": показать все показатели")}
               onPointerEnter={event => { if (event.pointerType !== "touch") setActive(i); }}
               onClick={() => setActive(i)}
               onFocus={() => setActive(i)}
@@ -338,37 +356,38 @@ export default function DashboardChart({
         </svg>
       </div>
       <div
-        data-chart-kind={title.includes("Воронка") ? "funnel" : "commerce"}
+        data-chart-kind={metricOnly ? "metric" : title.includes("Воронка") ? "funnel" : "commerce"}
         className={"chart-detail-dock " + (active !== null ? "is-open" : "")}
       >
         {active === null ? (
           <p className="chart-detail-hint">
-            <span className="chart-hover-hint">Наведите на дату графика, чтобы увидеть показатели</span>
-            <span className="chart-tap-hint">Нажмите на график, чтобы увидеть показатели за день</span>
+            <span className="chart-hover-hint">Наведите на {categoryLabels ? "столбец" : "дату графика"}, чтобы увидеть показатели</span>
+            <span className="chart-tap-hint">Нажмите на график, чтобы увидеть показатели{!categoryLabels && " за день"}</span>
           </p>
         ) : (
           <div
             className="chart-tooltip"
             role="region"
-            aria-label="Показатели за выбранную дату"
+            aria-label={categoryLabels ? "Показатели выбранного магазина" : "Показатели за выбранную дату"}
           >
             <div className="chart-detail-header">
-              <strong>
-                {new Date(dates[active] + "T12:00:00Z").toLocaleDateString(
-                  "ru-RU",
-                  { day: "numeric", month: "long" },
-                )}
-              </strong>
-              <span>Изменение к предыдущему дню</span>
+              <strong>{slotLabel(active, true)}</strong>
+              {!metricOnly && <span>Изменение к предыдущему дню</span>}
             </div>
             <div className="chart-tooltip-rows">
-              {rows.map(([key, name]) => {
+              {metricOnly ? <div className="chart-tooltip-row">
+                <span className="chart-tooltip-label">{title}</span>
+                <strong>{metricValue(series[0]?.values[active] ?? null)}</strong>
+                {series.some(item => item.previous) && <span className="chart-tooltip-detail previous">
+                  Пред. период: {metricValue(series.find(item => item.previous)?.values[active] ?? null)}
+                </span>}
+              </div> : rows.map(([key, name]) => {
                 const metric = key as DashboardMetric,
-                  value = current[active]?.[metric] ?? null,
+                  value = current?.[active]?.[metric] ?? null,
                   prior = active
-                    ? (current[active - 1]?.[metric] ?? null)
-                    : (previous.at(-1)?.[metric] ?? null),
-                  comparison = previous[active]?.[metric] ?? null;
+                    ? (current?.[active - 1]?.[metric] ?? null)
+                    : (previous?.at(-1)?.[metric] ?? null),
+                  comparison = previous?.[active]?.[metric] ?? null;
                 return (
                   <div className="chart-tooltip-row" key={key}>
                     <span className="chart-tooltip-label">{name}</span>

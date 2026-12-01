@@ -3,9 +3,14 @@ import { providerFetch, retryAtFromHeaders, SyncDeferred, SyncRejected, syncCont
 import { parsePerformanceCredentials, type OzonStoreCredentials } from './ozon-performance';
 
 type Json = Record<string, unknown>;
+type CampaignSetting = { name: string; value: string };
+type CampaignItem = { id: string; title?: string; settings: CampaignSetting[] };
 export type Campaign = {
-  id: string; name: string; type: string; status: string; settings: Array<{ name: string; value: string }>;
+  id: string; name: string; type: string; status: string; settings: CampaignSetting[];
   searchItems?: number[];
+  items?: CampaignItem[];
+  financeSettings?: CampaignSetting[];
+  strategy?: string;
 };
 export type CampaignDay = { id: string; date: string; orders: number | null; expense: number | null; orderAmount: number | null; placement?: string; views?: number | null; clicks?: number | null };
 export type SearchTerm = { text: string; views: number | null; clicks: number | null; buyers: number | null; orders: number | null };
@@ -20,6 +25,91 @@ const number = (value: unknown): number | null => {
   const valueText = text(value).trim().replace(/[\s\u00a0]/g, '').replace(',', '.');
   return valueText && Number.isFinite(Number(valueText)) ? Number(valueText) : null;
 };
+const rubles = (value: unknown, divisor: number) => {
+  const amount = number(value);
+  return amount === null ? '' : (amount / divisor).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ₽';
+};
+const wbPlacements: Record<string, string> = { combined: 'Все зоны', search: 'Поиск', recommendations: 'Рекомендации' };
+const ozonPlacements: Record<string, string> = {
+  PLACEMENT_PDP: 'Карточка товара', PLACEMENT_SEARCH_AND_CATEGORY: 'Поиск и рекомендации',
+  PLACEMENT_TOP_PROMOTION: 'Поиск', PLACEMENT_OVERTOP: 'Поиск и главная (спецразмещение)',
+  PLACEMENT_TAKEOVER: 'Первые четыре позиции', PLACEMENT_TILE_MAIN: 'Нативный баннер на главной',
+};
+const ozonStrategies: Record<string, string> = {
+  MAX_VIEWS: 'Максимум показов', MAX_CLICKS: 'Максимум кликов в поиске и рекомендациях',
+  TOP_MAX_CLICKS: 'Максимум кликов в поиске', TAKEOVER: 'Спецразмещение',
+  TOP_PROMOTION: 'Вывод в топ', TARGET_BIDS: 'Средняя стоимость клика',
+  TARGET_CIR: 'Целевой расход', NO_AUTO_STRATEGY: 'Ручная',
+};
+const paymentLabels: Record<string, string> = { CPC: 'Оплата за клик', CPM: 'Оплата за показы', CPO: 'Оплата за заказ' };
+
+export function wbCampaignItems(rows: unknown, currency: string): CampaignItem[] {
+  return list(rows).flatMap(row => {
+    const id = text(row.nmId ?? row.nm_id);
+    if (!/^[1-9]\d*$/.test(id)) return [];
+    return [{ id, settings: list(row.bids).flatMap(bid => {
+      const placement = text(bid.type);
+      const amount = number(bid.value);
+      if (!placement || amount === null) return [];
+      const value = currency === 'RUB' ? rubles(amount, 100)
+        : (amount / 100).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + (currency ? ' ' + currency : '');
+      return [{ name: wbPlacements[placement] ?? placement, value }];
+    }) }];
+  });
+}
+
+export function ozonCampaignItems(rows: unknown, strategy: string): CampaignItem[] {
+  return list(rows).flatMap(row => {
+    const id = text(row.sku);
+    if (!/^[1-9]\d*$/.test(id)) return [];
+    const cpc = number(row.bid);
+    const drr = number(row.targetCir);
+    const position = text(row.topPosition);
+    const settings: CampaignSetting[] = [];
+    if ((!strategy || strategy === 'TARGET_BIDS') && cpc !== null && cpc > 0) settings.push({ name: 'Ставка за клик', value: rubles(cpc, 1_000_000) });
+    if ((!strategy || strategy === 'TARGET_CIR') && drr !== null && drr > 0) settings.push({ name: 'Целевой ДРР', value: drr.toLocaleString('ru-RU') + '%' });
+    if ((!strategy || strategy === 'TOP_PROMOTION') && position && position !== '0') settings.push({ name: 'Позиция в поиске', value: /^\d+$/.test(position) ? 'Топ-' + position : position });
+    return [{ id, title: text(row.title), settings }];
+  });
+}
+
+export type CampaignDetailsData = { items?: CampaignItem[]; settings?: CampaignSetting[] };
+export async function loadCampaignDetails(platform: 'ozon' | 'wildberries', credentials: OzonStoreCredentials, campaignId: string, mode?: string, strategy = ''): Promise<CampaignDetailsData> {
+  if (!/^[1-9]\d{0,19}$/.test(campaignId)) throw new Error('Некорректный номер кампании.');
+  if (platform === 'wildberries') {
+    const id = Number(campaignId);
+    if (!Number.isSafeInteger(id)) throw new Error('Некорректный номер кампании ВБ.');
+    const response = await providerFetch('https://advert-api.wildberries.ru/api/advert/v2/budget', {
+      method: 'POST', headers: { Authorization: credentials.apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ advertIds: [id] }), signal: AbortSignal.timeout(25_000), redirect: 'error',
+    });
+    if (!response.ok) throw new SyncRejected(response.status);
+    const raw = record(await response.json());
+    if (!Array.isArray(raw.adverts)) throw new Error('ВБ не вернул остаток бюджета кампании.');
+    const budget = list(raw.adverts).find(row => text(row.advertId) === campaignId);
+    const remaining = budget ? number(budget.total) : null;
+    const currency = text(budget?.currency);
+    return { settings: remaining === null ? [] : [{ name: 'Остаток бюджета', value: currency === 'RUB'
+      ? rubles(remaining, 1) : [remaining.toLocaleString('ru-RU'), currency].filter(Boolean).join(' ') }] };
+  }
+  const headers = await performanceHeaders(credentials);
+  const root = 'https://api-performance.ozon.ru/api/client/campaign/' + campaignId;
+  if (mode !== 'products') {
+    const response = await request(root + '/objects', headers);
+    const data = record(await response.json());
+    if (!Array.isArray(data.list)) throw new Error('Ozon не вернул список объектов кампании.');
+    return { items: list(data.list).map(row => text(row.id)).filter(Boolean).map(id => ({ id, settings: [] })) };
+  }
+  const items = new Map<string, CampaignItem>();
+  for (let page = 1; page <= 60; page++) {
+    const response = await request(root + '/v2/products?' + new URLSearchParams({ page: String(page), pageSize: '100' }), headers);
+    const data = record(await response.json());
+    if (!Array.isArray(data.products)) throw new Error('Ozon не вернул товары кампании.');
+    for (const item of ozonCampaignItems(data.products, strategy)) items.set(item.id, item);
+    if (data.products.length < 100) return { items: [...items.values()] };
+  }
+  throw new Error('Ozon не вернул полный список товаров кампании.');
+}
 
 async function request(url: string, headers: Record<string, string>): Promise<Response> {
   const result = await providerFetch(url, { headers, signal: AbortSignal.timeout(25_000), redirect: 'error' });
@@ -64,13 +154,18 @@ async function wbCampaigns(apiKey: string) {
       if (!id) continue;
       const type = text(info.paymentType) === 'cpc' ? 'Оплата за клики' : text(info.paymentType) === 'cpm' ? 'Оплата за показы' : text(info.paymentType);
       const times = record(row.timestamps);
+      const placements = Array.isArray(info.placements) ? info.placements.map(text).filter(Boolean) : [];
+      const items = Array.isArray(row.nms) ? wbCampaignItems(row.nms, text(row.currency)) : undefined;
+      const canChangeNms = record(row.restrictions).canChangeNms;
       result.set(id, {
         id, name: text(info.name) || 'Кампания ' + id, status: text(row.status), type,
-        searchItems: list(row.nms).map(item => Number(item.nmId ?? item.nm_id)).filter(id => Number.isSafeInteger(id) && id > 0),
+        items, searchItems: items?.map(item => Number(item.id)).filter(Number.isSafeInteger),
         settings: [
           { name: 'Тип оплаты', value: type },
-          { name: 'Зоны показов', value: Array.isArray(info.placements) ? info.placements.map(text).join(', ') : '' },
-          { name: 'Товаров в кампании', value: String(list(row.nms).length) },
+          { name: 'Зоны показов', value: placements.map(value => wbPlacements[value] ?? value).join(', ') },
+          { name: 'Тип ставки', value: placements.length ? placements.includes('combined') ? 'Единая' : 'Ручная по зонам' : '' },
+          { name: 'Товаров в кампании', value: items ? String(items.length) : '' },
+          { name: 'Изменение состава товаров', value: typeof canChangeNms === 'boolean' ? canChangeNms ? 'Доступно в кабинете' : 'Ограничено площадкой' : '' },
           { name: 'Начало', value: text(times.started) }, { name: 'Окончание', value: text(times.ended) },
         ],
       });
@@ -129,12 +224,28 @@ async function ozonCampaigns(headers: Record<string, string>) {
     for (const row of items) {
       const id = text(row.id);
       if (!id) continue;
+      const strategy = text(row.productAutopilotStrategy);
+      const placement = (Array.isArray(row.placement) ? row.placement.map(text) : [text(row.placement)])
+        .filter(value => value && value !== 'PLACEMENT_INVALID').map(value => ozonPlacements[value] ?? value).join(', ');
+      const autopilot = record(row.autopilot);
+      const addMode = text(autopilot.skuAddMode);
+      const mode = text(row.productCampaignMode);
+      const payment = text(row.paymentType);
       result.set(id, {
-        id, name: text(row.title) || 'Кампания ' + id, status: text(row.state), type: text(row.advObjectType || row.paymentType),
+        id, name: text(row.title) || 'Кампания ' + id, status: text(row.state), type: text(row.advObjectType || row.paymentType), strategy,
         settings: [
-          { name: 'Тип оплаты', value: text(row.paymentType) },
+          { name: 'Тип оплаты', value: paymentLabels[payment] ?? payment },
           { name: 'Начало', value: text(row.fromDate) }, { name: 'Окончание', value: text(row.toDate) },
-          { name: 'Зоны показов', value: Array.isArray(row.placement) ? row.placement.map(text).join(', ') : '' },
+          { name: 'Зоны показов', value: placement },
+          { name: 'Стратегия', value: ozonStrategies[strategy] ?? strategy },
+          { name: 'Управление', value: mode === 'PRODUCT_CAMPAIGN_MODE_AUTO' ? 'Автоматическое' : mode === 'PRODUCT_CAMPAIGN_MODE_MANUAL' ? 'Ручное' : '' },
+          { name: 'Добавление товаров', value: addMode === 'PRODUCT_CAMPAIGN_SKU_ADD_MODE_AUTO' ? 'Автоматическое' : addMode === 'PRODUCT_CAMPAIGN_SKU_ADD_MODE_MANUAL' ? 'Ручное' : '' },
+          { name: 'Категория для автодобавления', value: addMode === 'PRODUCT_CAMPAIGN_SKU_ADD_MODE_AUTO' ? text(autopilot.categoryId) : '' },
+        ],
+        financeSettings: [
+          { name: 'Общий бюджет', value: rubles(row.budget, 1_000_000) },
+          { name: 'Дневной бюджет', value: rubles(row.dailyBudget, 1_000_000) },
+          { name: 'Недельный бюджет', value: rubles(row.weeklyBudget, 1_000_000) },
         ],
       });
     }
@@ -342,5 +453,5 @@ export async function loadMarketing(
   const days = campaigns.length
     ? await recover('Статистика', isWb ? wbDays(credentials.apiKey, campaigns, from, to) : headers!.then(value => ozonDays(value, from, to)))
     : [];
-  return { campaigns, days, actions, errors, campaignReportVersion: 2 };
+  return { campaigns, days, actions, errors, campaignReportVersion: 3 };
 }

@@ -8,7 +8,7 @@ import {getOzonSubscription,type OzonSubscription} from './ozon-subscription';
 import {SyncRejected} from './sync-context';
 import { getOzonBuyouts } from './ozon-buyouts';
 import { loadMarketplaceOrders, loadWbOrderFeed } from './marketplace-orders';
-import { loadActionProducts, loadMarketing, loadOzonSearchTerms, loadWbSearchTerms } from './marketplace-promotion';
+import { loadActionProducts, loadCampaignDetails, loadMarketing, loadOzonSearchTerms, loadWbSearchTerms } from './marketplace-promotion';
 import { loadAttention } from './marketplace-attention';
 import { loadOzonProductDocuments } from './marketplace-documents';
 import { loadOzonGeneratedReport } from './ozon-generated-reports';
@@ -54,6 +54,10 @@ export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
     if (!params.from || !params.to) throw new Error('Не задан период продвижения.');
     if (connection.marketplace !== 'ozon' && connection.marketplace !== 'wildberries') throw new Error('Неизвестная площадка.');
     return loadMarketing(connection.marketplace, decryptCredentials(connection.credentialsCiphertext), params.from, params.to);
+  },
+  'campaign-details': (connection, params) => {
+    if (!params.campaignId || (connection.marketplace !== 'ozon' && connection.marketplace !== 'wildberries')) throw new Error('Не выбрана кампания.');
+    return loadCampaignDetails(connection.marketplace, decryptCredentials(connection.credentialsCiphertext), params.campaignId, params.campaignMode, params.strategy);
   },
   'search-terms': (connection, { from, to, sku }) => {
     if (!from || !to) throw new Error('Не задан период поисковых запросов.');

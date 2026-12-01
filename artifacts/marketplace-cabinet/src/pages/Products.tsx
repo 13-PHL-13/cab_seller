@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 import { useLocation } from "wouter";
 import UpdateMarketplaceCards from "./UpdateMarketplaceCards";
+import ProductPlatformFields, { requiredAttribute } from "./ProductPlatformFields";
 import { ArrowLeft, Clock3, Download, ExternalLink, ImagePlus, PackagePlus, Pencil, Plus, Save, Search, Trash2, Video } from "lucide-react";
 import {
   deleteCogsProduct,
@@ -13,11 +14,6 @@ import {
   uploadProductImages,
   uploadProductVideo,
   uploadWildberriesProductMedia,
-  getOzonCategoryTypes,
-  getOzonCategoryAttributes,
-  searchOzonAttributeValues,
-  searchWildberriesSubjects,
-  getWildberriesSubjectCharacteristics,
   getCogsMinPrices,
   getStoreCatalog,
   type StoreCatalog,
@@ -26,26 +22,26 @@ import {
   type CogsHistoryEntry,
   type CogsMinPriceResult,
   type MarketplaceAttribute,
-  type OzonAttributeValue,
-  type OzonCategoryType,
-  type WildberriesSubject,
+  type ProductPlatform,
+  type PublicationDraft,
 } from "@/lib/cogs-api";
 
 type ProductForm = {
   marketplaces: Array<"ozon" | "wildberries">; marketplaceSkus: Partial<Record<"ozon" | "wildberries", string>>; sellerSku: string; productName: string; characteristics: string;
   unit: string; countryOfOrigin: string; brand: string; salePrice: string; unitCost: string;
   description: string; images: string[]; videoUrl: string;
+  publicationDrafts: Partial<Record<ProductPlatform, PublicationDraft>>;
 };
 type Prepared = {
   store: StoreCatalog["shops"][number];
   input: Parameters<typeof publishCogsProduct>[2];
   result?: { sent: boolean; message: string };
 };
-const emptyPackage = { width: "", height: "", depth: "", weight: "", vat: "" };
+const emptyDraft: PublicationDraft = { attributes: [] };
 const empty: ProductForm = {
   marketplaces: ["ozon", "wildberries"], marketplaceSkus: {}, sellerSku: "", productName: "", characteristics: "", unit: "шт.",
   countryOfOrigin: "", brand: "", salePrice: "0", unitCost: "0", description: "",
-  images: ["", "", "", "", ""], videoUrl: "",
+  images: ["", "", "", "", ""], videoUrl: "", publicationDrafts: {},
 };
 const money = (value: string | number) => new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB" }).format(Number(value || 0));
 function readImages(value?: string | string[]): string[] {
@@ -61,7 +57,15 @@ function toForm(product: CogsProduct): ProductForm {
     salePrice: product.salePrice ?? "0", unitCost: product.unitCost,
     description: product.description ?? "", images: [...readImages(product.images), "", "", "", "", ""].slice(0, 5),
     videoUrl: product.videoUrl ?? "",
+    publicationDrafts: Object.fromEntries((product.marketplaces ?? []).map(link => [link.marketplace, savedDraft(link.marketplaceData)])),
   };
+}
+function savedDraft(raw?: string): PublicationDraft {
+  try {
+    const value = JSON.parse(raw ?? "{}").publicationDraft;
+    if (value && Array.isArray(value.attributes)) return value as PublicationDraft;
+  } catch { /* Legacy products can be edited without a platform draft. */ }
+  return emptyDraft;
 }
 export default function ProductsPage({ productId, newProduct }: { productId?: string; newProduct?: boolean } = {}) {
   const [, navigate] = useLocation();
@@ -84,21 +88,12 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
   const [publishing, setPublishing] = useState<"ozon" | "wildberries" | null>(null);
   const [publishTarget, setPublishTarget] = useState<{ product: CogsProduct; marketplace: "ozon" | "wildberries"; storeId?: number } | null>(null);
   const [targetPrice, setTargetPrice] = useState("");
-  const [targetPackage, setTargetPackage] = useState(emptyPackage);
+  const [targetDraft, setTargetDraft] = useState<PublicationDraft>(emptyDraft);
+  const [publishSchema, setPublishSchema] = useState<MarketplaceAttribute[] | null>(null);
   const [storeCatalog, setStoreCatalog] = useState<StoreCatalog | null>(null);
   const [prepared, setPrepared] = useState<Prepared[]>([]);
   const [sending, setSending] = useState(false);
   const [publishBusy, setPublishBusy] = useState(false);
-  const [publishSearch, setPublishSearch] = useState("");
-  const [ozonCategoryTypes, setOzonCategoryTypes] = useState<OzonCategoryType[]>([]);
-  const [wbSubjects, setWbSubjects] = useState<WildberriesSubject[]>([]);
-  const [selectedCategoryType, setSelectedCategoryType] = useState("");
-  const [selectedWbSubject, setSelectedWbSubject] = useState("");
-  const [publishAttributes, setPublishAttributes] = useState<MarketplaceAttribute[]>([]);
-  const [publishAttributeJson, setPublishAttributeJson] = useState("[]");
-  const [ozonDictionarySearch, setOzonDictionarySearch] = useState<Record<number, string>>({});
-  const [ozonDictionaryOptions, setOzonDictionaryOptions] = useState<Record<number, OzonAttributeValue[]>>({});
-  const [ozonDictionaryBusy, setOzonDictionaryBusy] = useState<number | null>(null);
   const [publishError, setPublishError] = useState("");
   const [minPriceReport, setMinPriceReport] = useState<CogsMinPriceResult | null>(null);
   const [minPriceMargin, setMinPriceMargin] = useState("0");
@@ -209,7 +204,7 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
         sellerSku: form.sellerSku, productName: form.productName,
         unitCost: form.unitCost, characteristics: form.characteristics, unit: form.unit,
         countryOfOrigin: form.countryOfOrigin, brand: form.brand, salePrice: form.salePrice,
-        description: form.description, images: form.images.filter(v => v.trim()), videoUrl: form.videoUrl,
+        description: form.description, images: form.images.filter(v => v.trim()), videoUrl: form.videoUrl, publicationDrafts: form.publicationDrafts,
       };
       let saved = await saveCogsProduct(payload, editing ?? undefined);
 
@@ -329,153 +324,62 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
     catch (e) { setError(e instanceof Error ? e.message : "Не удалось получить финансовую основу цены."); }
     finally { setMinPriceBusy(false); }
   }
-  async function publishProduct(product: CogsProduct, marketplace: "ozon" | "wildberries", storeId?: number) {
-    setPublishTarget({ product, marketplace, storeId });
+  function publishProduct(product: CogsProduct, marketplace: ProductPlatform, storeId?: number) {
     const prior = prepared.find(item => item.store.id === storeId);
+    const link = product.marketplaces?.find(item => item.marketplace === marketplace);
+    setTargetDraft(prior?.input ?? savedDraft(link?.marketplaceData));
     setTargetPrice(prior?.input.storePrice ?? "");
-    setTargetPackage(prior?.input.package ?? emptyPackage);
-    setPublishSearch(product.productName);
-    setOzonCategoryTypes([]); setWbSubjects([]);
-    setSelectedCategoryType(""); setSelectedWbSubject("");
-    setPublishAttributes([]); setPublishAttributeJson("[]"); setPublishError("");
-    if (marketplace === "ozon") {
-      setPublishBusy(true);
-      try {
-        const result = await getOzonCategoryTypes(storeId);
-        setOzonCategoryTypes(result.categories);
-        if (!result.categories.length) setPublishError("Ozon не вернул доступных категорий. Проверьте права API-ключа.");
-      } catch (e) { setPublishError(e instanceof Error ? e.message : "Не удалось загрузить категории Ozon."); }
-      finally { setPublishBusy(false); }
-    }
-  }
-
-  async function searchPublishSubjects() {
-    setPublishBusy(true); setPublishError(""); setWbSubjects([]); setSelectedWbSubject(""); setPublishAttributes([]);
-    try {
-      const result = await searchWildberriesSubjects(publishSearch.trim(), publishTarget?.storeId);
-      setWbSubjects(result.subjects);
-      if (!result.subjects.length) setPublishError("Предметы по этому запросу не найдены.");
-    } catch (e) { setPublishError(e instanceof Error ? e.message : "Не удалось найти предмет Wildberries."); }
-    finally { setPublishBusy(false); }
-  }
-
-  async function selectPublishCategory(value: string) {
-    setSelectedCategoryType(value); setPublishAttributes([]); setPublishAttributeJson("[]"); setPublishError("");
-    setOzonDictionarySearch({}); setOzonDictionaryOptions({});
-    const [categoryId, typeId] = value.split(":").map(Number);
-    if (!categoryId || !typeId) return;
-    setPublishBusy(true);
-    try {
-      const result = await getOzonCategoryAttributes(categoryId, typeId, publishTarget?.storeId);
-      setPublishAttributes(result.attributes);
-      const required = result.attributes.filter((item) => item.is_required === true || item.required === true);
-      const template = [
-        ...required.filter((item) => Number(item.id) !== 8229).map((item) => ({
-          id: Number(item.id),
-          complex_id: Number(item.attribute_complex_id ?? item.complex_id ?? 0),
-          values: [Number(item.dictionary_id) > 0 ? { dictionary_value_id: 0 } : { value: "" }],
-        })),
-        { id: 8229, complex_id: 0, values: [{ dictionary_value_id: typeId }] },
-      ];
-      setPublishAttributeJson(JSON.stringify(template, null, 2));
-    } catch (e) { setPublishError(e instanceof Error ? e.message : "Не удалось загрузить атрибуты Ozon."); }
-    finally { setPublishBusy(false); }
-  }
-
-  async function selectPublishSubject(value: string) {
-    setSelectedWbSubject(value); setPublishAttributes([]); setPublishAttributeJson("[]"); setPublishError("");
-    if (!value) return;
-    setPublishBusy(true);
-    try {
-      const result = await getWildberriesSubjectCharacteristics(Number(value), publishTarget?.storeId);
-      setPublishAttributes(result.characteristics);
-      const required = result.characteristics.filter((item) => item.required === true || item.is_required === true);
-      setPublishAttributeJson(JSON.stringify(required.map((item) => ({ id: Number(item.charcID ?? item.id), value: "" })), null, 2));
-    } catch (e) { setPublishError(e instanceof Error ? e.message : "Не удалось загрузить характеристики Wildberries."); }
-    finally { setPublishBusy(false); }
-  }
-
-  function readPublishAttribute(id: number): Record<string, unknown> {
-    try {
-      const parsed: unknown = JSON.parse(publishAttributeJson);
-      return Array.isArray(parsed) ? (parsed.find((item) => Number((item as Record<string, unknown>)?.id) === id) as Record<string, unknown> | undefined) ?? {} : {};
-    } catch { return {}; }
-  }
-
-  function updatePublishAttribute(id: number, value: string, dictionary = false) {
-    try {
-      const parsed: unknown = JSON.parse(publishAttributeJson);
-      if (!Array.isArray(parsed)) return;
-      const updated = parsed.map((raw) => {
-        const item = raw as Record<string, unknown>;
-        if (Number(item.id) !== id) return item;
-        if (publishTarget?.marketplace === "ozon") {
-          return { ...item, values: [{ ...(dictionary ? { dictionary_value_id: Number(value) || 0 } : { value }) }] };
-        }
-        const attribute = publishAttributes.find((candidate) => Number(candidate.charcID ?? candidate.id) === id);
-        const multiValue = Number(attribute?.maxCount ?? 1) > 1;
-        const values = multiValue ? value.split(",").map((entry) => entry.trim()).filter(Boolean) : value;
-        return { ...item, value: values };
-      });
-      setPublishAttributeJson(JSON.stringify(updated, null, 2));
-    } catch { /* preserve the form state if it was edited outside these controls */ }
-  }
-
-  async function searchOzonDictionary(attributeId: number) {
-    const term = (ozonDictionarySearch[attributeId] ?? "").trim();
-    const categoryType = ozonCategoryTypes.find((item) => `${item.categoryId}:${item.typeId}` === selectedCategoryType);
-    if (!categoryType || term.length < 2) return;
-    setOzonDictionaryBusy(attributeId); setPublishError("");
-    try {
-      const result = await searchOzonAttributeValues(categoryType.categoryId, categoryType.typeId, attributeId, term, publishTarget?.storeId);
-      setOzonDictionaryOptions((current) => ({ ...current, [attributeId]: result.values }));
-      if (!result.values.length) setPublishError("Для этого значения Ozon не нашёл вариантов в справочнике.");
-    } catch (e) { setPublishError(e instanceof Error ? e.message : "Не удалось найти значение в справочнике Ozon."); }
-    finally { setOzonDictionaryBusy(null); }
+    setPublishSchema(null);
+    setPublishError("");
+    setPublishTarget({ product, marketplace, storeId });
   }
 
   async function submitPublishProduct() {
-    if (!publishTarget) return;
+    if (!publishTarget || !publishSchema) return;
     const { product, marketplace, storeId } = publishTarget;
-    const categoryType = ozonCategoryTypes.find((item) => `${item.categoryId}:${item.typeId}` === selectedCategoryType);
-    const selectedSubject = wbSubjects.find((item) => String(item.subjectID) === selectedWbSubject);
-    const categoryId = marketplace === "ozon" ? categoryType?.categoryId : selectedSubject?.subjectID;
-    const typeId = marketplace === "ozon" ? categoryType?.typeId : undefined;
-    if (!categoryId || (marketplace === "ozon" && !typeId)) { setPublishError("Сначала выберите категорию и тип товара."); return; }
-    let attributes: unknown[];
-    try {
-      const parsed: unknown = JSON.parse(publishAttributeJson);
-      if (!Array.isArray(parsed)) throw new Error();
-      attributes = parsed;
-    } catch { setPublishError("Проверьте JSON атрибутов: требуется корректный массив."); return; }
-    const input = { categoryId: String(categoryId), ...(typeId ? { typeId: String(typeId) } : {}), attributes };
+    const { categoryId, typeId } = targetDraft;
+    if (!categoryId || marketplace === "ozon" && !typeId) {
+      setPublishError("Выберите предмет либо категорию и тип товара."); return;
+    }
+    const missing = publishSchema.filter(requiredAttribute).filter(field => {
+      const entry = targetDraft.attributes.find(item => item.id === Number(field.charcID ?? field.id));
+      return marketplace === "ozon" ? !entry?.values?.some(value => value.dictionary_value_id || value.value?.trim())
+        : typeof entry?.value !== "number" && !entry?.value?.length;
+    });
+    if (missing.length) {
+      setPublishError("Заполните обязательные характеристики · " + missing.map(field => field.name || field.id || field.charcID).join(", ") + "."); return;
+    }
+    const input = { ...targetDraft, categoryId };
     if (storeId) {
       const store = storeCatalog?.shops.find(item => item.id === storeId);
       const storePrice = targetPrice.trim().replace(",", ".");
       if (!store || !/^\d{1,12}(?:\.\d{1,2})?$/.test(storePrice) || Number(storePrice) <= 0 ||
-          (marketplace === "wildberries" && !Number.isInteger(Number(storePrice)))) {
+          marketplace === "wildberries" && !Number.isInteger(Number(storePrice))) {
         setPublishError(marketplace === "wildberries" ? "Укажите цену в целых рублях для этого магазина." : "Укажите цену для этого магазина больше нуля."); return;
       }
-      if (marketplace === "ozon" && (!targetPackage.vat ||
-          ![targetPackage.width, targetPackage.height, targetPackage.depth, targetPackage.weight].every(value => /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= 1000000))) {
-        setPublishError("Укажите габариты упаковки, вес и ставку НДС."); return;
+      if (marketplace === "ozon") {
+        const pack = input.package;
+        if (!pack?.vat || ![pack.width, pack.height, pack.depth, pack.weight].every(value => /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= 1000000)) {
+          setPublishError("Укажите габариты упаковки, вес и ставку НДС."); return;
+        }
+        if (input.oldPrice && !(Number(input.oldPrice.replace(",", ".")) > Number(storePrice))) {
+          setPublishError("Зачёркнутая цена должна быть выше предельной цены магазина."); return;
+        }
       }
-      setPrepared(current => [...current.filter(item => item.store.id !== storeId), { store, input: { ...input, storePrice, ...(marketplace === "ozon" ? { package: targetPackage } : {}) } }]);
+      setPrepared(current => [...current.filter(item => item.store.id !== storeId), { store, input: { ...input, storePrice } }]);
       setPublishTarget(null);
       return;
     }
     setPublishing(marketplace); setPublishBusy(true); setPublishError("");
     try {
       await publishCogsProduct(product.id, marketplace, input);
-      await refresh();
-      const updated = (await listCogsProducts()).find((item) => item.id === product.id);
+      const updated = (await refresh()).find(item => item.id === product.id);
       if (updated) setSelected(updated);
       setPublishTarget(null);
       window.alert("Карточка отправлена на площадку. Проверьте статус обработки в кабинете продавца.");
     } catch (e) { setPublishError(e instanceof Error ? e.message : "Не удалось отправить карточку."); }
     finally { setPublishing(null); setPublishBusy(false); }
   }
-
   async function submitToStores(product: CogsProduct) {
     if (sending) return;
     setSending(true);
@@ -531,9 +435,32 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
             {field("Бренд", "brand", "Название бренда")}
           </div></section>
           <section><h3>Цены</h3><div className="grid-2-even">
-            {field("Цена продажи, ₽", "salePrice", "0.00", "number")}
+            {field("Цена для внутренних расчётов, ₽", "salePrice", "0.00", "number")}
             {field("Себестоимость за единицу, ₽", "unitCost", "0.00", "number")}
-          </div><p className="card-sub">Цена продажи и себестоимость хранятся независимо друг от друга.</p></section>
+          </div><p className="card-sub">Цену продажи задайте для каждого магазина при подготовке публикации.</p></section>
+
+          <section className="product-platform-fields"><h3>Площадки для публикации</h3>
+            <div className="header-actions">{([["wildberries", "ВБ"], ["ozon", "Ozon"]] as const).map(([platform, name]) =>
+              <label key={platform}><input type="checkbox" checked={form.marketplaces.includes(platform)} onChange={event => setForm(current => ({
+                ...current, marketplaces: event.target.checked ? [...current.marketplaces, platform] : current.marketplaces.filter(item => item !== platform),
+              }))} /> {name}</label>)}</div>
+            {form.marketplaces.filter(platform => !selected?.marketplaces?.some(link => link.marketplace === platform && link.publicationStatus === "published"))
+              .sort((a, b) => b.localeCompare(a)).map(platform => {
+              const name = platform === "ozon" ? "Ozon" : "ВБ";
+              return <section className="product-platform-block" key={platform} aria-label={"Уникальные данные для " + name}>
+                <h3>Уникальные данные для {name}</h3>
+                <label className="field">Артикул продавца {name}<input className="input" maxLength={platform === "ozon" ? 50 : 72}
+                  placeholder={form.sellerSku || "По умолчанию используется общий артикул"}
+                  value={form.marketplaceSkus[platform] ?? ""} onChange={event => setForm(current => ({
+                    ...current, marketplaceSkus: { ...current.marketplaceSkus, [platform]: event.target.value },
+                  }))} /></label>
+                <ProductPlatformFields platform={platform} storeId={storeCatalog?.shops.find(shop => shop.marketplace === platform)?.id}
+                  draft={form.publicationDrafts[platform] ?? emptyDraft} onChange={draft => setForm(current => ({
+                    ...current, publicationDrafts: { ...current.publicationDrafts, [platform]: draft },
+                  }))} />
+              </section>;
+            })}
+          </section>
 
           <section>
             <h3>
@@ -660,12 +587,11 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
           </section>
 
           <section><h3>Описание</h3><div className="field"><label>Полное описание товара</label><textarea className="input" rows={5} value={form.description} onChange={e => set("description",e.target.value)} placeholder="Описание, преимущества, комплектация..."/></div></section>
-          <section><h3>Площадки</h3><div style={{display:"flex",gap:18,flexWrap:"wrap"}}>{([ ["ozon", "Ozon"], ["wildberries", "Wildberries"] ] as const).map(([id,label]) => <label key={id} style={{display:"flex",alignItems:"center",gap:8}}><input type="checkbox" checked={form.marketplaces.includes(id)} onChange={(e) => setForm(current => ({...current, marketplaces: e.target.checked ? [...current.marketplaces, id] : current.marketplaces.filter(item => item !== id)}))}/>{label}</label>)}</div><p className="card-sub">Площадки сохраняются отдельными связями. Новые карточки требуют дополнительных атрибутов категории.</p></section>
           <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button className="btn btn-primary" type="submit" disabled={saving}><Save size={15}/>{saving ? "Сохраняем…" : "Сохранить товар"}</button><button className="btn btn-outline" type="button" onClick={() => {setSelected(null);setEditing(null);setCreating(false);}}>Отмена</button></div>
         </form> : (
           <div style={{display:"grid",gridTemplateColumns:"minmax(0,1fr) minmax(0,2fr)",gap:24}}>
             <div>{readImages(selected.images).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>{readImages(selected.images).map((url,i)=><img key={i} src={url} alt={selected.productName} style={{width:"100%",aspectRatio:"1",objectFit:"cover",borderRadius:10}}/> )}</div> : <div className="empty-state"><ImagePlus size={30}/><p>Фотографии пока не добавлены</p></div>}{selected.videoUrl && <a className="link" href={selected.videoUrl} target="_blank" rel="noreferrer"><Video size={14}/> Открыть видеообзор <ExternalLink size={12}/></a>}</div>
-            <div><h2>{selected.productName}</h2><p>{selected.characteristics}</p><div className="grid-2-even"><div><span className="card-sub">Артикул</span><b>{selected.sellerSku}</b></div><div><span className="card-sub">Бренд</span><b>{selected.brand || "—"}</b></div><div><span className="card-sub">Страна</span><b>{selected.countryOfOrigin || "—"}</b></div><div><span className="card-sub">Единица</span><b>{selected.unit || "шт."}</b></div><div><span className="card-sub">Цена продажи</span><b>{money(selected.salePrice ?? 0)}</b></div><div><span className="card-sub">Себестоимость</span><b>{money(selected.unitCost)}</b></div></div><h3>Описание</h3><p style={{whiteSpace:"pre-wrap"}}>{selected.description || "Описание не заполнено."}</p><h3>Площадки</h3>{(selected.marketplaces ?? []).map(link => <div key={link.marketplace} style={{display:"flex",alignItems:"center",gap:8,marginBottom:8,flexWrap:"wrap"}}><span className="badge badge-blue">{link.marketplace === "ozon" ? "Ozon" : "Wildberries"}: {link.publicationStatus}</span><button className="btn btn-outline btn-sm" disabled={Boolean(publishing) || ["submitted", "published"].includes(link.publicationStatus)} onClick={() => void publishProduct(selected, link.marketplace)}>{publishing === link.marketplace ? "Отправляем…" : link.publicationStatus === "published" ? "Уже в кабинете" : link.publicationStatus === "submitted" ? "Отправлено" : "Отправить карточку"}</button>{link.marketplace === "wildberries" && link.publicationStatus === "submitted" && <button className="btn btn-outline btn-sm" disabled={Boolean(publishing)} onClick={() => void uploadWildberriesMedia(selected)}>Передать фото WB</button>}</div>)}{!selected.marketplaces?.length && <span className="badge badge-blue">{selected.marketplace === "both" ? "Ozon + WB" : selected.marketplace === "ozon" ? "Ozon" : "Wildberries"}</span>}<p className="card-sub">Категория и обязательные атрибуты загружаются из API выбранной площадки. Для WB после обработки карточки нажмите «Передать фото WB». Фотографии для площадок должны быть прямыми общедоступными HTTPS-ссылками.</p></div>
+            <div><h2>{selected.productName}</h2><p>{selected.characteristics}</p><div className="grid-2-even"><div><span className="card-sub">Артикул</span><b>{selected.sellerSku}</b></div><div><span className="card-sub">Бренд</span><b>{selected.brand || "—"}</b></div><div><span className="card-sub">Страна</span><b>{selected.countryOfOrigin || "—"}</b></div><div><span className="card-sub">Единица</span><b>{selected.unit || "шт."}</b></div><div><span className="card-sub">Цена продажи</span><b>{money(selected.salePrice ?? 0)}</b></div><div><span className="card-sub">Себестоимость</span><b>{money(selected.unitCost)}</b></div></div><h3>Описание</h3><p style={{whiteSpace:"pre-wrap"}}>{selected.description || "Описание не заполнено."}</p><h3>Площадки</h3>{(selected.marketplaces ?? []).map(link => <div key={link.marketplace} style={{display:"flex",alignItems:"center",gap:8,marginBottom:8,flexWrap:"wrap"}}><span className="badge badge-blue">{link.marketplace === "ozon" ? "Ozon" : "Wildberries"}: {link.publicationStatus}</span>{!productId && !newProduct && <button className="btn btn-outline btn-sm" disabled={Boolean(publishing) || ["submitted", "published"].includes(link.publicationStatus)} onClick={() => void publishProduct(selected, link.marketplace)}>{publishing === link.marketplace ? "Отправляем…" : link.publicationStatus === "published" ? "Уже в кабинете" : link.publicationStatus === "submitted" ? "Отправлено" : "Отправить карточку"}</button>}{link.marketplace === "wildberries" && link.publicationStatus === "submitted" && <button className="btn btn-outline btn-sm" disabled={Boolean(publishing)} onClick={() => void uploadWildberriesMedia(selected)}>Передать фото WB</button>}</div>)}{!selected.marketplaces?.length && <span className="badge badge-blue">{selected.marketplace === "both" ? "Ozon + WB" : selected.marketplace === "ozon" ? "Ozon" : "Wildberries"}</span>}<p className="card-sub">Выберите магазин и укажите его цену при подготовке карточки. Для отправки фото площадке нужны прямые общедоступные HTTPS-ссылки.</p></div>
           </div>
         )}
       </div>
@@ -719,49 +645,11 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
           Цена продажи, ₽ · {storeCatalog?.shops.find(item => item.id === publishTarget.storeId)?.name}
           <input className="input" inputMode="decimal" value={targetPrice} onChange={event => setTargetPrice(event.target.value)} />
         </label>}
-        {publishTarget.storeId && publishTarget.marketplace === "ozon" && <div className="grid-2-even">
-          {([["width", "Ширина, мм"], ["height", "Высота, мм"], ["depth", "Глубина, мм"], ["weight", "Вес упаковки с товаром, г"]] as const).map(([key, label]) =>
-            <label className="field" key={key}>{label}
-              <input className="input" inputMode="numeric" value={targetPackage[key]} onChange={event => setTargetPackage(current => ({ ...current, [key]: event.target.value }))} />
-            </label>)}
-          <label className="field">Ставка НДС
-            <select className="input" value={targetPackage.vat} onChange={event => setTargetPackage(current => ({ ...current, vat: event.target.value }))}>
-              <option value="">Выберите ставку</option><option value="0">Без НДС</option>
-              <option value="0.05">5%</option><option value="0.07">7%</option><option value="0.1">10%</option><option value="0.2">20%</option><option value="0.22">22%</option>
-            </select>
-          </label>
-        </div>}
-        {publishTarget.marketplace === "ozon" ? <>
-          <div className="field"><label htmlFor="publish-category-search">Поиск категории или типа</label><input id="publish-category-search" className="input" value={publishSearch} onChange={(event) => setPublishSearch(event.target.value)} placeholder="Например, коврики для ванной" /></div>
-          <div className="field"><label htmlFor="publish-ozon-category">Категория и тип Ozon</label><select id="publish-ozon-category" className="input" size={6} value={selectedCategoryType} onChange={(event) => void selectPublishCategory(event.target.value)} disabled={publishBusy}>
-            {ozonCategoryTypes.filter((item) => !publishSearch.trim() || item.path.toLocaleLowerCase("ru").includes(publishSearch.trim().toLocaleLowerCase("ru"))).slice(0, 250).map((item) => <option key={`${item.categoryId}:${item.typeId}`} value={`${item.categoryId}:${item.typeId}`}>{item.path} · {item.categoryId}/{item.typeId}</option>)}
-          </select><small className="card-sub">Категорий загружено: {ozonCategoryTypes.length}. Уточните поиск, чтобы сократить список.</small></div>
-        </> : <>
-          <div className="field"><label htmlFor="publish-subject-search">Поиск предмета WB</label><div className="publish-search-row"><input id="publish-subject-search" className="input" value={publishSearch} onChange={(event) => setPublishSearch(event.target.value)} placeholder="Введите название предмета" onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void searchPublishSubjects(); } }} /><button className="btn btn-outline" onClick={() => void searchPublishSubjects()} disabled={publishBusy || publishSearch.trim().length < 2}>Найти</button></div></div>
-          <div className="field"><label htmlFor="publish-wb-subject">Предмет Wildberries</label><select id="publish-wb-subject" className="input" value={selectedWbSubject} onChange={(event) => void selectPublishSubject(event.target.value)} disabled={publishBusy || !wbSubjects.length}><option value="">Выберите предмет</option>{wbSubjects.map((item) => <option key={item.subjectID} value={String(item.subjectID)}>{item.subjectName}{item.parentName ? ` · ${item.parentName}` : ""} · {item.subjectID}</option>)}</select></div>
-        </>}
-        {publishAttributes.length > 0 && <div className="publish-attributes-info">Заполните обязательные характеристики ({publishAttributes.filter((item) => (item.is_required === true || item.required === true) && !(publishTarget?.marketplace === "ozon" && Number(item.id) === 8229)).length}). Для значений из справочника Ozon воспользуйтесь поиском.</div>}
-        {publishAttributes.filter((item) => (item.is_required === true || item.required === true) && !(publishTarget?.marketplace === "ozon" && Number(item.id) === 8229)).map((attribute) => {
-          const id = Number(attribute.charcID ?? attribute.id);
-          const current = readPublishAttribute(id);
-          const values = Array.isArray(current.values) ? current.values : [];
-          const firstValue = values.length ? values[0] as Record<string, unknown> : {};
-          const rawValue = publishTarget.marketplace === "ozon"
-            ? (Number(attribute.dictionary_id) > 0 ? String(firstValue.dictionary_value_id ?? "") : String(firstValue.value ?? ""))
-            : Array.isArray(current.value) ? (current.value as unknown[]).join(", ") : String(current.value ?? "");
-          const dictionary = publishTarget.marketplace === "ozon" && Number(attribute.dictionary_id) > 0;
-          return <div className="field" key={id}>
-            <label htmlFor={`publish-attribute-${id}`}>{attribute.name || `Характеристика ${id}`}{attribute.unit_name ? `, ${attribute.unit_name}` : ""}</label>
-            {dictionary ? <>
-              <div className="publish-search-row"><input id={`publish-attribute-${id}`} className="input" value={ozonDictionarySearch[id] ?? ""} onChange={(event) => setOzonDictionarySearch((currentSearch) => ({ ...currentSearch, [id]: event.target.value }))} placeholder="Введите значение для поиска" onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void searchOzonDictionary(id); } }} /><button className="btn btn-outline" type="button" disabled={ozonDictionaryBusy === id || (ozonDictionarySearch[id] ?? "").trim().length < 2} onClick={() => void searchOzonDictionary(id)}>{ozonDictionaryBusy === id ? "Ищем…" : "Найти"}</button></div>
-              <select className="input" style={{marginTop:8}} value={rawValue} onChange={(event) => updatePublishAttribute(id, event.target.value, true)}><option value="">Выберите значение справочника</option>{(ozonDictionaryOptions[id] ?? []).map((option) => <option key={option.id} value={option.id}>{option.value}</option>)}</select>
-            </> : <input id={`publish-attribute-${id}`} className="input" value={rawValue} onChange={(event) => updatePublishAttribute(id, event.target.value)} placeholder="Введите значение" />}
-          </div>;
-        })}
-        {publishAttributes.length > 0 && <details className="publish-advanced-json"><summary>Показать JSON атрибутов</summary><textarea id="publish-attributes-json" className="input publish-json" spellCheck={false} value={publishAttributeJson} onChange={(event) => setPublishAttributeJson(event.target.value)} rows={8} /></details>}
+        <ProductPlatformFields key={publishTarget.marketplace + ":" + (publishTarget.storeId ?? "")}
+          platform={publishTarget.marketplace} storeId={publishTarget.storeId} draft={targetDraft} onChange={setTargetDraft} onSchema={setPublishSchema} />
         <p className="card-sub">Публикация отправляет карточку на площадку. Фотографии должны быть общедоступны по HTTPS. Сам факт отправки не означает, что карточка прошла проверку площадки.</p>
         {publishError && <div className="info-banner" role="alert" style={{ color: "#9b2c2c", background: "#fff5f5", borderColor: "#f2caca" }}>{publishError}</div>}
-        <footer><button className="btn btn-outline" disabled={publishBusy} onClick={() => setPublishTarget(null)}>Отмена</button><button className="btn btn-primary" disabled={publishBusy || !(selectedCategoryType || selectedWbSubject)} onClick={() => void submitPublishProduct()}>{publishBusy ? "Подождите…" : publishTarget.storeId ? "Сохранить для отправки" : "Отправить карточку"}</button></footer>
+        <footer><button className="btn btn-outline" disabled={publishBusy} onClick={() => setPublishTarget(null)}>Отмена</button><button className="btn btn-primary" disabled={publishBusy || !targetDraft.categoryId || publishSchema === null} onClick={() => void submitPublishProduct()}>{publishBusy ? "Подождите…" : publishTarget.storeId ? "Сохранить для отправки" : "Отправить карточку"}</button></footer>
       </section>
     </div>}
   </>;
