@@ -87,24 +87,17 @@ export function makeRuntime(
       running = false;
     }
   }
-  const now = new Date(Date.now() + 5 * 3600000),
-    last = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)),
-    period = last.toISOString().slice(0, 7),
-    periodLabel = last.toLocaleDateString("ru-RU", {
-      month: "long",
-      year: "numeric",
-      timeZone: "UTC",
-    });
+  const formatDate = (date: string) => new Date(`${date}T00:00:00Z`).toLocaleDateString("ru-RU", { timeZone: "UTC" });
   const finance: Record<string, State> = Object.fromEntries(
     ["wb", "ozon"].map((m) => [
       m,
       {
-        period,
-        periodLabel,
+        period: "",
+        periodLabel: "Последние 30 завершённых дней",
         payouts: null,
         revenue: null,
         ready: false,
-        message: "Ожидаем выплаты и выручку за полный предыдущий месяц.",
+        message: "Ожидаем выплаты и выручку.",
         source: "API площадки",
       },
     ]),
@@ -146,6 +139,7 @@ export function makeRuntime(
       try {
         const response = await request<{
           from: string;
+          to: string;
           sources: Record<
             string,
             { revenue?: number; payout?: number; error?: string } | null
@@ -167,14 +161,15 @@ export function makeRuntime(
           finance[m] = {
             ...finance[m],
             period: response.from.slice(0, 7),
+            periodLabel: `${formatDate(response.from)} — ${formatDate(response.to)}`,
             ready,
             payouts: ready ? s!.payout : null,
             revenue: ready ? s!.revenue : null,
             message:
               s?.error ??
               (ready
-                ? "Выплаты и выручка за полный предыдущий месяц."
-                : "Нет корректных финансовых данных за полный предыдущий месяц."),
+                ? "Выплаты и выручка загружены."
+                : "За этот период нет данных для расчёта цены."),
           };
         }
         if (!disposed)
