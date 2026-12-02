@@ -35,7 +35,8 @@ export async function loadOzonAdvertisingPhrases(store: MarketplaceConnection, c
       throw new SyncDeferred(retry, 'provider');
     }
     if (!response.ok) throw new SyncRejected(response.status);
-    const value: unknown = (await response.json()).UUID;
+    const payload = await response.json() as { UUID?: unknown } | null;
+    const value = payload?.UUID;
     if (typeof value !== 'string' || !uuidPattern.test(value)) throw new Error('Ozon: площадка не вернула номер отчёта о фразах.');
     uuid = value;
     await pool.query('UPDATE marketplace_generated_reports SET code=$2 WHERE id=$1', [key, uuid]);
