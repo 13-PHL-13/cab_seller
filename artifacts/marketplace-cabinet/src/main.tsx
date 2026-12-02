@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
+import { BarChart3, Boxes, MessagesSquare, Wallet } from "lucide-react";
 import App from "./App";
 import { BrandLogo } from "@/components/Logo";
 import { ErrorBoundary } from "@/components/error-boundary";
@@ -8,7 +9,14 @@ import "./index.css";
 type User = { id: string; email: string };
 type AuthMode = "login" | "register" | "forgot";
 
-function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) => void }) {
+const cabinetFeatures = [
+  { title: "Продажи и продвижение", description: "Сравнивайте заказы по магазинам и товарам, смотрите расходы и ДРР рекламных кампаний.", icon: BarChart3 },
+  { title: "Финансы", description: "Смотрите выручку и расходы по магазинам, разбирайте начисления и считайте себестоимость.", icon: Wallet },
+  { title: "Товары и запасы", description: "Работайте с каталогом и ценами, проверяйте остатки и планируйте пополнение.", icon: Boxes },
+  { title: "Покупатели и команда", description: "Открывайте отзывы, вопросы и чаты. Назначайте поручения из рабочих разделов.", icon: MessagesSquare },
+];
+
+function AuthScreen({ onAuthenticated, showOverview }: { onAuthenticated: (user: User) => void; showOverview: boolean }) {
   const [mode, setMode] = useState<AuthMode>("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -36,23 +44,45 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) => void
     } finally { setBusy(false); }
   }
 
-  return <div className="empty-state" style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
-    <form onSubmit={submit} style={{ width: "min(100%, 420px)", padding: 32, borderRadius: 16, background: "var(--card, #fff)", boxShadow: "0 12px 40px #00000012", display: "grid", gap: 16 }}>
-      <div><h1 style={{ marginBottom: 8 }}><BrandLogo width={300} /></h1><p>Личный кабинет продавца</p></div>
-      <div style={{ display: "flex", gap: 8 }}>
-        <button type="button" className={mode === "login" ? "btn btn-primary" : "btn"} onClick={() => { setMode("login"); setError(""); setMessage(""); }}>Войти</button>
-        <button type="button" className={mode === "register" ? "btn btn-primary" : "btn"} onClick={() => { setMode("register"); setError(""); setMessage(""); }}>Регистрация</button>
-      </div>
-      <label style={{ display: "grid", gap: 6 }}>Электронная почта<input type="email" autoComplete="email" required value={email} onChange={e => setEmail(e.target.value)} /></label>
-      {mode !== "forgot" && <label style={{ display: "grid", gap: 6 }}>Пароль<input type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={12} maxLength={128} required value={password} onChange={e => setPassword(e.target.value)} /></label>}
-      {mode === "register" && <small>Не менее 12 символов. После регистрации потребуется подтвердить email.</small>}
-      {mode === "forgot" && <small>Если аккаунт существует, мы отправим ссылку для восстановления пароля.</small>}
-      {mode === "login" && <button type="button" className="btn" onClick={() => { setMode("forgot"); setError(""); setMessage(""); }}>Забыли пароль?</button>}
-      {error && <p role="alert" style={{ color: "#b42318" }}>{error}</p>}
-      {message && <p role="status" style={{ color: "#067647" }}>{message}</p>}
-      <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? "Подождите…" : mode === "login" ? "Войти в кабинет" : mode === "forgot" ? "Отправить инструкцию" : "Создать аккаунт"}</button>
-    </form>
-  </div>;
+  function changeMode(next: AuthMode) {
+    setMode(next);
+    setError("");
+    setMessage("");
+  }
+
+  const title = mode === "login" ? "Вход в кабинет" : mode === "register" ? "Регистрация" : "Восстановление пароля";
+  return <main className={showOverview ? "public-cabinet" : "public-cabinet public-cabinet-auth-only"}>
+    <header className="public-cabinet-brand"><BrandLogo width={230} /></header>
+    <div className="public-cabinet-hero">
+      {showOverview && <section className="public-cabinet-intro">
+        <h1>Управляйте магазинами Ozon и Wildberries из одного кабинета</h1>
+        <p>Подключите магазины и смотрите, что заказывают, сколько выручки приносят продажи и какие товары пора пополнить.</p>
+      </section>}
+      <form className="public-cabinet-form" aria-labelledby="cabinet-auth-title" onSubmit={submit}>
+        {showOverview ? <h2 id="cabinet-auth-title">{title}</h2> : <h1 id="cabinet-auth-title">{title}</h1>}
+        {mode !== "forgot" && <div className="public-cabinet-auth-switch" aria-label="Вход и регистрация" role="group">
+          <button type="button" className="btn" aria-pressed={mode === "login"} disabled={busy} onClick={() => changeMode("login")}>Войти</button>
+          <button type="button" className="btn" aria-pressed={mode === "register"} disabled={busy} onClick={() => changeMode("register")}>Регистрация</button>
+        </div>}
+        <label>Электронная почта<input type="email" autoComplete="email" required value={email} onChange={e => setEmail(e.target.value)} /></label>
+        {mode !== "forgot" && <label>Пароль<input type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={12} maxLength={128} required value={password} onChange={e => setPassword(e.target.value)} /></label>}
+        {mode === "register" && <small>Пароль от 12 символов. Для входа подтвердите почту по ссылке из письма.</small>}
+        {mode === "forgot" && <small>Если аккаунт существует, мы отправим ссылку для восстановления пароля.</small>}
+        {error && <p className="public-cabinet-form-error" role="alert">{error}</p>}
+        {message && <p className="public-cabinet-form-success" role="status">{message}</p>}
+        <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? "Подождите…" : mode === "login" ? "Войти в кабинет" : mode === "forgot" ? "Отправить инструкцию" : "Создать аккаунт"}</button>
+        {mode !== "register" && <button type="button" className="public-cabinet-auth-link" disabled={busy} onClick={() => changeMode(mode === "forgot" ? "login" : "forgot")}>{mode === "forgot" ? "Вернуться ко входу" : "Забыли пароль?"}</button>}
+      </form>
+    </div>
+    {showOverview && <section className="public-cabinet-features" aria-labelledby="cabinet-features-title">
+      <h2 id="cabinet-features-title">Что можно делать в кабинете</h2>
+      <ul>{cabinetFeatures.map(({ title, description, icon: Icon }) => <li key={title}>
+        <Icon size={21} aria-hidden="true" />
+        <h3>{title}</h3>
+        <p>{description}</p>
+      </li>)}</ul>
+    </section>}
+  </main>;
 }
 
 
@@ -122,8 +152,8 @@ function Root() {
 
   if (loading) return <div className="empty-state">Загрузка личного кабинета…</div>;
   if (window.location.pathname === "/reset-password") return <ResetPasswordScreen />;
-  if (!user) return <><AuthScreen onAuthenticated={setUser} />{(verifyMessage || verifyError) && <div role="status" style={{ position: "fixed", bottom: 20, left: 20, right: 20, textAlign: "center" }}>{verifyError || verifyMessage}</div>}</>;
-  return <ErrorBoundary><App userEmail={user.email} onLogout={logout} /></ErrorBoundary>;
+  if (!user) return <><AuthScreen onAuthenticated={setUser} showOverview={window.location.pathname === "/" && !verifyMessage && !verifyError} />{(verifyMessage || verifyError) && <div role="status" style={{ position: "fixed", bottom: 20, left: 20, right: 20, textAlign: "center" }}>{verifyError || verifyMessage}</div>}</>;
+  return <ErrorBoundary><App onLogout={logout} /></ErrorBoundary>;
 }
 
 createRoot(document.getElementById("root")!, {
