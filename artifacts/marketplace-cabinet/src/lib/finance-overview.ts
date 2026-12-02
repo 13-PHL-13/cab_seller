@@ -34,15 +34,20 @@ export function financeMetric(data: FinanceOverview, key: AmountKey) {
     const prior = sources[item.store].previous.get(previousDates[item.offset]);
     return prior == null ? [] : [{ ...item, prior }];
   });
-  const comparison = paired.length && paired.length === current.length
+  const completeCurrent = sources.length > 0 && current.length === sources.length * currentDates.length;
+  const completePrevious = sources.length > 0 && previous.length === sources.length * previousDates.length;
+  // Known days without sales can contribute zero. The cost of the period
+  // is available only when the costs of all sales and returns are covered.
+  const allowCurrent = key !== 'cost' || completeCurrent;
+  const allowPrevious = key !== 'cost' || completePrevious;
+  const comparison = allowCurrent && allowPrevious && paired.length && paired.length === current.length
     ? sumAmounts(paired.map(item => item.value)) - sumAmounts(paired.map(item => item.prior)) : null;
   return {
-    current: current.length ? sumAmounts(current.map(item => item.value)) : null,
-    previous: previous.length ? sumAmounts(previous.map(item => item.value)) : null,
+    current: allowCurrent && current.length ? sumAmounts(current.map(item => item.value)) : null,
+    previous: allowPrevious && previous.length ? sumAmounts(previous.map(item => item.value)) : null,
     comparison, matchedDays: new Set(paired.map(item => item.offset)).size,
     currentDates: [...new Set(current.map(item => item.date))], previousDates: [...new Set(previous.map(item => item.date))],
-    completeCurrent: sources.length > 0 && current.length === sources.length * currentDates.length,
-    completePrevious: sources.length > 0 && previous.length === sources.length * previousDates.length,
+    completeCurrent, completePrevious,
   };
 }
 
