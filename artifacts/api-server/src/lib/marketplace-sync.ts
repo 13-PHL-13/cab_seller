@@ -382,6 +382,42 @@ export async function ensureMarketplaceSyncSchema(): Promise<void> {
     params=params||'{"sourceVersion":9}'::jsonb
     FROM marketplace_connections c WHERE j.connection_id=c.id AND c.marketplace='ozon' AND j.kind='finance'
     AND (j.params->>'sourceVersion') IS DISTINCT FROM '9'`);
+  await repairLegacyWbFinanceCooldown();
+}
+
+async function repairLegacyWbFinanceCooldown() {
+  const { rows } = await pool.query<Pick<MarketplaceConnection, 'id' | 'companyId' | 'marketplace' | 'credentialsCiphertext'>
+    & { revision: string; failedRetryAt: Date }>(`
+    SELECT c.id,c.company_id AS "companyId",c.marketplace,c.credentials_ciphertext AS "credentialsCiphertext",
+      j.revision,j.next_attempt_at AS "failedRetryAt"
+    FROM marketplace_sync_jobs j
+    JOIN marketplace_connections c ON c.id=j.connection_id AND c.marketplace='wildberries'
+    WHERE j.kind='finance' AND j.state='blocked' AND j.last_error='Площадка отклонила запрос (HTTP 400).'
+      AND j.next_attempt_at>now()-interval '119 hours'
+  `);
+  for (const connection of rows) {
+    if (connection.revision !== revisionOf(connection.credentialsCiphertext)) continue;
+    let budget: string;
+    try { budget = hash(`${budgetScope(connection)}:wb:finance`); }
+    catch { continue; }
+    // The old worker stored the HTTP 400 job at failure + 1h and extended
+    // the shared budget to failure + 120h. Only repair that paired interval.
+    await pool.query(`
+      WITH repaired AS (
+        UPDATE marketplace_sync_budgets
+        SET next_allowed_at=next_allowed_at-interval '108 hours'
+        WHERE id=$1 AND next_allowed_at>now()
+          AND next_allowed_at BETWEEN $4::timestamptz+interval '119 hours'-interval '10 seconds'
+                                  AND $4::timestamptz+interval '119 hours'
+        RETURNING next_allowed_at AS due
+      )
+      UPDATE marketplace_sync_jobs j SET next_attempt_at=GREATEST(now(),repaired.due),last_error=NULL
+      FROM repaired
+      WHERE j.connection_id=$2 AND j.revision=$3 AND j.kind='finance' AND j.state='waiting'
+        AND j.next_attempt_at BETWEEN repaired.due+interval '108 hours'-interval '1 second'
+                                  AND repaired.due+interval '108 hours'+interval '1 second'
+    `, [budget, connection.id, connection.revision, connection.failedRetryAt]);
+  }
 }
 
 // Callers MUST select the connection through their existing company/store ACL first.
@@ -431,7 +467,7 @@ export async function sharedDataset<T>(connection: MarketplaceConnection, kind: 
   } }) as T & { sync: SyncStatus };
 }
 
-function budgetScope(connection: MarketplaceConnection): string {
+function budgetScope(connection: Pick<MarketplaceConnection, 'companyId' | 'marketplace' | 'credentialsCiphertext'>): string {
   const credentials = decryptCredentials<Record<string, string>>(connection.credentialsCiphertext);
   if (connection.marketplace === 'ozon') return hash(`ozon:${credentials.clientId}`);
   // Local JWT parsing selects a budget identity only; it never grants access.
@@ -524,7 +560,7 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
     const responseText=await response.text();
     const reason=new URL(url).hostname==='api-seller.ozon.ru' && [400,403].includes(response.status) && /premium|subscription|подписк/i.test(responseText.slice(0,4096))?'subscription':'other';
     if (response.status >= 400 && response.status < 500) {
-      const multiplier = new URL(url).hostname.endsWith('.wildberries.ru') ? 10 : 1;
+      const multiplier = new URL(url).hostname.endsWith('.wildberries.ru') && policy.group !== 'wb:finance' ? 10 : 1;
       await pool.query("UPDATE marketplace_sync_budgets SET next_allowed_at=GREATEST(next_allowed_at,now()+$2*interval '1 millisecond') WHERE id=$1", [budget, policy.interval * multiplier]);
       // A bad request/auth failure is terminal for this exact request/revision.
       // Keep other sources refreshing without replaying the failed HTTP call.
