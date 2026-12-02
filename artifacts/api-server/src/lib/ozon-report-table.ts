@@ -52,16 +52,17 @@ function unescapeXml(value: string) {
   });
 }
 
-const attribute = (tag: string, name: string) => tag.match(new RegExp(`(?:^|\\s)${name}="([^"]*)"`))?.[1];
-const elements = (xml: string, name: string) => xml.matchAll(new RegExp(`<${name}(?=\\s|>)([^>]*)(?<!/)>([\\s\\S]*?)<\/${name}>`, 'g'));
+const attribute = (tag: string, name: string) => tag.match(new RegExp(`(?:^|\\s)${name}=(?:"([^"]*)"|'([^']*)')`))?.slice(1).find(value => value !== undefined);
+const elements = (xml: string, name: string) => xml.matchAll(new RegExp(
+  `<(?:[\\w.-]+:)?${name}(?=\\s|>)([^>]*)(?<!/)>([\\s\\S]*?)<\/(?:[\\w.-]+:)?${name}>`, 'g'));
 const richText = (fragment: string) => [...elements(fragment, 't')].map(match => unescapeXml(match[2])).join('');
 
 type Spreadsheet = ReturnType<typeof xlsxEntries>;
 
 function firstSheet(zip: Spreadsheet) {
-  const first = zip.read('xl/workbook.xml').match(/<sheet(?=\s)[^>]+>/)?.[0] ?? '';
+  const first = zip.read('xl/workbook.xml').match(/<(?:[\w.-]+:)?sheet(?=\s)[^>]+>/)?.[0] ?? '';
   const relationship = attribute(first, 'r:id');
-  const target = [...zip.read('xl/_rels/workbook.xml.rels').matchAll(/<Relationship(?=\s)[^>]+>/g)]
+  const target = [...zip.read('xl/_rels/workbook.xml.rels').matchAll(/<(?:[\w.-]+:)?Relationship(?=\s)[^>]+>/g)]
     .map(match => match[0]).find(tag => attribute(tag, 'Id') === relationship);
   const path = target && attribute(target, 'Target');
   return path ? 'xl/' + path.replace(/^\/?xl\//, '').replace(/^\//, '') : 'xl/worksheets/sheet1.xml';
@@ -106,19 +107,27 @@ function readCsv(text: string) {
 }
 
 export function readOzonReportTable(content: Buffer) {
-  if (content.subarray(0, 2).toString() !== 'PK') return readCsv(decoder.decode(content));
+  if (content.subarray(0, 2).toString() !== 'PK') {
+    const encoding = content[0] === 0xff && content[1] === 0xfe ? 'utf-16le'
+      : content[0] === 0xfe && content[1] === 0xff ? 'utf-16be' : 'utf-8';
+    return readCsv(new TextDecoder(encoding, { fatal: true }).decode(content));
+  }
   const zip = xlsxEntries(content);
   return readXlsx(zip, firstSheet(zip));
 }
 
-function columns(rows: string[][], amountColumn: RegExp) {
+const skuHeader = /^(?:(?:(?:ozon|озон) )?sku(?: id| ozon| озон| \(ozon\)| \(озон\))?|артикул (?:ozon|озон)|id товара (?:ozon|озон))$/;
+const articleHeader = /^(артикул(?: продавца| товара(?: продавца)?)?|offer[_ ]id)$/;
+const normalizedHeader = (value: string) => value.trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ');
+
+function columns(rows: string[][], amountColumn: RegExp, requireUniqueAmount: boolean) {
   for (let i = 0; i < Math.min(rows.length, 120); i++) {
-    const header = rows[i].map(value => value.trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' '));
-    const sku = header.findIndex(value => /^(?:(?:ozon )?sku(?: id| ozon)?|артикул ozon|id товара ozon)$/.test(value));
-    const seller = header.findIndex(value => /^(артикул(?: продавца| товара)?|offer[_ ]id)$/.test(value));
-    const amount = header.findIndex(value => amountColumn.test(value));
-    if (amount >= 0 && (sku >= 0 || seller >= 0)) {
-      return { sku, seller, amount, name: header.findIndex(x => /^(название|наименование)(?: товара)?$/.test(x)), start: i + 1 };
+    const header = rows[i].map(normalizedHeader);
+    const sku = header.findIndex(value => skuHeader.test(value));
+    const seller = header.findIndex(value => articleHeader.test(value));
+    const amounts = header.flatMap((value, index) => amountColumn.test(value) ? [index] : []);
+    if (amounts.length && (!requireUniqueAmount || amounts.length === 1) && (sku >= 0 || seller >= 0)) {
+      return { sku, seller, amount: amounts[0], name: header.findIndex(x => /^(название|наименование)(?: товара)?$/.test(x)), start: i + 1 };
     }
   }
   return null;
@@ -149,9 +158,12 @@ export function placementReportColumns(content: Buffer) {
     for (const row of table.slice(0, 120)) {
       const labels = row.filter(value => {
         const text = value.trim();
-        return text.length <= 100 && /^(?:SKU|артикул|название|наименование|склад|кластер|дата|период|количество|размещение|стоимость|сумма|всего|итого|начислено|плата|объ[её]м|литр|хранение)(?:$|\s|[(),.])/iu.test(text);
+        return text.length <= 100 && (skuHeader.test(normalizedHeader(text)) ||
+          /^(?:артикул|название|наименование|склад|кластер|дата|период|количество|размещение|стоимость|сумма|всего|итого|начислено|плата|к оплате|объ[её]м|литр|хранение|литробонусы)(?:$|\s|[(),.])/iu.test(text));
       }).map(value => value.trim());
-      if (labels.length >= 3 && labels.some(value => /^(SKU|артикул)(?:\s|$)/i.test(value))) return [...new Set(labels)].slice(0, 24);
+      if (labels.length >= 2 && labels.some(value => skuHeader.test(normalizedHeader(value)) || articleHeader.test(normalizedHeader(value)))) {
+        return [...new Set(labels)].slice(0, 24);
+      }
     }
   }
   return [];
@@ -161,13 +173,13 @@ export type OzonTableAmount = { sku: string; sellerSku: string; name: string; am
 
 export function parseOzonTableAmounts(content: Buffer, kind: 'placement' | 'buyer-price'): OzonTableAmount[] {
   const amountColumn = kind === 'placement'
-    ? /^(?:(?:итого )?(?:сумма|стоимость|затраты)(?: за| на)? (?:платн(?:ое|ого) )?размещени[ея](?: товаров)?(?: на складах ozon)?|плата за размещение)(?:[, (].*)?$/
+    ? /^(?:(?:итого )?(?:сумма|стоимость|затраты)(?: за| на)? (?:платн(?:ое|ого) )?размещени[ея](?: товаров)?(?: на складах (?:ozon|озон))?|(?:плата|начислено|к оплате) за размещение)(?:[, (].*)?$/
     : /^цена на сайте(?:[, (].*)?$/;
   let rows: string[][] = [];
   let fields: ReturnType<typeof columns> = null;
   for (const table of kind === 'placement' ? placementTables(content) : [readOzonReportTable(content)]) {
     rows = table;
-    fields = columns(rows, amountColumn);
+    fields = columns(rows, amountColumn, kind === 'placement');
     if (fields) break;
   }
   if (!fields) throw new Error('В файле Ozon не найдены столбцы с артикулом и суммой. Проверьте формат отчёта.');

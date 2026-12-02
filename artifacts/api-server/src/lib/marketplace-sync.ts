@@ -769,7 +769,7 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       }
       add('wb-inbox', { inboxTab: 'chats' });
     } else {
-      add('placement', { ...ozonReportWindow(), sourceVersion: 2 });
+      add('placement', { ...ozonReportWindow(), sourceVersion: 3 });
       add('buyer-price', ozonReportWindow());
       add('documents');
       add('ozon-seller-actions', { page: 0 });

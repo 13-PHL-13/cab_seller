@@ -5,7 +5,7 @@ import { campaignCommand, type Campaign } from './marketplace-promotion.ts';
 import { syncContext } from './sync-context.ts';
 import { safeInventoryPage } from './marketplace-inventory.ts';
 import { sellerActionCommand } from './ozon-seller-actions.ts';
-import { placementReportColumns } from './ozon-report-table.ts';
+import { parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 
 test('sends the documented Ozon return filter and preserves a confirmed zero', async () => {
   const groups = await syncContext.run({
@@ -45,6 +45,14 @@ test('seller action requests keep create and edit contracts distinct', () => {
   assert.deepEqual(sellerActionCommand({ ...fields, actionId: 17 })?.actionParameters, parameters);
   assert.equal(sellerActionCommand({ ...fields, actionId: '17' }), null);
   assert.equal(sellerActionCommand({ ...fields, to: from }), null);
+  const voucher = { ...fields, mechanic: 'voucher', budget: 5000, codeCount: 10, voucherType: 'UNIQUE', publicCode: false };
+  const voucherParams = sellerActionCommand(voucher)?.actionParameters;
+  assert.deepEqual(voucherParams, {
+    title: 'Декабрь', date_start: from, date_end: to, budget: 5000, discount_value: 5, discount_type: 'PERCENT',
+    voucher_parameters: { count_codes: 10, is_private: false, type: 'UNIQUE' },
+  });
+  assert.equal(sellerActionCommand({ ...voucher, codeCount: 0 }), null);
+  assert.equal(Object.hasOwn(sellerActionCommand({ ...voucher, actionId: 17 })!.actionParameters, 'voucher_parameters'), false);
 });
 
 test('delivery queues cache assembly details without buyer data', () => {
@@ -59,4 +67,11 @@ test('delivery queues cache assembly details without buyer data', () => {
 test('placement format inspection reports headers only', () => {
   const input = Buffer.from('Отчёт Ozon\nSKU;Артикул продавца;Начислено, руб.\n123;ABC;400');
   assert.deepEqual(placementReportColumns(input), ['SKU', 'Артикул продавца', 'Начислено, руб.']);
+});
+
+test('placement reads UTF-16 exports and rejects ambiguous money columns', () => {
+  const content = Buffer.from('\uFEFFSKU (Озон)\tАртикул товара продавца\tК оплате за размещение, ₽\n123\tЧГД121\t400,25', 'utf16le');
+  assert.deepEqual(parseOzonTableAmounts(content, 'placement'), [{ sku: '123', sellerSku: 'ЧГД121', name: '', amount: 400.25 }]);
+  const ambiguous = Buffer.from('Ozon SKU;Плата за размещение;Стоимость размещения\n123;100;300');
+  assert.throws(() => parseOzonTableAmounts(ambiguous, 'placement'), /не найдены столбцы/);
 });
