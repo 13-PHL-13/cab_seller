@@ -8,9 +8,17 @@ export type ReportKind = 'placement' | 'buyer-price';
 const DAY = 86400000;
 const LIMIT = 30_000_000;
 const origins = new Set(['https://api-seller.ozon.ru']);
-const reportState = new Map(['placement', 'buyer-price'].map(kind => [kind, kind === 'placement'
-  ? { create: '/v1/report/placement/by-products/create', type: 'seller_placement_by_products' }
-  : { create: '/v1/report/products/create', type: 'seller_products' }]));
+const reportDefinitions = {
+  placement: { create: '/v1/report/placement/by-products/create', type: 'seller_placement_by_products' },
+  'buyer-price': { create: '/v1/report/products/create', type: 'seller_products' },
+  'mutual-settlement': { create: '/v1/finance/mutual-settlement', type: 'mutual_settlement' },
+  compensation: { create: '/v1/finance/compensation', type: 'compensation_report' },
+  decompensation: { create: '/v1/finance/decompensation', type: 'decompensation_report' },
+  'legal-sales': { create: '/v1/finance/document-b2b-sales', type: 'document_b2b_sales' },
+} as const;
+type ReportDefinition = keyof typeof reportDefinitions;
+export const ozonFinanceDocumentTypes = ['mutual-settlement', 'compensation', 'decompensation', 'legal-sales'] as const;
+type FinanceDocument = typeof ozonFinanceDocumentTypes[number];
 
 export async function ensureGeneratedReportsSchema() {
   await pool.query(`
@@ -61,8 +69,9 @@ async function downloadReport(file: string) {
 
 // A successful report creation is a provider-side operation. Keep its code
 // across sleep and resume polling; never put the create call in the replay cache.
-export async function loadOzonGeneratedReport(connection: MarketplaceConnection, kind: ReportKind, from: string, to: string) {
-  const definition = reportState.get(kind)!;
+async function prepareOzonReport(connection: MarketplaceConnection, kind: ReportDefinition, from: string, to: string, body: object) {
+  const definition = reportDefinitions[kind];
+  const finance = kind !== 'placement' && kind !== 'buyer-price';
   const key = createHash('sha256').update(JSON.stringify([connection.id, connection.credentialsCiphertext, kind, from, to])).digest('hex');
   const credentials = decryptCredentials<{ clientId: string; apiKey: string }>(connection.credentialsCiphertext);
   const seller = (path: string, body: object) => {
@@ -76,6 +85,11 @@ export async function loadOzonGeneratedReport(connection: MarketplaceConnection,
   };
   await pool.query(`INSERT INTO marketplace_generated_reports(id,connection_id)
     VALUES($1,$2) ON CONFLICT DO NOTHING`, [key, connection.id]);
+  if (kind === 'mutual-settlement' || kind === 'legal-sales') {
+    // Ozon keeps the generated document for three days.
+    await pool.query(`UPDATE marketplace_generated_reports SET code=NULL,requested_at=NULL,retry_at=now()
+      WHERE id=$1 AND requested_at<now()-interval '3 days'`, [key]);
+  }
   const found = await pool.query<{ code: string | null; retry_at: Date; requested_at: Date | null }>(
     'SELECT code,retry_at,requested_at FROM marketplace_generated_reports WHERE id=$1', [key],
   );
@@ -85,8 +99,12 @@ export async function loadOzonGeneratedReport(connection: MarketplaceConnection,
     if (retryAt > Date.now()) throw new SyncDeferred(retryAt, 'budget', 'Ozon: ждём разрешённое время запроса отчёта.');
     const claim = await pool.query(`UPDATE marketplace_generated_reports SET requested_at=now()
       WHERE id=$1 AND code IS NULL AND requested_at IS NULL AND retry_at<=now() RETURNING id`, [key]);
-    if (!claim.rowCount) throw new Error('Ozon: подтверждение создания отчёта отсутствует. Номер отчёта уточняется при следующем обновлении периода.');
-    const body = kind === 'placement' ? { date_from: from, date_to: to } : { visibility: 'ALL', language: 'RU' };
+    if (!claim.rowCount) {
+      if (finance && Date.now() - (found.rows[0]?.requested_at?.getTime() ?? Date.now()) < 60_000) {
+        throw new SyncDeferred(Date.now() + 30_000, 'provider', 'Ozon принимает запрос отчёта.');
+      }
+      throw new Error('Ozon: подтверждение создания отчёта отсутствует. Номер отчёта уточняется при следующем обновлении периода.');
+    }
     const response = await seller(definition.create, body);
     if (response.status === 429) {
       const retry = retryAtFromHeaders(response.headers, Date.now(), 60 * 60_000);
@@ -114,10 +132,21 @@ export async function loadOzonGeneratedReport(connection: MarketplaceConnection,
       (report.report_type && String(report.report_type).toLowerCase() !== definition.type)) {
     throw new Error('Ozon: площадка не сформировала нужный отчёт.');
   }
+  return report.file;
+}
+
+export async function loadOzonGeneratedReport(connection: MarketplaceConnection, kind: ReportKind, from: string, to: string) {
+  const body = kind === 'placement' ? { date_from: from, date_to: to } : { visibility: 'ALL', language: 'RU' };
+  const file = await prepareOzonReport(connection, kind, from, to, body);
   try {
-    return { from, to, rows: parseOzonTableAmounts(await downloadReport(report.file), kind) };
+    return { from, to, rows: parseOzonTableAmounts(await downloadReport(file), kind) };
   } catch (error) {
     if (error instanceof Error && /(?:Столб|столб|XLSX|CSV|суммы|цены|файл)/.test(error.message)) throw new Error('Ozon: ' + error.message.replace(/^Ozon: /, ''));
     throw new Error('Ozon: не удалось прочитать файл отчёта.');
   }
+}
+
+export async function loadOzonFinanceDocument(connection: MarketplaceConnection, document: FinanceDocument, month: string) {
+  const file = await prepareOzonReport(connection, document, month, month, { date: month, language: 'RU' });
+  return downloadReport(file);
 }

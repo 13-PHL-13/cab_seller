@@ -2,6 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parsePerformanceCredentials, performanceConfigured, verifyPerformanceCredentials } from './ozon-performance.ts';
 import { decryptCredentials, encryptCredentials } from './marketplace-credentials.ts';
+import { savedPromotionDays, type CampaignDay } from './marketplace-promotion.ts';
+
+test('overlapping promotion windows keep saved days without mixing campaign snapshots or copying today', () => {
+  const day = (date: string, orders: number, id = '1'): CampaignDay => ({ date, id, orders, expense: null, orderAmount: null });
+  const report = (days: CampaignDay[]) => ({ campaigns: [], actions: [], errors: [], days });
+  const current = [day('2026-11-30', 0)];
+  const saved = savedPromotionDays(current, [
+    report([day('2026-11-28', 20), day('2026-11-30', 9), day('2026-12-01', 4), day('2026-12-01', 2, '2'), day('2026-12-02', 5)]),
+    report([day('2026-12-01', 7), day('2026-11-29', 1)]),
+  ], '2026-11-29', '2026-12-02', '2026-12-02');
+  assert.deepEqual(saved, [day('2026-12-01', 4), day('2026-12-01', 2, '2'), day('2026-11-29', 1)]);
+  assert.deepEqual(current, [day('2026-11-30', 0)]);
+});
 
 const pair = { clientId: 'tutorial-client', clientSecret: 'tutorial-secret' };
 test('Performance credentials require a complete bounded pair and legacy Seller credentials remain valid', () => {

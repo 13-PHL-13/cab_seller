@@ -13,8 +13,9 @@ export type OzonFinanceTotals = {
 };
 
 export type OzonFinanceResult = {
-  dailyDashboard?:Array<{date:string; expenseBreakdown?: OzonExpenseBreakdown}&ReturnType<typeof ozonDashboardFinance>>;
+  dailyDashboard?:ReturnType<typeof ozonDailyDashboard>;
   dashboardVersion?:number;
+  coveredThrough?: string;
   dashboardDiagnostics?: ReturnType<typeof ozonAccrualShape>;
   dashboard?: {revenue:number|null;expenses:number|null;commission:number|null;logistics:number|null;other:number|null};
   expenseBreakdown?: OzonExpenseBreakdown;
@@ -47,6 +48,43 @@ function amount(value: unknown): number | null {
 
 function round(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+export const ozonBuyoutReportUrl = 'https://api-seller.ozon.ru/v1/finance/products/buyout';
+
+export async function getOzonMarketplaceBuyoutCsv(keys: { apiKey: string; clientId: string }, month: string, today: string,
+  onLimit: (headers: Headers) => Promise<number>) {
+  const start = month + '-01';
+  const date = new Date(start + 'T00:00:00Z');
+  date.setUTCMonth(date.getUTCMonth() + 1, 0);
+  const endOfMonth = date.toISOString().slice(0, 10);
+  const end = endOfMonth < today ? endOfMonth : today;
+  const response = await providerFetch(ozonBuyoutReportUrl, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(25_000),
+    headers: { 'Client-Id': keys.clientId, 'Api-Key': keys.apiKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ date_from: start, date_to: end }),
+  });
+  if (response.status === 429) {
+    throw new SyncDeferred(await onLimit(response.headers), 'provider', 'Ozon ограничил запросы отчёта.');
+  }
+  if (!response.ok) throw new SyncRejected(response.status);
+  const { products } = asRecord(await response.json());
+  if (!Array.isArray(products)) throw new Error('Ozon не вернул список товаров, выкупленных площадкой.');
+  const columns = [
+    ['posting_number', 'Отправление'], ['offer_id', 'Артикул продавца'], ['sku', 'SKU Ozon'], ['name', 'Товар'],
+    ['quantity', 'Количество'], ['buyout_price', 'Цена выкупа с НДС'], ['vat_percent', 'НДС %'], ['amount', 'К начислению'],
+    ['seller_price_per_instance', 'Цена продавца'], ['deduction_by_category_percent', 'Скидка по категории %'],
+  ] as const;
+  function field(value: unknown) {
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value).replace('.', ',');
+    if (typeof value !== 'string') return '';
+    const safe = /^[\t\r\n ]*[=+\-@]/.test(value) ? "'" + value : value;
+    return '"' + safe.replaceAll('"', '""') + '"';
+  }
+  return '\ufeff' + [columns.map(([, label]) => field(label)).join(';'), ...products.map(raw => {
+    const item = asRecord(raw);
+    return columns.map(([key]) => field(item[key])).join(';');
+  })].join('\r\n');
 }
 
 const expenseLabels = {
@@ -274,7 +312,7 @@ export function aggregateOzonAccruals(rows: unknown[]): OzonFinanceTotals {
 // total_amount is a net accrual, never gross revenue. Gross realized sales
 // come only from posting.products[].commission.sale_amount (returns signed).
 export function ozonDashboardFinance(rows:unknown[]) {
-  let revenue=0,commission=0,logistics=0,complete=true,detailsComplete=true;
+  let sales=0,returns=0,commission=0,logistics=0,complete=true,detailsComplete=true;
   const currencies=new Set<string>();
   for(const raw of rows){
     const row=asRecord(raw),money=asRecord(row.total_amount);
@@ -293,7 +331,9 @@ export function ozonDashboardFinance(rows:unknown[]) {
       const product=asRecord(rawProduct),fees=asRecord(product.commission);
       const sale=asRecord(fees.sale_amount),value=deliveryOnly?0:amount(sale.amount);
       if(typeof sale.currency==='string')currencies.add(sale.currency);
-      if(value===null)complete=false;else revenue+=value;
+      if(value===null)complete=false;
+      else if(value>=0)sales+=value;
+      else returns-=value;
       const fee=deliveryOnly?0:amount(asRecord(fees.commission).amount);
       const delivery=Object.keys(asRecord(product.delivery)).length===0?0:amount(asRecord(asRecord(product.delivery).total_accrued).amount);
       if(fee===null||delivery===null)detailsComplete=false;
@@ -301,11 +341,22 @@ export function ozonDashboardFinance(rows:unknown[]) {
     }
   }
   if(currencies.size>1)complete=false;
+  const revenue=sales-returns;
   const expenses=complete?round(revenue-aggregateOzonAccruals(rows).accrued):null;
   return {revenue:complete?round(revenue):null,expenses,
     commission:complete&&detailsComplete?round(commission):null,
     logistics:complete&&detailsComplete?round(logistics):null,
     other:expenses!==null&&detailsComplete?round(expenses-commission-logistics):null};
+}
+
+function realizedParts(rows: unknown[]) {
+  const values = rows.flatMap(raw => asArray(asRecord(asRecord(raw).posting).products)
+    .map(product => amount(asRecord(asRecord(asRecord(product).commission).sale_amount).amount))
+    .filter((value): value is number => value !== null));
+  return {
+    sales: round(values.reduce((sum, value) => sum + Math.max(0, value), 0)),
+    returns: round(values.reduce((sum, value) => sum + Math.max(0, -value), 0)),
+  };
 }
 
 // Counts only: diagnose schema coverage without exposing posting numbers,
@@ -330,7 +381,9 @@ export function ozonDailyDashboard(rows:unknown[],from:string,to:string,types?:R
   if(rows.some(raw=>{const date=asRecord(raw).date;return typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date)||date<from||date>to;}))return undefined;
   return datesInRange(from,to).map(date=>{
     const dailyRows = rows.filter(raw=>asRecord(raw).date===date);
-    return { date, ...ozonDashboardFinance(dailyRows), ...(types && {expenseBreakdown: ozonExpenseBreakdown(dailyRows,types)}) };
+    const summary = ozonDashboardFinance(dailyRows);
+    return { date, ...summary, ...(summary.revenue === null ? { sales: null, returns: null } : realizedParts(dailyRows)),
+      ...(types && {expenseBreakdown: ozonExpenseBreakdown(dailyRows,types)}) };
   });
 }
 
@@ -423,14 +476,21 @@ export async function getOzonFinanceReport(
 ): Promise<OzonFinanceResult> {
   const rows: unknown[] = [];
   const types = await requestOzonAccrualTypes(credentials);
+  let coveredThrough: string | undefined;
 
   // Ozon explicitly requires sequential requests for its new accrual methods.
-  for (const date of datesInRange(from, to)) {
+  days: for (const date of datesInRange(from, to)) {
     let lastId = "";
     const seenCursors = new Set<string>();
+    const dayRows: unknown[] = [];
     for (;;) {
-      const result = await requestOzonAccrualDay(credentials, date, lastId);
-      rows.push(...result.accruals.map(raw=>{
+      let result: Awaited<ReturnType<typeof requestOzonAccrualDay>>;
+      try { result = await requestOzonAccrualDay(credentials, date, lastId); }
+      catch (error) {
+        if (coveredThrough && error instanceof SyncDeferred) break days;
+        throw error;
+      }
+      dayRows.push(...result.accruals.map(raw=>{
         const row=asRecord(raw),reportedDate=row.date;
         // Each page is requested for one known accrual day. Use that day if
         // an otherwise valid row omits it; preserve inconsistent dates so the
@@ -444,6 +504,8 @@ export async function getOzonFinanceReport(
       seenCursors.add(result.lastId);
       lastId = result.lastId;
     }
+    for (const row of dayRows) rows.push(row);
+    coveredThrough = date;
   }
 
   const currency = rows
@@ -453,15 +515,17 @@ export async function getOzonFinanceReport(
   let soldItems = extractSoldItems(rows);
   let productSalesError: string | null = null;
   let productSalesMetric: "ordered_units" | null = null;
-  if (!soldItems.length) {
+  if (!soldItems.length && coveredThrough === to && rows.length) {
     try { soldItems = await getOzonOrderedBySku(credentials, from, to); productSalesMetric = "ordered_units"; }
     catch (error) { productSalesError = error instanceof Error ? error.message : "Не удалось получить заказы Ozon по SKU."; }
   }
 
+  const dashboard = ozonDashboardFinance(rows);
   return {
     marketplace: "ozon",
-    dashboard:ozonDashboardFinance(rows),
-    dailyDashboard:ozonDailyDashboard(rows,from,to,types),
+    dashboard,
+    coveredThrough,
+    dailyDashboard:coveredThrough ? ozonDailyDashboard(rows,from,coveredThrough,types) : undefined,
     dashboardVersion:9,
     expenseBreakdown:types ? ozonExpenseBreakdown(rows,types) : undefined,
     dashboardDiagnostics:ozonAccrualShape(rows),

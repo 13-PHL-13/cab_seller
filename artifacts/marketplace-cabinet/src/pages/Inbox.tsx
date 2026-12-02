@@ -1,0 +1,244 @@
+import { useEffect, useState } from 'react';
+import { Link, useLocation, useSearch } from 'wouter';
+import { useCollaboration } from '@/components/CollaborationProvider';
+import { workspaceRequest } from '@/lib/collaboration-api';
+
+const tabs = { feedbacks: 'Отзывы ВБ', questions: 'Вопросы ВБ', chats: 'Чаты ВБ' } as const;
+type Tab = keyof typeof tabs;
+type Entry = { id: string; title: string; article: string; text: string; pros: string; cons: string; date: string;
+  rating: number | null; answer: string; editable: boolean };
+type Chat = { id: string; article: string; order: string; preview: string; timestamp: number | null; canReply: boolean };
+type Message = { id: string; sender: 'client' | 'seller'; text: string; timestamp: number | null };
+type Shop = { id: number; name: string; items?: Entry[]; chats?: Chat[]; messages?: Message[];
+  next?: number | null; unanswered?: number | null; answered?: number | null;
+  error?: string; waiting?: boolean; sync?: { state: string; stale: boolean } };
+
+const url = (tab: Tab, store: string) =>
+  '/inbox/' + tab + (store ? '?' + new URLSearchParams({ store }) : '');
+const date = (value: number | string | null) => {
+  const result = value ? new Date(value) : null;
+  return result && Number.isFinite(result.getTime())
+    ? result.toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', dateStyle: 'short', timeStyle: 'short' }) : '';
+};
+
+function useInbox(key: string) {
+  const [state, setState] = useState<{ key: string; shops?: Shop[]; error?: string }>();
+  useEffect(() => {
+    if (!key) return;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    async function load() {
+      try {
+        const result = await workspaceRequest<{ shops: Shop[] }>('/api/marketplace/inbox?' + key, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setState({ key, shops: result.shops });
+        if (result.shops.some(shop => shop.waiting || (shop.sync?.stale && shop.sync.state !== 'blocked'))) {
+          timer = window.setTimeout(load, 30_000);
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setState({ key, error: error instanceof Error ? error.message : 'Не удалось загрузить обращения.' });
+      }
+    }
+    void load();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [key]);
+  return state?.key === key ? state : undefined;
+}
+
+function Status({ shop }: { shop: Shop }) {
+  return shop.error || shop.sync?.stale
+    ? <p className="card-sub" role="status">{shop.error || (shop.sync?.state === 'blocked' ? 'Обновление недоступно. Показана последняя загрузка.' : 'Список обновляется.')}</p>
+    : null;
+}
+
+function Overview({ store }: { store: string }) {
+  const feedbacks = useInbox(String(new URLSearchParams({ tab: 'feedbacks', ...(store ? { storeId: store } : {}) })));
+  const questions = useInbox(String(new URLSearchParams({ tab: 'questions', ...(store ? { storeId: store } : {}) })));
+  const chats = useInbox(String(new URLSearchParams({ tab: 'chats', ...(store ? { storeId: store } : {}) })));
+  const sources = [
+    { tab: 'feedbacks', label: 'Отзывы без ответа', result: feedbacks },
+    { tab: 'questions', label: 'Вопросы без ответа', result: questions },
+    { tab: 'chats', label: 'Доступные чаты', result: chats },
+  ] as const;
+  return <div className="grid-2-even">
+    {sources.map(({ tab, label, result }) => <section className="card" key={tab}>
+      <h2>{label}</h2>
+      {!result && <p role="status">Загружаем данные ВБ…</p>}
+      {result?.error && <p role="status">{result.error}</p>}
+      {result?.shops?.length === 0 && <p className="card-sub">Доступных магазинов ВБ нет.</p>}
+      {result?.shops?.map(shop => {
+        const value = tab === 'chats' ? shop.chats?.length : shop.unanswered;
+        return <div className="section-data-action" key={shop.id}>
+          <Link className="btn btn-outline" href={url(tab, String(shop.id))}>
+            {shop.name} · {value ?? (shop.waiting ? 'Загрузка' : 'Нет данных')}
+          </Link>
+          <Status shop={shop} />
+        </div>;
+      })}
+    </section>)}
+  </div>;
+}
+
+function Reply({ tab, shop, id, existing, answered, page }: {
+  tab: Tab; shop: number; id: string; existing: string; answered: boolean; page: number;
+}) {
+  const { workspace } = useCollaboration();
+  const draftKey = workspace ? ['navigator-inbox', workspace.activeCompanyId, workspace.currentUserId, shop, tab, id].join(':') : '';
+  const [draft, setDraft] = useState<string>();
+  const text = draft ?? (draftKey ? sessionStorage.getItem(draftKey) : null) ?? existing;
+  const [confirming, setConfirming] = useState(false);
+  const [state, setState] = useState<'idle' | 'sending' | 'sent'>('idle');
+  const [error, setError] = useState('');
+  const maxLength = tab === 'chats' ? 1000 : 5000;
+  function changeText(value: string) {
+    setDraft(value);
+    if (draftKey) sessionStorage.setItem(draftKey, value);
+  }
+  async function send() {
+    setState('sending');
+    setError('');
+    try {
+      await workspaceRequest('/api/marketplace/inbox/reply?storeId=' + shop, {
+        method: 'POST', body: JSON.stringify({ tab, id, message: text, answered, page }),
+      });
+      if (draftKey) sessionStorage.removeItem(draftKey);
+      setState('sent');
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'ВБ не подтвердил отправку.');
+      setState('idle');
+      setConfirming(false);
+    }
+  }
+  if (state === 'sent') return <p role="status">{tab === 'chats' ? 'Сообщение отправлено.' : 'ВБ принял ответ. Он появится после обработки площадкой.'}</p>;
+  return <div>
+    <label className="form-field">
+      <span>{tab === 'chats' ? 'Сообщение покупателю' : 'Ответ покупателю'}</span>
+      <textarea rows={3} value={text} maxLength={maxLength} disabled={confirming}
+        onChange={event => changeText(event.target.value)} />
+    </label>
+    {!text && !confirming && tab !== 'chats' && <label className="form-field">
+      <span>Шаблон ответа</span>
+      <select value="" onChange={event => changeText(event.target.value)}>
+        <option value="">Выбрать шаблон</option>
+        {tab === 'feedbacks' && <option value="Здравствуйте! Спасибо, что поделились отзывом.">Благодарность за отзыв</option>}
+        <option value="Здравствуйте! Спасибо за обращение. ">Начало ответа покупателю</option>
+      </select>
+    </label>}
+    {error && <p role="alert">{error}</p>}
+    {confirming ? <div className="header-actions">
+      <button className="btn btn-primary" type="button" disabled={state === 'sending'} onClick={() => void send()}>
+        {state === 'sending' ? 'Отправляем…' : 'Подтвердить отправку'}
+      </button>
+      <button className="btn btn-outline" type="button" disabled={state === 'sending'} onClick={() => setConfirming(false)}>Вернуться к тексту</button>
+    </div> : <button className="btn btn-outline" type="button" onClick={() => setConfirming(true)}
+      disabled={text.trim().length < (tab === 'chats' ? 1 : 2) || text.trim() === existing}>Отправить в ВБ</button>}
+  </div>;
+}
+
+function ChatHistory({ shop, chat }: { shop: number; chat: Chat }) {
+  const [cursor, setCursor] = useState(0);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const query = new URLSearchParams({ tab: 'chats', storeId: String(shop), chatId: chat.id, cursor: String(cursor) });
+  const state = useInbox(String(query));
+  const result = state?.shops?.[0];
+  const visible = [...new Map([...messages, ...result?.messages ?? []].map(message => [message.id, message])).values()]
+    .sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0));
+  return <div className="section-data-action">
+    {chat.order && <p className="card-sub">Заказ ВБ {chat.order}</p>}
+    {!state && <p role="status">Загружаем сообщения…</p>}
+    {state?.error && <p role="status">{state.error}</p>}
+    {result && <Status shop={result} />}
+    {visible.map(message => <p key={message.id}>
+      <strong>{message.sender === 'seller' ? 'Магазин' : 'Покупатель'}</strong> · {date(message.timestamp)}<br />{message.text}
+    </p>)}
+    {result?.messages && !visible.length && <p className="card-sub">В этой части истории сообщений нет.</p>}
+    {result?.next && <button className="btn btn-outline" type="button" onClick={() => {
+      setMessages(visible);
+      setCursor(result.next!);
+    }}>Загрузить ещё сообщения</button>}
+    {chat.canReply && <Reply tab="chats" shop={shop} id={chat.id} existing="" answered={false} page={0} />}
+  </div>;
+}
+
+function InboxList({ tab, store }: { tab: Tab; store: string }) {
+  const [answered, setAnswered] = useState(false);
+  const [page, setPage] = useState(0);
+  const [activeChat, setActiveChat] = useState('');
+  const query = new URLSearchParams({ tab, answered: answered ? '1' : '0', page: String(page),
+    ...(store ? { storeId: store } : {}) });
+  const state = useInbox(String(query));
+  return <div>
+    {tab !== 'chats' && <div className="header-actions" aria-label="Состояние ответа">
+      <button className="btn btn-outline" type="button" aria-pressed={!answered} onClick={() => { setAnswered(false); setPage(0); }}>Без ответа</button>
+      <button className="btn btn-outline" type="button" aria-pressed={answered} onClick={() => { setAnswered(true); setPage(0); }}>Обработанные</button>
+    </div>}
+    {!state && <p role="status">Загружаем обращения ВБ…</p>}
+    {state?.error && <p role="status">{state.error}</p>}
+    {state?.shops?.length === 0 && <p className="card-sub">Доступных магазинов ВБ нет.</p>}
+    {state?.shops?.map(shop => <section className="card" key={shop.id}>
+      <h2>ВБ · {shop.name}</h2>
+      <Status shop={shop} />
+      {(shop.items?.length === 0 || shop.chats?.length === 0) && <p className="card-sub">В этой вкладке пока пусто.</p>}
+      {shop.items?.map(item => <details className="section-data-action" key={item.id}>
+        <summary><strong>{item.title || 'Товар ВБ'}</strong>{item.article && ' · ' + item.article}{item.rating !== null && ' · ' + item.rating + '/5'}</summary>
+        <p className="card-sub">{date(item.date)}</p>
+        {item.text && <p>{item.text}</p>}
+        {item.pros && <p>Достоинства · {item.pros}</p>}
+        {item.cons && <p>Недостатки · {item.cons}</p>}
+        {item.answer && <p>Ответ магазина · {item.answer}</p>}
+        {(!item.answer || item.editable) && <Reply tab={tab} shop={shop.id} id={item.id} existing={item.answer} answered={answered} page={page} />}
+      </details>)}
+      {shop.chats?.map(chat => {
+        const key = shop.id + ':' + chat.id;
+        return <div className="section-data-action" key={chat.id}>
+          <button className="btn btn-outline" type="button" aria-expanded={activeChat === key}
+            onClick={() => setActiveChat(current => current === key ? '' : key)}>
+            {chat.article ? 'Чат по товару ' + chat.article : 'Открыть чат'}
+          </button>
+          {chat.preview && <p>{chat.preview}</p>}
+          {chat.timestamp && <p className="card-sub">{date(chat.timestamp)}</p>}
+          {activeChat === key && <ChatHistory key={key} shop={shop.id} chat={chat} />}
+        </div>;
+      })}
+    </section>)}
+    {tab !== 'chats' && <div className="header-actions">
+      {page > 0 && <button className="btn btn-outline" type="button" onClick={() => setPage(page - 1)}>Предыдущая страница</button>}
+      {page < 332 && state?.shops?.some(shop => (shop.items?.length ?? 0) === 30)
+        && <button className="btn btn-outline" type="button" onClick={() => setPage(page + 1)}>Следующая страница</button>}
+    </div>}
+  </div>;
+}
+
+export default function Inbox({ tab }: { tab?: Tab }) {
+  const [, navigate] = useLocation();
+  const search = new URLSearchParams(useSearch());
+  const store = search.get('store') ?? '';
+  const [available, setAvailable] = useState<{ id: number; storeName: string }[]>([]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void workspaceRequest<{ stores: { id: number; storeName: string; marketplace: string }[] }>('/api/marketplace/stores', { signal: controller.signal })
+      .then(result => setAvailable(result.stores.filter(item => item.marketplace === 'wildberries')))
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+  return <div>
+    <div className="page-header">
+      <h1>{tab ? tabs[tab] : 'Отзывы и чаты'}</h1>
+      <label className="form-field"><span>Магазин ВБ</span>
+        <select value={store} onChange={event => navigate(tab ? url(tab, event.target.value)
+          : '/inbox' + (event.target.value ? '?' + new URLSearchParams({ store: event.target.value }) : ''))}>
+          <option value="">Все магазины ВБ</option>
+          {store && !available.some(shop => String(shop.id) === store) && <option value={store}>Выбранный магазин ВБ</option>}
+          {available.map(shop => <option key={shop.id} value={String(shop.id)}>{shop.storeName}</option>)}
+        </select>
+      </label>
+    </div>
+    <nav className="header-actions" aria-label="Отзывы и чаты">
+      {tab && <Link className="btn btn-outline" href={'/inbox' + (store ? '?' + new URLSearchParams({ store }) : '')}>К обзору</Link>}
+      {(Object.keys(tabs) as Tab[]).map(key => <Link className={'btn ' + (tab === key ? 'btn-primary' : 'btn-outline')}
+        aria-current={tab === key ? 'page' : undefined} key={key} href={url(key, store)}>{tabs[key]}</Link>)}
+    </nav>
+    {tab ? <InboxList key={tab + store} tab={tab} store={store} /> : <Overview store={store} />}
+  </div>;
+}

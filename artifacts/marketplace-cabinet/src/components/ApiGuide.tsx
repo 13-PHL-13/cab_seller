@@ -33,7 +33,7 @@ export default function ApiGuide({ platform, embedded = false }: { platform: 'wb
         </details>
       </li>)}</ol>
       <div className="connection-success">{platform === 'ozon' ? 'Вставьте Client ID и API Key в блок Seller API, а отдельные Client ID и Client Secret — в блок Performance API формы одного магазина.' : 'Вставьте скопированный токен в поле «API-токен» формы магазина Wildberries.'}</div>
-      <p><a href={guide.url} className="link" target="_blank" rel="noreferrer">Открыть настройки API {guide.name} ↗</a></p>
+      <a href={guide.url} className="btn btn-card-action" target="_blank" rel="noreferrer">Открыть настройки API {guide.name} ↗</a>
     </div>;
   return embedded ? <section className="connection-guide connection-guide-embedded" aria-label={`Инструкция подключения ${guide.name}`}>
     <h3>Как подключить {guide.name}</h3>{body}

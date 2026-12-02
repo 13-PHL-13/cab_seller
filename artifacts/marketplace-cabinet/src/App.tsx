@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, Route, Switch, useLocation, useSearch } from 'wouter';
 import CollaborationProvider, { useCollaboration } from '@/components/CollaborationProvider';
 import ChatsPage, { AiProvider, AiPanel, useAiWorkspace } from '@/components/AiWorkspace';
-import { ArrowLeft, BarChart3, LayoutGrid, Menu, Settings, Store, Wallet, Package, UsersRound, ListTodo, Sparkles, Megaphone, MessagesSquare, Boxes, X } from 'lucide-react';
+import { ArrowLeft, BarChart3, LayoutGrid, Menu, Settings, Store, Wallet, Package, UsersRound, ListTodo, Sparkles, Megaphone, MessagesSquare, Boxes, ShieldCheck, Bell, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { BrandLogo } from '@/components/Logo';
 import DashboardPage from '@/pages/Dashboard';
@@ -10,6 +10,13 @@ import MarketplacesPage from '@/pages/Marketplaces';
 import MarketplaceDetailPage from '@/pages/MarketplaceDetail';
 import ProductsPage from '@/pages/Products';
 import Promotion from '@/pages/Promotion';
+import Inbox from '@/pages/Inbox';
+import Inventory from '@/pages/Inventory';
+import InventorySupply from '@/pages/InventorySupply';
+import Finance from '@/pages/Finance';
+import Quality from '@/pages/Quality';
+import StoreEvents, { IntegrationStatus } from '@/pages/StoreEvents';
+import { UnitPage } from '@/pages/Commerce';
 import StoreCatalog from '@/pages/StoreCatalog';
 import OzonPlacement from '@/pages/OzonPlacement';
 import { SalesProductPage } from '@/pages/SalesDetails';
@@ -37,10 +44,12 @@ const MAIN_NAV: NavItem[] = [
   { href: '/', label: 'Дашборд', icon: LayoutGrid, sections: ['dashboard'], aliases: ['/dashboard'] },
   { href: '/sales', label: 'Продажи', icon: BarChart3, sections: ['analytics'] },
   { href: '/promotion', label: 'Продвижение и акции', icon: Megaphone, sections: ['funnel'] },
-  { label: 'Отзывы и чаты', icon: MessagesSquare },
+  { href: '/inbox', label: 'Отзывы и чаты', icon: MessagesSquare, sections: ['inbox'] },
   { href: '/products', label: 'Товары', icon: Package, sections: ['products'] },
-  { label: 'Запасы и поставки', icon: Boxes },
-  { label: 'Финансы', icon: Wallet, sections: ['finance'] },
+  { href: '/inventory', label: 'Запасы и поставки', icon: Boxes, sections: ['inventory'] },
+  { href: '/finance', label: 'Финансы', icon: Wallet, sections: ['finance'] },
+  { href: '/quality', label: 'Качество и штрафы', icon: ShieldCheck, sections: ['quality'] },
+  { href: '/events', label: 'События магазинов', icon: Bell, sections: ['events'] },
 ];
 
 const SERVICE_NAV: NavItem[] = [
@@ -154,7 +163,11 @@ function Workspace({ children, userEmail, onLogout }: { children: React.ReactNod
         role={activePanel === 'navigation' ? 'dialog' : undefined} aria-modal={activePanel === 'navigation' || undefined}
         aria-label="Меню кабинета">
         <div className="brand brand-approved">
-          <BrandLogo width={222} />
+          {!workspace || elevated || currentMember?.sections.includes('dashboard') ? (
+            <Link href="/" className="brand-home-link" aria-label="Навигатор продаж — на дашборд" onClick={() => setOpen(false)}>
+              <BrandLogo width={222} />
+            </Link>
+          ) : <BrandLogo width={222} />}
           <button type="button" className="mobile-panel-close" aria-label="Закрыть левое меню" onClick={closePanel}>
             <X size={20} aria-hidden="true" />
           </button>
@@ -185,6 +198,10 @@ export default function App({ userEmail, onLogout }: { userEmail: string; onLogo
     <Route path="/dashboard/:storeId">{({ storeId }) => <DashboardPage key={storeId} storeId={storeId} />}</Route>
     <Route path="/sales"><DashboardPage view="sales" /></Route>
     <Route path="/sales/products" component={SalesProductPage} />
+    <Route path="/inbox"><Inbox /></Route>
+    <Route path="/inbox/feedbacks"><Inbox tab="feedbacks" /></Route>
+    <Route path="/inbox/questions"><Inbox tab="questions" /></Route>
+    <Route path="/inbox/chats"><Inbox tab="chats" /></Route>
     <Route path="/promotion"><Promotion /></Route>
     <Route path="/promotion/campaigns/:storeId/:campaignId">{({ storeId, campaignId }) => <Promotion key={storeId + ':' + campaignId} view="campaigns" storeId={storeId} campaignId={campaignId} />}</Route>
     <Route path="/promotion/campaigns/:storeId">{({ storeId }) => <Promotion key={storeId} view="campaigns" storeId={storeId} />}</Route>
@@ -197,6 +214,13 @@ export default function App({ userEmail, onLogout }: { userEmail: string; onLogo
     <Route path="/marketplaces" component={MarketplacesPage} />
     <Route path="/marketplace/:id" component={MarketplaceDetailPage} />
     <Route path="/products"><StoreCatalog /></Route>
+    <Route path="/inventory" component={Inventory} />
+    <Route path="/inventory/supply/:id">{({ id }) => <InventorySupply key={id} id={id} />}</Route>
+    <Route path="/finance" component={Finance} />
+    <Route path="/quality" component={Quality} />
+    <Route path="/events" component={StoreEvents} />
+    <Route path="/settings/integrations" component={IntegrationStatus} />
+    <Route path="/finance/unit" component={UnitPage} />
     <Route path="/inventory/ozon-placement/:storeId">{({ storeId }) => <OzonPlacement key={storeId} storeId={storeId} />}</Route>
     <Route path="/products/prices/:storeId/:sellerSku">{({ storeId, sellerSku }) => <StoreCatalog view="history" storeId={storeId} sellerSku={sellerSku} />}</Route>
     <Route path="/products/prices"><StoreCatalog view="prices" /></Route>

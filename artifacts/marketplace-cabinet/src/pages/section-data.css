@@ -67,3 +67,7 @@
 .sales-reasons ol { display:none; z-index:2; min-width:210px; margin:0; padding:12px 14px 12px 30px; border:1px solid #d2e3d9; border-radius:8px; background:#f1f8f4; }
 .sales-reasons-open ol, .sales-reasons:hover ol, .sales-reasons:focus-within ol { display:block; }
 .sales-reasons:not(.sales-reasons-open):hover ol, .sales-reasons:not(.sales-reasons-open):focus-within ol { position:absolute; top:100%; right:0; }
+.inventory-page > section[id],.section-data-page > article[id]{scroll-margin-top:90px}
+.inventory-supply-page .tabs { display:flex; flex-wrap:wrap; justify-self:start; margin-bottom:0; }
+.inventory-supply-page dl { margin:0; }
+.inventory-supply-page dd { margin:0; overflow-wrap:anywhere; }

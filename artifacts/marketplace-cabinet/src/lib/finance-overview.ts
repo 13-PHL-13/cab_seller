@@ -1,0 +1,84 @@
+import { calendarDays } from './dashboard-model';
+
+export type Range = { from: string; to: string };
+type Article = { key: string; title: string; amount: number };
+export type FinanceDay = {
+  date: string; sales: number | null; returns: number | null; revenue: number | null; expenses: number | null; cost: number | null;
+  articles: Article[]; missingCost: { sku: string; date: string; quantity: number }[];
+};
+export type FinancePeriod = { days: FinanceDay[]; detail?: string; waiting?: boolean; sync?: { stale: boolean; state: string; updatedAt?: string } };
+export type FinanceShop = { id: number; name: string; marketplace: string; current: FinancePeriod; previous: FinancePeriod };
+export type FinanceOverview = {
+  current: Range; previous: Range; shops: FinanceShop[]; includeOwn: boolean;
+  expenses: { date: string; amount: string; category: string; description: string }[];
+};
+export type AmountKey = 'sales' | 'returns' | 'revenue' | 'expenses' | 'cost';
+type Period = 'current' | 'previous';
+const cents = (value: number) => Math.round(value * 100);
+export const sumAmounts = (values: Iterable<number>) => Array.from(values).reduce((sum, value) => sum + cents(value), 0) / 100;
+
+export function financeMetric(data: FinanceOverview, key: AmountKey) {
+  const currentDates = calendarDays(data.current.from, data.current.to);
+  const previousDates = calendarDays(data.previous.from, data.previous.to);
+  const sources = data.shops.map(shop => ({
+    current: new Map(shop.current.days.map(day => [day.date, day[key]])),
+    previous: new Map(shop.previous.days.map(day => [day.date, day[key]])),
+  }));
+  const entries = (period: Period, dates: string[]) => dates.flatMap((date, offset) => sources.flatMap((source, store) => {
+    const value = source[period].get(date);
+    return value == null ? [] : [{ date, offset, store, value }];
+  }));
+  const current = entries('current', currentDates);
+  const previous = entries('previous', previousDates);
+  const paired = current.flatMap(item => {
+    const prior = sources[item.store].previous.get(previousDates[item.offset]);
+    return prior == null ? [] : [{ ...item, prior }];
+  });
+  const comparison = paired.length && paired.length === current.length
+    ? sumAmounts(paired.map(item => item.value)) - sumAmounts(paired.map(item => item.prior)) : null;
+  return {
+    current: current.length ? sumAmounts(current.map(item => item.value)) : null,
+    previous: previous.length ? sumAmounts(previous.map(item => item.value)) : null,
+    comparison, matchedDays: new Set(paired.map(item => item.offset)).size,
+    currentDates: [...new Set(current.map(item => item.date))], previousDates: [...new Set(previous.map(item => item.date))],
+    completeCurrent: sources.length > 0 && current.length === sources.length * currentDates.length,
+    completePrevious: sources.length > 0 && previous.length === sources.length * previousDates.length,
+  };
+}
+
+export function financeWeeks(data: FinanceOverview) {
+  const days = calendarDays(data.current.from, data.current.to);
+  const previous = calendarDays(data.previous.from, data.previous.to);
+  const sumDay = (date: string, period: Period) => {
+    const values = data.shops.map(shop => shop[period].days.find(day => day.date === date)?.revenue);
+    return values.length && values.every((value): value is number => value != null) ? sumAmounts(values) : null;
+  };
+  return Array.from({ length: Math.ceil(days.length / 7) }, (_, index) => {
+    const offset = index * 7;
+    const dates = days.slice(offset, offset + 7);
+    const rows = dates.flatMap((date, day) => {
+      const amount = sumDay(date, 'current');
+      return amount === null ? [] : [{ date, amount, previous: sumDay(previous[offset + day], 'previous') }];
+    });
+    return {
+      from: dates[0], to: dates.at(-1)!, count: rows.length,
+      revenue: rows.length ? sumAmounts(rows.map(row => row.amount)) : null,
+      previous: rows.length && rows.every(row => row.previous !== null) ? sumAmounts(rows.map(row => row.previous!)) : null,
+    };
+  });
+}
+
+export function bankStatement(text: string) {
+  const [header, ...lines] = text.replace(/^\uFEFF/, '').trim().split(/\r?\n/);
+  if (!/^(дата|date);(сумма|amount)$/i.test(header?.trim() ?? '')) throw new Error('Первая строка CSV должна содержать «Дата;Сумма».');
+  return lines.filter(line => line.trim()).map((line, index) => {
+    const [date, raw, ...extra] = line.split(';').map(value => value.trim());
+    const money = raw?.replace(/\s/g, '').replace(',', '.') ?? '';
+    const timestamp = Date.parse(date);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== date
+      || !/^\d{1,12}(?:\.\d{1,2})?$/.test(money) || Number(money) <= 0 || extra.length) {
+      throw new Error(`Строка ${index + 2}. Укажите дату ГГГГ-ММ-ДД и положительную сумму в рублях.`);
+    }
+    return { date, amount: Number(money) };
+  });
+}

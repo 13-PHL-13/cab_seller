@@ -21,6 +21,8 @@ export type WildberriesFinanceResult = {
   incomplete: boolean;
   totals: WildberriesFinanceTotals;
   soldItems: Array<{ sellerSku: string; externalProductId: string; quantity: number }>;
+  dashboardDaily?: WbFinanceDay[];
+  dashboardVersion?: number;
   catalogCost?: { matchedUnits: number; unmatchedUnits: number; costOfGoods: number };
 };
 
@@ -51,10 +53,82 @@ function textField(row: UnknownRecord, ...keys: string[]): string {
 }
 
 const FIELDS = [
-  "rrdId", "docTypeName", "currency", "retailAmount", "ppvzForPay", "saName", "nmId", "quantity",
-  "deliveryRub", "storageFee", "acceptance", "penalty",
+  "rrdId", "rrDate", "saleDt", "docTypeName", "sellerOperName", "currency", "retailAmount", "forPay", "vendorCode", "nmId", "quantity",
+  "deliveryService", "paidStorage", "paidAcceptance", "penalty",
   "additionalPayment", "deduction", "acquiringFee", "ppvzReward",
 ];
+
+const rubles = (value: number) => Math.round(value * 100) / 100;
+
+export type WbFinanceDay = {
+  date: string;
+  sales: number | null;
+  returns: number | null;
+  revenue: number | null;
+  expenses: number | null;
+  commissionAndDifferences: number | null;
+  logistics: number;
+  storage: number;
+  acceptance: number;
+  penalties: number;
+  deductions: number;
+  adjustments: number;
+  items: { sellerSku: string; externalProductId: string; purchasedOn: string; quantity: number }[];
+  itemsComplete: boolean;
+};
+
+function requiredAmount(value: unknown): number | null {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
+  const number = Number(String(value).replace(/\s/g, '').replace(',', '.'));
+  return Number.isFinite(number) ? number : null;
+}
+
+export function wbFinanceDays(input: unknown[], from: string, to: string): WbFinanceDay[] | undefined {
+  const days = new Map<string, WbFinanceDay>();
+  for (const value of input) {
+    const row = record(value);
+    const date = textField(row, 'rrDate').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < from || date > to) return undefined;
+    const day = days.get(date) ?? {
+      date, sales: 0, returns: 0, revenue: 0, expenses: 0, commissionAndDifferences: 0, logistics: 0, storage: 0,
+      acceptance: 0, penalties: 0, deductions: 0, adjustments: 0, items: [], itemsComplete: true,
+    };
+    const type = textField(row, 'docTypeName').toLocaleLowerCase('ru-RU');
+    const operation = textField(row, 'sellerOperName').toLocaleLowerCase('ru-RU');
+    const returned = type.includes('возврат');
+    const sold = type.includes('продаж');
+    if (returned || sold) {
+      const retail = requiredAmount(row.retailAmount);
+      const accrued = requiredAmount(row.forPay ?? row.ppvzForPay);
+      if (returned) day.returns = day.returns === null || retail === null ? null : day.returns + Math.abs(retail);
+      else day.sales = day.sales === null || retail === null ? null : day.sales + retail;
+      day.commissionAndDifferences = day.commissionAndDifferences === null || retail === null || accrued === null
+        ? null : day.commissionAndDifferences + (returned ? -Math.abs(retail) + Math.abs(accrued) : retail - accrued);
+      const quantity = Math.abs(amount(row.quantity));
+      if (quantity) {
+        const sellerSku = textField(row, 'vendorCode', 'saName');
+        const externalProductId = textField(row, 'nmId');
+        const purchasedOn = textField(row, 'saleDt').slice(0, 10);
+        if ((!sellerSku && !externalProductId) || !/^\d{4}-\d{2}-\d{2}$/.test(purchasedOn)
+          || operation && !['продажа', 'возврат'].includes(operation)) day.itemsComplete = false;
+        else day.items.push({ sellerSku, externalProductId, purchasedOn, quantity: returned ? -quantity : quantity });
+      } else if (retail !== 0) day.itemsComplete = false;
+    }
+    day.logistics += amount(row.deliveryService ?? row.deliveryRub);
+    day.storage += amount(row.paidStorage ?? row.storageFee);
+    day.acceptance += amount(row.paidAcceptance ?? row.acceptance);
+    day.penalties += amount(row.penalty);
+    day.deductions += amount(row.deduction);
+    day.adjustments += amount(row.additionalPayment);
+    days.set(date, day);
+  }
+  return [...days.values()].sort((a, b) => a.date.localeCompare(b.date)).map(day => ({
+    ...day,
+    revenue: day.sales === null || day.returns === null ? null : rubles(day.sales - day.returns),
+    expenses: day.commissionAndDifferences === null ? null : rubles(
+      day.commissionAndDifferences + day.logistics + day.storage + day.acceptance + day.penalties + day.deductions - day.adjustments),
+  }));
+}
 
 export function aggregateWildberriesFinance(rows: unknown[]): WildberriesFinanceTotals {
   const totals: WildberriesFinanceTotals = {
@@ -73,10 +147,10 @@ export function aggregateWildberriesFinance(rows: unknown[]): WildberriesFinance
   for (const raw of rows) {
     const row = record(raw);
     totals.retailAmount += amount(row["retailAmount"]);
-    totals.sellerPayout += amount(row["ppvzForPay"]);
-    totals.delivery += amount(row["deliveryRub"]);
-    totals.storage += amount(row["storageFee"]);
-    totals.acceptance += amount(row["acceptance"]);
+    totals.sellerPayout += amount(row.forPay ?? row.ppvzForPay);
+    totals.delivery += amount(row.deliveryService ?? row.deliveryRub);
+    totals.storage += amount(row.paidStorage ?? row.storageFee);
+    totals.acceptance += amount(row.paidAcceptance ?? row.acceptance);
     totals.penalties += amount(row["penalty"]);
     totals.additionalPayments += amount(row["additionalPayment"]);
     totals.deductions += amount(row["deduction"]);
@@ -139,7 +213,7 @@ export async function getWildberriesFinanceReport(
   for (;;) {
     const page = await financeRequest(
       "https://finance-api.wildberries.ru/api/finance/v1/sales-reports/detailed", apiKey,
-      { dateFrom: `${from}T00:00:00+03:00`, dateTo: `${to}T23:59:59+03:00`, period: "daily", limit: 100000, rrdId, fields: FIELDS },
+      { dateFrom: `${from}T00:00:00`, dateTo: `${to}T23:59:59`, period: "daily", limit: 100000, rrdId, fields: FIELDS },
     );
     for (let i=0; i<page.length; i++) {
       const id = record(page[i]).rrdId;
@@ -162,7 +236,7 @@ export async function getWildberriesFinanceReport(
     const row = record(raw);
     const docType = textField(row, "docTypeName", "doc_type_name").toLocaleLowerCase("ru-RU");
     if (!docType.includes("продаж") && !docType.includes("возврат")) continue;
-    const sellerSku = textField(row, "saName", "sa_name", "supplierArticle");
+    const sellerSku = textField(row, "vendorCode", "saName", "sa_name", "supplierArticle");
     const externalProductId = textField(row, "nmId", "nm_id", "nmID");
     if (!sellerSku && !externalProductId) continue;
     const qty = Math.abs(amount(row["quantity"]));
@@ -181,6 +255,8 @@ export async function getWildberriesFinanceReport(
     to,
     rowsCount: rows.length,
     incomplete: false,
+    dashboardVersion: 2,
+    dashboardDaily: wbFinanceDays(rows, from, to),
     totals: aggregateWildberriesFinance(rows),
     soldItems: [...soldItemsByIdentity.values()].filter((item) => item.quantity !== 0),
   };

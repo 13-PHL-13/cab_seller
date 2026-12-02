@@ -43,7 +43,7 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
   process.env.SESSION_SECRET = 'isolated-sync-test-fixture';
   const { pool } = await import('@workspace/db');
   const { encryptCredentials } = await import('./marketplace-credentials.ts');
-  const { ensureMarketplaceSyncSchema, sharedDataset, sharedSnapshot, startMarketplaceSync, workOne } = await import('./marketplace-sync.ts');
+  const { ensureMarketplaceSyncSchema, sharedDataset, sharedPromotion, sharedSnapshot, startMarketplaceSync, workOne } = await import('./marketplace-sync.ts');
   const { providerFetch, SyncDeferred } = await import('./sync-context.ts');
   const { isOzonReportFile } = await import('./ozon-generated-reports.ts');
   assert.ok(isOzonReportFile('https://ir.ozone.ru/s3/item-picture-6/example.csv'));
@@ -168,6 +168,44 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     assert.equal(oldFinance.sync.state,'queued');
     await workOne({...planHandlers,finance:async()=>({value:2,dashboardVersion:9,dashboardDiagnostics:{postingRows:0}})});
     assert.equal((await sharedDataset(ozon,'finance',{from:'rollout',to:'rollout'})).sync.state,'ready');
+    // A change of calendar window keeps saved days visible while new jobs are queued.
+    await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');
+    {
+      const { dashboardStoreData, dashboardWindow } = await import('./dashboard-layout.ts');
+      const date = (offset: number) => new Date(Date.parse(dashboardWindow('current').to) + offset * 86400000).toISOString().slice(0, 10);
+      const oldRange = { from: date(-4), to: date(-1) };
+      const currentRange = { from: date(-3), to: date(0) };
+      const knownDay = date(-2), zeroDay = date(-1);
+      const campaign = { id: '1', name: 'Тестовая кампания', type: 'SKU', status: 'CAMPAIGN_STATE_RUNNING', settings: [] };
+      const promo = (orders: number) => ({
+        campaigns: [campaign], actions: [], errors: [], campaignReportVersion: 3,
+        days: [{ id: '1', date: knownDay, orders, expense: 10, orderAmount: 100, views: 15 }],
+      });
+      await assert.rejects(sharedPromotion(ozon, oldRange.from, oldRange.to), SyncDeferred);
+      await workOne({ ...handlers, promotion: async () => promo(3) });
+      const saved = await sharedPromotion(ozon, currentRange.from, currentRange.to);
+      assert.equal(saved.sync.stale, true);
+      assert.deepEqual(saved.days.map(point => [point.date, point.orders]), [[knownDay, 3]]);
+      assert.match(saved.errors.join(' '), /сохранённые данные/);
+      await workOne({ ...handlers, promotion: async () => promo(0) });
+      const fresh = await sharedPromotion(ozon, currentRange.from, currentRange.to);
+      assert.deepEqual(fresh.days.map(point => point.orders), [0]);
+      assert.equal(fresh.sync.stale, false);
+
+      await assert.rejects(sharedDataset(ozon, 'snapshot', oldRange), SyncDeferred);
+      const point = { date: knownDay, revenue: 700, orders: 4, units: 0, views: 0, cartAdds: 0, missing: { views: true, carts: true } };
+      await workOne({ ...handlers, snapshot: async () => ({
+        daily: new Map([[knownDay, point], [zeroDay, { ...point, date: zeroDay, revenue: 0, orders: 0 }]]),
+        funnel: { orders: 4, units: 0, views: 0, cartAdds: 0 }, metricSchemaVersion: 2,
+      }) });
+      const snapshot = await sharedSnapshot(ozon, currentRange.from, currentRange.to);
+      const restored = dashboardStoreData(snapshot, 'ozon');
+      assert.equal(snapshot.sync.state, 'waiting');
+      assert.equal(restored.daily.find(p => p.date === knownDay)?.orders, 4);
+      assert.equal(restored.daily.find(p => p.date === zeroDay)?.orders, 0);
+      assert.equal(restored.daily.find(p => p.date === currentRange.to)?.orders, null);
+      assert.equal(restored.totals.orders, null);
+    }
     // WB daily history resumes one permitted request at a time, retaining
     // its period totals and successful sales while a later day is deferred.
     await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');

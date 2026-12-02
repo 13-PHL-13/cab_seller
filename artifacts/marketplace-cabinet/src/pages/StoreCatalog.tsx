@@ -1,10 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Link } from "wouter";
+import { Link, useSearch } from "wouter";
 import { LabelList, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { chartNumber, useChartValueLabels } from "@/components/chart-value-labels";
 import { CostsPage } from "@/pages/Commerce";
 import { getCogsMinPrices, getStoreCatalog, setStoreCatalogLink, setStoreCatalogVisibility, setStoreMinimum, type StoreCatalog as Catalog, type StoreCatalogCard } from "@/lib/cogs-api";
 import PriceEditor from "./PriceEditor";
+import WholesaleEditor from "./WholesaleEditor";
 import "./section-data.css";
 
 const rubles = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", maximumFractionDigits: 2 });
@@ -27,15 +28,23 @@ function storefront(card: StoreCatalogCard, marketplace: string) {
 
 function PriceChart({ card, compact }: { card: StoreCatalogCard; compact?: boolean }) {
   const history = card.history?.flatMap(point => Number(point.sellerPrice) > 0 ? [{
-    label: date.format(new Date(point.capturedAt)), price: Number(point.sellerPrice),
+    label: date.format(new Date(point.capturedAt)), day: point.capturedAt.slice(0, 10), price: Number(point.sellerPrice),
   }] : []) ?? [];
   const labels = useChartValueLabels(history, point => point.price, (value, shorten) =>
     shorten && value >= 10_000 ? chartNumber(value, true) + " ₽" : priceLabel.format(value), 80, 30);
   if (!history.length) return <span>Нет данных</span>;
+  const latest = history.at(-1)!;
+  const first = history[0];
+  const delta = latest.price - first.price;
   return <>
     {compact && <strong className="catalog-sparkline-value" aria-label={"Последняя цена " + rubles.format(history.at(-1)!.price)}>
       {rubles.format(history.at(-1)!.price)}
     </strong>}
+    {!compact && <p className="card-sub">
+      <strong>{priceLabel.format(latest.price)}</strong> · {first.day === latest.day ? latest.day : first.day + " — " + latest.day}
+      {" · " + new Set(history.map(point => point.day)).size + " дн. с записью цены"}
+      {history.length > 1 && <> · {delta > 0 ? "+" : ""}{priceLabel.format(delta)} с первой записи</>}
+    </p>}
     <ResponsiveContainer width="100%" height={compact ? 34 : 275} onResize={compact ? undefined : labels.onResize}>
       <LineChart data={compact ? history : labels.data} margin={{ top: compact ? 4 : 23, left: 0, right: compact ? 3 : 10, bottom: 4 }}>
         {!compact && <XAxis dataKey="label" minTickGap={18} padding={{ left: 30, right: 30 }} />}
@@ -139,12 +148,14 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
   sellerSku?: string;
 }) {
   const [data, setData] = useState<Catalog | null>(null);
-  const [filter, setFilter] = useState("");
-  const [shop, setShop] = useState("");
+  const query = new URLSearchParams(useSearch());
+  const [filter, setFilter] = useState(() => query.get('article') ?? "");
+  const [shop, setShop] = useState(() => query.get('store') ?? "");
   const [loadingError, setLoadingError] = useState("");
   const [interactionError, setInteractionError] = useState("");
   const [edit, setEdit] = useState<{ card: StoreCatalogCard; type: "link" | "visibility"; value: string } | null>(null);
   const [priceCard, setPriceCard] = useState<StoreCatalogCard>();
+  const [wholesaleCard, setWholesaleCard] = useState<StoreCatalogCard>();
   const [saving, setSaving] = useState(false);
   const withBuyerPrices = view === "prices";
 
@@ -272,7 +283,9 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
             <thead><tr><th>Товар</th><th>Магазин</th><th>Цена продавца</th><th>Цена по акции</th><th>Цена покупателя</th><th>Минимум в кабинете</th><th>Наш минимум</th><th>История цен</th></tr></thead>
             <tbody>{visible.map(card => <tr key={cardKey(card)}>
               <td>{card.productName ?? card.cardName}<br /><small>{card.sellerSku}</small></td><td>{shopMap.get(card.storeId)?.marketplace === "ozon" ? "Ozon" : "ВБ"} · {shopMap.get(card.storeId)?.name}</td>
-              <td>{price(card.sellerPrice)} {data.canEdit && <button className="btn btn-outline btn-sm" type="button" onClick={() => setPriceCard(card)}>Изменить цену</button>}</td><td>{card.promotion && Number(card.promotionPrice) > 0
+              <td>{price(card.sellerPrice)} {data.canEdit && <button className="btn btn-outline btn-sm" type="button" onClick={() => setPriceCard(card)}>Изменить цену</button>}
+                {shopMap.get(card.storeId)?.marketplace === 'wildberries' && <button className="btn btn-outline btn-sm" type="button"
+                  onClick={() => setWholesaleCard(card)}>Оптовые цены ВБ</button>}</td><td>{card.promotion && Number(card.promotionPrice) > 0
                 ? <Link href={`/promotion/actions/${card.storeId}/${card.promotion.id}?return=prices`} title={card.promotion.name}>{price(card.promotionPrice)} →</Link>
                 : price(card.promotionPrice)}</td><td>{card.buyerPrice != null ? <>
                   {rubles.format(card.buyerPrice)}
@@ -293,6 +306,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
     {interactionError && !edit && <p role="alert">{interactionError}</p>}
     {priceCard && <PriceEditor card={priceCard} storeName={`${shopMap.get(priceCard.storeId)?.marketplace === "ozon" ? "Ozon" : "ВБ"} · ${shopMap.get(priceCard.storeId)?.name ?? ""}`}
       onClose={() => setPriceCard(undefined)} />}
+    {wholesaleCard && <WholesaleEditor card={wholesaleCard} shop={shopMap.get(wholesaleCard.storeId)?.name ?? ''} onClose={() => setWholesaleCard(undefined)} />}
     {edit && <div className="card catalog-edit" id="catalog-edit">
       <form onSubmit={save}>
         <h2>{edit.type === "link" ? "Изменить связь карточки" : edit.card.archived ? "Восстановить карточку?" : "Скрыть карточку на площадке?"}</h2>

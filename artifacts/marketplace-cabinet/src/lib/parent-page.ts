@@ -21,8 +21,27 @@ export function parentPage(path: string, search: string): string | undefined {
     if (detail === "documents" && store === "brands") return "/products/documents";
     return "/products";
   }
-  if (section === "inventory" && detail === "ozon-placement" && store) return "/dashboard/" + store;
+  if (section === "products" && query.get("return") === "quality") return "/quality?" + new URLSearchParams({ source: "blocked", store: query.get("store") ?? "" });
+  if (section === "inventory" && detail === "ozon-placement" && store) {
+    return query.get("return") === "inventory" ? "/inventory?store=" + encodeURIComponent(store) + "#inventory-rates" : "/dashboard/" + store;
+  }
+  if (section === "inventory" && detail === "supply") {
+    const inventoryStore = query.get("store");
+    return "/inventory" + (inventoryStore ? "?" + new URLSearchParams({ store: inventoryStore }) : "") + "#inventory-supplies";
+  }
+  if (section === "inventory" && !detail && query.get("return") === "sales") {
+    return "/sales?" + new URLSearchParams({ store: query.get("store") ?? "", block: "sales-geography" });
+  }
+  if (section === "inbox" && detail) return "/inbox" + (query.has("store") ? "?" + new URLSearchParams({ store: query.get("store")! }) : "");
+  if (section === "finance" && detail) return "/finance" + (search ? "?" + search : "") + "#finance-unit";
+  if (section === "finance" && query.get("return") === "dashboard") {
+    const dashboardStore = query.get("dashboardStore");
+    return (dashboardStore ? "/dashboard/" + encodeURIComponent(dashboardStore) : "/") + "?" + new URLSearchParams({
+      platform: query.get("platform") ?? "all", store: query.get("store") ?? "", block: "finance-summary", period,
+    });
+  }
   if (section === "marketplace" && detail) return "/marketplaces";
+  if (section === "settings" && detail === "integrations") return "/settings";
   if (section === "invitations" && detail === "accept") return "/team";
   return undefined;
 }

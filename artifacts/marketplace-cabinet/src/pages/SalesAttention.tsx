@@ -28,7 +28,9 @@ export default function SalesAttention({ dashboard, platform, store }: { dashboa
     const timer = window.setInterval(refresh, 45_000);
     return () => { active = false; window.clearInterval(timer); };
   }, [dashboard, platform, store]);
-  if (shops?.length === 0) return null;
+  if (shops?.length === 0) return dashboard ? <section className="card dashboard-attention" id="sales-attention">
+    <h2>Требует внимания</h2><p className="card-sub">Нет доступных заявок по выбранным магазинам.</p>
+  </section> : null;
   return <section className={dashboard ? "card dashboard-attention" : "card"} id="sales-attention">
     <h2>{dashboard ? "Требует внимания" : "Заявки к рассмотрению"}</h2>
     {error && <p role="status">{error}</p>}

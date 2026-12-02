@@ -97,6 +97,9 @@ input, select, textarea { font-family: inherit; }
 }
 
 .sidebar .brand-approved img { mix-blend-mode: multiply; }
+.sidebar .brand-home-link { display: flex; align-items: center; align-self: stretch; flex: 1; }
+.sidebar .brand-home-link::before { content: ''; position: absolute; inset: 0; }
+.sidebar .brand-home-link:focus-visible::before { outline: 2px solid var(--brand); outline-offset: -3px; }
 .sidebar-main-nav, .sidebar-bottom-nav { display: flex; flex-direction: column; gap: 4px; }
 .sidebar-bottom-nav { margin-top: auto; padding-top: 24px; }
 .sidebar .nav-item-unavailable { cursor: default; }
@@ -314,6 +317,25 @@ input, select, textarea { font-family: inherit; }
 
 .btn-outline { background: #fff; border-color: var(--border); color: var(--text); }
 .btn-outline:hover { border-color: #c9d2d9; background: #fafbfc; }
+
+.btn.btn-card-action {
+  display: flex;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 12px;
+  border-color: #96bdb1;
+  background: #e1f0ed;
+  color: #176b58;
+  text-align: center;
+  white-space: normal;
+}
+.btn.btn-card-action:hover { background: #d4e9e3; }
+.btn.btn-card-action:focus-visible { outline: 2px solid #176b58; outline-offset: 2px; }
+summary.btn-card-action::marker { content: ""; }
+summary.btn-card-action::-webkit-details-marker { display: none; }
+.card-details-open, details[open] > summary .card-details-closed { display: none; }
+details[open] > summary .card-details-open { display: inline; }
 
 .btn-danger { background: #fdeaea; color: #b91c1c; }
 .btn-danger:hover { background: #f9dcdc; }
@@ -603,6 +625,7 @@ input, select, textarea { font-family: inherit; }
   }
   .sidebar .mobile-panel-close {
     position: absolute;
+    z-index: 1;
     top: calc(14px + env(safe-area-inset-top, 0px));
     right: 9px;
   }

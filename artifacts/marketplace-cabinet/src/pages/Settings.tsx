@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'wouter';
 import { Eye, EyeOff, Info, KeyRound, User, Bell, X, Bot, Search, Download } from 'lucide-react';
 import { loadSettings, saveSettings } from '@/data/settings';
 import type { AppSettings } from '@/data/settings';
@@ -107,7 +108,10 @@ export default function SettingsPage() {
         </button>
       </div>
 
-      {tab === 'api' && <ApiConnections />}
+      {tab === 'api' && <>
+        <ApiConnections />
+        <Link href="/settings/integrations" className="btn btn-card-action">Открыть состояние интеграций</Link>
+      </>}
 
       {tab === 'ai' && (
         <section className="card ai-settings-card">

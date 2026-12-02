@@ -1,4 +1,4 @@
-import { SyncDeferred } from '../lib/sync-context';
+import { SyncDeferred, SyncRejected } from '../lib/sync-context';
 import { sharedDataset } from '../lib/marketplace-sync';
 
 import { and, desc, eq, inArray, or } from "drizzle-orm";
@@ -20,6 +20,7 @@ import type { MarketingData } from "../lib/marketplace-promotion";
 import type { loadOzonProductDocuments } from "../lib/marketplace-documents";
 import { loadOzonGeneratedReport, ozonReportWindow } from "../lib/ozon-generated-reports";
 import { prepareCardChanges, sendCardChanges } from "../lib/marketplace-card-update";
+import { parseWholesaleTiers, sendWbWholesale, wholesalePayload, wholesalePrice } from '../lib/wb-wholesale';
 import { completedFinanceWindows, dashboardWindow } from "../lib/dashboard-layout";
 import {
   createMediaFilename,
@@ -409,8 +410,8 @@ function flattenOzonCategoryTree(value: unknown): Array<Record<string, unknown>>
   return result;
 }
 
-async function getMinPriceSource(req: import("express").Request, marketplace: "ozon" | "wildberries", from: string, to: string) {
-  const rawStoreId = typeof req.query.storeId === "string" ? Number(req.query.storeId) : null;
+async function getMinPriceSource(req: import("express").Request, marketplace: "ozon" | "wildberries", from: string, to: string, targetStore?: number) {
+  const rawStoreId = targetStore ?? (typeof req.query.storeId === "string" ? Number(req.query.storeId) : null);
   const storeId = rawStoreId && Number.isInteger(rawStoreId) && rawStoreId > 0 ? rawStoreId : null;
   if (req.query.storeId !== undefined && !storeId) throw new Error("Выбран некорректный магазин.");
   const allowed = req.companyPermissions?.storeAccess;
@@ -425,7 +426,7 @@ async function getMinPriceSource(req: import("express").Request, marketplace: "o
   let payout = 0;
   for (const connection of connections) {
     if (marketplace === "wildberries") {
-      const report = await sharedDataset<Awaited<ReturnType<typeof getWildberriesFinanceReport>>>(connection, "finance", { from, to });
+      const report = await sharedDataset<Awaited<ReturnType<typeof getWildberriesFinanceReport>>>(connection, "finance", { from, to, sourceVersion: 2 });
       if (report.incomplete) throw new Error('Финансовый период ВБ загружен не полностью.');
       if (report.rowsCount === 0) throw new Error('ВБ пока не вернул строки финансового отчёта за выбранные 30 дней.');
       revenue += report.totals.retailAmount;
@@ -433,7 +434,7 @@ async function getMinPriceSource(req: import("express").Request, marketplace: "o
     } else {
       const report = await sharedDataset<Awaited<ReturnType<typeof getOzonFinanceReport>>>(connection, "finance", { from, to });
       const realized = report.dashboard?.revenue;
-      if (realized == null || report.totals.missingAmountRows > 0) {
+      if (realized == null || report.totals.missingAmountRows > 0 || (report.coveredThrough && report.coveredThrough < to)) {
         throw new Error('В начислениях Ozon за выбранные 30 дней есть пропуски.');
       }
       revenue += realized;
@@ -812,6 +813,71 @@ router.put("/cogs/store-catalog/:storeId/minimum", requireCompanyFinance, async 
 
 router.get("/cogs/store-catalog/:storeId/price", requireCompanyFinance, handleStorePrice);
 router.post("/cogs/store-catalog/:storeId/price", requireCompanyFinance, handleStorePrice);
+router.get("/cogs/store-catalog/:storeId/wholesale", requireCompanyFinance, handleWbWholesale);
+router.post("/cogs/store-catalog/:storeId/wholesale", requireCompanyFinance, handleWbWholesale);
+
+async function handleWbWholesale(req: Request, res: Response): Promise<void> {
+  const write = req.method === 'POST';
+  const input = write ? req.body : req.query;
+  const sellerSku = typeof input?.sellerSku === 'string' ? input.sellerSku.trim() : '';
+  const storeId = Number(req.params.storeId);
+  const canSend = ['owner', 'admin'].includes(req.companyRole ?? '') || !!req.companyPermissions?.canApprovePrices;
+  if (write && !canSend) { res.status(403).json({ error: 'У вашей роли нет права утверждать цены.' }); return; }
+  if (!Number.isInteger(storeId) || storeId <= 0 || storeId > 2147483647 || !sellerSku || sellerSku.length > 256) {
+    res.status(400).json({ error: 'Выберите магазин и товар ВБ.' }); return;
+  }
+  const allowed = req.companyPermissions?.storeAccess;
+  if (Array.isArray(allowed) && !allowed.includes(String(storeId))) {
+    res.status(403).json({ error: 'Магазин недоступен.' }); return;
+  }
+  const [connection] = await db.select().from(marketplaceConnectionsTable).where(and(eq(marketplaceConnectionsTable.id, storeId),
+    eq(marketplaceConnectionsTable.companyId, companyId(req)), eq(marketplaceConnectionsTable.marketplace, 'wildberries')));
+  if (!connection) { res.status(404).json({ error: 'Магазин ВБ недоступен.' }); return; }
+  const { rows: [card] } = await pool.query<{ externalId: string; minimum: string | null; cost: string | null }>(`
+    SELECT l.external_id AS "externalId", m.minimum_price::text AS minimum, p.unit_cost::text AS cost
+    FROM marketplace_product_links l
+    LEFT JOIN product_store_prices m ON m.product_id=l.product_id AND m.connection_id=l.connection_id
+    LEFT JOIN cogs_products p ON p.id=l.product_id AND p.company_id=$3
+    WHERE l.connection_id=$1 AND l.seller_sku=$2 AND NOT COALESCE((l.item->>'archived')::boolean,false)
+  `, [storeId, sellerSku, companyId(req)]);
+  const nmId = Number(card?.externalId);
+  if (!card || !Number.isSafeInteger(nmId) || nmId <= 0) { res.status(404).json({ error: 'Активная карточка ВБ недоступна.' }); return; }
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    const result = await sharedDataset<{ rows: Awaited<ReturnType<typeof loadWbCatalogPrices>> }>(connection, 'catalog-prices', { sourceVersion: 2 });
+    const row = result.rows.find(item => item.externalId === card.externalId && item.sku === sellerSku);
+    const base = row?.discountedRange;
+    const tiers = parseWholesaleTiers(row?.wholesale);
+    const minimum = decimalPrice(card.minimum) ?? null;
+    const cost = decimalPrice(card.cost) ?? null;
+    const previous = JSON.stringify(tiers);
+    const fingerprint = JSON.stringify([base, tiers, minimum]);
+    if (!write) {
+      const dates = completedFinanceWindows().current;
+      const history = cost && await getMinPriceSource(req, 'wildberries', dates.from, dates.to, storeId).catch(() => null);
+      const payoutRate = history && history.payoutRate > 0 ? history.payoutRate : null;
+      res.json({ base, tiers, minimum, cost, payoutRate, dates, fingerprint, canSend: canSend && !result.sync.stale && !!base && !!tiers,
+        detail: tiers === undefined ? 'ВБ не передал действующие оптовые уровни. Сверьте их в кабинете или укажите ключ с правами на цены и скидки.'
+          : result.sync.stale ? 'Список цен обновляется. Дождитесь свежих данных перед отправкой.' : undefined });
+      return;
+    }
+    const next = parseWholesaleTiers(input?.tiers, true);
+    if (!next) { res.status(400).json({ error: 'Количество и процент должны увеличиваться с каждым уровнем.' }); return; }
+    if (!tiers || !base || result.sync.stale || input?.fingerprint !== fingerprint) {
+      res.status(409).json({ error: 'Уровни скидок или цена изменились. Откройте форму повторно.' }); return;
+    }
+    if (previous === JSON.stringify(next)) { res.status(409).json({ error: 'Измените уровни скидок перед отправкой.' }); return; }
+    if (minimum && next.some(tier => wholesalePrice(base.min, tier.wholesaleDiscount) < minimum) && input?.allowBelowMinimum !== true) {
+      res.status(409).json({ error: 'Один из уровней опускает цену ниже вашего минимума. Подтвердите это в форме.' }); return;
+    }
+    res.json(await sendWbWholesale(connection, nmId, wholesalePayload(tiers, next)));
+  } catch (error) {
+    if (error instanceof SyncDeferred) res.status(409).json({ error: error.message });
+    else if (error instanceof SyncRejected && [401, 403].includes(error.status)) {
+      res.status(403).json({ error: 'Для оптовых скидок нужен персональный или сервисный ключ ВБ с правами на цены и скидки.' });
+    } else res.status(502).json({ error: 'Не удалось подтвердить оптовые скидки ВБ. Сверьте их в кабинете.' });
+  }
+}
 
 async function handleStorePrice(req: Request, res: Response): Promise<void> {
   const write = req.method === "POST";

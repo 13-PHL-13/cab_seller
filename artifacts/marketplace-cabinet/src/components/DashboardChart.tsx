@@ -100,7 +100,8 @@ export default function DashboardChart({
   const all = series
       .flatMap((s) => s.values)
       .filter((v): v is number => v !== null && Number.isFinite(v)),
-    peak = Math.max(1, ...all),
+    hasNegative = all.some(value => value < 0),
+    peak = Math.max(1, ...all.map(value => Math.abs(value))),
     upper = peak * 1.12,
     power = 10 ** Math.floor(Math.log10(upper / 4)),
     tick =
@@ -108,7 +109,9 @@ export default function DashboardChart({
         (n) => n * power >= upper / 4,
       ) ?? 10) * power,
     max = (metricOnly && unit === "count" ? Math.ceil(tick) : tick) * 4,
-    y = (n: number) => bottom - (n / max) * (bottom - top),
+    min = hasNegative ? -max : 0,
+    tickAt = (k: number) => min + ((max - min) * k) / 4,
+    y = (n: number) => bottom - ((n - min) / (max - min)) * (bottom - top),
     divisor =
       unit === "money"
         ? max >= 1000000
@@ -205,22 +208,22 @@ export default function DashboardChart({
               <line
                 x1={left}
                 x2={W - right}
-                y1={y((max * k) / 4)}
-                y2={y((max * k) / 4)}
+                y1={y(tickAt(k))}
+                y2={y(tickAt(k))}
                 className="grid-line"
               />
               <text
                 x={left - 10}
-                y={y((max * k) / 4) + 4}
+                y={y(tickAt(k)) + 4}
                 textAnchor="end"
                 className="axis-label"
                 opacity={all.length ? 1 : 0}
               >
                 {unit === "money"
-                  ? ((max * k) / 4 / divisor).toLocaleString("ru-RU", {
+                  ? (tickAt(k) / divisor).toLocaleString("ru-RU", {
                       maximumFractionDigits: 2,
                     })
-                  : unit === "percent" ? formatPercent((max * k) / 4) : short((max * k) / 4)}
+                  : unit === "percent" ? formatPercent(tickAt(k)) : short(tickAt(k))}
               </text>
             </g>
           ))}
@@ -256,9 +259,9 @@ export default function DashboardChart({
                     <g key={i}>
                       <rect
                         x={x(i) - step * 0.3}
-                        y={y(v)}
+                        y={Math.min(y(0), y(v))}
                         width={step * 0.6}
-                        height={Math.max(0, bottom - y(v))}
+                        height={Math.abs(y(0) - y(v))}
                         rx={Math.min(8, step * 0.25)}
                         fill={s.color}
                       />
