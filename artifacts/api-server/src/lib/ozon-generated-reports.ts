@@ -40,7 +40,7 @@ export function ozonReportWindow(now = Date.now()) {
 }
 
 export function ozonPlacementReportParams() {
-  return { ...ozonReportWindow(), sourceVersion: 4 };
+  return { ...ozonReportWindow(), sourceVersion: 5 };
 }
 
 export function isOzonReportFile(value: string) {

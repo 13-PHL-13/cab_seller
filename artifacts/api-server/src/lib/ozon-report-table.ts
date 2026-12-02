@@ -74,15 +74,23 @@ function readXlsx(zip: Spreadsheet, name: string) {
   const shared = [...elements(zip.read('xl/sharedStrings.xml'), 'si')].map(match => richText(match[2]));
   return [...elements(sheet, 'row')].map(row => {
     const cells: string[] = [];
-    for (const [, tag, contents] of elements(row[2], 'c')) {
-      const column = attribute(tag, 'r')?.match(/^[A-Z]{1,3}/)?.[0];
-      if (!column) continue;
-      let index = 0;
-      for (const char of column) index = index * 26 + char.charCodeAt(0) - 64;
-      if (index > 160) continue;
+    let index = 0;
+    const rowCells = row[2].matchAll(/<(?:[\w.-]+:)?c(?=[\s/>])([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:[\w.-]+:)?c\s*>)/g);
+    for (const [, tag, contents] of rowCells) {
+      const address = attribute(tag, 'r');
+      const column = address?.match(/^([A-Z]{1,3})[1-9]\d*$/)?.[1];
+      if (address !== undefined && column === undefined) continue;
+      if (column) {
+        index = 0;
+        for (const char of column) index = index * 26 + char.charCodeAt(0) - 64;
+      } else {
+        index++;
+      }
+      if (index > 160 || contents === undefined) continue;
       const type = attribute(tag, 't');
       const value = elements(contents, 'v').next().value?.[2] ?? '';
-      cells[index - 1] = type === 's' ? shared[Number(value)] ?? '' : type === 'inlineStr' ? richText(contents) : unescapeXml(value);
+      cells[index - 1] = type === 's' ? (value === '' ? '' : shared[Number(value)] ?? '')
+        : type === 'inlineStr' ? richText(contents) : unescapeXml(value);
     }
     return cells;
   });
