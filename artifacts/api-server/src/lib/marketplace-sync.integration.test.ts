@@ -276,6 +276,31 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     assert.equal(recovered.daily.find(point => point.date === missingDay)?.orders, 17);
     assert.equal(recovered.daily.find(point => point.date === weekStart)?.orders, 11);
 
+    // Finance 400s must use the normal 12-hour interval. Repair only the
+    // five-day delay produced by an old finance 400, preserving other waits.
+    await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');
+    await assert.rejects(sharedDataset(connection, 'finance', { from: 'invalid' }), SyncDeferred);
+    t.mock.method(globalThis, 'fetch', async () => new Response('invalid fields', { status: 400 }));
+    await workOne({ ...handlers, finance: async () => {
+      await providerFetch('https://finance-api.wildberries.ru/api/finance/v1/sales-reports/detailed', { method: 'POST' });
+    } });
+    const failed = (await pool.query("SELECT state,next_attempt_at FROM marketplace_sync_jobs WHERE params->>'from'='invalid'")).rows[0];
+    assert.equal(failed.state, 'blocked');
+    const current = (await pool.query('SELECT next_allowed_at FROM marketplace_sync_budgets')).rows[0].next_allowed_at.getTime();
+    assert.ok(Math.abs(current - (failed.next_attempt_at.getTime()+11*3600_000)) < 10_000);
+    const legacy = new Date(failed.next_attempt_at.getTime()+119*3600_000-1000);
+    await pool.query('UPDATE marketplace_sync_budgets SET next_allowed_at=$1', [legacy]);
+    await assert.rejects(sharedDataset(connection, 'finance', { from: 'corrected', sourceVersion: 2 }), SyncDeferred);
+    await pool.query("UPDATE marketplace_sync_jobs SET state='waiting',next_attempt_at=$1 WHERE params->>'from'='corrected'", [legacy]);
+    await ensureMarketplaceSyncSchema();
+    const repaired = legacy.getTime()-108*3600_000;
+    assert.equal((await pool.query('SELECT next_allowed_at FROM marketplace_sync_budgets')).rows[0].next_allowed_at.getTime(), repaired);
+    assert.equal((await pool.query("SELECT next_attempt_at FROM marketplace_sync_jobs WHERE params->>'from'='corrected'")).rows[0].next_attempt_at.getTime(), repaired);
+    const unrelated = new Date(legacy.getTime()+60_000);
+    await pool.query('UPDATE marketplace_sync_budgets SET next_allowed_at=$1', [unrelated]);
+    await ensureMarketplaceSyncSchema();
+    assert.equal((await pool.query('SELECT next_allowed_at FROM marketplace_sync_budgets')).rows[0].next_allowed_at.getTime(), unrelated.getTime());
+
     // On startup, a failed refresh must not prevent already queued work
     // from running. Jobs whose persisted deadline is in the future still wait.
     await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');
