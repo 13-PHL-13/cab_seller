@@ -542,9 +542,10 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   const sourceLabel:Record<string,string>={'wb:funnel':'ВБ — воронка','wb:sales':'ВБ — продажи','wb:finance':'ВБ — финансовый отчёт','wb:prices':'ВБ — цены','ozon:analytics':'Ozon — аналитика','ozon:subscription':'Ozon — тариф'};
   const source=sourceLabel[policy.group]??(connection.marketplace==='ozon'?'Ozon':'ВБ');
   const pageId = hash(`${connection.companyId}:${connection.id}:${job.revision}:${init.method ?? 'GET'}:${url}:${String(init.body ?? '')}`);
+  const wbDelivery = job.kind === 'inventory' && wbDeliverySources.some(source => source === job.params.inventorySource);
   const refreshByGeneration = job.kind === 'ozon-seller-actions' || job.kind === 'campaign-details'
     || (job.kind === 'promotion' && (path === '/api/client/campaign' || path === '/api/advert/v3/adverts'))
-    || (job.kind === 'inventory' && wbDeliverySources.some(source => source === job.params.inventorySource))
+    || wbDelivery
     || (job.kind === 'inventory' && job.params.inventorySource === 'seller-stock'
     && (path.endsWith('/seller-warehouses') || path === '/v2/product/info/stocks-by-warehouse/fbs'));
   const cached = await pool.query(`
@@ -589,7 +590,12 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   }
   let payload = response.status === 204 ? '' : await response.text();
   if (response.status !== 204 && !csv) {
-    const parsed=JSON.parse(payload);
+    let parsed: unknown;
+    try { parsed = JSON.parse(payload); }
+    catch (error) {
+      if (wbDelivery) throw new Error('ВБ: площадка не передала читаемый список заказов по этой схеме доставки.');
+      throw error;
+    }
     if (path === '/v1/seller/info') payload = JSON.stringify(safeSellerInfo(parsed));
     if (job.kind === 'orders' || job.kind === 'wb-order-feed') payload = JSON.stringify(safeOrderPage(path, parsed));
     if (job.kind === 'attention') payload = JSON.stringify(safeAttentionPage(path, parsed));
@@ -764,7 +770,7 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       add('search-terms', { ...current, sourceVersion: 2 });
       add('search-terms', { ...previous, sourceVersion: 2 });
       for (const inventorySource of ['box', 'pallet', 'return'] as const) add('inventory', { inventorySource, to: current.to });
-      for (const inventorySource of wbDeliverySources) add('inventory', { inventorySource, sourceVersion: 2 });
+      for (const inventorySource of wbDeliverySources) add('inventory', { inventorySource, sourceVersion: inventorySource === 'wb-dbw' ? 3 : 2 });
       for (const inboxTab of ['feedbacks', 'questions']) {
         for (const answered of [false, true]) add('wb-inbox', { inboxTab, answered, page: 0 });
       }

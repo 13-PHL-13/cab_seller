@@ -34,6 +34,7 @@ const wbSupplyStates = ['Не запланирована', 'Запланиров
 export function safeInventoryPage(path: string, value: unknown): unknown {
   const payload = record(value);
   if (/^\/api\/v3\/(?:click-collect|dbs|dbw)\/orders\/new$/.test(path)) {
+    if (value === null) return null;
     return { orders: payload.orders === null ? null : Array.isArray(payload.orders) ? list(payload.orders).map(order => ({
       id: order.id, article: order.article, createdAt: order.createdAt, warehouseId: order.warehouseId,
       ddate: order.ddate, deliveryType: order.deliveryType,

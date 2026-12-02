@@ -77,12 +77,13 @@ test('direct FBO uses one SKU and binds a booking to its draft and warehouse', (
 });
 
 test('delivery reports preserve an empty marketplace response without creating orders', async () => {
-  for (const response of [new Response(null, { status: 204 }), Response.json({ orders: null })]) {
+  for (const response of [new Response(null, { status: 204 }), Response.json({ orders: null }), Response.json(null)]) {
     const report = await syncContext.run({ deferredUntil: [], fetch: async () => response },
       () => loadInventory('wildberries', { apiKey: 'mock' }, 'wb-pickup', '', ''));
     assert.deepEqual(report.rows, []);
   }
   assert.deepEqual(safeInventoryPage('/api/v3/dbs/orders/new', { orders: null }), { orders: null });
+  assert.equal(safeInventoryPage('/api/v3/dbw/orders/new', null), null);
 });
 
 test('placement format inspection reports headers only', () => {
