@@ -47,7 +47,7 @@ export function isOzonReportFile(value: string) {
   } catch { return false; }
 }
 
-async function downloadReport(file: string) {
+export async function downloadReport(file: string) {
   if (!isOzonReportFile(file)) throw new Error('Ozon: адрес файла отчёта не распознан.');
   const response = await fetch(file, { redirect: 'error', signal: AbortSignal.timeout(45_000) });
   if (!response.ok || !response.body) throw new Error('Ozon: отчёт сформирован, но файл недоступен.');

@@ -34,7 +34,7 @@ const wbSupplyStates = ['Не запланирована', 'Запланиров
 export function safeInventoryPage(path: string, value: unknown): unknown {
   const payload = record(value);
   if (/^\/api\/v3\/(?:click-collect|dbs)\/orders\/new$/.test(path)) {
-    return { orders: Array.isArray(payload.orders) ? list(payload.orders).map(order => ({
+    return { orders: payload.orders === null ? null : Array.isArray(payload.orders) ? list(payload.orders).map(order => ({
       id: order.id, article: order.article, createdAt: order.createdAt, warehouseId: order.warehouseId,
       ddate: order.ddate, deliveryType: order.deliveryType,
     })) : undefined };
@@ -75,7 +75,10 @@ async function request(url: string, keys: Keys, body?: object) {
 async function wbInventory(source: InventorySource, keys: Keys, day: string): Promise<Page> {
   if (source === 'wb-pickup' || source === 'wb-dbs') {
     const kind = source === 'wb-pickup' ? 'click-collect' : 'dbs';
-    const payload = record(await request('https://marketplace-api.wildberries.ru/api/v3/' + kind + '/orders/new', keys));
+    const response = await request('https://marketplace-api.wildberries.ru/api/v3/' + kind + '/orders/new', keys);
+    const payload = record(response);
+    if (response === null || payload.orders === null) return { rows: [] };
+    if (!Array.isArray(payload.orders)) throw new Error('ВБ: в ответе отсутствует список новых заказов.');
     return { rows: list(payload.orders).map(order => ({
       id: str(order.id), article: str(order.article), date: str(order.createdAt),
       deadline: str(order.ddate), warehouse: str(order.warehouseId), scheme: str(order.deliveryType),

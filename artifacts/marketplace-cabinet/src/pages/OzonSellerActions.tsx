@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { workspaceRequest } from '@/lib/collaboration-api';
+import { downloadAttachment } from '@/lib/download-attachment';
 
 type Action = { id: number; title: string; status: string; type: string; active: boolean | null;
   from: string; to: string; count: number | null; discount: number | null; discountType: string;
@@ -82,11 +83,14 @@ function localDateTime(value?: string) {
 }
 
 function SellerActionEditor({ path, action, onSaved }: { path: string; action?: Action; onSaved: (id: number | null, message: string) => void }) {
-  const [mechanicType, setMechanic] = useState(action?.type === 'DISCOUNT_WITH_CONDITION' ? 'discount-with-condition' : 'discount');
+  const [mechanicType, setMechanic] = useState(action?.type === 'DISCOUNT_WITH_CONDITION' ? 'discount-with-condition'
+    : action?.type === 'VOUCHER_DISCOUNT' ? 'voucher' : 'discount');
   const [discountType, setDiscountType] = useState(action?.discountType === 'CURRENCY' ? 'CURRENCY' : 'PERCENT');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const conditional = mechanicType === 'discount-with-condition';
+  const voucher = mechanicType === 'voucher';
+  const hasDiscount = conditional || voucher;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -110,7 +114,10 @@ function SellerActionEditor({ path, action, onSaved }: { path: string; action?: 
         body: JSON.stringify({
           ...(action ? { actionId: action.id } : {}), mechanic: mechanicType, title, from: from.toISOString(), to: to.toISOString(),
           discount: fields.has('discount') ? Number(fields.get('discount')) : undefined,
-          ...(conditional ? { discountType, minimumOrder: Number(fields.get('minimumOrder')) } : {}),
+          ...(hasDiscount ? { discountType } : {}),
+          ...(conditional ? { minimumOrder: Number(fields.get('minimumOrder')) } : {}),
+          ...(voucher ? { budget: Number(fields.get('budget')),
+            ...(action ? {} : { voucherType: fields.get('voucherType'), codeCount: Number(fields.get('codeCount')), publicCode: fields.has('publicCode') }) } : {}),
         }),
       });
       setStatus(result.message);
@@ -127,25 +134,42 @@ function SellerActionEditor({ path, action, onSaved }: { path: string; action?: 
         <select value={mechanicType} onChange={event => setMechanic(event.target.value)}>
           <option value="discount">Скидка</option>
           <option value="discount-with-condition">Скидка от суммы заказа</option>
+          <option value="voucher">Промокод</option>
         </select>
       </label>}
       <label className="form-field">Название<input name="title" defaultValue={action?.title} maxLength={256} required /></label>
       <div className="form-grid">
         <label className="form-field">Начало по местному времени<input name="from" type="datetime-local" step="1" defaultValue={localDateTime(action?.from)} required /></label>
         <label className="form-field">Окончание по местному времени<input name="to" type="datetime-local" step="1" defaultValue={localDateTime(action?.to)} required /></label>
-        {conditional && !action && <label className="form-field">Единица скидки
+        {hasDiscount && !action && <label className="form-field">Единица скидки
           <select value={discountType} onChange={event => setDiscountType(event.target.value === 'CURRENCY' ? 'CURRENCY' : 'PERCENT')}>
             <option value="PERCENT">Проценты</option><option value="CURRENCY">Рубли</option>
           </select>
         </label>}
-        {(conditional || !action) && <label className="form-field">{conditional
+        {(hasDiscount || !action) && <label className="form-field">{hasDiscount
           ? 'Размер скидки, ' + (discountType === 'CURRENCY' ? '₽' : '%') : 'Минимальная скидка на товар, %'}
-          <input name="discount" type="number" min="0.01" max={discountType === 'PERCENT' ? (conditional ? 99.99 : 100) : undefined}
-            step="0.01" defaultValue={conditional ? action?.discount ?? undefined : undefined} required />
+          <input name="discount" type="number" min="0.01" max={discountType === 'PERCENT' ? (hasDiscount ? 99.99 : 100) : undefined}
+            step="0.01" defaultValue={hasDiscount ? action?.discount ?? undefined : undefined} required />
         </label>}
         {conditional && <label className="form-field">Минимальная сумма заказа, ₽
           <input name="minimumOrder" type="number" min="0.01" step="0.01" defaultValue={action?.minimumOrder ?? undefined} required />
         </label>}
+        {voucher && <label className="form-field">Бюджет промокодов, ₽
+          <input name="budget" type="number" min="1" step="1" defaultValue={action?.budget ?? undefined}
+            readOnly={Boolean(action?.active)} required />
+          {action?.active && <small>Для изменения бюджета сначала отключите акцию.</small>}
+        </label>}
+        {voucher && !action && <>
+          <label className="form-field">Использование
+            <select name="voucherType">
+              <option value="ONE">Общий код на один заказ</option>
+              <option value="MULTIPLE">Общий код на несколько заказов</option>
+              <option value="UNIQUE">Уникальный код на один заказ</option>
+            </select>
+          </label>
+          <label className="form-field">Количество кодов<input name="codeCount" type="number" min="1" step="1" defaultValue={1} required /></label>
+          <label><input name="publicCode" type="checkbox" /> Сделать промокоды общедоступными</label>
+        </>}
       </div>
       <button className="btn btn-card-action" disabled={busy}>{busy ? 'Отправляем в Ozon…' : action ? 'Сохранить условия' : 'Создать акцию'}</button>
       {status && <p role="status">{status}</p>}
@@ -171,6 +195,18 @@ export function OzonSellerActions({ storeId }: { storeId: number }) {
       setSelected(id);
     }
     setRevision(current => current + 1);
+  }
+  async function getVouchers(id: number) {
+    if (busy) return;
+    setBusy(true);
+    setStatus('');
+    try {
+      await downloadAttachment(await fetch(path.replace('?', '/voucher?') + '&actionId=' + id, { credentials: 'same-origin' }),
+        'Ozon-promocodes.csv');
+      setStatus('Файл промокодов загружен.');
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Не удалось скачать промокоды.');
+    } finally { setBusy(false); }
   }
   async function toggle(action: Action) {
     if (busy || action.active == null || !data?.canEdit) return;
@@ -208,9 +244,11 @@ export function OzonSellerActions({ storeId }: { storeId: number }) {
         ].filter(Boolean).join(' · ')}</p>
         {selected === action.id && <ProductList key={action.id} path={path} action={action} />}
         {data?.canEdit && !data.sync?.stale && action.status !== 'ENDED' &&
-          (action.type === 'DISCOUNT' || (action.type === 'DISCOUNT_WITH_CONDITION' && ['PERCENT', 'CURRENCY'].includes(action.discountType))) &&
-          <SellerActionEditor key={String(action.id) + action.from + action.to + action.title + action.discount + action.minimumOrder}
+          (action.type === 'DISCOUNT' || (['DISCOUNT_WITH_CONDITION', 'VOUCHER_DISCOUNT'].includes(action.type) && ['PERCENT', 'CURRENCY'].includes(action.discountType))) &&
+          <SellerActionEditor key={String(action.id) + action.from + action.to + action.title + action.discount + action.minimumOrder + action.budget}
             action={action} path={path} onSaved={saved} />}
+        {data?.canEdit && action.type === 'VOUCHER_DISCOUNT' && <button type="button" className="btn btn-card-action" disabled={busy}
+          onClick={() => void getVouchers(action.id)}>Скачать промокоды CSV</button>}
         {data?.canEdit && action.active != null && action.status !== 'ENDED' && <button type="button" className="btn btn-outline" disabled={busy || data?.sync?.stale}
           onClick={() => void toggle(action)}>{action.active ? 'Отключить акцию' : 'Включить акцию'}</button>}
         <button type="button" className="btn btn-card-action" aria-expanded={selected === action.id}

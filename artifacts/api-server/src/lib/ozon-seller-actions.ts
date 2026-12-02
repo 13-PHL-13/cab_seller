@@ -15,7 +15,8 @@ export function sellerActionCommand(raw: unknown) {
   const input = object(raw);
   const { mechanic, title, from, to, discount, discountType, minimumOrder } = input;
   const actionId = input.actionId === undefined ? null : id(input.actionId);
-  if ((input.actionId !== undefined && !actionId) || (mechanic !== 'discount' && mechanic !== 'discount-with-condition')) return null;
+  if ((input.actionId !== undefined && !actionId) ||
+      (mechanic !== 'discount' && mechanic !== 'discount-with-condition' && mechanic !== 'voucher')) return null;
   if (typeof title !== 'string' || !title.trim() || title.trim().length > 256) return null;
   if (typeof from !== 'string' || typeof to !== 'string' ||
       ![from, to].every(value => /^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) &&
@@ -30,6 +31,20 @@ export function sellerActionCommand(raw: unknown) {
     return { actionId, mechanic, actionParameters: actionId ? actionParameters : { ...actionParameters, min_action_percent: discountValue } };
   }
   if (discountType !== 'PERCENT' && discountType !== 'CURRENCY') return null;
+  if (mechanic === 'voucher') {
+    const budget = id(input.budget);
+    const count = id(input.codeCount);
+    const voucherType = input.voucherType;
+    if (!budget || discountValue === null || discountValue <= 0 ||
+        (discountType === 'PERCENT' && discountValue >= 100) || (discountType === 'CURRENCY' && discountValue > budget)) return null;
+    if (!actionId && (!count || (voucherType !== 'ONE' && voucherType !== 'UNIQUE' && voucherType !== 'MULTIPLE') ||
+        typeof input.publicCode !== 'boolean')) return null;
+    return { actionId, mechanic, discountType, actionParameters: {
+      ...actionParameters, budget, discount_value: discountValue,
+      ...(!actionId ? { discount_type: discountType,
+        voucher_parameters: { count_codes: count, is_private: input.publicCode, type: voucherType } } : {}),
+    } };
+  }
   if (minimum === null || minimum <= 0 || discountValue === null || discountValue <= 0 ||
       discountValue >= (discountType === 'PERCENT' ? 100 : minimum + 0.01)) return null;
   return { actionId, mechanic, discountType, actionParameters: {
@@ -94,6 +109,19 @@ export async function loadOzonSellerActionProducts(keys: Keys, actionId: number,
   })) };
 }
 
+export const ozonVoucherUrl = base + 'voucher/get';
+
+export async function loadOzonVoucherLink(connection: MarketplaceConnection, actionId: number, extendLimit: (headers: Headers) => Promise<number>) {
+  const keys = decryptCredentials<Keys>(connection.credentialsCiphertext);
+  const response = await fetch(ozonVoucherUrl, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+    headers: headers(keys), body: JSON.stringify({ action_id: actionId }) });
+  if (response.status === 429) throw new SyncDeferred(await extendLimit(response.headers));
+  if (!response.ok) throw new SyncRejected(response.status);
+  const file = str(object(await response.json()).file);
+  if (!file) throw new Error('Ozon ещё не сформировал файл промокодов.');
+  return file;
+}
+
 export async function saveOzonSellerAction(connection: MarketplaceConnection, command: NonNullable<ReturnType<typeof sellerActionCommand>>,
   reserve: (url: string) => Promise<(headers: Headers) => Promise<number>>) {
   const keys = decryptCredentials<Keys>(connection.credentialsCiphertext);
@@ -110,9 +138,12 @@ export async function saveOzonSellerAction(connection: MarketplaceConnection, co
   if (actionId) {
     const current = await post(base + 'list', { action_ids: [String(actionId)], limit: 1 });
     const action = actionsResponse(current).actions.find(item => item.id === actionId);
-    const expectedType = mechanic === 'discount' ? 'DISCOUNT' : 'DISCOUNT_WITH_CONDITION';
+    const expectedType = mechanic === 'discount' ? 'DISCOUNT' : mechanic === 'voucher' ? 'VOUCHER_DISCOUNT' : 'DISCOUNT_WITH_CONDITION';
     if (!action || action.type !== expectedType || action.status === 'ENDED' ||
-        (mechanic === 'discount-with-condition' && action.discountType !== command.discountType)) throw new SyncRejected(409);
+        (mechanic !== 'discount' && action.discountType !== command.discountType)) throw new SyncRejected(409);
+    if (mechanic === 'voucher' && action.active !== false && 'budget' in actionParameters && actionParameters.budget !== action.budget) {
+      throw new SyncRejected(422);
+    }
   }
   try {
     const result = await post(base + (actionId ? 'update/' : 'create/') + mechanic,
