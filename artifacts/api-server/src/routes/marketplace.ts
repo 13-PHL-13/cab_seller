@@ -627,7 +627,7 @@ router.get(['/marketplace/inventory', '/marketplace/sales/delivery'], async (req
   const stores = (await Promise.all(kinds.map(kind => findConnections(companyIdFromRequest(req), kind, storeId, allowedStoreIds(req))))).flatMap(group => group ?? []);
   const dates = removal ? completedFinanceWindows().current : tariff ? { to: dashboardWindow('current').to } : {};
   const sourceVersion = source === 'platform-stock' ? { sourceVersion: 3 }
-    : source === 'seller-stock' || source === 'supplies' ? { sourceVersion: 2 } : {};
+    : ['seller-stock', 'supplies', 'wb-pickup', 'wb-dbs'].includes(source) ? { sourceVersion: 2 } : {};
   const shops = await Promise.all(stores.map(async connection => {
     const shop = { id: connection.id, name: connection.storeName, marketplace: connection.marketplace };
     try {

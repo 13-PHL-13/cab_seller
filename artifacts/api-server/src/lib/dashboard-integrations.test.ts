@@ -3,7 +3,7 @@ import test from 'node:test';
 import { loadAttention } from './marketplace-attention.ts';
 import { campaignCommand, type Campaign } from './marketplace-promotion.ts';
 import { syncContext } from './sync-context.ts';
-import { safeInventoryPage } from './marketplace-inventory.ts';
+import { loadInventory, safeInventoryPage } from './marketplace-inventory.ts';
 import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 
@@ -62,6 +62,15 @@ test('delivery queues cache assembly details without buyer data', () => {
     const result = safeInventoryPage('/api/v3/' + kind + '/orders/new', source);
     assert.deepEqual(result, { orders: [{ id: 7, article: 'A', createdAt: '<date>', warehouseId: 12, ddate: undefined, deliveryType: 'dbs' }] });
   }
+});
+
+test('delivery reports preserve an empty marketplace response without creating orders', async () => {
+  for (const response of [new Response(null, { status: 204 }), Response.json({ orders: null })]) {
+    const report = await syncContext.run({ deferredUntil: [], fetch: async () => response },
+      () => loadInventory('wildberries', { apiKey: 'mock' }, 'wb-pickup', '', ''));
+    assert.deepEqual(report.rows, []);
+  }
+  assert.deepEqual(safeInventoryPage('/api/v3/dbs/orders/new', { orders: null }), { orders: null });
 });
 
 test('placement format inspection reports headers only', () => {
