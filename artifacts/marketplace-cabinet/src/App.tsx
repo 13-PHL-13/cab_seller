@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Switch, useLocation, useSearch } from 'wouter';
 import CollaborationProvider, { useCollaboration } from '@/components/CollaborationProvider';
 import ChatsPage, { AiProvider, AiPanel, useAiWorkspace } from '@/components/AiWorkspace';
-import { ArrowLeft, BarChart3, ChevronDown, CircleUserRound, LayoutGrid, LogOut, Menu, Settings, Store, Wallet, Package, UsersRound, ListTodo, Sparkles, Megaphone, MessagesSquare, Boxes, ShieldCheck, Bell, X } from 'lucide-react';
+import { ArrowLeft, BarChart3, ChevronDown, CircleUserRound, LayoutGrid, LifeBuoy, LogOut, Menu, Settings, Store, Wallet, Package, UsersRound, ListTodo, Sparkles, Megaphone, MessagesSquare, Boxes, ShieldCheck, Bell, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { BrandLogo } from '@/components/Logo';
 import DashboardPage from '@/pages/Dashboard';
@@ -25,11 +25,14 @@ import SettingsPage from '@/pages/Settings';
 import NotFoundPage from '@/pages/NotFound';
 import TeamPage from '@/pages/Team';
 import TasksPage from '@/pages/Tasks';
+import SupportPage from '@/pages/Support';
+import { SupportRegistry, SupportUserPage } from '@/pages/SupportRegistry';
 import { getWorkspace, switchCompany } from '@/lib/workspace-api';
 import { getMarketplaceStores } from '@/lib/marketplace-api';
 import type { Workspace } from '@/lib/workspace-api';
 import { ErrorBoundary } from '@/components/error-boundary';
 import { parentPage } from '@/lib/parent-page';
+import { EMPTY_SUB_NAV, isSidebarPath, SUB_NAV, useCurrentSubsection } from '@/components/sidebar-navigation';
 import './index.css';
 
 type NavItem = {
@@ -60,31 +63,15 @@ const SERVICE_NAV: NavItem[] = [
   { href: '/marketplaces', label: 'Маркетплейсы', icon: Store, sections: ['marketplaces'], aliases: ['/marketplace'] },
 ];
 
-const SUB_NAV: Record<string, ReadonlyArray<readonly [string, string]>> = {
-  '/': [['#orders-chart', 'Заказы'], ['#orders-breakdown', 'Заказы по площадкам'], ['#finance-summary', 'Сводка по финансам'], ['#stores-section', 'По магазинам']],
-  '/sales': [['#orders-chart', 'Динамика заказов'], ['#orders-breakdown', 'Заказы по магазинам'], ['#sales-top-products', 'Самые продаваемые товары'],
-    ['#sales-products', 'Продажи по товарам'], ['#returns', 'Отмены и возвраты'], ['#sales-abc-xyz', 'ABC/XYZ-анализ'], ['#sales-geography', 'География продаж'],
-    ['#sales-delivery', 'Доставка и самовывоз'], ['#all-orders', 'Все заказы']],
-  '/promotion': [['/promotion/campaigns', 'Продвижение'], ['/promotion/actions', 'Акции'], ['/promotion/search', 'Поисковые запросы'], ['/promotion/funnel', 'Воронка ВБ']],
-  '/inbox': [['/inbox/feedbacks', 'Отзывы ВБ'], ['/inbox/questions', 'Вопросы ВБ'], ['/inbox/chats', 'Чаты ВБ']],
-  '/products': [['/products/prices', 'Цены'], ['/products/archive', 'Архив и корзина'], ['/products/documents', 'Документы'], ['/products/minimum', 'Минимальные цены']],
-  '/inventory': [['#inventory-overview', 'Обзор'], ['#inventory-stock', 'Остатки'], ['#inventory-supplies', 'Поставки'], ['#inventory-warehouses', 'Склады и фулфилмент'],
-    ['#inventory-rates', 'Тарифы логистики'], ['#inventory-removal', 'Вывоз и списания']],
-  '/finance': [['#finance-overview', 'Обзор и прибыль'], ['#finance-accruals', 'Начисления и удержания'], ['#finance-balance', 'Баланс, выплаты и сверка'],
-    ['#finance-cost', 'Себестоимость и собственные расходы'], ['#finance-unit', 'Юнит-экономика и минимальная цена'], ['#finance-documents', 'Документы и отчёты']],
-  '/quality': [['/quality?source=rating', 'Рейтинги Ozon'], ['/quality?source=index', 'Индекс ошибок Ozon'], ['/quality?source=measurements', 'Замеры ВБ'],
-    ['/quality?source=penalties', 'Надбавки ВБ'], ['/quality?source=blocked', 'Блокировки ВБ']],
-  '/events': [['/events?tab=notices', 'Важное от площадок'], ['/events?tab=orders', 'Статусы заказов']],
-  '/settings': [['/settings/integrations', 'Состояние интеграций']],
-  '/team': [['#team-companies', 'Мои компании'], ['#team-members', 'Участники']],
-  '/tasks': [['/tasks', 'Активные'], ['/tasks?view=archive', 'Архив']],
-};
-
 const MOBILE_NAVIGATION = '(max-width: 900px)';
 
 function AccountMenu({ onLogout }: { onLogout: () => void }) {
+  const [location] = useLocation();
+  const section = [...MAIN_NAV, ...SERVICE_NAV].find(item => item.href === location || (item.href && item.href !== '/' && location.startsWith(item.href + '/')))?.label;
+  const supportLink = section ? '/support?' + new URLSearchParams({ section }) : '/support';
+  const details = useRef<HTMLDetailsElement>(null);
   const trigger = useRef<HTMLElement>(null);
-  return <details className="account-menu"
+  return <details className="account-menu" ref={details}
     onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
     }}
@@ -101,6 +88,7 @@ function AccountMenu({ onLogout }: { onLogout: () => void }) {
       <ChevronDown size={14} aria-hidden="true" />
     </summary>
     <div className="account-menu-panel">
+      <Link href={supportLink} className="btn" onClick={() => { if (details.current) details.current.open = false; }}><LifeBuoy size={16} aria-hidden="true" /> Поддержка</Link>
       <button type="button" className="btn" onClick={onLogout}><LogOut size={16} aria-hidden="true" /> Выйти</button>
     </div>
   </details>;
@@ -120,6 +108,8 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   const requestedPanel = panelOpen ? 'assistant' : open ? 'navigation' : undefined;
   const activePanel = mobile ? requestedPanel : undefined;
   const navigationButton = useRef<HTMLButtonElement>(null);
+  const sidebar = useRef<HTMLElement>(null);
+  const main = useRef<HTMLElement>(null);
   const assistantButton = useRef<HTMLButtonElement>(null);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [stores, setStores] = useState<Array<{ id: number; marketplace: string; storeName: string }>>([]);
@@ -206,21 +196,49 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
     return () => {window.removeEventListener('dashboard-store-changed',changeStore);window.removeEventListener('marketplace-stores-updated', refreshStores);};
   }, []);
   const elevated = workspace?.role === 'owner' || workspace?.role === 'admin';
+  const branch = [...MAIN_NAV, ...SERVICE_NAV].find(item =>
+    [item.href, ...(item.aliases ?? [])].some(path => path && isSidebarPath(location, path)));
+  const canSeeFinance = elevated || Boolean(currentMember?.canSeeFinance);
+  const subsections = useMemo(() => {
+    const entries = branch?.href ? SUB_NAV[branch.href] : undefined;
+    return entries?.filter(([href]) => canSeeFinance || !['#finance-summary', '#stores-section'].includes(href)) ?? EMPTY_SUB_NAV;
+  }, [branch?.href, canSeeFinance]);
+  const currentSubsection = useCurrentSubsection(subsections, location, search, main);
+  useEffect(() => {
+    const panel = sidebar.current;
+    const selected = panel?.querySelector('.sidebar-subnav [aria-current]');
+    if (!panel || !selected) return;
+    const panelBounds = panel.getBoundingClientRect();
+    const stickyHeader = panel.querySelector(mobile && !open ? '.mobile-rail-toolbar' : '.brand-approved');
+    const top = panelBounds.top + (stickyHeader?.getBoundingClientRect().height ?? 0);
+    const { top: start, bottom } = selected.getBoundingClientRect();
+    if (start < top) panel.scrollTop -= top - start + 4;
+    else if (bottom > panelBounds.bottom) panel.scrollTop += bottom - panelBounds.bottom + 4;
+  }, [currentSubsection, mobile, open]);
   const renderNav = (items: NavItem[]) => items
     .filter(({ sections }) => !sections || !workspace || elevated || sections.some(section => currentMember?.sections.includes(section)))
     .map(({ href, aliases, label, icon: Icon }) => {
-      const active = [href, ...(aliases ?? [])].some(path => path === location || (path && path !== '/' && location.startsWith(path + '/')));
-      const content = <><Icon size={17} aria-hidden="true" />{label}{href === '/tasks' && <span className="task-count">{receivedCount}</span>}</>;
+      const active = [href, ...(aliases ?? [])].some(path => path && isSidebarPath(location, path));
+      const content = <><Icon size={17} aria-hidden="true" /><span className="sidebar-label">{label}</span>{href === '/tasks' && <span className="task-count">{receivedCount}</span>}</>;
       if (!href) return <span key={label} className="nav-item nav-item-unavailable" aria-disabled="true">{content}</span>;
-      const items = active ? SUB_NAV[href]?.filter(([to]) => !['#finance-summary', '#stores-section'].includes(to) || elevated || currentMember?.canSeeFinance) : undefined;
       const onNavigate = () => setOpen(false);
       return <div key={href} className="sidebar-branch">
-        <Link href={href} className={`nav-item${active ? ' active' : ''}`} aria-current={active ? 'page' : undefined} onClick={onNavigate}>{content}</Link>
-        {items?.length ? <ul className="sidebar-subnav" aria-label={label + ' · подразделы'}>{items.map(([to, title]) => <li key={to}>
-          {to.startsWith('#') && (location === href || (href === '/' && location.startsWith('/dashboard/')))
-            ? <a href={to} onClick={onNavigate}>{title}</a>
-            : <Link href={to.startsWith('#') ? href + to : to} onClick={onNavigate}>{title}</Link>}
-        </li>)}</ul> : null}
+        <Link href={href} className={`nav-item${active ? ' active' : ''}`} title={label}
+          aria-label={href === '/tasks' && receivedCount ? label + ' · ' + receivedCount : label}
+          aria-current={active ? 'page' : undefined} onClick={onNavigate}>{content}</Link>
+        {active && subsections.length > 0 && <ul className="sidebar-subnav" aria-label={label + ' · подразделы'}>
+          {subsections.map(([to, title, SubIcon]) => {
+            const anchor = to.startsWith('#');
+            const current = to === currentSubsection ? (anchor ? 'location' : 'page') : undefined;
+            const item = <><SubIcon size={16} aria-hidden="true" /><span className="sidebar-label">{title}</span></>;
+            const linkProps = { title, 'aria-label': title, 'aria-current': current as 'page' | 'location' | undefined, onClick: onNavigate };
+            return <li key={to}>
+              {anchor && (location === href || (href === '/' && location.startsWith('/dashboard/')))
+                ? <a href={to} {...linkProps}>{item}</a>
+                : <Link href={anchor ? href + to : to} {...linkProps}>{item}</Link>}
+            </li>;
+          })}
+        </ul>}
       </div>;
     });
   return (
@@ -231,19 +249,22 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
       }
     }}>
       <div className="mobile-controls" inert={!!activePanel}>
-        <button ref={navigationButton} type="button" className="mobile-panel-open" aria-controls="workspace-navigation"
-          aria-expanded={activePanel === 'navigation'} onClick={() => { setPanelOpen(false); setOpen(true); }}>
-          <Menu size={18} aria-hidden="true" />Меню
-        </button>
         <button ref={assistantButton} type="button" className="mobile-panel-open" aria-controls="workspace-assistant"
           aria-expanded={activePanel === 'assistant'} onClick={() => { setOpen(false); setPanelOpen(true); }}>
           <Sparkles size={18} aria-hidden="true" />{aiAllowed ? 'ИИ и поручения' : 'Поручения'}
         </button>
       </div>
       {activePanel && <div className="mobile-panel-backdrop" aria-hidden="true" onClick={closePanel} />}
-      <aside id="workspace-navigation" className={`sidebar${activePanel === 'navigation' ? ' open' : ''}`}
+      <aside ref={sidebar} id="workspace-navigation" className={`sidebar${activePanel === 'navigation' ? ' open' : ''}`}
         role={activePanel === 'navigation' ? 'dialog' : undefined} aria-modal={activePanel === 'navigation' || undefined}
-        aria-label="Меню кабинета">
+        aria-label="Меню кабинета" inert={activePanel === 'assistant'}>
+        <div className="mobile-rail-toolbar">
+          <button ref={navigationButton} type="button" className="mobile-rail-toggle" aria-controls="workspace-navigation"
+            aria-label="Развернуть меню кабинета" title="Развернуть меню кабинета"
+            aria-expanded={activePanel === 'navigation'} onClick={() => { setPanelOpen(false); setOpen(true); }}>
+            <Menu size={20} aria-hidden="true" />
+          </button>
+        </div>
         <div className="brand brand-approved">
           {!workspace || elevated || currentMember?.sections.includes('dashboard') ? (
             <Link href="/" className="brand-home-link" aria-label="Навигатор продаж — на дашборд" onClick={() => setOpen(false)}>
@@ -262,7 +283,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
         </nav>
         <div className="sidebar-footer">© 2026 Навигатор продаж</div>
       </aside>
-      <main className="main" inert={!!activePanel}>
+      <main ref={main} className="main" inert={!!activePanel}>
         <div className="app-topbar">
           {backLink && <Link href={backLink} className="btn btn-outline app-back-link"><ArrowLeft size={16} aria-hidden="true" /> Назад</Link>}
           <div className="account-bar">{workspace && workspace.companies.length > 1 && <select aria-label="Активная компания" value={workspace.activeCompanyId} onChange={(event) => void changeCompany(event.target.value)}>{workspace.companies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select>}{stores.length > 0 && location !== '/' && !location.startsWith('/dashboard/') && location !== '/sales' && location !== '/promotion/funnel' && <select aria-label="Фильтр по магазину" value={activeStoreId} onChange={(event) => { const id = event.target.value; if (id) localStorage.setItem('navigator-active-store-id', id); else localStorage.removeItem('navigator-active-store-id'); setActiveStoreId(id); window.location.reload(); }}><option value="">Все магазины</option>{stores.map((store) => <option key={store.id} value={store.id}>{store.storeName} · {store.marketplace === 'ozon' ? 'Ozon' : 'Wildberries'}</option>)}</select>}<AccountMenu onLogout={onLogout} /></div>
@@ -285,6 +306,8 @@ export default function App({ onLogout }: { onLogout: () => void }) {
     <Route path="/inbox/feedbacks"><Inbox tab="feedbacks" /></Route>
     <Route path="/inbox/questions"><Inbox tab="questions" /></Route>
     <Route path="/inbox/chats"><Inbox tab="chats" /></Route>
+    <Route path="/inbox/ozon-reviews"><Inbox ozon="reviews" /></Route>
+    <Route path="/inbox/ozon-questions"><Inbox ozon="questions" /></Route>
     <Route path="/promotion"><Promotion /></Route>
     <Route path="/promotion/campaigns/:storeId/:campaignId">{({ storeId, campaignId }) => <Promotion key={storeId + ':' + campaignId} view="campaigns" storeId={storeId} campaignId={campaignId} />}</Route>
     <Route path="/promotion/campaigns/:storeId">{({ storeId }) => <Promotion key={storeId} view="campaigns" storeId={storeId} />}</Route>
@@ -317,6 +340,9 @@ export default function App({ onLogout }: { onLogout: () => void }) {
     <Route path="/settings" component={SettingsPage} />
     <Route path="/team" component={TeamPage} />
     <Route path="/tasks" component={TasksPage} />
+    <Route path="/support" component={SupportPage} />
+    <Route path="/support/users" component={SupportRegistry} />
+    <Route path="/support/users/:userId">{({ userId }) => <SupportUserPage key={userId} userId={userId} />}</Route>
     <Route path="/chats" component={ChatsPage} />
     <Route path="/invitations/accept" component={TeamPage} />
     <Route component={NotFoundPage} />

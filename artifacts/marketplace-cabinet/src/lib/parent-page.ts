@@ -44,5 +44,6 @@ export function parentPage(path: string, search: string): string | undefined {
   if (section === "marketplace" && detail) return "/marketplaces";
   if (section === "settings" && detail === "integrations") return "/settings";
   if (section === "invitations" && detail === "accept") return "/team";
+  if (section === "support" && detail === "users") return store ? "/support/users" : "/support";
   return undefined;
 }

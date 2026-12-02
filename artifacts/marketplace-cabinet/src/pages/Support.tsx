@@ -1,0 +1,118 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link, useSearch } from 'wouter';
+import { LifeBuoy } from 'lucide-react';
+import { SupportViews } from './SupportRegistry';
+import { type SupportShare, type SupportView, supportRequest, formatSupportDate } from '../lib/support-api';
+import './support.css';
+
+type SupportShareStatus = { canViewUsers: boolean; screenshot: SupportShare | null; views: SupportView[] };
+
+export default function SupportPage() {
+  const search = useSearch();
+  const source = new URLSearchParams(search).get('section') ?? '';
+  const [data, setData] = useState<SupportShareStatus | null>(null);
+  const [section, setSection] = useState(source.slice(0, 100));
+  const [description, setDescription] = useState('');
+  const [photo, setPhoto] = useState<File | null>(null);
+  const [preview, setPreview] = useState<string | null>(null);
+  const [consent, setConsent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    supportRequest<SupportShareStatus>('', { signal: controller.signal }).then(setData)
+      .catch((failure: Error) => { if (!controller.signal.aborted) setError(failure.message); });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!photo) { setPreview(null); return; }
+    const url = URL.createObjectURL(photo);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [photo]);
+
+  async function share(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!data || !photo || !consent) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const encoded = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+        reader.onerror = () => reject(new Error('Не удалось прочитать файл.'));
+        reader.readAsDataURL(photo);
+      });
+      const screenshot = await supportRequest<SupportShare>('/screenshots', {
+        method: 'POST', body: JSON.stringify({ section, description, screenshot: encoded, consent }),
+      });
+      setData(current => current && { ...current, screenshot });
+      setDescription('');
+      setPhoto(null);
+      if (input.current) input.current.value = '';
+      setConsent(false);
+      setNotice('Снимок доступен поддержке в течение 24 часов.');
+    } catch (failure) { setError((failure as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function revoke() {
+    if (!data?.screenshot?.active) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await supportRequest(`/screenshots/${data.screenshot.id}`, { method: 'DELETE' });
+      setData(current => current && { ...current, screenshot: null });
+      setNotice('Доступ к снимку закрыт.');
+    } catch (failure) { setError((failure as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  const active = data?.screenshot?.active && new Date(data.screenshot.expiresAt).getTime() > Date.now();
+  return <div className="support-page">
+    <header className="support-heading"><div><h1>Поддержка</h1><p>Отправьте снимок раздела, в котором возникла ошибка.</p></div>
+      {data?.canViewUsers && <Link href="/support/users" className="btn">Пользователи</Link>}
+    </header>
+    {error && <p role="alert" className="support-error">{error}</p>}
+    {notice && <p role="status" className="support-notice">{notice}</p>}
+    <div className="support-columns">
+      <section className="card support-card" aria-labelledby="support-report-title">
+        <h2 id="support-report-title"><LifeBuoy size={19} aria-hidden="true" /> Снимок для поддержки</h2>
+        <form className="support-form" onSubmit={share}>
+          <label>Раздел<input className="input" maxLength={100} required value={section} onChange={event => setSection(event.target.value)} /></label>
+          <label>Что произошло<textarea className="input" rows={3} maxLength={500} required value={description} onChange={event => setDescription(event.target.value)} /></label>
+          <label>Снимок экрана в PNG до 2 МБ<input ref={input} type="file" accept="image/png,.png" onChange={event => {
+            const file = event.target.files?.[0] ?? null;
+            setConsent(false);
+            if (file && file.size > 2 * 1024 * 1024) { setError('Размер снимка превышает 2 МБ.'); setPhoto(null); event.currentTarget.value = ''; return; }
+            setError(''); setPhoto(file);
+          }} /></label>
+          {preview && <img className="support-preview" src={preview} alt="Снимок, который увидит поддержка" />}
+          <p className="support-muted">Перед отправкой проверьте, что на снимке нет паролей, API-ключей и данных покупателей.</p>
+          <label className="support-consent"><input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} required />
+            Разрешаю поддержке открыть этот снимок в течение 24 часов.
+          </label>
+          <button className="btn btn-primary" disabled={!data || !photo || !consent || busy}>
+            {busy ? 'Подождите…' : active ? 'Заменить снимок' : 'Передать снимок'}
+          </button>
+        </form>
+      </section>
+      <section className="card support-card" aria-labelledby="support-access-title">
+        <h2 id="support-access-title">Доступ к снимку</h2>
+        {active && data?.screenshot ? <>
+          <p><strong>{data.screenshot.section}</strong></p>
+          <p className="support-muted">Открыт до {formatSupportDate(data.screenshot.expiresAt)}</p>
+          <button className="btn" disabled={busy} onClick={() => void revoke()}>Отозвать доступ</button>
+        </> : <p className="support-muted">Активного доступа нет.</p>}
+        <h3>История просмотров</h3>
+        <SupportViews views={data?.views ?? []} />
+      </section>
+    </div>
+  </div>;
+}

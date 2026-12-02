@@ -22,7 +22,7 @@ function rateLimit(req: import("express").Request, res: import("express").Respon
   next();
 }
 
-function requireSameOrigin(req: import("express").Request, res: import("express").Response, next: import("express").NextFunction): void {
+export function requireSameOrigin(req: import("express").Request, res: import("express").Response, next: import("express").NextFunction): void {
   const origin = req.get("origin");
   const expected = process.env.APP_ORIGIN;
   if (origin && expected && origin !== expected) {

@@ -4,6 +4,9 @@
 .section-data-chart { min-width:0; }
 .section-data-chart-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px; }
 .section-data-chart-head h3 { margin:0; }
+.promotion-delta { font-variant-numeric:tabular-nums; white-space:nowrap; }
+.promotion-delta.positive { color:#17803e; }
+.promotion-delta.negative { color:#bb3434; }
 .section-data-chart .chart-detail-dock[data-chart-kind="metric"] .chart-tooltip { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 16px; }
 .section-data-chart .chart-detail-dock[data-chart-kind="metric"] .chart-tooltip-rows { grid-template-columns:minmax(0,1fr); width:auto; margin-left:0; }
 .section-data-graph { min-width:0; }
@@ -82,3 +85,5 @@
 .integration-detail { display: block; margin-top: 4px; min-width: 12rem; }
 .campaign-editor .form-grid { margin-top: 12px; }
 .campaign-editor fieldset label { display: block; }
+.action-product-form { display:grid; gap:8px; width:min(230px,100%); }
+.action-product-form label { display:grid; gap:4px; }

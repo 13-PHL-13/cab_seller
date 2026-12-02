@@ -16,7 +16,7 @@ import { savedPromotionDays, type MarketingData } from './marketplace-promotion'
 import { qualitySources, safeQualityPage, type QualitySource } from './marketplace-quality';
 import { safeNoticePage } from './marketplace-notices';
 import { safeSellerActionsPage } from './ozon-seller-actions';
-import { ozonReportWindow } from './ozon-generated-reports';
+import { ozonPlacementReportParams, ozonReportWindow } from './ozon-generated-reports';
 
 export type DatasetKind = 'snapshot' | 'finance' | 'finance-balance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'campaign-details' | 'search-terms' | 'ozon-ad-phrases' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed' | 'wb-inbox' | 'wb-chat-events' | 'inventory' | 'quality' | 'notices' | 'wb-finance-documents' | 'supply-detail' | 'ozon-seller-actions';
 type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number; sku?: string; campaignId?: string; campaignMode?: string; strategy?: string; inboxTab?: string; answered?: boolean; page?: number; cursor?: number; inventorySource?: InventorySource; qualitySource?: QualitySource;
@@ -533,6 +533,15 @@ export async function queueCampaignRefresh(connection: MarketplaceConnection) {
   `, [connection.id, revisionOf(connection.credentialsCiphertext)]);
 }
 
+export async function queueActionProductsRefresh(connection: MarketplaceConnection, actionId: number) {
+  await pool.query(`
+    UPDATE marketplace_sync_jobs
+    SET state='queued',next_attempt_at=now(),generation=now(),last_error=NULL
+    WHERE connection_id=$1 AND revision=$2 AND kind='action-products' AND params->>'actionId'=$3
+      AND state IN ('ready','queued','waiting')
+  `, [connection.id, revisionOf(connection.credentialsCiphertext), String(actionId)]);
+}
+
 async function pageFetch(job: Job, connection: MarketplaceConnection, url: string, init: RequestInit): Promise<Response> {
   assertReplaySafe(url, init.method ?? 'GET');
   const policy = syncPolicy(url);
@@ -777,7 +786,7 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       }
       add('wb-inbox', { inboxTab: 'chats' });
     } else {
-      add('placement', { ...ozonReportWindow(), sourceVersion: 3 });
+      add('placement', ozonPlacementReportParams());
       add('buyer-price', ozonReportWindow());
       add('documents');
       add('ozon-seller-actions', { page: 0 });
