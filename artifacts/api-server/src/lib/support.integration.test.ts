@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import test from 'node:test';
+
+test('support registry and temporary screens enforce account access in PostgreSQL', { skip: !process.env.TEST_DATABASE_URL }, async () => {
+  const url = new URL(process.env.TEST_DATABASE_URL!);
+  assert.ok(['localhost', '127.0.0.1'].includes(url.hostname) && url.pathname === '/marketplace_sync_test');
+  const schema = 'support_test_' + randomUUID().replaceAll('-', '');
+  url.searchParams.set('options', '-csearch_path=' + schema);
+  process.env.DATABASE_URL = url.toString();
+  process.env.SESSION_SECRET = 'isolated-test-session-secret-used-only-for-support-fixtures';
+  const { pool } = await import('@workspace/db');
+  const { hashToken, sessionCookie } = await import('./auth.ts');
+  const { ensureSupportSchema, purgeExpiredSupportScreenshots, recordSupportError } = await import('./support-store.ts');
+  const { default: express } = await import('express');
+  const { default: supportRouter } = await import('../routes/support.ts');
+  const host = express();
+  host.use('/api', supportRouter);
+  const server = host.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  process.env.APP_ORIGIN = origin;
+  const operator = randomUUID();
+  const reporter = randomUUID();
+  const outsider = randomUUID();
+  const company = randomUUID();
+  const otherCompany = randomUUID();
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRwcAAAAASUVORK5CYII=';
+  const request = (path: string, token?: string, options?: RequestInit) => fetch(origin + '/api/support' + path, {
+    ...options,
+    headers: {
+      Origin: origin,
+      ...(token ? { Cookie: sessionCookie(token, 3600).split(';')[0] } : {}),
+      ...(options?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...options?.headers,
+    },
+  });
+  try {
+    await pool.query(`CREATE SCHEMA ${schema}`);
+    await pool.query(`
+      CREATE TABLE users (id uuid PRIMARY KEY, email text NOT NULL, status text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(), email_verified_at timestamptz, last_login_at timestamptz);
+      CREATE TABLE companies (id uuid PRIMARY KEY, name text NOT NULL);
+      CREATE TABLE sessions (id uuid PRIMARY KEY, user_id uuid NOT NULL, active_company_id uuid,
+        token_hash text NOT NULL, expires_at timestamptz NOT NULL, last_seen_at timestamptz DEFAULT now(), created_at timestamptz DEFAULT now());
+      CREATE TABLE company_memberships (id uuid PRIMARY KEY, user_id uuid NOT NULL, company_id uuid NOT NULL,
+        role text NOT NULL, sections jsonb NOT NULL DEFAULT '[]', store_access jsonb NOT NULL DEFAULT '"all"',
+        can_see_finance bool, can_edit_cogs bool, can_approve_prices bool, can_issue_tasks bool, token_limit integer,
+        created_at timestamptz NOT NULL DEFAULT now());
+      CREATE TABLE marketplace_connections (id serial PRIMARY KEY, company_id uuid NOT NULL,
+        marketplace text NOT NULL, store_name text NOT NULL, last_sync_at timestamptz);
+      CREATE TABLE marketplace_sync_jobs (connection_id integer, kind text, state text, last_error text, next_attempt_at timestamptz);
+    `);
+    await ensureSupportSchema();
+    await ensureSupportSchema();
+    await pool.query('INSERT INTO companies VALUES($1,$3),($2,$4)', [company, otherCompany, 'Компания клиента', 'Другая компания']);
+    for (const [id, token, companyId] of [
+      [operator, 'operator-fixture', otherCompany],
+      [reporter, 'client-fixture', company],
+      [outsider, 'outsider-fixture', otherCompany],
+    ]) {
+      await pool.query("INSERT INTO users(id,email,status,email_verified_at) VALUES($1,$2,'active',now())", [id, token + '@example.invalid']);
+      await pool.query("INSERT INTO company_memberships(id,user_id,company_id,role) VALUES($1,$2,$3,'owner')", [randomUUID(), id, companyId]);
+      await pool.query("INSERT INTO sessions(id,user_id,active_company_id,token_hash,expires_at) VALUES($1,$2,$3,$4,now()+interval '1 hour')",
+        [randomUUID(), id, companyId, hashToken(token)]);
+    }
+    const store = (await pool.query("INSERT INTO marketplace_connections(company_id,marketplace,store_name,last_sync_at) VALUES($1,'ozon','Тестовый магазин',now()) RETURNING id", [company])).rows[0];
+    await pool.query("INSERT INTO marketplace_sync_jobs VALUES($1,'orders','waiting','HTTP 429',now())", [store.id]);
+    await recordSupportError({ userId: reporter, companyId: company, originalUrl: '/api/marketplace/sales?hidden=fixture', id: 'support-error-fixture' } as import('express').Request, 502);
+    process.env.SUPPORT_OPERATOR_USER_IDS = operator;
+    assert.equal((await request('/users')).status, 401);
+    assert.equal((await request('/users', 'client-fixture')).status, 403);
+    const result = await (await request('/users?search=client&period=7', 'operator-fixture')).json() as {
+      totals: unknown; users: Array<{ id: string; passwordHash?: string }>;
+    };
+    assert.deepEqual(result.totals, { total: 3, registered: 3, confirmed: 3 });
+    assert.equal(result.users[0].id, reporter);
+    assert.equal(result.users[0].passwordHash, undefined);
+    const upload = (consent: boolean) => request('/screenshots', 'client-fixture', { method: 'POST', body: JSON.stringify({ section: 'Продажи', description: 'Ошибка в графике', screenshot: png, consent }) });
+    assert.equal((await upload(false)).status, 400);
+    const sent = await upload(true);
+    assert.equal(sent.status, 201);
+    const share = await sent.json() as { id: string };
+    const viewPath = `/users/${reporter}/screenshots/${share.id}/views`;
+    assert.equal((await request(viewPath, 'outsider-fixture', { method: 'POST' })).status, 403);
+    assert.equal((await request(viewPath, 'operator-fixture', { method: 'POST', headers: { Origin: 'https://foreign.invalid' } })).status, 403);
+    const details = await (await request(`/users/${reporter}`, 'operator-fixture')).json() as {
+      screenshots: Array<{ id: string }>; connections: Array<{ providerStatus: string }>; errors: Array<{ requestRef: string }>;
+    };
+    assert.equal(details.screenshots[0].id, share.id);
+    assert.equal(details.connections[0].providerStatus, '429');
+    assert.equal(details.errors[0].requestRef, 'support-error-fixture');
+    const image = await request(viewPath, 'operator-fixture', { method: 'POST' });
+    assert.equal(image.status, 200);
+    assert.equal(image.headers.get('cache-control'), 'private, no-store');
+    assert.equal(Buffer.from(await image.arrayBuffer()).toString('base64'), png);
+    const customer = await (await request('', 'client-fixture')).json() as {
+      views: Array<{ screenshotId: string; operatorRef: string; operatorEmail?: string }>;
+    };
+    assert.equal(customer.views[0].screenshotId, share.id);
+    assert.equal(customer.views[0].operatorRef, operator.slice(-8));
+    assert.equal(customer.views[0].operatorEmail, undefined);
+    await request(`/screenshots/${share.id}`, 'outsider-fixture', { method: 'DELETE' });
+    assert.equal((await request(viewPath, 'operator-fixture', { method: 'POST' })).status, 200);
+    await request(`/screenshots/${share.id}`, 'client-fixture', { method: 'DELETE' });
+    assert.equal((await request(viewPath, 'operator-fixture', { method: 'POST' })).status, 404);
+    const renewed = await (await upload(true)).json() as { id: string };
+    await pool.query("UPDATE support_screenshots SET expires_at=now()-interval '1 second' WHERE id=$1", [renewed.id]);
+    assert.equal((await request(`/users/${reporter}/screenshots/${renewed.id}/views`, 'operator-fixture', { method: 'POST' })).status, 404);
+    await purgeExpiredSupportScreenshots();
+    assert.equal((await pool.query('SELECT image FROM support_screenshots WHERE id=$1', [renewed.id])).rows[0].image, null);
+    assert.equal((await pool.query('SELECT count(*)::integer AS count FROM support_screenshot_views')).rows[0].count, 2);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await pool.end();
+  }
+});

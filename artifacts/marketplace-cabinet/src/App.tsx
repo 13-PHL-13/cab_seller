@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, Route, Switch, useLocation, useSearch } from 'wouter';
 import CollaborationProvider, { useCollaboration } from '@/components/CollaborationProvider';
 import ChatsPage, { AiProvider, AiPanel, useAiWorkspace } from '@/components/AiWorkspace';
-import { ArrowLeft, BarChart3, ChevronDown, CircleUserRound, LayoutGrid, LogOut, Menu, Settings, Store, Wallet, Package, UsersRound, ListTodo, Sparkles, Megaphone, MessagesSquare, Boxes, ShieldCheck, Bell, X } from 'lucide-react';
+import { ArrowLeft, BarChart3, ChevronDown, CircleUserRound, LayoutGrid, LifeBuoy, LogOut, Menu, Settings, Store, Wallet, Package, UsersRound, ListTodo, Sparkles, Megaphone, MessagesSquare, Boxes, ShieldCheck, Bell, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { BrandLogo } from '@/components/Logo';
 import DashboardPage from '@/pages/Dashboard';
@@ -25,6 +25,8 @@ import SettingsPage from '@/pages/Settings';
 import NotFoundPage from '@/pages/NotFound';
 import TeamPage from '@/pages/Team';
 import TasksPage from '@/pages/Tasks';
+import SupportPage from '@/pages/Support';
+import { SupportRegistry, SupportUserPage } from '@/pages/SupportRegistry';
 import { getWorkspace, switchCompany } from '@/lib/workspace-api';
 import { getMarketplaceStores } from '@/lib/marketplace-api';
 import type { Workspace } from '@/lib/workspace-api';
@@ -83,8 +85,12 @@ const SUB_NAV: Record<string, ReadonlyArray<readonly [string, string]>> = {
 const MOBILE_NAVIGATION = '(max-width: 900px)';
 
 function AccountMenu({ onLogout }: { onLogout: () => void }) {
+  const [location] = useLocation();
+  const section = [...MAIN_NAV, ...SERVICE_NAV].find(item => item.href === location || (item.href && item.href !== '/' && location.startsWith(item.href + '/')))?.label;
+  const supportLink = section ? '/support?' + new URLSearchParams({ section }) : '/support';
+  const details = useRef<HTMLDetailsElement>(null);
   const trigger = useRef<HTMLElement>(null);
-  return <details className="account-menu"
+  return <details className="account-menu" ref={details}
     onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
     }}
@@ -101,6 +107,7 @@ function AccountMenu({ onLogout }: { onLogout: () => void }) {
       <ChevronDown size={14} aria-hidden="true" />
     </summary>
     <div className="account-menu-panel">
+      <Link href={supportLink} className="btn" onClick={() => { if (details.current) details.current.open = false; }}><LifeBuoy size={16} aria-hidden="true" /> Поддержка</Link>
       <button type="button" className="btn" onClick={onLogout}><LogOut size={16} aria-hidden="true" /> Выйти</button>
     </div>
   </details>;
@@ -317,6 +324,9 @@ export default function App({ onLogout }: { onLogout: () => void }) {
     <Route path="/settings" component={SettingsPage} />
     <Route path="/team" component={TeamPage} />
     <Route path="/tasks" component={TasksPage} />
+    <Route path="/support" component={SupportPage} />
+    <Route path="/support/users" component={SupportRegistry} />
+    <Route path="/support/users/:userId">{({ userId }) => <SupportUserPage key={userId} userId={userId} />}</Route>
     <Route path="/chats" component={ChatsPage} />
     <Route path="/invitations/accept" component={TeamPage} />
     <Route component={NotFoundPage} />

@@ -6,6 +6,7 @@ import { ensureMarketplaceSyncSchema, startMarketplaceSync } from './lib/marketp
 import { syncHandlers } from './lib/sync-handlers';
 import { ensureStoreCatalogSchema } from './lib/store-catalog';
 import { ensureGeneratedReportsSchema } from './lib/ozon-generated-reports';
+import { ensureSupportSchema, purgeExpiredSupportScreenshots } from './lib/support-store';
 
 const workerOnly = process.argv.includes('--marketplace-worker');
 const rawPort = process.env["PORT"];
@@ -33,11 +34,17 @@ if (workerOnly || process.env.MARKETPLACE_SYNC_EXTERNAL !== '1') {
 }
 
 if (workerOnly) logger.info('Marketplace background worker started');
-else app.listen(port, (err) => {
-  if (err) {
-    logger.error({ err }, "Error listening on port");
-    process.exit(1);
-  }
+else {
+  await ensureSupportSchema();
+  const purge = () => void purgeExpiredSupportScreenshots().catch(() => logger.warn('Expired support screenshots cleanup failed'));
+  purge();
+  setInterval(purge, 60 * 60_000).unref();
+  app.listen(port, (err) => {
+    if (err) {
+      logger.error({ err }, "Error listening on port");
+      process.exit(1);
+    }
 
-  logger.info({ port }, "Server listening");
-});
+    logger.info({ port }, "Server listening");
+  });
+}

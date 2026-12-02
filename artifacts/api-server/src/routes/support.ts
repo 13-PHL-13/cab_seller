@@ -1,0 +1,139 @@
+import { randomUUID } from 'node:crypto';
+import { pool } from '@workspace/db';
+import { json, Router, type IRouter, type Request } from 'express';
+import { requireUser } from '../middlewares/requireUser';
+import { isSupportId, isSupportOperator, readSupportScreenshot, SUPPORT_SCREENSHOT_HOURS } from '../lib/support-policy';
+import { requireSameOrigin } from './auth';
+
+const router: IRouter = Router();
+const operator = (req: Request) => isSupportOperator(req.userId, process.env.SUPPORT_OPERATOR_USER_IDS);
+const pageSize = 25;
+
+router.use('/support', requireUser, (_req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  next();
+});
+
+router.get('/support', async (req, res) => {
+  const [screenshots, views] = await Promise.all([
+    pool.query(`SELECT id, section, created_at AS "createdAt", expires_at AS "expiresAt",
+      image IS NOT NULL AND expires_at>now() AS active
+      FROM support_screenshots WHERE user_id=$1 AND company_id=$2`, [req.userId, req.companyId]),
+    pool.query(`SELECT v.screenshot_id AS "screenshotId", v.viewed_at AS "viewedAt", right(v.operator_id::text, 8) AS "operatorRef"
+      FROM support_screenshot_views v
+      WHERE v.user_id=$1 AND v.company_id=$2 ORDER BY v.viewed_at DESC LIMIT 20`, [req.userId, req.companyId]),
+  ]);
+  res.json({ canViewUsers: operator(req), screenshot: screenshots.rows[0] ?? null, views: views.rows });
+});
+
+router.post('/support/screenshots', requireSameOrigin, json({ limit: '3mb' }), async (req, res) => {
+  const { section, description, screenshot, consent } = req.body ?? {};
+  if (consent !== true || typeof section !== 'string' || !section.trim() || section.length > 100 ||
+      typeof description !== 'string' || !description.trim() || description.length > 500) {
+    res.status(400).json({ error: 'Укажите раздел, опишите ошибку и подтвердите доступ поддержки.' });
+    return;
+  }
+  const image = readSupportScreenshot(screenshot);
+  if (!image) {
+    res.status(400).json({ error: 'Выберите снимок в формате PNG размером до 2 МБ.' });
+    return;
+  }
+  const result = await pool.query(`
+    INSERT INTO support_screenshots(id,user_id,company_id,section,description,image,expires_at)
+    VALUES($1,$2,$3,$4,$5,$6,now()+$7*interval '1 hour')
+    ON CONFLICT(user_id,company_id) DO UPDATE SET id=EXCLUDED.id, section=EXCLUDED.section,
+      description=EXCLUDED.description, image=EXCLUDED.image, expires_at=EXCLUDED.expires_at, created_at=now(), revoked_at=NULL
+    RETURNING id, section, created_at AS "createdAt", expires_at AS "expiresAt", true AS active`,
+  [randomUUID(), req.userId, req.companyId, section.trim(), description.trim(), image, SUPPORT_SCREENSHOT_HOURS]);
+  res.status(201).json(result.rows[0]);
+});
+
+router.delete('/support/screenshots/:id', requireSameOrigin, async (req, res) => {
+  if (!isSupportId(req.params.id)) { res.sendStatus(404); return; }
+  await pool.query(`UPDATE support_screenshots SET image=NULL, description='', revoked_at=now()
+    WHERE id=$1 AND user_id=$2 AND company_id=$3 AND image IS NOT NULL`, [req.params.id, req.userId, req.companyId]);
+  res.sendStatus(204);
+});
+
+router.use('/support/users', (req, res, next) => {
+  if (!operator(req)) {
+    res.status(403).json({ error: 'Реестр доступен сотрудникам поддержки.' });
+    return;
+  }
+  next();
+});
+
+router.get('/support/users', async (req, res) => {
+  const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0,254) : '';
+  const period = req.query.period === '7' ? 7 : req.query.period === '90' ? 90 : 30;
+  const page = typeof req.query.page === 'string' && /^\d{1,4}$/.test(req.query.page) ? Number(req.query.page) : 0;
+  const [totals, matching, users] = await Promise.all([
+    pool.query(`SELECT count(*)::integer AS total,
+      (count(*) FILTER (WHERE created_at>=now()-$1*interval '1 day'))::integer AS registered,
+      (count(*) FILTER (WHERE created_at>=now()-$1*interval '1 day' AND email_verified_at IS NOT NULL))::integer AS confirmed
+      FROM users`, [period]),
+    pool.query('SELECT count(*)::integer AS total FROM users WHERE strpos(lower(email),lower($1))>0 OR $1=\'\'', [search]),
+    pool.query(`SELECT id, email, status, created_at AS "createdAt", email_verified_at AS "verifiedAt",
+      last_login_at AS "lastLoginAt" FROM users WHERE strpos(lower(email),lower($1))>0 OR $1=''
+      ORDER BY created_at DESC, id LIMIT $2 OFFSET $3`, [search, pageSize, page * pageSize]),
+  ]);
+  res.json({ totals: totals.rows[0], matching: matching.rows[0].total, users: users.rows, pageSize });
+});
+
+router.get('/support/users/:userId', async (req, res) => {
+  const { userId } = req.params;
+  if (!isSupportId(userId)) { res.sendStatus(404); return; }
+  const [user, companies, connections, screens, views, errors] = await Promise.all([
+    pool.query(`SELECT id, email, status, created_at AS "createdAt", email_verified_at AS "verifiedAt",
+      last_login_at AS "lastLoginAt" FROM users WHERE id=$1`, [userId]),
+    pool.query(`SELECT c.id, c.name, m.role FROM company_memberships m
+      JOIN companies c ON c.id=m.company_id WHERE m.user_id=$1 ORDER BY c.name`, [userId]),
+    pool.query(`SELECT c.id, c.company_id AS "companyId", c.marketplace, c.store_name AS "storeName",
+      c.last_sync_at AS "lastSyncAt", issue.kind AS "dataset", issue.code AS "providerStatus", issue.next_attempt_at AS "nextAttemptAt"
+      FROM company_memberships m JOIN marketplace_connections c ON c.company_id=m.company_id
+      LEFT JOIN LATERAL (
+        SELECT j.kind, substring(j.last_error FROM 'HTTP ([0-9]{3})') AS code, j.next_attempt_at
+        FROM marketplace_sync_jobs j WHERE j.connection_id=c.id
+          AND j.state IN ('waiting','blocked') AND j.last_error ~ 'HTTP [0-9]{3}'
+        ORDER BY j.next_attempt_at DESC LIMIT 1
+      ) issue ON true
+      WHERE m.user_id=$1 AND (m.role IN ('owner','admin') OR m.store_access='"all"'::jsonb OR m.store_access ? c.id::text)
+      ORDER BY c.store_name`, [userId]),
+    pool.query(`SELECT s.id, s.company_id AS "companyId", s.section, s.description,
+      s.created_at AS "createdAt", s.expires_at AS "expiresAt"
+      FROM support_screenshots s JOIN company_memberships m ON m.user_id=s.user_id AND m.company_id=s.company_id
+      WHERE s.user_id=$1 AND s.image IS NOT NULL AND s.expires_at>now() ORDER BY s.created_at DESC`, [userId]),
+    pool.query(`SELECT v.screenshot_id AS "screenshotId", v.viewed_at AS "viewedAt", u.email AS "operatorEmail"
+      FROM support_screenshot_views v JOIN users u ON u.id=v.operator_id
+      WHERE v.user_id=$1 ORDER BY v.viewed_at DESC LIMIT 20`, [userId]),
+    pool.query(`SELECT company_id AS "companyId",section, request_ref AS "requestRef", status, occurred_at AS "occurredAt"
+      FROM support_recent_errors WHERE user_id=$1 AND occurred_at>now()-interval '30 days'
+      ORDER BY occurred_at DESC LIMIT 20`, [userId]),
+  ]);
+  if (!user.rows[0]) { res.sendStatus(404); return; }
+  res.json({ user: user.rows[0], companies: companies.rows, connections: connections.rows, screenshots: screens.rows, views: views.rows, errors: errors.rows });
+});
+
+router.post('/support/users/:userId/screenshots/:id/views', requireSameOrigin, async (req, res) => {
+  const { userId, id } = req.params;
+  if (!isSupportId(userId) || !isSupportId(id)) { res.sendStatus(404); return; }
+  const { rows } = await pool.query(`
+    WITH current_share AS (
+      SELECT s.id,s.user_id,s.company_id,s.image FROM support_screenshots s
+      JOIN company_memberships m ON m.user_id=s.user_id AND m.company_id=s.company_id
+      WHERE s.id=$1 AND s.user_id=$2 AND s.image IS NOT NULL AND s.expires_at>clock_timestamp()
+      FOR UPDATE OF s
+    ), view_log AS (
+      INSERT INTO support_screenshot_views(screenshot_id,operator_id,user_id,company_id)
+      SELECT id,$3,user_id,company_id FROM current_share RETURNING screenshot_id
+    )
+    SELECT current_share.image FROM current_share JOIN view_log ON view_log.screenshot_id=current_share.id`,
+  [id, userId, req.userId]);
+  if (!rows[0]) {
+    res.status(404).json({ error: 'Доступ к снимку истёк или отозван.' });
+    return;
+  }
+  res.set('X-Content-Type-Options', 'nosniff').type('png').send(rows[0].image);
+});
+
+export default router;

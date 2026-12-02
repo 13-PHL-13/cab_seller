@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import pinoHttp from "pino-http";
 import router from "./routes";
 import { logger } from "./lib/logger";
+import supportRouter from './routes/support';
+import { recordSupportError } from './lib/support-store';
 
 const app: Express = express();
 
@@ -20,6 +22,13 @@ app.use(pinoHttp({
   },
 }));
 app.disable("x-powered-by");
+app.use((req, res, next) => {
+  res.on('finish', () => {
+    void recordSupportError(req, res.statusCode)?.catch(() => logger.warn({ requestId: req.id }, 'Support diagnostics unavailable'));
+  });
+  next();
+});
+app.use('/api', supportRouter);
 app.use('/api/tasks', express.json({ limit: '3mb' }));
 app.use('/api/commerce', express.json({ limit: '3mb' }));
 app.use(express.json({ limit: "32kb" }));
