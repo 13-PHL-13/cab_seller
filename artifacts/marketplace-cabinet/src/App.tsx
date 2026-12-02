@@ -63,7 +63,8 @@ const SERVICE_NAV: NavItem[] = [
 const SUB_NAV: Record<string, ReadonlyArray<readonly [string, string]>> = {
   '/': [['#orders-chart', 'Заказы'], ['#orders-breakdown', 'Заказы по площадкам'], ['#finance-summary', 'Сводка по финансам'], ['#stores-section', 'По магазинам']],
   '/sales': [['#orders-chart', 'Динамика заказов'], ['#orders-breakdown', 'Заказы по магазинам'], ['#sales-top-products', 'Самые продаваемые товары'],
-    ['#sales-products', 'Продажи по товарам'], ['#returns', 'Отмены и возвраты'], ['#sales-abc-xyz', 'ABC/XYZ-анализ'], ['#sales-geography', 'География продаж'], ['#all-orders', 'Все заказы']],
+    ['#sales-products', 'Продажи по товарам'], ['#returns', 'Отмены и возвраты'], ['#sales-abc-xyz', 'ABC/XYZ-анализ'], ['#sales-geography', 'География продаж'],
+    ['#sales-delivery', 'Доставка и самовывоз'], ['#all-orders', 'Все заказы']],
   '/promotion': [['/promotion/campaigns', 'Продвижение'], ['/promotion/actions', 'Акции'], ['/promotion/search', 'Поисковые запросы'], ['/promotion/funnel', 'Воронка ВБ']],
   '/inbox': [['/inbox/feedbacks', 'Отзывы ВБ'], ['/inbox/questions', 'Вопросы ВБ'], ['/inbox/chats', 'Чаты ВБ']],
   '/products': [['/products/prices', 'Цены'], ['/products/archive', 'Архив и корзина'], ['/products/documents', 'Документы'], ['/products/minimum', 'Минимальные цены']],

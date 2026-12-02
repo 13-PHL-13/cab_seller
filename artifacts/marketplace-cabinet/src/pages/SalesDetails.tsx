@@ -7,6 +7,7 @@ import { workspaceRequest } from "@/lib/collaboration-api";
 import { useCollaboration } from "@/components/CollaborationProvider";
 import { calendarDays, change, money, quantity } from "@/lib/dashboard-model";
 import SalesAttention from "./SalesAttention";
+import { SellerDeliveryReports } from "./Inventory";
 import "./section-data.css";
 
 type Filters = { from: string; to: string; platform: string; store: string };
@@ -585,6 +586,10 @@ export default function SalesDetails({ period = "current", ...filters }: Filters
     </section>
     <AbcXyz filters={filters} salesPeriod={period} />
     <section className="card" id="sales-geography"><h2>География продаж</h2><Geography items={orders} period={chartPeriod} /></section>
+    <section className="card" id="sales-delivery"><h2>Доставка и самовывоз</h2>
+      {filters.platform === "ozon" ? <p className="card-sub">Забор отправлений курьером Ozon доступен в разделе «Склады и фулфилмент».</p>
+        : <SellerDeliveryReports store={filters.store} />}
+    </section>
     <section className="card" id="all-orders"><h2>Все заказы</h2><OrdersTable items={all} finance={Boolean(value?.finance)} /></section>
   </div>;
 }

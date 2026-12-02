@@ -101,12 +101,13 @@ function orderBase(shop: Shop, dates: string[]) {
   return dates.map(date => orders.get(date) ?? null);
 }
 
-function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, ratioTotals, storeOrders }: {
+function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, ratioTotals, storeOrders, orderScope = "магазина" }: {
   title: string; dates: string[]; data: Array<number | null>; previous?: Array<number | null>;
   categoryLabels?: string[]; unit?: "money" | "percent";
   toggle?: { open: boolean; change: () => void };
   ratioTotals?: { current: number | null; previous: number | null; days: number };
   storeOrders?: Array<number | null>;
+  orderScope?: string;
 }) {
   const comparison = previous?.some(value => value !== null) ? previous : undefined;
   const chartSeries = [{ key: "current", label: title, color: "#2f7a6a", values: data }];
@@ -122,7 +123,7 @@ function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, rat
   const base = storeOrders ? completeSum(pairs.map(index => storeOrders[index])) : null;
   const attributed = completeSum(pairs.map(index => data[index]));
   const ratioText = (orders: number | null, all: number | null) => orders !== null && all !== null && all > 0 && orders <= all
-    ? quantity(orders) + " из " + quantity(all) + " заказов магазина · " + quantity(orders / all * 100) + "%"
+    ? quantity(orders) + " из " + quantity(all) + " заказов " + orderScope + " · " + quantity(orders / all * 100) + "%"
     : null;
   const share = ratioText(attributed, base);
   const shortDate = (value: string) => value.slice(8) + "." + value.slice(5, 7);
@@ -142,7 +143,7 @@ function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, rat
     </p>}
     {visible && storeOrders && <p className="card-sub">{share
       ? <>Доля заказов из рекламы · <strong>{share}</strong> · {pairs.length} из {dates.length} дн.</>
-      : "Доля от заказов магазина пока недоступна для этих данных."}</p>}
+      : "Доля от заказов " + orderScope + " пока недоступна для этих данных."}</p>}
     {visible && <div className="prototype-dashboard">
       {comparison && <div className="comparison-legend">
         <span className="legend-item"><span className="legend-line" />Текущий период</span>
@@ -517,7 +518,8 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
           : id === "campaigns" && overviewOrders ? <>
             {overviewOrders.dates.length < dates.length && <p className="card-sub">Показаны данные за {overviewOrders.dates[0].slice(5).split("-").reverse().join(".")} — {overviewOrders.dates.at(-1)?.slice(5).split("-").reverse().join(".")}. Последние дни ещё загружаются.</p>}
             {overviewOrders.partial && <p className="card-sub">Данные по доступным магазинам и датам.</p>}
-            <Chart title={graphTitle} dates={overviewOrders.dates} data={overviewOrders.current} previous={overviewOrders.comparison} storeOrders={overviewOrders.base} />
+            <Chart title={graphTitle} dates={overviewOrders.dates} data={overviewOrders.current} previous={overviewOrders.comparison}
+              storeOrders={overviewOrders.base} orderScope={shops.length > 1 ? "выбранных магазинов" : "магазина"} />
           </>
           : <Chart title={graphTitle} dates={actionShops.map(shop => String(shop.id))} categoryLabels={actionShops.map(shopLabel)}
             data={actionShops.map(shop => shop.actions.length)} />}

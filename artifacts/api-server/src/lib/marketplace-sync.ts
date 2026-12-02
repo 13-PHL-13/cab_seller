@@ -763,6 +763,7 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       add('search-terms', { ...current, sourceVersion: 2 });
       add('search-terms', { ...previous, sourceVersion: 2 });
       for (const inventorySource of ['box', 'pallet', 'return'] as const) add('inventory', { inventorySource, to: current.to });
+      for (const inventorySource of ['wb-pickup', 'wb-dbs'] as const) add('inventory', { inventorySource });
       for (const inboxTab of ['feedbacks', 'questions']) {
         for (const answered of [false, true]) add('wb-inbox', { inboxTab, answered, page: 0 });
       }
@@ -771,7 +772,8 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       add('placement', { ...ozonReportWindow(), sourceVersion: 2 });
       add('buyer-price', ozonReportWindow());
       add('documents');
-      add('ozon-seller-actions', { page: 1 });
+      add('ozon-seller-actions', { page: 0 });
+      for (const inventorySource of ['ozon-logistics', 'ozon-pickup-planning', 'ozon-pickup-history'] as const) add('inventory', { inventorySource });
       for (const inventorySource of ['removal-stock', 'removal-supply'] as const) add('inventory', { inventorySource, ...finance.current });
     }
     await Promise.allSettled([
