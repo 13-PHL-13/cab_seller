@@ -3,6 +3,9 @@ import test from 'node:test';
 import { loadAttention } from './marketplace-attention.ts';
 import { campaignCommand, type Campaign } from './marketplace-promotion.ts';
 import { syncContext } from './sync-context.ts';
+import { safeInventoryPage } from './marketplace-inventory.ts';
+import { sellerActionCommand } from './ozon-seller-actions.ts';
+import { placementReportColumns } from './ozon-report-table.ts';
 
 test('sends the documented Ozon return filter and preserves a confirmed zero', async () => {
   const groups = await syncContext.run({
@@ -30,4 +33,30 @@ test('campaign writes use provider units and keep WB deposits separate from Ozon
   assert.equal(campaignCommand('wildberries', { command: 'budget', amount: '1500.25', funding: '1' }, wb), null);
   assert.equal(campaignCommand('ozon', { command: 'start' }, { ...ozon, status: 'CAMPAIGN_STATE_ARCHIVED' }), null);
   assert.equal(campaignCommand('ozon', { command: 'append', productIds: ['42'] }, ozon), null);
+});
+
+test('seller action requests keep create and edit contracts distinct', () => {
+  const from = new Date(Date.now() + 86_400_000).toISOString();
+  const to = new Date(Date.now() + 7 * 86_400_000).toISOString();
+  const fields = { mechanic: 'discount-with-condition', title: '  Декабрь  ', from, to,
+    discount: 5, discountType: 'PERCENT', minimumOrder: 2000 };
+  const parameters = { title: 'Декабрь', date_start: from, date_end: to, discount_value: 5, min_order_amount: 2000 };
+  assert.deepEqual(sellerActionCommand(fields)?.actionParameters, { ...parameters, discount_type: 'PERCENT' });
+  assert.deepEqual(sellerActionCommand({ ...fields, actionId: 17 })?.actionParameters, parameters);
+  assert.equal(sellerActionCommand({ ...fields, actionId: '17' }), null);
+  assert.equal(sellerActionCommand({ ...fields, to: from }), null);
+});
+
+test('delivery queues cache assembly details without buyer data', () => {
+  const source = { orders: [{ id: 7, article: 'A', createdAt: '<date>', warehouseId: 12,
+    deliveryType: 'dbs', address: { fullAddress: 'customer address' }, orderCode: 'private', comment: 'customer note' }] };
+  for (const kind of ['dbs', 'click-collect']) {
+    const result = safeInventoryPage('/api/v3/' + kind + '/orders/new', source);
+    assert.deepEqual(result, { orders: [{ id: 7, article: 'A', createdAt: '<date>', warehouseId: 12, ddate: undefined, deliveryType: 'dbs' }] });
+  }
+});
+
+test('placement format inspection reports headers only', () => {
+  const input = Buffer.from('Отчёт Ozon\nSKU;Артикул продавца;Начислено, руб.\n123;ABC;400');
+  assert.deepEqual(placementReportColumns(input), ['SKU', 'Артикул продавца', 'Начислено, руб.']);
 });

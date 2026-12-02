@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import DashboardChart from '@/components/DashboardChart';
+import { downloadAttachment } from '@/lib/download-attachment';
 import { workspaceRequest } from '@/lib/collaboration-api';
 import { createSellerExpense } from '@/lib/marketplace-api';
-import { calendarDays, money } from '@/lib/dashboard-model';
+import { calendarDays, change, money, quantity } from '@/lib/dashboard-model';
 import { formatDate as dateLabel } from '@/lib/format';
 import { bankStatement, financeMetric, financeWeeks, sumAmounts, type AmountKey, type FinanceOverview, type Range } from '@/lib/finance-overview';
 import './finance.css';
@@ -180,22 +181,6 @@ type FinanceDocumentsReport = Range & { shops: { id: number; name: string; error
   documents?: { id: string; name: string; category: string; createdAt: string; extensions: string[] }[] }[] };
 const documentsLoading = (data: FinanceDocumentsReport) => data.shops.some(shop => shop.waiting);
 
-async function downloadAttachment(response: Response, filename: string) {
-  if (!response.ok) {
-    const detail = await response.json().catch(() => null);
-    throw new Error(detail?.error || 'Не удалось скачать документ.');
-  }
-  const header = response.headers.get('Content-Disposition') ?? '';
-  const encodedName = /filename\*=UTF-8''([^;]+)/i.exec(header)?.[1];
-  const name = encodedName ? decodeURIComponent(encodedName) : /filename="([^"]+)"/.exec(header)?.[1];
-  const url = URL.createObjectURL(await response.blob());
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name || filename;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
-}
-
 function OzonFinanceDocuments({ stores }: { stores: { id: number; storeName: string }[] }) {
   const [selected, setSelected] = useState('');
   const store = stores.length === 1 ? String(stores[0]!.id) : selected;
@@ -346,6 +331,7 @@ export default function Finance() {
   const chartRevenue = weeks.some(week => week.revenue !== null) ? sumAmounts(weeks.flatMap(week => week.revenue === null ? [] : [week.revenue])) : null;
   const chartPrevious = weeks.some(week => week.revenue !== null) && weeks.every(week => week.revenue === null || week.previous !== null)
     ? sumAmounts(weeks.flatMap(week => week.previous === null ? [] : [week.previous])) : null;
+  const chartChange = change(chartRevenue, chartPrevious);
   const days = revenue?.currentDates ?? [];
   function changeFilter(key: 'platform' | 'store', value: string) {
     query.set(key, value);
@@ -396,11 +382,16 @@ export default function Finance() {
           })}
         </div>
         <h3>Из чего сложилась прибыль</h3>
+        <p className="card-sub"><strong>{profit === null ? 'Прибыль пока не рассчитана' : money(profit)}</strong>
+          {' · ' + windowLabel(data.current)}
+          {days.length > 0 && ' · выручка за ' + days.length + ' из ' + calendarDays(data.current.from, data.current.to).length + ' дн.'}
+        </p>
         <Waterfall revenue={revenue?.current ?? null} expenses={expenses?.current ?? null} cost={cost?.current ?? null} own={own} profit={profit} />
         <h3>Динамика выручки по неделям</h3>
         {chartRevenue !== null && <p className="card-sub">
           <strong>{money(chartRevenue)}</strong> · {windowLabel(data.current)} · {weeks.reduce((sum, week) => sum + week.count, 0)} сопоставимых по магазинам дн.
           {chartPrevious !== null && ' · ' + signedMoney(sumAmounts([chartRevenue, -chartPrevious])) + ' к предыдущему периоду'}
+          {chartChange !== null && ' (' + (chartChange > 0 ? '+' : '') + quantity(chartChange) + '%)'}
         </p>}
         <div className="prototype-dashboard"><DashboardChart title="Динамика выручки по неделям" dates={weeks.map(week => week.from)}
           bar unit="money" metricOnly series={[

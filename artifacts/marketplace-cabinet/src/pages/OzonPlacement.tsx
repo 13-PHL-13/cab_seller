@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
+import { downloadAttachment } from "@/lib/download-attachment";
 import { money } from "@/lib/dashboard-model";
 import "./section-data.css";
 
@@ -18,6 +19,9 @@ export default function OzonPlacement({ storeId }: { storeId: string }) {
   const [report, setReport] = useState<Report>();
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
+  const [fileLoading, setFileLoading] = useState(false);
+  const [fileStatus, setFileStatus] = useState("");
+  const [columns, setColumns] = useState<string[]>([]);
   useEffect(() => {
     const controller = new AbortController();
     let timer: number | undefined;
@@ -38,6 +42,35 @@ export default function OzonPlacement({ storeId }: { storeId: string }) {
     [row.name, row.sellerSku, row.sku].some(value => value.toLowerCase().includes(search.trim().toLowerCase()))
   ).sort((a, b) => b.amount - a.amount), [report, search]);
   const total = (report?.rows ?? []).reduce((sum, row) => sum + Math.round(row.amount * 100), 0) / 100;
+  async function requestFile(mode: "columns" | "products" | "supplies") {
+    if (fileLoading) return;
+    setFileLoading(true);
+    setFileStatus("Запрашиваем исходный отчёт у Ozon…");
+    try {
+      const response = await fetch("/api/marketplace/inventory/placement-file?" + new URLSearchParams({ storeId }), {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode }),
+      });
+      if (response.status === 202) {
+        const pending: { retryAt?: string } = await response.json();
+        setFileStatus(pending.retryAt ? "Ozon готовит отчёт. Повторите после " +
+          new Date(pending.retryAt).toLocaleString("ru-RU") + "." : "Ozon готовит отчёт. Повторите позже.");
+        return;
+      }
+      if (mode === "columns" && response.ok) {
+        const result: { columns: string[] } = await response.json();
+        setColumns(result.columns);
+        setFileStatus(result.columns.length ? "Заголовки исходного файла" : "Заголовки не распознаны. Можно скачать оригинал.");
+        return;
+      }
+      await downloadAttachment(response, "Ozon-placement.xlsx");
+      setFileStatus("Файл отчёта загружен.");
+    } catch (reason) {
+      setFileStatus(reason instanceof Error ? reason.message : "Не удалось получить файл отчёта.");
+    } finally {
+      setFileLoading(false);
+    }
+  }
   return <div className="section-data-page">
     <header className="page-header"><div><h1>Стоимость размещения Ozon FBO</h1>
       {report && <p>Ozon · {report.store.name}</p>}
@@ -57,5 +90,19 @@ export default function OzonPlacement({ storeId }: { storeId: string }) {
           <td>{row.sellerSku || "—"}</td><td>{row.sku || "—"}</td><td>{money(row.amount)}</td></tr>)}</tbody>
       </table></div> : <p>{search ? "Товары по поиску не найдены." : "В отчёте за этот период нет товаров с положительными начислениями за размещение."}</p>}
     </section>}
+    <section className="card">
+      <h2>Исходные отчёты Ozon за 30 завершённых дней</h2>
+      <button className="btn btn-card-action" type="button" disabled={fileLoading} onClick={() => void requestFile("products")}>
+        Скачать отчёт по товарам
+      </button>
+      <button className="btn btn-card-action" type="button" disabled={fileLoading} onClick={() => void requestFile("supplies")}>
+        Скачать отчёт по поставкам
+      </button>
+      {error && <button className="btn btn-outline" type="button" disabled={fileLoading} onClick={() => void requestFile("columns")}>
+        Проверить заголовки файла
+      </button>}
+      {fileStatus && <p role="status">{fileStatus}</p>}
+      {columns.length > 0 && <ul>{columns.map(column => <li key={column}>{column}</li>)}</ul>}
+    </section>
   </div>;
 }

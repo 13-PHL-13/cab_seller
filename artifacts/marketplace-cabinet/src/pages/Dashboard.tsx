@@ -1093,6 +1093,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
           <a className="btn btn-outline" href="#returns">Отмены и возвраты</a>
           <a className="btn btn-outline" href="#sales-abc-xyz">ABC/XYZ-анализ</a>
           <a className="btn btn-outline" href="#sales-geography">География продаж</a>
+          <a className="btn btn-outline" href="#sales-delivery">Доставка и самовывоз</a>
           <a className="btn btn-outline" href="#all-orders">Все заказы</a>
         </> : <>
           {wbStores.length > 0 && <a className="btn btn-outline" href="#funnel-chart">Воронка ВБ</a>}

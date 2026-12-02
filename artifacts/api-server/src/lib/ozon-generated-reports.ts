@@ -10,6 +10,7 @@ const LIMIT = 30_000_000;
 const origins = new Set(['https://api-seller.ozon.ru']);
 const reportDefinitions = {
   placement: { create: '/v1/report/placement/by-products/create', type: 'seller_placement_by_products' },
+  'placement-supplies': { create: '/v1/report/placement/by-supplies/create', type: 'seller_placement_by_supplies' },
   'buyer-price': { create: '/v1/report/products/create', type: 'seller_products' },
   'mutual-settlement': { create: '/v1/finance/mutual-settlement', type: 'mutual_settlement' },
   compensation: { create: '/v1/finance/compensation', type: 'compensation_report' },
@@ -148,5 +149,11 @@ export async function loadOzonGeneratedReport(connection: MarketplaceConnection,
 
 export async function loadOzonFinanceDocument(connection: MarketplaceConnection, document: FinanceDocument, month: string) {
   const file = await prepareOzonReport(connection, document, month, month, { date: month, language: 'RU' });
+  return downloadReport(file);
+}
+
+export async function loadOzonPlacementFile(connection: MarketplaceConnection, bySupplies: boolean, window: { from: string; to: string }) {
+  const { from, to } = window;
+  const file = await prepareOzonReport(connection, bySupplies ? 'placement-supplies' : 'placement', from, to, { date_from: from, date_to: to });
   return downloadReport(file);
 }

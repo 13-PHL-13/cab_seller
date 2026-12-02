@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { workspaceRequest } from '@/lib/collaboration-api';
 
 type Action = { id: number; title: string; status: string; type: string; active: boolean | null;
@@ -75,6 +75,84 @@ function ProductList({ path, action }: { path: string; action: Action }) {
   </div>;
 }
 
+function localDateTime(value?: string) {
+  const date = value ? new Date(value) : null;
+  return date && Number.isFinite(date.valueOf())
+    ? new Date(date.valueOf() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 19) : '';
+}
+
+function SellerActionEditor({ path, action, onSaved }: { path: string; action?: Action; onSaved: (id: number | null, message: string) => void }) {
+  const [mechanicType, setMechanic] = useState(action?.type === 'DISCOUNT_WITH_CONDITION' ? 'discount-with-condition' : 'discount');
+  const [discountType, setDiscountType] = useState(action?.discountType === 'CURRENCY' ? 'CURRENCY' : 'PERCENT');
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const conditional = mechanicType === 'discount-with-condition';
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const title = String(fields.get('title') ?? '').trim();
+    const from = new Date(String(fields.get('from') ?? ''));
+    const to = new Date(String(fields.get('to') ?? ''));
+    if (!title || !Number.isFinite(from.valueOf()) || !Number.isFinite(to.valueOf()) || from >= to ||
+        to.valueOf() <= Date.now() || (!action && from.valueOf() <= Date.now())) {
+      setStatus('Укажите название и корректный срок акции. Новая акция должна начинаться в будущем.');
+      return;
+    }
+    if (!window.confirm((action ? 'Сохранить изменения акции' : 'Создать акцию') + ' «' + title + '» в Ozon?')) return;
+    setBusy(true);
+    setStatus('');
+    try {
+      const result = await workspaceRequest<{ actionId: number | null; message: string }>(path, {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(action ? { actionId: action.id } : {}), mechanic: mechanicType, title, from: from.toISOString(), to: to.toISOString(),
+          discount: fields.has('discount') ? Number(fields.get('discount')) : undefined,
+          ...(conditional ? { discountType, minimumOrder: Number(fields.get('minimumOrder')) } : {}),
+        }),
+      });
+      setStatus(result.message);
+      if (result.actionId && !action) form.reset();
+      onSaved(result.actionId, result.message);
+    } catch (error) { setStatus(error instanceof Error ? error.message : 'Не удалось сохранить акцию.'); }
+    finally { setBusy(false); }
+  }
+
+  return <details className="section-data-action">
+    <summary>{action ? 'Изменить условия акции' : 'Создать собственную акцию'}</summary>
+    <form className="section-data-action" onSubmit={submit}>
+      {!action && <label className="form-field">Механика
+        <select value={mechanicType} onChange={event => setMechanic(event.target.value)}>
+          <option value="discount">Скидка</option>
+          <option value="discount-with-condition">Скидка от суммы заказа</option>
+        </select>
+      </label>}
+      <label className="form-field">Название<input name="title" defaultValue={action?.title} maxLength={256} required /></label>
+      <div className="form-grid">
+        <label className="form-field">Начало по местному времени<input name="from" type="datetime-local" step="1" defaultValue={localDateTime(action?.from)} required /></label>
+        <label className="form-field">Окончание по местному времени<input name="to" type="datetime-local" step="1" defaultValue={localDateTime(action?.to)} required /></label>
+        {conditional && !action && <label className="form-field">Единица скидки
+          <select value={discountType} onChange={event => setDiscountType(event.target.value === 'CURRENCY' ? 'CURRENCY' : 'PERCENT')}>
+            <option value="PERCENT">Проценты</option><option value="CURRENCY">Рубли</option>
+          </select>
+        </label>}
+        {(conditional || !action) && <label className="form-field">{conditional
+          ? 'Размер скидки, ' + (discountType === 'CURRENCY' ? '₽' : '%') : 'Минимальная скидка на товар, %'}
+          <input name="discount" type="number" min="0.01" max={discountType === 'PERCENT' ? (conditional ? 99.99 : 100) : undefined}
+            step="0.01" defaultValue={conditional ? action?.discount ?? undefined : undefined} required />
+        </label>}
+        {conditional && <label className="form-field">Минимальная сумма заказа, ₽
+          <input name="minimumOrder" type="number" min="0.01" step="0.01" defaultValue={action?.minimumOrder ?? undefined} required />
+        </label>}
+      </div>
+      <button className="btn btn-card-action" disabled={busy}>{busy ? 'Отправляем в Ozon…' : action ? 'Сохранить условия' : 'Создать акцию'}</button>
+      {status && <p role="status">{status}</p>}
+    </form>
+  </details>;
+}
+
 export function OzonSellerActions({ storeId }: { storeId: number }) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<number>();
@@ -86,6 +164,14 @@ export function OzonSellerActions({ storeId }: { storeId: number }) {
   const state = useSellerActions(open ? path + '&offset=' + offset : '', revision);
   const data = state?.data;
   const actions = data?.actions?.slice().sort((a, b) => Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE'));
+  function saved(id: number | null, message: string) {
+    setStatus(message);
+    if (id) {
+      setOffset(0);
+      setSelected(id);
+    }
+    setRevision(current => current + 1);
+  }
   async function toggle(action: Action) {
     if (busy || action.active == null || !data?.canEdit) return;
     const active = !action.active;
@@ -108,6 +194,7 @@ export function OzonSellerActions({ storeId }: { storeId: number }) {
       {(state?.error || data?.error) && <p role="status">{state?.error || data?.error}</p>}
       {data?.sync?.stale && <p className="card-sub">Показан последний загруженный список акций.</p>}
       {status && <p role="status">{status}</p>}
+      {data?.canEdit && <SellerActionEditor path={path} onSaved={saved} />}
       {actions?.length === 0 && <p>Собственных акций пока нет.</p>}
       {actions?.map(action => <div className="section-data-action" key={action.id}>
         <h3>{action.title || 'Акция ' + action.id}</h3>
@@ -120,6 +207,10 @@ export function OzonSellerActions({ storeId }: { storeId: number }) {
           action.spent != null && 'Потрачено ' + number.format(action.spent),
         ].filter(Boolean).join(' · ')}</p>
         {selected === action.id && <ProductList key={action.id} path={path} action={action} />}
+        {data?.canEdit && !data.sync?.stale && action.status !== 'ENDED' &&
+          (action.type === 'DISCOUNT' || (action.type === 'DISCOUNT_WITH_CONDITION' && ['PERCENT', 'CURRENCY'].includes(action.discountType))) &&
+          <SellerActionEditor key={String(action.id) + action.from + action.to + action.title + action.discount + action.minimumOrder}
+            action={action} path={path} onSaved={saved} />}
         {data?.canEdit && action.active != null && action.status !== 'ENDED' && <button type="button" className="btn btn-outline" disabled={busy || data?.sync?.stale}
           onClick={() => void toggle(action)}>{action.active ? 'Отключить акцию' : 'Включить акцию'}</button>}
         <button type="button" className="btn btn-card-action" aria-expanded={selected === action.id}

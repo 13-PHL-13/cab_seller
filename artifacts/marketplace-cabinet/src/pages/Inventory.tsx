@@ -27,6 +27,16 @@ const reports: Record<string, { title: string; columns: Column[] }> = {
       ['destination', 'Склад назначения'], ['deadline', 'Срок заполнения'], ['acceptedAt', 'Дата приёмки']] },
   warehouses: { title: 'Склады FBS и rFBS',
     columns: [['id', 'ID склада'], ['warehouse', 'Склад'], ['scheme', 'Схема'], ['status', 'Статус'], ['address', 'Адрес']] },
+  'ozon-logistics': { title: 'Ozon Доставка для собственного сайта',
+    columns: [['status', 'Подключение'], ['scheme', 'Доступные схемы']] },
+  'ozon-pickup-planning': { title: 'Забор отправлений курьером Ozon FBS',
+    columns: [['warehouse', 'Склад'], ['status', 'Вызов курьера'], ['ready', 'Отправления к отгрузке'], ['deadline', 'Срок планирования']] },
+  'ozon-pickup-history': { title: 'История выездов курьера Ozon FBS',
+    columns: [['warehouse', 'Склад'], ['date', 'Дата отгрузки'], ['status', 'Курьер'], ['updated', 'Обновлено']] },
+  'wb-pickup': { title: 'Новые заказы ВБ на самовывоз',
+    columns: [['id', 'Задание'], ['article', 'Артикул'], ['date', 'Создано'], ['deadline', 'Дата самовывоза'], ['warehouse', 'ID склада']] },
+  'wb-dbs': { title: 'Новые заказы ВБ с доставкой продавца',
+    columns: [['id', 'Задание'], ['article', 'Артикул'], ['date', 'Создано'], ['scheme', 'Тип доставки'], ['warehouse', 'ID склада']] },
   box: { title: 'ВБ · Короба',
     columns: [['warehouse', 'Склад'], ['boxDeliveryBase', 'Доставка, базовый тариф'], ['boxDeliveryLiter', 'Доставка за литр'],
       ['boxStorageBase', 'Хранение, базовый тариф'], ['boxStorageLiter', 'Хранение за литр']] },
@@ -81,7 +91,8 @@ function useInventory(source: string, store: string, revision: number) {
     let timer: number | undefined;
     async function load() {
       try {
-        const data = await workspaceRequest<Result>('/api/marketplace/inventory?' + key, { signal: controller.signal });
+        const path = source === 'wb-pickup' || source === 'wb-dbs' ? '/api/marketplace/sales/delivery' : '/api/marketplace/inventory';
+        const data = await workspaceRequest<Result>(path + '?' + key, { signal: controller.signal });
         if (controller.signal.aborted) return;
         setState({ key, data });
         if (data.shops.some(shop => shop.waiting || (shop.sync?.stale && shop.sync.state !== 'blocked'))) {
@@ -93,7 +104,7 @@ function useInventory(source: string, store: string, revision: number) {
     }
     void load();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [key, revision]);
+  }, [key, revision, source]);
   return state?.key === key ? state : undefined;
 }
 
@@ -244,6 +255,13 @@ function ExpandReport({ source, store }: { source: string; store: string }) {
   </details>;
 }
 
+export function SellerDeliveryReports({ store }: { store: string }) {
+  return <>
+    <ExpandReport source="wb-pickup" store={store} />
+    <ExpandReport source="wb-dbs" store={store} />
+  </>;
+}
+
 export default function Inventory() {
   const [, navigate] = useLocation();
   const query = new URLSearchParams(useSearch());
@@ -299,6 +317,11 @@ export default function Inventory() {
     <section className="card" id="inventory-warehouses">
       <h2>Склады и фулфилмент</h2>
       <ExpandReport source="warehouses" store={store} />
+      {stores.some(item => item.marketplace === 'ozon' && (!store || String(item.id) === store)) && <>
+        <ExpandReport source="ozon-logistics" store={store} />
+        <ExpandReport source="ozon-pickup-planning" store={store} />
+        <ExpandReport source="ozon-pickup-history" store={store} />
+      </>}
     </section>
     <section className="card" id="inventory-rates">
       <h2>Тарифы логистики</h2>

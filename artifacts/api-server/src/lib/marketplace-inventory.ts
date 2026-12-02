@@ -1,4 +1,4 @@
-import { providerFetch, SyncDeferred } from './sync-context';
+import { providerFetch, SyncDeferred } from './sync-context.ts';
 
 type Json = Record<string, unknown>;
 type Keys = { apiKey: string; clientId?: string };
@@ -18,7 +18,9 @@ const wbAnalytics = 'https://seller-analytics-api.wildberries.ru/api/analytics/v
 const wbSupplies = 'https://supplies-api.wildberries.ru/api/v1/supplies';
 const wbRates = 'https://common-api.wildberries.ru/api/v1/tariffs/';
 const wbWarehouses = 'https://marketplace-api.wildberries.ru/api/v3/warehouses';
-export const inventorySources = ['platform-stock', 'seller-stock', 'supplies', 'warehouses', 'box', 'pallet', 'return', 'removal-stock', 'removal-supply'] as const;
+export const ozonDeliverySources = ['ozon-logistics', 'ozon-pickup-planning', 'ozon-pickup-history'] as const;
+export const wbDeliverySources = ['wb-pickup', 'wb-dbs'] as const;
+export const inventorySources = ['platform-stock', 'seller-stock', 'supplies', 'warehouses', 'box', 'pallet', 'return', 'removal-stock', 'removal-supply', ...ozonDeliverySources, ...wbDeliverySources] as const;
 export type InventorySource = typeof inventorySources[number];
 export const supplyDetailSources = ['summary', 'items', 'packages', 'discrepancies'] as const;
 export type SupplyDetailSource = typeof supplyDetailSources[number];
@@ -31,6 +33,12 @@ const wbSupplyStates = ['Не запланирована', 'Запланиров
 
 export function safeInventoryPage(path: string, value: unknown): unknown {
   const payload = record(value);
+  if (/^\/api\/v3\/(?:click-collect|dbs)\/orders\/new$/.test(path)) {
+    return { orders: Array.isArray(payload.orders) ? list(payload.orders).map(order => ({
+      id: order.id, article: order.article, createdAt: order.createdAt, warehouseId: order.warehouseId,
+      ddate: order.ddate, deliveryType: order.deliveryType,
+    })) : undefined };
+  }
   if (path === '/api/v1/supplies' && Array.isArray(value)) return list(value).map(item => ({
     supplyID: item.supplyID, preorderID: item.preorderID, statusID: item.statusID,
     createDate: item.createDate, supplyDate: item.supplyDate, factDate: item.factDate,
@@ -65,6 +73,14 @@ async function request(url: string, keys: Keys, body?: object) {
 }
 
 async function wbInventory(source: InventorySource, keys: Keys, day: string): Promise<Page> {
+  if (source === 'wb-pickup' || source === 'wb-dbs') {
+    const kind = source === 'wb-pickup' ? 'click-collect' : 'dbs';
+    const payload = record(await request('https://marketplace-api.wildberries.ru/api/v3/' + kind + '/orders/new', keys));
+    return { rows: list(payload.orders).map(order => ({
+      id: str(order.id), article: str(order.article), date: str(order.createdAt),
+      deadline: str(order.ddate), warehouse: str(order.warehouseId), scheme: str(order.deliveryType),
+    })) };
+  }
   if (source === 'platform-stock' || source === 'seller-stock') {
     const payload = await request(wbAnalytics + (source === 'platform-stock' ? 'wb-warehouses' : 'seller-warehouses'), keys, { limit: 5000 });
     const items = payload === null ? [] : list(record(record(payload).data).items);
@@ -101,6 +117,30 @@ async function wbInventory(source: InventorySource, keys: Keys, day: string): Pr
 }
 
 async function ozonInventory(source: InventorySource, keys: Keys, from: string, to: string): Promise<Page> {
+  if (source === 'ozon-logistics') {
+    const info = record(await request(ozon + '/v1/seller/ozon-logistics/info', keys, {}));
+    if (typeof info.ozon_logistics_enabled !== 'boolean') throw new Error('Ozon не передал состояние подключения доставки.');
+    const schemas = Array.isArray(info.available_schemas) ? info.available_schemas.filter(item => item === 'FBO' || item === 'FBS') : [];
+    return { rows: [{ status: info.ozon_logistics_enabled ? 'Подключена' : 'Требуется подключение', scheme: schemas.join(', ') }] };
+  }
+  if (source === 'ozon-pickup-planning') {
+    const payload = record(await request(ozon + '/v1/warehouse/fbs/pickup/planning/list', keys, {}));
+    return { rows: list(record(payload.result).warehouses).map(row => ({
+      id: str(row.warehouse_id), warehouse: str(row.warehouse_name), deadline: str(row.last_pickup_plan_date_at),
+      status: row.is_pickup_planned === true ? 'Запланирован' : row.is_pickup_planned === false ? 'Не запланирован' : null,
+      ready: row.has_postings_to_be_planned === true ? 'Есть' : row.has_postings_to_be_planned === false ? 'Нет' : null,
+    })) };
+  }
+  if (source === 'ozon-pickup-history') {
+    const payload = record(await request(ozon + '/v1/warehouse/fbs/pickup/history/list', keys, { limit: 100 }));
+    const result = record(payload.result);
+    const statuses: Record<string, string> = { courier_called: 'Вызван продавцом', courier_cancelled: 'Вызов отменён',
+      courier_assigned: 'Назначен Ozon', courier_not_assigned: 'Не назначен' };
+    return { rows: list(result.history).map(row => ({
+      id: str(row.warehouse_id), warehouse: str(row.warehouse_name), date: str(row.planned_date),
+      status: statuses[str(row.status)] ?? str(row.status), updated: str(row.updated_at),
+    })), more: Boolean(result.cursor) };
+  }
   if (source === 'platform-stock' || source === 'seller-stock') {
     const overview = record(await request(ozon + '/v4/product/info/stocks', keys, { limit: 1000, filter: { visibility: 'ALL' } }));
     const items = list(overview.items);

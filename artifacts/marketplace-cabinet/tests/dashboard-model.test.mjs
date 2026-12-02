@@ -3,7 +3,20 @@ import assert from 'node:assert/strict';
 import { completeSum,change,calendarDays,metricCoverage,metricSum,sameMetricCohort,chartCoverage,dailyMetricSum,sameDailyMetricCohort } from '../src/lib/dashboard-model.ts';
 import {completedFinanceWindows,financePeriodAmounts,financeComparisonBaseline} from '../src/lib/finance-comparison.ts';
 import { coveredChartDates, dashboardDatePrefix, limitDashboardWindow, platformPeriodMetric } from '../src/lib/dashboard-model.ts';
-import { shopExpenseComparison } from '../src/lib/finance-overview.ts';
+import { financeMetric, shopExpenseComparison } from '../src/lib/finance-overview.ts';
+
+test('known zero on days without sales does not stand in for missing product costs', () => {
+  const day = (date, cost) => ({ date, cost });
+  const data = {
+    current: { from: '2026-11-01', to: '2026-11-02' },
+    previous: { from: '2026-10-30', to: '2026-10-31' },
+    shops: [{ current: { days: [day('2026-11-01', 0), day('2026-11-02', null)] },
+      previous: { days: [day('2026-10-30', 0), day('2026-10-31', 0)] } }],
+  };
+  assert.equal(financeMetric(data, 'cost').current, null);
+  assert.equal(financeMetric(data, 'cost').comparison, null);
+  assert.equal(financeMetric(data, 'cost').previous, 0);
+});
 
 test('store expense comparison pairs dates and does not add an expense category twice', () => {
   const overview = { current: { from: '2026-11-01', to: '2026-11-02' }, previous: { from: '2026-10-30', to: '2026-10-31' } };
