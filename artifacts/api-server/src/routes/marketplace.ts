@@ -1,5 +1,5 @@
 import { SyncDeferred, SyncRejected, mergeSyncStatuses } from '../lib/sync-context';
-import { sharedDataset, sharedPromotion, sharedSnapshot, savedFinanceWindows, datasetStatuses, reserveMarketplaceRequest, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, type SyncStatus } from '../lib/marketplace-sync';
+import { sharedDataset, sharedPromotion, sharedSnapshot, savedFinanceWindows, datasetStatuses, reserveMarketplaceRequest, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, type SyncStatus } from '../lib/marketplace-sync';
 import { getOzonFinanceReport, getOzonMarketplaceBuyoutCsv, ozonBuyoutReportUrl } from "../lib/marketplace-finance-ozon";
 import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
 import {
@@ -27,8 +27,8 @@ import type { loadMarketplaceNotices } from '../lib/marketplace-notices';
 import { documentId, documentExtension, getWbFinanceDocument, wbDocumentUrl, type loadWbFinanceDocuments } from '../lib/wb-finance-documents';
 import { changeOzonSellerActionActivity, loadOzonVoucherLink, ozonVoucherUrl, saveOzonSellerAction, sellerActionCommand, type loadOzonSellerActions, type loadOzonSellerActionProducts } from '../lib/ozon-seller-actions';
 import { prepareCardChanges, sendCardChanges } from '../lib/marketplace-card-update';
-import { campaignCommand, submitCampaignCommand, type Campaign, type CampaignDetailsData, type loadActionProducts, type loadOzonSearchTerms, type MarketingData } from '../lib/marketplace-promotion';
-import { downloadReport, loadOzonGeneratedReport, loadOzonFinanceDocument, loadOzonPlacementFile, ozonFinanceDocumentTypes, ozonReportWindow } from '../lib/ozon-generated-reports';
+import { actionProductCommand, actionProductCommands, campaignActions, campaignCommand, isOzonClickCampaign, ozonBudgetMode, submitActionProductCommand, submitCampaignCommand, type Campaign, type CampaignDetailsData, type loadActionProducts, type loadOzonSearchTerms } from '../lib/marketplace-promotion';
+import { downloadReport, loadOzonGeneratedReport, loadOzonFinanceDocument, loadOzonPlacementFile, ozonFinanceDocumentTypes, ozonPlacementReportParams, ozonReportWindow } from '../lib/ozon-generated-reports';
 import { placementReportColumns } from '../lib/ozon-report-table';
 import { createOzonDirectDraft, directSupplyRequest, directSupplyTarget, getOzonDirectDraft, getOzonDirectSupplyStatus,
   getOzonDirectTimeslots, requestOzonDirectSupply } from '../lib/ozon-direct-supply';
@@ -510,7 +510,7 @@ router.get('/marketplace/sales', async (req, res): Promise<void> => {
 });
 
 async function placementForStore(connection: MarketplaceConnection) {
-  return sharedDataset<Awaited<ReturnType<typeof loadOzonGeneratedReport>>>(connection, 'placement', { ...ozonReportWindow(), sourceVersion: 3 });
+  return sharedDataset<Awaited<ReturnType<typeof loadOzonGeneratedReport>>>(connection, 'placement', ozonPlacementReportParams());
 }
 
 async function placementCatalog(connection: MarketplaceConnection) {
@@ -974,7 +974,7 @@ router.post('/marketplace/inbox/reply', async (req, res): Promise<void> => {
 
 async function visibleCampaignDetails(connection: MarketplaceConnection, campaign: Campaign, canSeeFinance: boolean) {
   const isOzon = connection.marketplace === 'ozon';
-  const products = isOzon && (campaign.type === 'SKU' || campaign.type === 'CPC');
+  const products = isOzon && isOzonClickCampaign(campaign);
   let loaded: (CampaignDetailsData & { sync: SyncStatus }) | undefined;
   let detail: string | undefined;
   let pending = false;
@@ -1039,7 +1039,13 @@ router.get('/marketplace/promotion', async (req, res): Promise<void> => {
         campaigns: await Promise.all(data.campaigns.map(async campaign => {
           const base = { id: campaign.id, name: campaign.name, type: campaign.type, status: campaign.status, settings: campaign.settings, strategy: campaign.strategy, payment: campaign.payment, searchPlacement: campaign.searchPlacement };
           if (campaign.id !== campaignId) return base;
+          const platform = connection.marketplace as 'ozon' | 'wildberries';
           return { ...base, settings: [...campaign.settings, ...(canSeeFinance ? campaign.financeSettings ?? [] : [])],
+            ...(canManageCampaigns ? {
+              commands: campaignActions(platform, campaign),
+              placements: campaign.placements,
+              budgetMode: platform === 'ozon' ? ozonBudgetMode(campaign) : undefined,
+            } : {}),
             details: await visibleCampaignDetails(connection, campaign, canSeeFinance) };
         })),
         days: data.days.map(day => canSeeFinance ? day : { ...day, expense: null, orderAmount: null }),
@@ -1097,6 +1103,10 @@ router.post('/marketplace/promotion/campaign-command', requireCompanyFinance, as
     res.json({ ...result, message: result.accepted ? 'Площадка приняла запрос. Настройки обновятся после сверки.'
       : 'Площадка не подтвердила результат. Проверьте состояние кампании перед повторной отправкой.' });
   } catch (error) {
+    if (error instanceof SyncRejected && [401, 403].includes(error.status)) {
+      res.status(409).json({ error: 'Площадка отклонила доступ. Проверьте ключ и права на управление рекламой в подключениях API.' });
+      return;
+    }
     res.status(error instanceof SyncDeferred ? 429 : error instanceof SyncRejected ? 409 : 502).json({ error: errorMessage(error) });
   }
 });
@@ -1282,7 +1292,7 @@ router.get('/marketplace/promotion/actions/:actionId', async (req, res): Promise
   const canSeeFinance = ['owner', 'admin'].includes(req.companyRole ?? '') || Boolean(req.companyPermissions?.canSeeFinance);
   res.setHeader('Cache-Control', 'private, no-store');
   try {
-    const source = await sharedDataset<MarketingData>(connection, 'promotion', window);
+    const source = await sharedPromotion(connection, window.from, window.to);
     const action = source.actions.find(candidate => candidate.id === String(actionId));
     if (!action) { res.status(404).json({ error: 'Акция недоступна за этот период.' }); return; }
     if (connection.marketplace === 'wildberries' && action.type === 'auto') {
@@ -1302,14 +1312,58 @@ router.get('/marketplace/promotion/actions/:actionId', async (req, res): Promise
     const catalog = new Map(rows.map(row => [row.id, row]));
     const paid = connection.marketplace === 'ozon' && canSeeFinance
       ? await placementActionAmounts(connection).catch(() => new Map<string, number>()) : new Map<string, number>();
-    res.json({ ...result, products: result.products.map(product => {
+    const manages = ['owner', 'admin'].includes(req.companyRole ?? '');
+    const platform = connection.marketplace as 'ozon' | 'wildberries';
+    const voucher = action.voucher || /промокод|voucher|promo.?code/i.test(action.type + ' ' + action.name);
+    res.json({ ...result, voucher, products: result.products.map(product => {
       const card = catalog.get(product.id);
       return { ...product, price: canSeeFinance ? product.price : null, limit: canSeeFinance ? product.limit : null,
-        name: card?.name ?? null, sku: card?.sku ?? null, minimum: card?.minimum ?? null, placementAmount: paid.get(product.id) ?? null };
+        name: card?.name ?? null, sku: card?.sku ?? null, minimum: card?.minimum ?? null, placementAmount: paid.get(product.id) ?? null,
+        commands: manages && !result.sync.stale ? actionProductCommands(platform, action, product) : [] };
     }) });
   } catch (error) {
     if (error instanceof SyncDeferred) { res.status(202).json({ products: [], errors: [], nextAttemptAt: new Date(error.retryAt).toISOString() }); return; }
     res.status(502).json({ error: errorMessage(error) });
+  }
+});
+
+router.post('/marketplace/promotion/actions/:actionId/command', requireCompanyFinance, async (req, res): Promise<void> => {
+  if (!['owner', 'admin'].includes(req.companyRole ?? '')) {
+    res.status(403).json({ error: 'Менять участие в акциях могут владелец и администратор магазина.' }); return;
+  }
+  const storeId = storeIdFromRequest(req);
+  const actionId = Number(req.params.actionId);
+  const body: Record<string, unknown> = req.body && typeof req.body === 'object' ? req.body : {};
+  if (!storeId || !Number.isSafeInteger(actionId) || actionId <= 0 || body.confirmed !== true || typeof body.productId !== 'string') {
+    res.status(400).json({ error: 'Выберите товар и подтвердите действие.' }); return;
+  }
+  const [store] = (await Promise.all((['ozon', 'wildberries'] as const).map(platform =>
+    findConnections(companyIdFromRequest(req), platform, storeId, allowedStoreIds(req))
+  ))).flatMap(value => value ?? []);
+  if (!store) { res.status(404).json({ error: 'Магазин недоступен.' }); return; }
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    const window = dashboardWindow('current');
+    const source = await sharedPromotion(store, window.from, window.to);
+    const action = source.actions.find(candidate => candidate.id === String(actionId));
+    if (!action) { res.status(404).json({ error: 'Площадка не передала эту акцию.' }); return; }
+    const result = await sharedDataset<Awaited<ReturnType<typeof loadActionProducts>>>(store, 'action-products', { actionId });
+    const product = result.products.find(candidate => candidate.id === body.productId);
+    if (!product || result.sync.stale) { res.status(409).json({ error: 'Дождитесь актуальных данных о товаре в акции.' }); return; }
+    const platform = store.marketplace as 'ozon' | 'wildberries';
+    const operation = actionProductCommand(platform, action, product, body);
+    if (!operation) { res.status(400).json({ error: 'Проверьте цену, количество и доступность действия для этой акции.' }); return; }
+    const receipt = await submitActionProductCommand(platform, decryptCredentials(store.credentialsCiphertext), operation,
+      String(body.command), product.id, url => reserveMarketplaceRequest(store, url));
+    if (receipt.accepted || !receipt.rejected) await queueActionProductsRefresh(store, actionId).catch(() => undefined);
+    res.json({ ...receipt, message: receipt.accepted ? receipt.uploadId
+      ? 'ВБ принял задачу № ' + receipt.uploadId + '. Участие обновится после обработки.'
+      : 'Ozon подтвердил изменение. Список товаров обновляется.'
+      : receipt.rejected || 'Площадка не подтвердила результат. Проверьте участие товара перед повторной отправкой.' });
+  } catch (error) {
+    const access = error instanceof SyncRejected && [401, 403].includes(error.status);
+    res.status(error instanceof SyncDeferred ? 429 : error instanceof SyncRejected ? 409 : 502)
+      .json({ error: access ? 'Проверьте ключ API и права на управление акциями.' : errorMessage(error) });
   }
 });
 

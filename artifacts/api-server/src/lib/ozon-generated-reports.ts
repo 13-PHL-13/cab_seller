@@ -39,6 +39,10 @@ export function ozonReportWindow(now = Date.now()) {
   return { from: day(now - 30 * DAY), to: day(now - DAY) };
 }
 
+export function ozonPlacementReportParams() {
+  return { ...ozonReportWindow(), sourceVersion: 4 };
+}
+
 export function isOzonReportFile(value: string) {
   try {
     const url = new URL(value);

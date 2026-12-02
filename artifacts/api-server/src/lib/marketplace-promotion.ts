@@ -13,10 +13,13 @@ export type Campaign = {
   items?: CampaignItem[];
   financeSettings?: CampaignSetting[];
   strategy?: string;
+  placements?: string[];
+  canChangeProducts?: boolean;
+  budgetMode?: 'daily' | 'weekly';
 };
 export type CampaignDay = { id: string; date: string; orders: number | null; expense: number | null; orderAmount: number | null; placement?: string; views?: number | null; clicks?: number | null };
 export type SearchTerm = { text: string; views: number | null; clicks: number | null; buyers: number | null; orders: number | null };
-export type Action = { id: string; name: string; type: string; from: string; to: string; eligible: number | null; participating: number | null };
+export type Action = { id: string; name: string; type: string; from: string; to: string; eligible: number | null; participating: number | null; voucher?: boolean };
 export type MarketingData = { campaigns: Campaign[]; days: CampaignDay[]; actions: Action[]; errors: string[]; campaignReportVersion?: number };
 
 export function savedPromotionDays(
@@ -31,7 +34,10 @@ export function savedPromotionDays(
   }
   return saved;
 }
-export type ActionProduct = { id: string; inAction: boolean; price: number | null; limit: number | null };
+export type ActionProduct = {
+  id: string; inAction: boolean; price: number | null; limit: number | null;
+  stock?: number | null; minStock?: number | null; boost?: number | null; minBoost?: number | null; maxBoost?: number | null;
+};
 
 const record = (value: unknown): Json => value !== null && typeof value === 'object' ? value as Json : {};
 const list = (value: unknown): Json[] => Array.isArray(value) ? value.map(record) : [];
@@ -174,7 +180,8 @@ async function wbCampaigns(apiKey: string) {
       const canChangeNms = record(row.restrictions).canChangeNms;
       result.set(id, {
         id, name: text(info.name) || 'Кампания ' + id, status: text(row.status), type, payment: text(info.paymentType),
-        items, searchItems: items?.map(item => Number(item.id)).filter(Number.isSafeInteger),
+        items, placements, canChangeProducts: typeof canChangeNms === 'boolean' ? canChangeNms : undefined,
+        searchItems: items?.map(item => Number(item.id)).filter(Number.isSafeInteger),
         settings: [
           { name: 'Тип оплаты', value: type },
           { name: 'Зоны показов', value: placements.map(value => wbPlacements[value] ?? value).join(', ') },
@@ -248,6 +255,7 @@ async function ozonCampaigns(headers: Record<string, string>) {
       const payment = text(row.paymentType);
       result.set(id, {
         id, name: text(row.title) || 'Кампания ' + id, status: text(row.state), type: text(row.advObjectType || row.paymentType), strategy, payment,
+        budgetMode: (number(row.dailyBudget) ?? 0) > 0 && (number(row.weeklyBudget) ?? 0) === 0 ? 'daily' : 'weekly',
         searchPlacement: (Array.isArray(row.placement) ? row.placement : [row.placement]).includes('PLACEMENT_TOP_PROMOTION'),
         settings: [
           { name: 'Тип оплаты', value: paymentLabels[payment] ?? payment },
@@ -397,7 +405,8 @@ async function ozonActions(credentials: OzonStoreCredentials) {
   if (!Array.isArray(data.result)) throw new Error('Ozon не вернул список акций.');
   return list(data.result).flatMap((item): Action[] => {
     const id = text(item.id);
-    return id ? [{ id, name: text(item.title), type: text(item.action_type), from: text(item.date_start), to: text(item.date_end), eligible: number(item.potential_products_count), participating: number(item.participating_products_count) }] : [];
+    return id ? [{ id, name: text(item.title), type: text(item.action_type), from: text(item.date_start), to: text(item.date_end),
+      eligible: number(item.potential_products_count), participating: number(item.participating_products_count), voucher: item.is_voucher_action === true }] : [];
   });
 }
 
@@ -442,7 +451,11 @@ async function actionProductsPage(marketplace: 'ozon' | 'wildberries', credentia
       items = list(result.products);
       for (const item of items) {
         const id = text(item.id ?? item.product_id);
-        if (id) products.push({ id, inAction, price: inAction ? ozonMoney(item.action_price) : null, limit: ozonMoney(item.max_action_price) });
+        if (id) products.push({
+          id, inAction, price: ozonMoney(item.action_price), limit: ozonMoney(item.max_action_price),
+          boost: number(item.current_boost), minBoost: number(item.min_boost), maxBoost: number(item.max_boost),
+          stock: number(item.stock), minStock: number(item.min_stock),
+        });
       }
       const next = text(result.last_id);
       if (!next && items.length < 100) return products;
@@ -491,7 +504,9 @@ export async function loadMarketing(
   const headers = isWb ? undefined : performanceHeaders(credentials);
   const [campaigns, actions] = await Promise.all([
     recover('Кампании', isWb ? wbCampaigns(credentials.apiKey) : headers!.then(ozonCampaigns)),
-    recover('Акции', isWb ? wbActions(credentials.apiKey, from, to) : ozonActions(credentials)),
+    recover('Акции', isWb ? wbActions(credentials.apiKey, from,
+      to >= new Date().toISOString().slice(0, 10) ? new Date(Date.parse(to) + 14 * 86_400_000).toISOString().slice(0, 10) : to
+    ) : ozonActions(credentials)),
   ]);
   const days = campaigns.length
     ? await recover('Статистика', isWb ? wbDays(credentials.apiKey, campaigns, from, to) : headers!.then(value => ozonDays(value, from, to)))
@@ -507,6 +522,101 @@ function campaignMoney(value: unknown, scale: number) {
   if (typeof value !== 'string' || !/^\d{1,12}(?:[.,]\d{1,2})?$/.test(value)) return null;
   const amount = Math.round(Number(value.replace(',', '.')) * scale);
   return Number.isSafeInteger(amount) && amount > 0 ? amount : null;
+}
+
+export function actionProductCommands(platform: 'ozon' | 'wildberries', action: Action, product: ActionProduct) {
+  if (Date.parse(action.to) <= Date.now() || !Number.isFinite(Date.parse(action.to))) return [];
+  if (platform === 'wildberries') return action.type === 'regular' && !product.inAction ? ['add'] : [];
+  const voucher = action.voucher || /промокод|voucher|promo.?code/i.test(action.type + ' ' + action.name);
+  const byPrice = /эластичн|скидка на сток|elastic|stock.?discount/i.test(action.type + ' ' + action.name);
+  return [...(product.limit && product.limit > 0 ? [product.inAction ? 'price' : 'add'] : []),
+    ...(product.inAction && (voucher || (byPrice && product.limit && product.limit > 0)) ? ['remove'] : [])];
+}
+
+export function actionProductCommand(platform: 'ozon' | 'wildberries', action: Action, product: ActionProduct, input: Json) {
+  const command = text(input.command);
+  const actionId = wbId(action.id);
+  const productId = wbId(product.id);
+  if (!actionId || !productId || !actionProductCommands(platform, action, product).includes(command)) return null;
+  if (platform === 'wildberries') {
+    return { path: '/api/v1/calendar/promotions/upload', body: { data: {
+      promotionID: actionId, uploadNow: Date.parse(action.from) <= Date.now(), nomenclatures: [productId],
+    } } };
+  }
+  const voucher = action.voucher || /промокод|voucher|promo.?code/i.test(action.type + ' ' + action.name);
+  if (command === 'remove' && voucher) return { path: '/v2/actions/products/deactivate', body: { action_id: actionId, product_ids: [productId] } };
+  const limit = Math.round((product.limit ?? 0) * 100);
+  const price = campaignMoney(input.price, 100);
+  if (price === null || (command === 'remove' ? price <= limit : !limit || price > limit)) return null;
+  const stock = typeof input.stock === 'string' && /^\d{1,9}$/.test(input.stock) ? Number(input.stock) : null;
+  if (voucher && (stock === null || stock < Math.max(1, product.minStock ?? 0))) return null;
+  return { path: '/v1/actions/products/update', body: { action_id: actionId, products: [{
+    product_id: productId, action_price: { amount: (price / 100).toFixed(2), currency: 'RUB' }, ...(voucher ? { stock } : {}),
+  }] } };
+}
+
+export async function submitActionProductCommand(platform: 'ozon' | 'wildberries', credentials: OzonStoreCredentials,
+  operation: NonNullable<ReturnType<typeof actionProductCommand>>, command: string, productId: string,
+  reserve: (url: string) => Promise<(headers: Headers) => Promise<number>>): Promise<{ accepted: boolean; rejected?: string; uploadId?: string }> {
+  const wb = platform === 'wildberries';
+  const url = (wb ? 'https://dp-calendar-api.wildberries.ru' : 'https://api-seller.ozon.ru') + operation.path;
+  const headers: Record<string, string> = wb ? { Authorization: credentials.apiKey, 'Content-Type': 'application/json' }
+    : { 'Client-Id': credentials.clientId, 'Api-Key': credentials.apiKey, 'Content-Type': 'application/json' };
+  const defer = await reserve(url);
+  const response = await fetch(url, {
+    method: 'POST', headers, body: JSON.stringify(operation.body),
+    signal: AbortSignal.timeout(20_000), redirect: 'error',
+  }).catch(() => undefined);
+  if (!response || response.status === 408 || response.status >= 500) return { accepted: false };
+  if (response.status === 429) throw new SyncDeferred(await defer(response.headers), 'provider');
+  if (!response.ok) throw new SyncRejected(response.status);
+  const data = record(await response.json().catch(() => null));
+  if (wb) {
+    const uploadId = text(record(data.data).uploadID);
+    return { accepted: wbId(uploadId) !== null, uploadId };
+  }
+  const rejected = list(data.rejected).find(row => text(row.product_id) === productId);
+  const values = operation.path.endsWith('/deactivate') ? data.product_ids
+    : command === 'remove' ? data.deactivated_product_ids : data.active_product_ids;
+  return { accepted: !rejected && Array.isArray(values) && values.some(id => text(id) === productId),
+    ...(rejected ? { rejected: text(rejected.reason) || 'Ozon отклонил изменение товара.' } : {}) };
+}
+
+export type CampaignAction = 'rename' | 'dates' | 'budget' | 'daily-limit' | 'placements' | 'add' | 'remove' | 'bid' | 'start' | 'pause' | 'stop';
+
+const wbPayment = (campaign: Campaign) => {
+  const value = (campaign.payment || campaign.type).toLowerCase();
+  return ['cpc', 'оплата за клик', 'оплата за клики'].includes(value) ? 'cpc'
+    : ['cpm', 'оплата за показы'].includes(value) ? 'cpm' : '';
+};
+
+export function isOzonClickCampaign(campaign: Campaign): boolean {
+  const type = campaign.type.toUpperCase();
+  const payment = campaign.payment?.toUpperCase();
+  return (type === 'SKU' || type === 'CPC') && (!payment || payment === 'CPC');
+}
+
+export function campaignActions(platform: 'ozon' | 'wildberries', campaign: Campaign): CampaignAction[] {
+  if (platform === 'ozon') {
+    if (!isOzonClickCampaign(campaign) || ['CAMPAIGN_STATE_FINISHED', 'CAMPAIGN_STATE_ARCHIVED', 'CAMPAIGN_STATE_UNKNOWN'].includes(campaign.status)) return [];
+    return ['budget', 'dates', 'add', 'remove',
+      ...(['TARGET_BIDS', 'TARGET_CIR', 'TOP_PROMOTION'].includes(campaign.strategy ?? '') ? ['bid' as const] : []),
+      ...(campaign.status === 'CAMPAIGN_STATE_RUNNING' ? ['pause' as const] : ['start' as const])];
+  }
+  const payment = wbPayment(campaign);
+  if (!payment || !['4', '7', '8', '9', '11'].includes(campaign.status)) return [];
+  if (['7', '8'].includes(campaign.status)) return ['rename'];
+  return ['rename', 'budget', ...(payment === 'cpc' ? ['daily-limit' as const] : []),
+    ...(payment === 'cpm' && !campaign.placements?.includes('combined') ? ['placements' as const] : []),
+    ...(campaign.canChangeProducts !== false ? ['add' as const, 'remove' as const] : []), 'bid',
+    ...(campaign.status === '9' ? ['pause' as const] : ['start' as const]),
+    ...(['9', '11'].includes(campaign.status) ? ['stop' as const] : [])];
+}
+
+export function ozonBudgetMode(campaign: Campaign): 'daily' | 'weekly' {
+  if (campaign.budgetMode) return campaign.budgetMode;
+  const value = (name: string) => number(campaign.financeSettings?.find(setting => setting.name === name)?.value.replace('₽', '')) ?? 0;
+  return value('Дневной бюджет') > 0 && value('Недельный бюджет') === 0 ? 'daily' : 'weekly';
 }
 
 export function campaignCommand(platform: 'ozon' | 'wildberries', value: unknown, campaign?: Campaign): CampaignRequest | null {
@@ -537,16 +647,24 @@ export function campaignCommand(platform: 'ozon' | 'wildberries', value: unknown
       } };
     }
   }
-  if (!campaign || !campaignDigits.test(campaign.id)) return null;
+  if (!campaign || !campaignDigits.test(campaign.id) || !campaignActions(platform, campaign).includes(command as CampaignAction)) return null;
   const id = campaign.id;
   if (wb) {
     const advertId = wbId(id);
-    if (!advertId || !['cpc', 'cpm', 'Оплата за клики', 'Оплата за показы'].includes(campaign.payment ?? campaign.type) || !['4', '7', '9', '11'].includes(campaign.status)) return null;
+    if (!advertId) return null;
     if (command === 'rename' && title && title.length <= 100) return { path: '/adv/v0/rename', method: 'POST', body: { advertId, name: title } };
     if (command === 'budget' && budget && /^\d{1,12}$/.test(text(input.amount)) && [0, 1, 3].includes(Number(input.funding))) {
       return { path: '/adv/v1/budget/deposit?id=' + id, method: 'POST', body: { sum: budget, type: Number(input.funding), return: true } };
     }
-    if (command === 'start' || command === 'pause') return { path: '/adv/v0/' + command + '?id=' + id, method: 'GET' };
+    if (command === 'start' || command === 'pause' || command === 'stop') return { path: '/adv/v0/' + command + '?id=' + id, method: 'GET' };
+    if (command === 'daily-limit') {
+      const limit = campaignMoney(input.amount, 100);
+      if (input.enabled === 'off') return { path: '/api/advert/v0/daily-limits', method: 'PUT', body: { advertIds: [advertId], enabled: false } };
+      if (input.enabled === 'on' && limit && limit >= 1000) return {
+        path: '/api/advert/v0/daily-limits', method: 'PUT',
+        body: { advertIds: [advertId], enabled: true, dailyLimit: limit, carryOverEnabled: input.carryOver === 'on' },
+      };
+    }
     if (command === 'placements' && zonesValid) return { path: '/adv/v0/auction/placements', method: 'PUT', body: {
       placements: [{ advert_id: advertId, placements: { search: placements.includes('search'), recommendations: placements.includes('recommendations') } }],
     } };
@@ -555,22 +673,24 @@ export function campaignCommand(platform: 'ozon' | 'wildberries', value: unknown
     } };
     const bid = campaignMoney(input.amount, 100);
     if (command === 'bid' && productsValid && bid && /^[a-z]+$/.test(text(input.placement)) &&
-        ['search', 'recommendations', 'combined'].includes(text(input.placement))) return {
+        ['search', 'recommendations', 'combined'].includes(text(input.placement)) &&
+        (!campaign.placements?.length || campaign.placements.includes(text(input.placement)))) return {
       path: '/api/advert/v1/bids', method: 'PATCH', body: {
         bids: [{ advert_id: advertId, nm_bids: productIds.map(nmId => ({ nm_id: Number(nmId), bid_kopecks: bid, placement: input.placement })) }],
       },
     };
     return null;
   }
-  if (campaign.type !== 'SKU' || (campaign.payment && campaign.payment !== 'CPC') ||
-      ['CAMPAIGN_STATE_ARCHIVED', 'CAMPAIGN_STATE_FINISHED'].includes(campaign.status)) return null;
   const path = root + '/' + id;
   if (command === 'start' || command === 'pause') return { path: path + (command === 'start' ? '/activate' : '/deactivate'), method: 'POST', body: {} };
-  if (command === 'budget' && budget) return { path, method: 'PATCH', body: { weeklyBudget: String(budget) } };
+  if (command === 'budget' && budget) return { path, method: 'PATCH', body: { [ozonBudgetMode(campaign) === 'daily' ? 'dailyBudget' : 'weeklyBudget']: String(budget) } };
   if (command === 'dates') {
     const dates = [text(input.from), text(input.to)];
     const valid = (date: string) => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
-    if (dates.every(valid) && dates[0] <= dates[1]) return { path, method: 'PATCH', body: { fromDate: dates[0], toDate: dates[1] } };
+    const [fromDate, toDate] = dates;
+    if ((fromDate || toDate) && dates.every(date => !date || valid(date)) && (!fromDate || !toDate || fromDate <= toDate)) {
+      return { path, method: 'PATCH', body: { ...(fromDate ? { fromDate } : {}), ...(toDate ? { toDate } : {}) } };
+    }
   }
   if (productsValid && command === 'add') return { path: path + '/products', method: 'POST', body: { bids: productIds.map(sku => ({ sku })) } };
   if (productsValid && command === 'remove') return { path: path + '/products/delete', method: 'POST', body: { sku: productIds } };
@@ -600,6 +720,16 @@ export async function submitCampaignCommand(platform: 'ozon' | 'wildberries', cr
   if (response.status === 429) throw new SyncDeferred(await defer(response.headers), 'provider');
   if (!response.ok) throw new SyncRejected(response.status);
   const result: unknown = await response.json().catch(() => null);
+  if (platform === 'wildberries' && operation.path === '/api/advert/v0/daily-limits') {
+    const limits = list(record(result).adverts);
+    const rejected = limits.find(row => row.belowMinLimit === true);
+    if (rejected) {
+      const minimum = number(rejected.requiredLimit);
+      throw new Error(minimum === null ? 'ВБ отклонил слишком низкий дневной лимит.' : 'Дневной лимит ниже минимума ВБ: ' +
+        (minimum / 100).toLocaleString('ru-RU') + ' в валюте магазина.');
+    }
+    if (!limits.length) return { accepted: false, campaignId: null };
+  }
   const id = text(record(result).campaignId ?? result);
   return { accepted: true, campaignId: campaignDigits.test(id) ? id : null };
 }
