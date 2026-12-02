@@ -157,9 +157,9 @@ export function placementReportColumns(content: Buffer) {
   for (const table of placementTables(content)) {
     for (const row of table.slice(0, 120)) {
       const labels = row.filter(value => {
-        const text = value.trim();
-        return text.length <= 100 && (skuHeader.test(normalizedHeader(text)) ||
-          /^(?:артикул|название|наименование|склад|кластер|дата|период|количество|размещение|стоимость|сумма|всего|итого|начислено|плата|к оплате|объ[её]м|литр|хранение|литробонусы)(?:$|\s|[(),.])/iu.test(text));
+        const text = normalizedHeader(value);
+        return text.length <= 100 && (skuHeader.test(text) ||
+          /^(?:артикул|название|наименование|склад|кластер|дата|период|количество|размещение|стоимость|сумма|всего|итого|начислено|начисленная стоимость|плата|к оплате|объем|литр|хранение|литробонусы)(?:$|\s|[(),.])/u.test(text));
       }).map(value => value.trim());
       if (labels.length >= 2 && labels.some(value => skuHeader.test(normalizedHeader(value)) || articleHeader.test(normalizedHeader(value)))) {
         return [...new Set(labels)].slice(0, 24);
@@ -173,7 +173,7 @@ export type OzonTableAmount = { sku: string; sellerSku: string; name: string; am
 
 export function parseOzonTableAmounts(content: Buffer, kind: 'placement' | 'buyer-price'): OzonTableAmount[] {
   const amountColumn = kind === 'placement'
-    ? /^(?:(?:итого )?(?:сумма|стоимость|затраты)(?: за| на)? (?:платн(?:ое|ого) )?размещени[ея](?: товаров)?(?: на складах (?:ozon|озон))?|(?:плата|начислено|к оплате) за размещение)(?:[, (].*)?$/
+    ? /^(?:(?:итого )?(?:сумма|стоимость|начисленная стоимость|затраты)(?: за| на)? (?:платн(?:ое|ого) )?размещени[ея](?: товаров)?(?: на складах (?:ozon|озон))?|(?:плата|начислено|к оплате) за размещение)(?:[, (].*)?$/
     : /^цена на сайте(?:[, (].*)?$/;
   let rows: string[][] = [];
   let fields: ReturnType<typeof columns> = null;

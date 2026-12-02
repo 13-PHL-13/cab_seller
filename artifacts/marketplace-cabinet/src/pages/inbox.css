@@ -1,0 +1,21 @@
+.inbox-page, .inbox-list { display: grid; gap: 16px; min-width: 0; }
+.inbox-nav { margin: 0; }
+.inbox-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); gap: 12px; }
+.inbox-overview-card { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.inbox-overview-card h2 { display: flex; align-items: center; gap: 8px; font-size: 1rem; }
+.inbox-overview-card h2 svg { color: var(--brand); flex: none; }
+.inbox-overview-card > .btn-card-action { margin-top: auto; }
+.inbox-store-count a { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; }
+.inbox-entry { border-top: 1px solid var(--border); }
+.inbox-entry > summary, .inbox-chat-row {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 12px 0; cursor: pointer; text-align: left;
+}
+.inbox-entry > summary::-webkit-details-marker { display: none; }
+.inbox-entry-summary, .inbox-entry-body { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.inbox-entry-body { padding: 0 0 12px; }
+.inbox-entry > summary svg, .inbox-chat-row svg { flex: none; }
+.inbox-entry[open] > summary svg, .inbox-chat-row[aria-expanded="true"] svg { transform: rotate(180deg); }
+.inbox-entry[open] > summary .inbox-preview { display: none; }
+.inbox-entry-meta { color: var(--muted); font-size: 0.813rem; }
+.inbox-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }

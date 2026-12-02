@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadAttention } from './marketplace-attention.ts';
-import { campaignCommand, type Campaign } from './marketplace-promotion.ts';
-import { syncContext } from './sync-context.ts';
+import { actionProductCommand, campaignCommand, type Action, type ActionProduct, type Campaign } from './marketplace-promotion.ts';
+import { assertReplaySafe, syncContext } from './sync-context.ts';
 import { loadInventory, safeInventoryPage } from './marketplace-inventory.ts';
 import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
@@ -34,6 +34,41 @@ test('campaign writes use provider units and keep WB deposits separate from Ozon
   assert.equal(campaignCommand('wildberries', { command: 'budget', amount: '1500.25', funding: '1' }, wb), null);
   assert.equal(campaignCommand('ozon', { command: 'start' }, { ...ozon, status: 'CAMPAIGN_STATE_ARCHIVED' }), null);
   assert.equal(campaignCommand('ozon', { command: 'append', productIds: ['42'] }, ozon), null);
+});
+
+test('campaign commands follow WB status and protect non-replayable actions', () => {
+  const wb: Campaign = { id: '101', name: 'Test', type: 'cpc', status: '11', settings: [], placements: ['search'] };
+  assert.deepEqual(campaignCommand('wildberries', { command: 'stop' }, wb), { path: '/adv/v0/stop?id=101', method: 'GET' });
+  assert.throws(() => assertReplaySafe('https://advert-api.wildberries.ru/adv/v0/stop?id=101', 'GET'));
+  assert.equal(campaignCommand('wildberries', { command: 'pause' }, wb), null);
+  assert.equal(campaignCommand('wildberries', { command: 'stop' }, { ...wb, status: '7' }), null);
+  assert.equal(campaignCommand('wildberries', { command: 'bid', amount: '10', productIds: ['42'], placement: 'recommendations' }, wb), null);
+  assert.deepEqual(campaignCommand('wildberries', { command: 'daily-limit', amount: '19,50', enabled: 'on', carryOver: 'on' }, wb),
+    { path: '/api/advert/v0/daily-limits', method: 'PUT', body: { advertIds: [101], enabled: true, dailyLimit: 1950, carryOverEnabled: true } });
+});
+
+test('existing Ozon campaigns can change a single date and their current budget type', () => {
+  const ozon: Campaign = { id: '102', name: 'Test', type: 'SKU', status: 'CAMPAIGN_STATE_RUNNING', settings: [], budgetMode: 'daily' };
+  assert.deepEqual(campaignCommand('ozon', { command: 'budget', amount: '550' }, ozon),
+    { path: '/api/client/campaign/102', method: 'PATCH', body: { dailyBudget: '550000000' } });
+  assert.deepEqual(campaignCommand('ozon', { command: 'dates', to: '2026-12-31' }, ozon),
+    { path: '/api/client/campaign/102', method: 'PATCH', body: { toDate: '2026-12-31' } });
+  assert.equal(campaignCommand('ozon', { command: 'dates', to: '2026-02-31' }, ozon), null);
+});
+
+test('marketplace actions validate thresholds and use the current provider methods', () => {
+  const action: Action = { id: '102', name: 'Эластичный бустинг', type: 'elastic', from: '2000-01-01', to: '2099-01-01', eligible: 1, participating: 1 };
+  const product: ActionProduct = { id: '201', inAction: true, price: 100, limit: 150 };
+  assert.deepEqual(actionProductCommand('ozon', action, product, { command: 'price', price: '123,45' }), {
+    path: '/v1/actions/products/update', body: { action_id: 102, products: [{ product_id: 201, action_price: { amount: '123.45', currency: 'RUB' } }] },
+  });
+  assert.equal(actionProductCommand('ozon', action, product, { command: 'price', price: '150,01' }), null);
+  assert.equal(actionProductCommand('ozon', action, product, { command: 'remove', price: '150' }), null);
+  assert.deepEqual(actionProductCommand('ozon', { ...action, voucher: true }, product, { command: 'remove' }),
+    { path: '/v2/actions/products/deactivate', body: { action_id: 102, product_ids: [201] } });
+  assert.deepEqual(actionProductCommand('wildberries', { ...action, type: 'regular' }, { ...product, inAction: false }, { command: 'add' }),
+    { path: '/api/v1/calendar/promotions/upload', body: { data: { promotionID: 102, uploadNow: true, nomenclatures: [201] } } });
+  assert.equal(actionProductCommand('wildberries', { ...action, type: 'regular' }, product, { command: 'remove' }), null);
 });
 
 test('seller action requests keep create and edit contracts distinct', () => {
@@ -96,4 +131,15 @@ test('placement reads UTF-16 exports and rejects ambiguous money columns', () =>
   assert.deepEqual(parseOzonTableAmounts(content, 'placement'), [{ sku: '123', sellerSku: 'ЧГД121', name: '', amount: 400.25 }]);
   const ambiguous = Buffer.from('Ozon SKU;Плата за размещение;Стоимость размещения\n123;100;300');
   assert.throws(() => parseOzonTableAmounts(ambiguous, 'placement'), /не найдены столбцы/);
+});
+
+test('placement sums current FBO product-report charges across days and warehouses', () => {
+  const content = Buffer.from([
+    'Дата;SKU;Артикул;Категория товара;Описательный тип;Склад;Признак товара;Суммарный объем в миллилитрах;Кол-во экземпляров;Платный объем в миллилитрах;Кол-во платных экземпляров;"Начисленная\nстоимость\nразмещения"',
+    '01.12.2026;123;ABC;Дом;Чехол;Склад 1;;68000;12;32000;5;400,25',
+    '02.12.2026;123;ABC;Дом;Чехол;Склад 2;;40000;9;12000;2;9,75',
+    '02.12.2026;456;DEF;Дом;Чехол;Склад 2;;16000;3;0;0;0',
+  ].join('\n'));
+  assert.deepEqual(parseOzonTableAmounts(content, 'placement'), [{ sku: '123', sellerSku: 'ABC', name: '', amount: 410 }]);
+  assert.ok(placementReportColumns(content).some(value => value.replace(/\s+/g, ' ') === 'Начисленная стоимость размещения'));
 });
