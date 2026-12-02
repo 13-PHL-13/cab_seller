@@ -119,6 +119,7 @@ export function assertReplaySafe(url: string, method: string): void {
     'GET https://returns-api.wildberries.ru/api/v1/claims',
     'GET https://marketplace-api.wildberries.ru/api/v3/click-collect/orders/new',
     'GET https://marketplace-api.wildberries.ru/api/v3/dbs/orders/new',
+    'GET https://marketplace-api.wildberries.ru/api/v3/dbw/orders/new',
     'GET https://feedbacks-api.wildberries.ru/api/v1/questions',
     'GET https://feedbacks-api.wildberries.ru/api/v1/feedbacks',
     'GET https://buyer-chat-api.wildberries.ru/api/v1/seller/chats',
