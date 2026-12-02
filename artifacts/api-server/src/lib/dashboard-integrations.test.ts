@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { crc32 } from 'node:zlib';
 import { loadAttention } from './marketplace-attention.ts';
 import { actionProductCommand, campaignCommand, type Action, type ActionProduct, type Campaign } from './marketplace-promotion.ts';
 import { assertReplaySafe, syncContext } from './sync-context.ts';
@@ -142,4 +143,43 @@ test('placement sums current FBO product-report charges across days and warehous
   ].join('\n'));
   assert.deepEqual(parseOzonTableAmounts(content, 'placement'), [{ sku: '123', sellerSku: 'ABC', name: '', amount: 410 }]);
   assert.ok(placementReportColumns(content).some(value => value.replace(/\s+/g, ' ') === 'Начисленная стоимость размещения'));
+});
+
+test('placement reads XLSX rows with implicit cell addresses and blank cells', () => {
+  const name = Buffer.from('xl/worksheets/sheet1.xml');
+  const sheet = Buffer.from(
+    '<worksheet><sheetData>' +
+    '<row><c t="inlineStr"><is><t>SKU</t></is></c><c/>' +
+    '<c t="inlineStr"><is><t>Артикул продавца</t></is></c>' +
+    '<c t="inlineStr"><is><t>Сумма размещения</t></is></c></row>' +
+    '<row><c><v>100</v></c><c t="s"/><c t="inlineStr"><is><t>DEMO</t></is></c><c><v>12.5</v></c></row>' +
+    '<row><c r="A3"><v>100</v></c><c r="C3" t="inlineStr"><is><t>DEMO</t></is></c><c><v>4.25</v></c></row>' +
+    '</sheetData></worksheet>',
+  );
+  const checksum = crc32(sheet);
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt32LE(checksum, 14);
+  local.writeUInt32LE(sheet.length, 18);
+  local.writeUInt32LE(sheet.length, 22);
+  local.writeUInt16LE(name.length, 26);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(20, 4);
+  central.writeUInt16LE(20, 6);
+  central.writeUInt32LE(checksum, 16);
+  central.writeUInt32LE(sheet.length, 20);
+  central.writeUInt32LE(sheet.length, 24);
+  central.writeUInt16LE(name.length, 28);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(1, 8);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(central.length + name.length, 12);
+  end.writeUInt32LE(local.length + name.length + sheet.length, 16);
+  const workbook = Buffer.concat([local, name, sheet, central, name, end]);
+
+  assert.deepEqual(parseOzonTableAmounts(workbook, 'placement'),
+    [{ sku: '100', sellerSku: 'DEMO', name: '', amount: 16.75 }]);
 });
