@@ -19,7 +19,7 @@ import { completedFinanceWindows, dashboardWindow, dashboardStoreData } from '..
 import { applyWbOrderFeed, wbOrderFeedWindow, type loadWbOrderFeed, type OrderSource } from '../lib/marketplace-orders';
 import type { loadAttention } from '../lib/marketplace-attention';
 import { isInboxTab, wbReply, type loadInbox, type loadChatEvents } from '../lib/marketplace-inbox';
-import { inventorySources, supplyDetailSources, type InventorySource, type SupplyDetailSource, type loadInventory, type loadSupplyDetail } from '../lib/marketplace-inventory';
+import { inventorySources, supplyDetailSources, wbDeliverySources, type InventorySource, type SupplyDetailSource, type loadInventory, type loadSupplyDetail } from '../lib/marketplace-inventory';
 import { changeMarketplaceStock, validateStockChange } from '../lib/marketplace-stock-edit';
 import { WbDraftError, changeWbSupplyDraft, checkWbDraftChange, listWbSupplyDrafts, validWbDraftId } from '../lib/wb-supply-drafts';
 import { isQualitySource, qualitySources, type loadQuality } from '../lib/marketplace-quality';
@@ -30,6 +30,8 @@ import { prepareCardChanges, sendCardChanges } from '../lib/marketplace-card-upd
 import { campaignCommand, submitCampaignCommand, type Campaign, type CampaignDetailsData, type loadActionProducts, type loadOzonSearchTerms, type MarketingData } from '../lib/marketplace-promotion';
 import { downloadReport, loadOzonGeneratedReport, loadOzonFinanceDocument, loadOzonPlacementFile, ozonFinanceDocumentTypes, ozonReportWindow } from '../lib/ozon-generated-reports';
 import { placementReportColumns } from '../lib/ozon-report-table';
+import { createOzonDirectDraft, directSupplyRequest, directSupplyTarget, getOzonDirectDraft, getOzonDirectSupplyStatus,
+  getOzonDirectTimeslots, requestOzonDirectSupply } from '../lib/ozon-direct-supply';
 import type { loadOzonAdvertisingPhrases } from '../lib/ozon-ad-phrases';
 import type { MarketplaceConnection } from '@workspace/db';
 import { cogsProductMarketplacesTable } from "@workspace/db/schema";
@@ -615,7 +617,7 @@ router.get(['/marketplace/inventory', '/marketplace/sales/delivery'], async (req
   const storeId = storeIdFromRequest(req);
   const source = req.query.source as InventorySource;
   if ((req.query.storeId !== undefined && !storeId) || !inventorySources.includes(source) ||
-      (req.path === '/marketplace/sales/delivery' && source !== 'wb-pickup' && source !== 'wb-dbs')) {
+      (req.path === '/marketplace/sales/delivery' && !wbDeliverySources.some(item => item === source))) {
     res.status(400).json({ error: 'Выберите магазин и складской отчёт.' }); return;
   }
   const removal = source === 'removal-stock' || source === 'removal-supply';
@@ -626,8 +628,8 @@ router.get(['/marketplace/inventory', '/marketplace/sales/delivery'], async (req
   const kinds: Marketplace[] = ozonOnly ? ['ozon'] : tariff || source.startsWith('wb-') ? ['wildberries'] : ['ozon', 'wildberries'];
   const stores = (await Promise.all(kinds.map(kind => findConnections(companyIdFromRequest(req), kind, storeId, allowedStoreIds(req))))).flatMap(group => group ?? []);
   const dates = removal ? completedFinanceWindows().current : tariff ? { to: dashboardWindow('current').to } : {};
-  const sourceVersion = source === 'platform-stock' ? { sourceVersion: 3 }
-    : ['seller-stock', 'supplies', 'wb-pickup', 'wb-dbs'].includes(source) ? { sourceVersion: 2 } : {};
+  const sourceVersion = source === 'platform-stock' ? { sourceVersion: 4 }
+    : ['seller-stock', 'supplies', ...wbDeliverySources].includes(source) ? { sourceVersion: 2 } : {};
   const shops = await Promise.all(stores.map(async connection => {
     const shop = { id: connection.id, name: connection.storeName, marketplace: connection.marketplace };
     try {
@@ -640,6 +642,40 @@ router.get(['/marketplace/inventory', '/marketplace/sales/delivery'], async (req
   }));
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ shops, ...dates });
+});
+
+router.post('/marketplace/inventory/ozon-direct-draft', async (req, res): Promise<void> => {
+  const storeId = storeIdFromRequest(req);
+  const isRead = req.body?.draftId !== undefined;
+  const draftId = isRead ? Number(req.body.draftId) : 0;
+  const payload = isRead ? null : directSupplyRequest(req.body);
+  const action = req.body?.action ?? 'draft';
+  const target = action === 'slots' || action === 'submit' ? directSupplyTarget(req.body) : null;
+  if (!['owner', 'admin'].includes(req.companyRole ?? '')) {
+    res.status(403).json({ error: 'Вы можете создавать черновики поставок с ролью владельца или администратора.' }); return;
+  }
+  if (!storeId || !['draft', 'slots', 'submit', 'status'].includes(action) ||
+      (isRead ? !Number.isSafeInteger(draftId) || draftId <= 0 : !payload || action !== 'draft') ||
+      ((action === 'slots' || action === 'submit') && !target) ||
+      (action === 'submit' && ![req.body.start, req.body.end].every(value => typeof value === 'string' && value.length <= 40))) {
+    res.status(400).json({ error: 'Проверьте магазин, товар, количество и кластер поставки.' }); return;
+  }
+  const [connection] = await findConnections(companyIdFromRequest(req), 'ozon', storeId, allowedStoreIds(req)) ?? [];
+  if (!connection) { res.status(404).json({ error: 'Магазин Ozon недоступен.' }); return; }
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    const reserve = (url: string) => reserveMarketplaceRequest(connection, url);
+    if (payload) res.json(await createOzonDirectDraft(connection, payload, reserve));
+    else if (action === 'slots' && target) res.json(await getOzonDirectTimeslots(connection, target, reserve));
+    else if (action === 'submit' && target) res.json(await requestOzonDirectSupply(connection, target, req.body.start, req.body.end, reserve));
+    else if (action === 'status') res.json(await getOzonDirectSupplyStatus(connection, draftId, reserve));
+    else res.json(await getOzonDirectDraft(connection, draftId, reserve));
+  } catch (error) {
+    const status = error instanceof SyncDeferred ? 429 : error instanceof SyncRejected && [403, 409].includes(error.status) ? error.status : 502;
+    res.status(status).json({ error: status === 409 ? 'Интервал больше недоступен. Обновите список интервалов.'
+      : status === 403
+        ? 'У ключа Ozon нет доступа к черновикам поставок FBO.' : errorMessage(error) });
+  }
 });
 
 router.get('/marketplace/inventory/wb-drafts', async (req, res): Promise<void> => {

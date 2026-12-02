@@ -11,7 +11,7 @@ import { applyCatalogSnapshot } from './store-catalog';
 import type { ImportedMarketplaceProduct } from './marketplace-catalog';
 import { safeAttentionPage } from './marketplace-attention';
 import { safeInboxPage } from './marketplace-inbox';
-import { safeInventoryPage, type InventorySource, type SupplyDetailSource } from './marketplace-inventory';
+import { safeInventoryPage, wbDeliverySources, type InventorySource, type SupplyDetailSource } from './marketplace-inventory';
 import { savedPromotionDays, type MarketingData } from './marketplace-promotion';
 import { qualitySources, safeQualityPage, type QualitySource } from './marketplace-quality';
 import { safeNoticePage } from './marketplace-notices';
@@ -544,7 +544,7 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   const pageId = hash(`${connection.companyId}:${connection.id}:${job.revision}:${init.method ?? 'GET'}:${url}:${String(init.body ?? '')}`);
   const refreshByGeneration = job.kind === 'ozon-seller-actions' || job.kind === 'campaign-details'
     || (job.kind === 'promotion' && (path === '/api/client/campaign' || path === '/api/advert/v3/adverts'))
-    || (job.kind === 'inventory' && ['wb-pickup', 'wb-dbs'].includes(job.params.inventorySource ?? ''))
+    || (job.kind === 'inventory' && wbDeliverySources.some(source => source === job.params.inventorySource))
     || (job.kind === 'inventory' && job.params.inventorySource === 'seller-stock'
     && (path.endsWith('/seller-warehouses') || path === '/v2/product/info/stocks-by-warehouse/fbs'));
   const cached = await pool.query(`
@@ -749,7 +749,7 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
     add('promotion', current);
     add('promotion', previous);
     for (const inventorySource of ['platform-stock', 'seller-stock', 'supplies', 'warehouses'] as const) {
-      add('inventory', { inventorySource, ...(inventorySource !== 'warehouses' ? { sourceVersion: inventorySource === 'platform-stock' ? 3 : 2 } : {}) });
+      add('inventory', { inventorySource, ...(inventorySource !== 'warehouses' ? { sourceVersion: inventorySource === 'platform-stock' ? 4 : 2 } : {}) });
     }
     for (const qualitySource of Object.keys(qualitySources) as QualitySource[]) {
       if (qualitySources[qualitySource].marketplace === connection.marketplace) {
@@ -764,7 +764,7 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       add('search-terms', { ...current, sourceVersion: 2 });
       add('search-terms', { ...previous, sourceVersion: 2 });
       for (const inventorySource of ['box', 'pallet', 'return'] as const) add('inventory', { inventorySource, to: current.to });
-      for (const inventorySource of ['wb-pickup', 'wb-dbs'] as const) add('inventory', { inventorySource, sourceVersion: 2 });
+      for (const inventorySource of wbDeliverySources) add('inventory', { inventorySource, sourceVersion: 2 });
       for (const inboxTab of ['feedbacks', 'questions']) {
         for (const answered of [false, true]) add('wb-inbox', { inboxTab, answered, page: 0 });
       }

@@ -3,6 +3,7 @@ import { Link, useLocation, useSearch } from 'wouter';
 import { useCollaboration } from '@/components/CollaborationProvider';
 import { workspaceRequest } from '@/lib/collaboration-api';
 import { WbSupplyDrafts } from './WbSupplyDrafts';
+import { OzonDirectDraft } from './OzonDirectDraft';
 
 type Row = Record<string, string | number | null>;
 type Shop = { id: number; name: string; marketplace: string; rows?: Row[]; more?: boolean; error?: string; waiting?: boolean;
@@ -37,6 +38,8 @@ const reports: Record<string, { title: string; columns: Column[] }> = {
     columns: [['id', 'Задание'], ['article', 'Артикул'], ['date', 'Создано'], ['deadline', 'Дата самовывоза'], ['warehouse', 'ID склада']] },
   'wb-dbs': { title: 'Новые заказы ВБ с доставкой продавца',
     columns: [['id', 'Задание'], ['article', 'Артикул'], ['date', 'Создано'], ['scheme', 'Тип доставки'], ['warehouse', 'ID склада']] },
+  'wb-dbw': { title: 'Новые заказы с доставкой курьером ВБ',
+    columns: [['id', 'Задание'], ['article', 'Артикул'], ['date', 'Создано'], ['warehouse', 'ID склада']] },
   box: { title: 'ВБ · Короба',
     columns: [['warehouse', 'Склад'], ['boxDeliveryBase', 'Доставка, базовый тариф'], ['boxDeliveryLiter', 'Доставка за литр'],
       ['boxStorageBase', 'Хранение, базовый тариф'], ['boxStorageLiter', 'Хранение за литр']] },
@@ -57,6 +60,7 @@ const formatField = (value: string | number | null | undefined) => {
 
 type Replenishment = {
   article: string; title: string; region: string; available: number; transit: number; demand: number; quantity: number;
+  sku: number; clusterId: number;
 };
 
 function replenishment(rows: Row[], days: number): Replenishment[] {
@@ -79,7 +83,8 @@ function replenishment(rows: Row[], days: number): Replenishment[] {
     const transit = rows.reduce((sum, row) => sum + Number(row.confirmedTransit), 0);
     const quantity = Math.max(0, Math.ceil(demand * days) - available - transit);
     return quantity > 0 ? [{ article: String(first.article), title: String(first.title || ''), region: String(first.region || first.clusterId),
-      available, transit, demand, quantity }] : [];
+      available, transit, demand, quantity,
+      sku: rows.every(row => row.sku === first.sku) ? Number(first.sku) : 0, clusterId: Number(first.clusterId) }] : [];
   }).sort((a, b) => b.quantity - a.quantity);
 }
 
@@ -91,7 +96,7 @@ function useInventory(source: string, store: string, revision: number) {
     let timer: number | undefined;
     async function load() {
       try {
-        const path = source === 'wb-pickup' || source === 'wb-dbs' ? '/api/marketplace/sales/delivery' : '/api/marketplace/inventory';
+        const path = ['wb-pickup', 'wb-dbs', 'wb-dbw'].includes(source) ? '/api/marketplace/sales/delivery' : '/api/marketplace/inventory';
         const data = await workspaceRequest<Result>(path + '?' + key, { signal: controller.signal });
         if (controller.signal.aborted) return;
         setState({ key, data });
@@ -204,6 +209,9 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
 
 function FboReplenishment({ store, region, article }: { store: string; region?: string; article?: string }) {
   const result = useInventory('platform-stock', store, 0);
+  const { workspace } = useCollaboration();
+  const canDraft = workspace?.role === 'owner' || workspace?.role === 'admin';
+  const [draftProposal, setDraftProposal] = useState<{ shop: Shop; row: Replenishment }>();
   const [horizon, setHorizon] = useState('14');
   const [buffer, setBuffer] = useState('7');
   const [limit, setLimit] = useState(30);
@@ -233,17 +241,21 @@ function FboReplenishment({ store, region, article }: { store: string; region?: 
         {shop.sync?.stale && <p className="card-sub">Расчёт по последней доступной выгрузке.</p>}
         {available && !suggestions.length && <p>Для этого отбора нет рекомендаций. Они появляются при нехватке запаса и наличии данных о продажах, остатке и поставках в пути.</p>}
         {!!suggestions.length && <div className="table-wrap"><table className="data-table">
-          <thead><tr><th scope="col">Товар</th><th scope="col">Кластер</th><th scope="col">Продаж в день</th><th scope="col">Доступно, шт.</th><th scope="col">В пути, шт.</th><th scope="col">Пополнить, шт.</th></tr></thead>
+          <thead><tr><th scope="col">Товар</th><th scope="col">Кластер</th><th scope="col">Продаж в день</th><th scope="col">Доступно, шт.</th><th scope="col">В пути, шт.</th><th scope="col">Пополнить, шт.</th>
+            {canDraft && <th scope="col">Поставка</th>}</tr></thead>
           <tbody>{suggestions.slice(0, limit).map(row => <tr key={row.article + ':' + row.region}>
             <td>{row.article}{row.title && <div className="card-sub">{row.title}</div>}</td><td>{row.region}</td>
             <td>{formatField(row.demand)}</td><td>{formatField(row.available)}</td><td>{formatField(row.transit)}</td>
             <td><strong>{formatField(row.quantity)}</strong></td>
+            {canDraft && <td>{row.sku > 0 && Number.isSafeInteger(row.sku) && row.clusterId > 0 && Number.isSafeInteger(row.clusterId) &&
+              <button type="button" className="btn btn-outline" onClick={() => setDraftProposal({ shop, row })}>Подготовить черновик</button>}</td>}
           </tr>)}</tbody>
         </table></div>}
         {shop.more && <p className="card-sub">Расчёт охватывает товары из доступной части выгрузки.</p>}
         {suggestions.length > limit && <button className="btn btn-card-action" type="button" onClick={() => setLimit(current => current + 30)}>Показать ещё</button>}
       </div>;
     })}
+    {draftProposal && <OzonDirectDraft store={draftProposal.shop} proposal={draftProposal.row} onClose={() => setDraftProposal(undefined)} />}
   </div>;
 }
 
@@ -259,6 +271,7 @@ export function SellerDeliveryReports({ store }: { store: string }) {
   return <>
     <ExpandReport source="wb-pickup" store={store} />
     <ExpandReport source="wb-dbs" store={store} />
+    <ExpandReport source="wb-dbw" store={store} />
   </>;
 }
 

@@ -6,6 +6,7 @@ import { syncContext } from './sync-context.ts';
 import { loadInventory, safeInventoryPage } from './marketplace-inventory.ts';
 import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
+import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
 
 test('sends the documented Ozon return filter and preserves a confirmed zero', async () => {
   const groups = await syncContext.run({
@@ -58,10 +59,21 @@ test('seller action requests keep create and edit contracts distinct', () => {
 test('delivery queues cache assembly details without buyer data', () => {
   const source = { orders: [{ id: 7, article: 'A', createdAt: '<date>', warehouseId: 12,
     deliveryType: 'dbs', address: { fullAddress: 'customer address' }, orderCode: 'private', comment: 'customer note' }] };
-  for (const kind of ['dbs', 'click-collect']) {
+  for (const kind of ['dbs', 'dbw', 'click-collect']) {
     const result = safeInventoryPage('/api/v3/' + kind + '/orders/new', source);
     assert.deepEqual(result, { orders: [{ id: 7, article: 'A', createdAt: '<date>', warehouseId: 12, ddate: undefined, deliveryType: 'dbs' }] });
   }
+});
+
+test('direct FBO uses one SKU and binds a booking to its draft and warehouse', () => {
+  assert.deepEqual(directSupplyRequest({ sku: 72664, clusterId: 95, quantity: 6 }), {
+    cluster_info: { macrolocal_cluster_id: 95, items: [{ sku: 72664, quantity: 6 }] }, deletion_sku_mode: 'FULL',
+  });
+  assert.equal(directSupplyRequest({ sku: 72664, clusterId: 95, quantity: 1.2 }), null);
+  assert.deepEqual(directSupplyTarget({ draftId: 18, clusterId: 95, warehouseId: 61 }), {
+    draft_id: 18, supply_type: 'DIRECT', selected_cluster_warehouses: [{ macrolocal_cluster_id: 95, storage_warehouse_id: 61 }],
+  });
+  assert.equal(directSupplyTarget({ draftId: 18, clusterId: 95, warehouseId: 0 }), null);
 });
 
 test('delivery reports preserve an empty marketplace response without creating orders', async () => {

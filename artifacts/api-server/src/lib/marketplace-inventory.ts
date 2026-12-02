@@ -19,7 +19,7 @@ const wbSupplies = 'https://supplies-api.wildberries.ru/api/v1/supplies';
 const wbRates = 'https://common-api.wildberries.ru/api/v1/tariffs/';
 const wbWarehouses = 'https://marketplace-api.wildberries.ru/api/v3/warehouses';
 export const ozonDeliverySources = ['ozon-logistics', 'ozon-pickup-planning', 'ozon-pickup-history'] as const;
-export const wbDeliverySources = ['wb-pickup', 'wb-dbs'] as const;
+export const wbDeliverySources = ['wb-pickup', 'wb-dbs', 'wb-dbw'] as const;
 export const inventorySources = ['platform-stock', 'seller-stock', 'supplies', 'warehouses', 'box', 'pallet', 'return', 'removal-stock', 'removal-supply', ...ozonDeliverySources, ...wbDeliverySources] as const;
 export type InventorySource = typeof inventorySources[number];
 export const supplyDetailSources = ['summary', 'items', 'packages', 'discrepancies'] as const;
@@ -33,7 +33,7 @@ const wbSupplyStates = ['Не запланирована', 'Запланиров
 
 export function safeInventoryPage(path: string, value: unknown): unknown {
   const payload = record(value);
-  if (/^\/api\/v3\/(?:click-collect|dbs)\/orders\/new$/.test(path)) {
+  if (/^\/api\/v3\/(?:click-collect|dbs|dbw)\/orders\/new$/.test(path)) {
     return { orders: payload.orders === null ? null : Array.isArray(payload.orders) ? list(payload.orders).map(order => ({
       id: order.id, article: order.article, createdAt: order.createdAt, warehouseId: order.warehouseId,
       ddate: order.ddate, deliveryType: order.deliveryType,
@@ -73,8 +73,8 @@ async function request(url: string, keys: Keys, body?: object) {
 }
 
 async function wbInventory(source: InventorySource, keys: Keys, day: string): Promise<Page> {
-  if (source === 'wb-pickup' || source === 'wb-dbs') {
-    const kind = source === 'wb-pickup' ? 'click-collect' : 'dbs';
+  if (source === 'wb-pickup' || source === 'wb-dbs' || source === 'wb-dbw') {
+    const kind = source === 'wb-pickup' ? 'click-collect' : source === 'wb-dbs' ? 'dbs' : 'dbw';
     const response = await request('https://marketplace-api.wildberries.ru/api/v3/' + kind + '/orders/new', keys);
     const payload = record(response);
     if (response === null || payload.orders === null) return { rows: [] };
@@ -153,7 +153,7 @@ async function ozonInventory(source: InventorySource, keys: Keys, from: string, 
       for (let offset = 0; offset < skus.length; offset += 100) {
         const page = record(await request(ozon + '/v1/analytics/stocks', keys, { skus: skus.slice(offset, offset + 100) }));
         rows.push(...list(page.items).map(item => ({
-          article: str(item.offer_id), title: str(item.name), warehouse: str(item.warehouse_name), region: str(item.cluster_name),
+          article: str(item.offer_id), title: str(item.name), sku: str(item.sku), warehouse: str(item.warehouse_name), region: str(item.cluster_name),
           warehouseId: str(item.warehouse_id), clusterId: str(item.cluster_id),
           available: num(item.available_stock_count), inTransit: num(item.inbound_replenishment),
           confirmedTransit: num(item.transit_stock_count), pendingSupply: num(item.requested_stock_count),
