@@ -617,7 +617,8 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
   const { rows } = await pool.query(`UPDATE marketplace_sync_jobs SET state='running',lease_until=now()+interval '2 minutes',lease_token=$1
     WHERE id=(SELECT id FROM marketplace_sync_jobs WHERE kind=ANY($2::text[]) AND
       ((state IN ('queued','waiting') AND next_attempt_at<=now()) OR (state='running' AND lease_until<now()))
-      ORDER BY CASE WHEN kind='wb-funnel-week' THEN 0
+      ORDER BY (state='running') DESC,
+        CASE WHEN kind='wb-funnel-week' THEN 0
         WHEN kind='finance' AND params @> $3::jsonb THEN 1 ELSE 2 END,
         next_attempt_at,accessed_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`, [token, Object.keys(handlers), completedFinanceWindows().current]);
   const job = rows[0] as Job | undefined;

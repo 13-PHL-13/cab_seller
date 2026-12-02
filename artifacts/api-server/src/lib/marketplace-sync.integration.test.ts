@@ -93,6 +93,43 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     assert.match((await pool.query("SELECT last_error FROM marketplace_sync_jobs WHERE state='waiting' ORDER BY next_attempt_at DESC LIMIT 1")).rows[0].last_error,/HTTP 429/);
     // Rotated credentials cannot read the old result. Updating lastSyncAt can.
     await assert.rejects(sharedDataset({...connection,credentialsCiphertext:encryptCredentials({apiKey:'rotated-fixture'})},'snapshot',{from:'a',to:'b'}),SyncDeferred);
+    // Model a stop after saving the first page, before writing a dataset result.
+    await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');
+    const requestedPages: string[] = [];
+    const fetchSalesPage = async (cursor: string) =>
+      (await providerFetch(`https://statistics-api.wildberries.ru/api/v1/supplier/sales?dateFrom=${cursor}`, {})).json();
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      const cursor = new URL(url).searchParams.get('dateFrom')!;
+      requestedPages.push(cursor);
+      return Response.json({ cursor });
+    });
+    const restartWindow = { from: 'restart', to: 'restart' };
+    await assert.rejects(sharedDataset(connection, 'snapshot', restartWindow), SyncDeferred);
+    await workOne({ ...handlers, snapshot: () => fetchSalesPage('first') });
+    await pool.query(`UPDATE marketplace_sync_jobs SET state='running', lease_until=now()-interval '1 minute',
+      lease_token='interrupted-between-pages', result=NULL, updated_at=NULL WHERE kind='snapshot';
+      UPDATE marketplace_sync_pages SET expires_at=now()-interval '1 minute'`);
+    await assert.rejects(sharedDataset(connection, 'wb-funnel-week', restartWindow), SyncDeferred);
+    const restartHandlers = {
+      ...handlers,
+      snapshot: async () => ({ pages: [await fetchSalesPage('first'), await fetchSalesPage('second')] }),
+      'wb-funnel-week': async () => ({ days: [] }),
+    };
+    // A new worker reclaims the interrupted job but must still honor the saved request interval.
+    await workOne(restartHandlers);
+    assert.deepEqual(requestedPages, ['first']);
+    const recoveringJobs = await pool.query('SELECT kind, state, next_attempt_at FROM marketplace_sync_jobs ORDER BY kind');
+    assert.deepEqual(recoveringJobs.rows.map(({ kind, state }) => [kind, state]), [
+      ['snapshot', 'waiting'], ['wb-funnel-week', 'queued'],
+    ]);
+    assert.ok(recoveringJobs.rows[0].next_attempt_at.getTime() > Date.now());
+    await pool.query(`UPDATE marketplace_sync_budgets SET next_allowed_at=now()-interval '1 minute';
+      UPDATE marketplace_sync_jobs SET next_attempt_at=now() WHERE kind='snapshot';
+      UPDATE marketplace_sync_jobs SET next_attempt_at=now()+interval '1 minute' WHERE kind='wb-funnel-week'`);
+    await workOne(restartHandlers);
+    assert.deepEqual(requestedPages, ['first', 'second']);
+    const resumed = await sharedDataset<{ pages: { cursor: string }[] }>(connection, 'snapshot', restartWindow);
+    assert.deepEqual(resumed.pages, [{ cursor: 'first' }, { cursor: 'second' }]);
     // A terminal failure in one source must not stop good sources refreshing,
     // and its HTTP request must never be automatically replayed.
     await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');
