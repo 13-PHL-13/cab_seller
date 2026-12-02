@@ -629,6 +629,7 @@ router.get(['/marketplace/inventory', '/marketplace/sales/delivery'], async (req
   const stores = (await Promise.all(kinds.map(kind => findConnections(companyIdFromRequest(req), kind, storeId, allowedStoreIds(req))))).flatMap(group => group ?? []);
   const dates = removal ? completedFinanceWindows().current : tariff ? { to: dashboardWindow('current').to } : {};
   const sourceVersion = source === 'platform-stock' ? { sourceVersion: 4 }
+    : source === 'wb-dbw' ? { sourceVersion: 3 }
     : ['seller-stock', 'supplies', ...wbDeliverySources].includes(source) ? { sourceVersion: 2 } : {};
   const shops = await Promise.all(stores.map(async connection => {
     const shop = { id: connection.id, name: connection.storeName, marketplace: connection.marketplace };
@@ -1556,8 +1557,15 @@ router.get(["/marketplace/dashboard", "/marketplace/sales/dashboard", "/marketpl
 
   const ownerId = userIdFromRequest(req);
   const { period, marketplace } = query.data;
-  const { from, to } = req.query.layout === 'prototype'
-    ? dashboardWindow(req.query.view === 'previous' ? 'previous' : 'current') : periodDates(period);
+  const detailLayout = req.query.layout === 'prototype' || req.query.layout === 'platform';
+  const previous = req.query.view === 'previous';
+  let { from, to } = req.query.layout === 'prototype' ? dashboardWindow(previous ? 'previous' : 'current') : periodDates(period);
+  if (req.query.layout === 'platform' && previous) {
+    const day = 86_400_000;
+    const span = Date.parse(to) - Date.parse(from) + day;
+    to = new Date(Date.parse(from) - day).toISOString().slice(0, 10);
+    from = new Date(Date.parse(from) - span).toISOString().slice(0, 10);
+  }
   const requestedStoreId = storeIdFromRequest(req);
   if (req.query.storeId !== undefined && !requestedStoreId) { res.status(400).json({ error: "Выбран некорректный магазин." }); return; }
   const allowedStores = allowedStoreIds(req);
@@ -1591,7 +1599,7 @@ router.get(["/marketplace/dashboard", "/marketplace/sales/dashboard", "/marketpl
       for (const connection of connections) {
         try {
           // Ozon validates against its server day, which may lag the company calendar.
-          const requestTo = target === 'ozon' && req.query.layout === 'prototype'
+          const requestTo = target === 'ozon' && detailLayout
             ? [to, new Date().toISOString().slice(0, 10)].sort()[0] : to;
           const snapshot = await sharedSnapshot(connection, from, requestTo);
           syncByStore[connection.id] = snapshot.sync;
@@ -1633,7 +1641,7 @@ router.get(["/marketplace/dashboard", "/marketplace/sales/dashboard", "/marketpl
     }),
   );
 
-  if (req.query.layout === 'prototype') {
+  if (detailLayout) {
     res.json({from,to,stores:storeDetails,partialErrors,syncByStore}); return;
   }
   const salesSeries = datesInRange(from, to).map((date) => {
