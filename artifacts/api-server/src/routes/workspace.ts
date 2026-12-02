@@ -10,7 +10,7 @@ import { requireUser } from "../middlewares/requireUser";
 
 const router: IRouter = Router();
 router.use("/workspace", requireUser);
-const SECTION_IDS = new Set(["dashboard", "marketplaces", "funnel", "analytics", "finance", "products", "tasks", "settings"]);
+const SECTION_IDS = new Set(["dashboard", "marketplaces", "funnel", "analytics", "finance", "products", "tasks", "settings", "inbox", "inventory", "quality", "events"]);
 
 function userId(req: import("express").Request): string { return req.userId!; }
 function companyId(req: import("express").Request): string { return req.companyId!; }

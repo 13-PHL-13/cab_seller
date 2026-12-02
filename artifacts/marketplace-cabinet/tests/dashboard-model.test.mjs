@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { completeSum,change,calendarDays,metricCoverage,metricSum,sameMetricCohort,chartCoverage,dailyMetricSum,sameDailyMetricCohort } from '../src/lib/dashboard-model.ts';
 import {completedFinanceWindows,financePeriodAmounts,financeComparisonBaseline} from '../src/lib/finance-comparison.ts';
-import { platformPeriodMetric } from '../src/lib/dashboard-model.ts';
+import { coveredChartDates, dashboardDatePrefix, limitDashboardWindow, platformPeriodMetric } from '../src/lib/dashboard-model.ts';
 
 test('WB shows saved days as partial without replacing official totals or filling missing days', () => {
  const [store] = [{ id: 1, storeName: 'WB', marketplace: 'wildberries' }];
@@ -13,6 +13,46 @@ test('WB shows saved days as partial without replacing official totals or fillin
  assert.deepEqual(platformPeriodMetric([store], window, 'orders', false), { value: null, partial: false });
  window.stores[0].data.totals.orders = 5;
  assert.deepEqual(platformPeriodMetric([store], window, 'orders', true), { value: 5, partial: false });
+});
+
+test('a new pending day keeps saved Ozon and WB orders available without inventing a total for today', () => {
+ const stores = [{id: 1, storeName: 'Ozon', marketplace: 'ozon'}, {id: 2, storeName: 'ВБ', marketplace: 'wildberries'}];
+ const from = '2026-12-01', to = '2026-12-02';
+ const window = {from, to, stores: stores.map((store, index) => ({...store, data: {
+   totals: {orders: null, orderAmount: null},
+   daily: [{date: from, orders: index === 0 ? 3 : 0, orderAmount: index === 0 ? 100 : 0}, {date: to, orders: null, orderAmount: null}],
+ }}))};
+ assert.deepEqual(calendarDays(from, to).map(date => dailyMetricSum(stores, window, date, 'orders', true)), [3, null]);
+ assert.deepEqual(platformPeriodMetric(stores, window, 'orders', true), {value: 3, partial: true});
+ assert.deepEqual(platformPeriodMetric(stores, window, 'orderAmount', true), {value: 100, partial: true});
+ assert.equal(sameDailyMetricCohort(stores, window, window, from, to, 'orders'), false);
+});
+
+test('aggregate dates stop before an incomplete tail and totals compare the same number of days', () => {
+ const dates = calendarDays('2026-11-29', '2026-12-02');
+ const stores = [{id: 1, storeName: 'Ozon', marketplace: 'ozon'}, {id: 2, storeName: 'ВБ', marketplace: 'wildberries'}];
+ const report = (reportDates, values) => ({
+   from: reportDates[0], to: reportDates.at(-1), stores: stores.map((store, index) => ({
+     ...store, data: {
+       totals: {orders: 999},
+       daily: reportDates.map((date, day) => ({date, orders: values[index][day]})),
+     },
+   })),
+ });
+ const current = report(dates, [[null, 4, 0, 2], [null, 1, 0, null]]);
+ const available = dashboardDatePrefix(stores, current, dates, ['orders']);
+ assert.deepEqual(available, dates.slice(0, 3));
+ assert.deepEqual(coveredChartDates(dates, [[0, 4, 0, null], [null, null, null, null]]), dates.slice(0, 3));
+ const previousDates = calendarDays('2026-11-25', '2026-11-28');
+ const previous = report(previousDates, [[1, 2, 3, 100], [4, 5, 6, 100]]);
+ const limitedCurrent = limitDashboardWindow(current, available);
+ const limitedPrevious = limitDashboardWindow(previous, previousDates.slice(0, available.length));
+ assert.deepEqual(available.map(date => dailyMetricSum(stores, limitedCurrent, date, 'orders', true)), [null, 5, 0]);
+ assert.equal(metricSum(stores, limitedCurrent, 'orders'), null);
+ assert.equal(metricSum(stores, limitedPrevious, 'orders'), 21);
+ const loaded = report(dates, [[0, 4, 0, 2], [0, 1, 0, 0]]);
+ assert.equal(metricSum(stores, limitDashboardWindow(loaded, available), 'orders'), 5);
+ assert.equal(dashboardDatePrefix(stores, loaded, dates, ['orders']).length, 4);
 });
 
 test('rolling finance excludes today and uses two adjacent 30-day windows across month and year boundaries',()=>{

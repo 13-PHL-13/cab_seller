@@ -75,7 +75,7 @@ export async function loadOzonCatalogPrices(credentials: Record<string, string>)
   throw new Error("Ozon: не удалось загрузить все страницы цен.");
 }
 
-export async function loadWbCatalogPrices(credentials: Record<string, string>) {
+export async function loadWbCatalogPrices(credentials: Record<string, string>, includeWholesale = false) {
   const prices = [];
   for (let offset = 0; ; offset += 1_000) {
     const response = await marketplaceJson(
@@ -93,6 +93,10 @@ export async function loadWbCatalogPrices(credentials: Record<string, string>) {
         externalId: String(good.nmID ?? ""),
         sku: String(good.vendorCode ?? "").trim(),
         shown: Math.min(...discounted).toFixed(2),
+        ...(includeWholesale ? {
+          wholesale: Array.isArray(good.wholesaleDiscountThreshold) ? good.wholesaleDiscountThreshold.map(record) : undefined,
+          discountedRange: { min: Math.min(...discounted), max: Math.max(...discounted) },
+        } : {}),
         setup: {
           currency: good.currencyIsoCode4217, discount: good.discount, bySize: good.editableSizePrice === true,
           sizes: sizes.map(size => ({ id: size.sizeID, label: size.techSizeName, price: size.price })),

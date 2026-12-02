@@ -10,14 +10,29 @@ import { safeOrderPage } from './marketplace-orders';
 import { applyCatalogSnapshot } from './store-catalog';
 import type { ImportedMarketplaceProduct } from './marketplace-catalog';
 import { safeAttentionPage } from './marketplace-attention';
+import { safeInboxPage } from './marketplace-inbox';
+import { safeInventoryPage, type InventorySource, type SupplyDetailSource } from './marketplace-inventory';
+import { savedPromotionDays, type MarketingData } from './marketplace-promotion';
+import { safeQualityPage, type QualitySource } from './marketplace-quality';
+import { safeNoticePage } from './marketplace-notices';
+import { safeSellerActionsPage } from './ozon-seller-actions';
 
-export type DatasetKind = 'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'campaign-details' | 'search-terms' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed';
-type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number; sku?: string; campaignId?: string; campaignMode?: string; strategy?: string };
+export type DatasetKind = 'snapshot' | 'finance' | 'finance-balance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'campaign-details' | 'search-terms' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed' | 'wb-inbox' | 'wb-chat-events' | 'inventory' | 'quality' | 'notices' | 'wb-finance-documents' | 'supply-detail' | 'ozon-seller-actions';
+type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number; sku?: string; campaignId?: string; campaignMode?: string; strategy?: string; inboxTab?: string; answered?: boolean; page?: number; cursor?: number; inventorySource?: InventorySource; qualitySource?: QualitySource;
+  supplyId?: string; preorder?: boolean; supplySource?: SupplyDetailSource; candidates?: boolean };
 type Job = { id: string; connection_id: number; revision: string; kind: DatasetKind; params: Params; generation: Date; lease_token: string; failures: number; result: string | null; partial_result: string | null; updated_at: Date | null };
 type Handler = (connection: MarketplaceConnection, params: Params) => Promise<unknown>;
 type Handlers = Record<'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription', Handler> & Partial<Record<DatasetKind, Handler>>;
 export type SyncStatus = { state: string; updatedAt: string | null; nextAttemptAt: string; stale: boolean };
 const revisionOf = (ciphertext: string) => createHash('sha256').update(ciphertext).digest('hex');
+const datasetTtl = (kind: DatasetKind) => {
+  if (kind === 'finance-balance' || kind === 'wb-finance-documents') return 24 * 3600_000;
+  if (kind === 'ozon-seller-actions') return 3600_000;
+  if (kind === 'subscription' || kind === 'wb-inbox' || kind === 'wb-chat-events' || kind === 'inventory' || kind === 'supply-detail') return 3600_000;
+  if (kind === 'snapshot') return 2 * 3600_000;
+  if (kind === 'finance') return 12 * 3600_000;
+  return 6 * 3600_000;
+};
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const jobId = (connection: MarketplaceConnection, revision: string, kind: DatasetKind, params: Params) =>
   hash(`${connection.companyId}:${connection.id}:${revision}:${kind}:${JSON.stringify(params)}`);
@@ -85,6 +100,63 @@ export async function datasetStatuses(connectionIds: number[]) {
   return rows;
 }
 
+async function overlappingSavedDatasets<T>(connection: MarketplaceConnection, kind: 'snapshot' | 'promotion' | 'finance', from: string, to: string) {
+  const { rows } = await pool.query<{ result: string | null; partial_result: string | null; updated_at: Date | null }>(`
+    SELECT result,partial_result,updated_at FROM marketplace_sync_jobs
+    WHERE connection_id=$1 AND revision=$2 AND kind=$3
+      AND params->>'from' <= $5 AND params->>'to' >= $4
+      AND (result IS NOT NULL OR partial_result IS NOT NULL)
+    ORDER BY updated_at DESC NULLS LAST,generation DESC LIMIT 12
+  `, [connection.id, revisionOf(connection.credentialsCiphertext), kind, from, to]);
+  return rows.flatMap(row => [row.result,row.partial_result].flatMap(stored => stored ? [{
+    data: unpackSyncResult<T>(stored), updatedAt: row.updated_at?.toISOString() ?? null,
+  }] : []));
+}
+
+export async function savedFinanceWindows<T>(connection: MarketplaceConnection, from: string, to: string) {
+  return (await overlappingSavedDatasets<T>(connection, 'finance', from, to)).map(record => record.data);
+}
+
+function pendingDatasetStatus(error: unknown, updatedAt: string | null = null): SyncStatus {
+  return {
+    state: error instanceof SyncDeferred ? 'waiting' : 'blocked',
+    nextAttemptAt: new Date(error instanceof SyncDeferred ? error.retryAt : Date.now()).toISOString(),
+    stale: true, updatedAt,
+  };
+}
+
+export async function sharedPromotion(connection: MarketplaceConnection, from: string, to: string): Promise<MarketingData & { sync: SyncStatus }> {
+  let current: (MarketingData & { sync: SyncStatus }) | undefined;
+  let failure: unknown;
+  try {
+    current = await sharedDataset<MarketingData>(connection, 'promotion', { from, to });
+  } catch (error) {
+    failure = error;
+  }
+  const statisticsMissing = !current || current.errors.some(reason => /^(Статистика|Кампании) —/.test(reason));
+  if (current && !statisticsMissing) return current;
+  const records = (await overlappingSavedDatasets<MarketingData>(connection, 'promotion', from, to))
+    .filter(saved => saved.data.campaignReportVersion === 3);
+  const saved = savedPromotionDays(current?.days ?? [], records.map(record => record.data), from, to, dashboardWindow('current').to);
+  if (!saved.length) {
+    if (current) return current;
+    throw failure;
+  }
+  const catalog = records.find(record => record.data.campaigns.length > 0);
+  const requestStatus = failure instanceof Error ? failure.message : 'Данные продвижения пока не доступны.';
+  return {
+    campaigns: current?.campaigns.length ? current.campaigns : catalog?.data.campaigns ?? [],
+    actions: current?.actions ?? [],
+    days: [...(current?.days ?? []), ...saved],
+    errors: [
+      ...(current?.errors ?? [requestStatus, 'Акции — данные за новый период пока не загружены.']),
+      'Статистика — показаны сохранённые данные за доступные дни.',
+    ],
+    campaignReportVersion: 3,
+    sync: current ? { ...current.sync, stale: true } : pendingDatasetStatus(failure, records[0]?.updatedAt),
+  };
+}
+
 export async function sharedSnapshot(connection: MarketplaceConnection, from: string, to: string) {
   const today = new Date().toISOString().slice(0, 10);
   const rollingFrom = new Date(Date.parse(today) - 89 * 86400000).toISOString().slice(0,10);
@@ -101,8 +173,15 @@ export async function sharedSnapshot(connection: MarketplaceConnection, from: st
     sharedDataset<OzonBuyouts>(connection,'buyouts',{from:oldestBuyout,to:today}),
     sharedDataset<OzonSubscription>(connection,'subscription',{}),
   ]);
-  if(analytic.status==='rejected' && buyouts.status==='rejected' && subscription.status==='rejected')throw analytic.reason;
-  const snapshot=analytic.status==='fulfilled' ? analytic.value : {
+  const savedAnalytic = analytic.status === 'rejected'
+    ? (await overlappingSavedDatasets<MarketplaceSnapshot>(connection, 'snapshot', from, to))
+      .find(saved => saved.data.metricSchemaVersion === 2 && [...saved.data.daily.keys()].some(date => date >= from && date <= to))
+    : undefined;
+  if(analytic.status==='rejected' && !savedAnalytic && buyouts.status==='rejected' && subscription.status==='rejected')throw analytic.reason;
+  const snapshot=analytic.status==='fulfilled' ? analytic.value : savedAnalytic ? {
+    ...savedAnalytic.data,
+    sync: pendingDatasetStatus(analytic.reason, savedAnalytic.updatedAt),
+  } : {
     daily:new Map(),funnel:{orders:0,units:0,views:0,cartAdds:0},
     unavailable:{orders:'Аналитика заказов Ozon загружается.',revenue:'Аналитика сумм Ozon загружается.',views:'Аналитика просмотров Ozon загружается.',carts:'Аналитика корзин Ozon загружается.'},
     sync:buyouts.status==='fulfilled'?buyouts.value.sync:subscription.status==='fulfilled'?subscription.value.sync:undefined!,
@@ -113,11 +192,17 @@ export async function sharedSnapshot(connection: MarketplaceConnection, from: st
   let missingBuyouts=false;
   for(let stamp=Date.parse(from);stamp<=Date.parse(to);stamp+=86400000){
     const date=new Date(stamp).toISOString().slice(0,10);
-    const point=snapshot.daily.get(date)??{date,revenue:0,orders:0,units:0,views:0,cartAdds:0,missing:{views:Boolean(snapshot.unavailable?.views),carts:Boolean(snapshot.unavailable?.carts),orders:Boolean(snapshot.unavailable?.orders),revenue:Boolean(snapshot.unavailable?.revenue)}};
+    const point=snapshot.daily.get(date)??{date,revenue:0,orders:0,units:0,views:0,cartAdds:0,missing:{views:Boolean(savedAnalytic||snapshot.unavailable?.views),carts:Boolean(savedAnalytic||snapshot.unavailable?.carts),orders:Boolean(savedAnalytic||snapshot.unavailable?.orders),revenue:Boolean(savedAnalytic||snapshot.unavailable?.revenue)}};
     const realization=buyouts.status==='fulfilled'?buyouts.value.daily.get(date):undefined;
     point.boughtUnits=realization?.units??null;point.boughtAmount=realization?.amount??null;
     if(!realization)missingBuyouts=true;
     snapshot.daily.set(date,point);
+  }
+  if (savedAnalytic && analytic.status === 'rejected') {
+    snapshot.unavailable ??= {};
+    const reason = analytic.reason instanceof SyncDeferred ? analytic.reason.message : 'Аналитика заказов Ozon пока недоступна.';
+    snapshot.unavailable.orders ??= reason;
+    snapshot.unavailable.revenue ??= reason;
   }
   if(missingBuyouts){
     snapshot.unavailable??={};
@@ -304,7 +389,7 @@ export async function ensureMarketplaceSyncSchema(): Promise<void> {
 export async function sharedDataset<T>(connection: MarketplaceConnection, kind: DatasetKind, params: Params): Promise<T & { sync: SyncStatus }> {
   const revision = revisionOf(connection.credentialsCiphertext);
   const id = jobId(connection, revision, kind, params);
-  const ttl = kind==='subscription'?3600_000:kind === 'snapshot' ? 2 * 3600_000 : kind === 'finance' ? 12 * 3600_000 : 6 * 3600_000;
+  const ttl = datasetTtl(kind);
   const { rows } = await pool.query(`
     INSERT INTO marketplace_sync_jobs(id,connection_id,revision,kind,params) VALUES($1,$2,$3,$4,$5)
     ON CONFLICT(id) DO UPDATE SET accessed_at=now(),
@@ -386,6 +471,22 @@ export async function reserveMarketplaceRequest(connection: MarketplaceConnectio
   };
 }
 
+export async function queueSellerStockRefresh(connection: MarketplaceConnection) {
+  await pool.query(`
+    UPDATE marketplace_sync_jobs
+    SET state='queued',next_attempt_at=now(),generation=now(),last_error=NULL
+    WHERE connection_id=$1 AND revision=$2 AND kind='inventory' AND params->>'inventorySource'='seller-stock'
+      AND state IN ('ready','queued','waiting')
+  `, [connection.id, revisionOf(connection.credentialsCiphertext)]);
+}
+
+export async function queueSellerActionsRefresh(connection: MarketplaceConnection) {
+  await pool.query(`
+    UPDATE marketplace_sync_jobs SET state='queued',next_attempt_at=now(),generation=now(),last_error=NULL
+    WHERE connection_id=$1 AND revision=$2 AND kind='ozon-seller-actions' AND state IN ('ready','queued','waiting')
+  `, [connection.id, revisionOf(connection.credentialsCiphertext)]);
+}
+
 async function pageFetch(job: Job, connection: MarketplaceConnection, url: string, init: RequestInit): Promise<Response> {
   assertReplaySafe(url, init.method ?? 'GET');
   const policy = syncPolicy(url);
@@ -395,7 +496,13 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   const sourceLabel:Record<string,string>={'wb:funnel':'ВБ — воронка','wb:sales':'ВБ — продажи','wb:finance':'ВБ — финансовый отчёт','wb:prices':'ВБ — цены','ozon:analytics':'Ozon — аналитика','ozon:subscription':'Ozon — тариф'};
   const source=sourceLabel[policy.group]??(connection.marketplace==='ozon'?'Ozon':'ВБ');
   const pageId = hash(`${connection.companyId}:${connection.id}:${job.revision}:${init.method ?? 'GET'}:${url}:${String(init.body ?? '')}`);
-  const cached = await pool.query(`SELECT payload,status,fetched_at FROM marketplace_sync_pages WHERE id=$1 AND (expires_at>now() OR (status<400 AND fetched_at>=$2))`, [pageId, job.generation]);
+  const refreshByGeneration = job.kind === 'ozon-seller-actions' || (job.kind === 'inventory' && job.params.inventorySource === 'seller-stock'
+    && (path.endsWith('/seller-warehouses') || path === '/v2/product/info/stocks-by-warehouse/fbs'));
+  const cached = await pool.query(`
+    SELECT payload,status,fetched_at FROM marketplace_sync_pages
+    WHERE id=$1 AND (expires_at>now() OR (status<400 AND fetched_at>=$2))
+      AND (NOT $3 OR status>=400 OR fetched_at>=$2)
+  `, [pageId, job.generation, refreshByGeneration]);
   if (cached.rows[0]) {
     if (cached.rows[0].status >= 400) throw new SyncRejected(cached.rows[0].status,JSON.parse(cached.rows[0].payload).reason==='subscription'?'subscription':'other');
     syncContext.getStore()?.sourceTimes?.push(cached.rows[0].fetched_at.getTime());
@@ -437,6 +544,11 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
     if (path === '/v1/seller/info') payload = JSON.stringify(safeSellerInfo(parsed));
     if (job.kind === 'orders' || job.kind === 'wb-order-feed') payload = JSON.stringify(safeOrderPage(path, parsed));
     if (job.kind === 'attention') payload = JSON.stringify(safeAttentionPage(path, parsed));
+    if (job.kind === 'wb-inbox' || job.kind === 'wb-chat-events') payload = JSON.stringify(safeInboxPage(path, parsed));
+    if (job.kind === 'inventory' || job.kind === 'supply-detail') payload = JSON.stringify(safeInventoryPage(path, parsed));
+    if (job.kind === 'quality') payload = JSON.stringify(safeQualityPage(path, parsed));
+    if (job.kind === 'notices') payload = JSON.stringify(safeNoticePage(path, parsed));
+    if (job.kind === 'ozon-seller-actions') payload = JSON.stringify(safeSellerActionsPage(path, parsed));
   }
   await pool.query(`INSERT INTO marketplace_sync_pages(id,connection_id,revision,payload,status,expires_at) VALUES($1,$2,$3,$4,$5,$6)
     ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload,status=EXCLUDED.status,fetched_at=now(),expires_at=EXCLUDED.expires_at`,
@@ -504,7 +616,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
       await pool.query(`UPDATE marketplace_sync_jobs SET partial_result=$3,state='waiting',next_attempt_at=$4,updated_at=CASE WHEN result IS NULL THEN $5 ELSE updated_at END,lease_until=NULL,lease_token=NULL,last_error=$6 WHERE id=$1 AND lease_token=$2`, [job.id, token, serialized, new Date(Math.min(...context.deferredUntil)),sourceAt,context.deferredMessages?.at(-1)??null]);
     } else {
       if (job.kind === 'catalog') await applyCatalogSnapshot(connection, value as ImportedMarketplaceProduct[], sourceAt.toISOString());
-      const ttl = job.kind==='subscription'?3600_000:job.kind === 'snapshot' ? 2 * 3600_000 : job.kind === 'finance' ? 12 * 3600_000 : 6 * 3600_000;
+      const ttl = datasetTtl(job.kind);
       await pool.query(`UPDATE marketplace_sync_jobs SET result=$3,partial_result=NULL,state='ready',updated_at=$5,next_attempt_at=$4,lease_until=NULL,lease_token=NULL,failures=0,last_error=NULL WHERE id=$1 AND lease_token=$2`, [job.id, token, serialized, new Date(Math.max(Date.now()+5000, sourceAt.getTime()+ttl)), sourceAt]);
       await pool.query('UPDATE marketplace_connections SET last_sync_at=GREATEST(last_sync_at,$2) WHERE id=$1', [connection.id,sourceAt]);
     }

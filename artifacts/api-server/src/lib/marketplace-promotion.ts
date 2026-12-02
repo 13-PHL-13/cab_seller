@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { providerFetch, retryAtFromHeaders, SyncDeferred, SyncRejected, syncContext } from './sync-context';
-import { parsePerformanceCredentials, type OzonStoreCredentials } from './ozon-performance';
+import { providerFetch, retryAtFromHeaders, SyncDeferred, SyncRejected, syncContext } from './sync-context.ts';
+import { parsePerformanceCredentials, type OzonStoreCredentials } from './ozon-performance.ts';
 
 type Json = Record<string, unknown>;
 type CampaignSetting = { name: string; value: string };
@@ -16,6 +16,19 @@ export type CampaignDay = { id: string; date: string; orders: number | null; exp
 export type SearchTerm = { text: string; views: number | null; clicks: number | null; buyers: number | null; orders: number | null };
 export type Action = { id: string; name: string; type: string; from: string; to: string; eligible: number | null; participating: number | null };
 export type MarketingData = { campaigns: Campaign[]; days: CampaignDay[]; actions: Action[]; errors: string[]; campaignReportVersion?: number };
+
+export function savedPromotionDays(
+  current: CampaignDay[], reports: MarketingData[], from: string, to: string, today: string,
+) {
+  const dates = new Set(current.map(row => row.date));
+  const saved: CampaignDay[] = [];
+  for (const report of reports) {
+    const available = report.days.filter(row => row.date >= from && row.date <= to && row.date < today && !dates.has(row.date));
+    for (const row of available) dates.add(row.date);
+    saved.push(...available);
+  }
+  return saved;
+}
 export type ActionProduct = { id: string; inAction: boolean; price: number | null; limit: number | null };
 
 const record = (value: unknown): Json => value !== null && typeof value === 'object' ? value as Json : {};

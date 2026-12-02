@@ -4,7 +4,7 @@ import { retryAtFromHeaders, SyncDeferred } from './sync-context';
 type Json = Record<string, unknown>;
 type Credentials = { apiKey: string; clientId?: string };
 type Marketplace = 'ozon' | 'wildberries';
-export type CardChanges = { name: string; description: string; brand: string };
+export type CardChanges = { name: string; description: string; brand: string; dimensions?: { length: number; width: number; height: number } };
 const record = (value: unknown): Json => value && typeof value === 'object' ? value as Json : {};
 const items = (value: unknown): Json[] => Array.isArray(value) ? value.map(record) : [];
 
@@ -41,15 +41,23 @@ async function currentCard(marketplace: Marketplace, keys: Credentials, sku: str
 
 export async function prepareCardChanges(marketplace: Marketplace, keys: Credentials, sku: string, externalId: string, changes: CardChanges) {
   const card = await currentCard(marketplace, keys, sku, externalId);
+  const beforeDimensions = record(card.dimensions);
+  const nextDimensions = marketplace === 'wildberries' && changes.dimensions
+    ? { ...changes.dimensions, weightBrutto: beforeDimensions.weightBrutto } : undefined;
+  if (nextDimensions && (typeof nextDimensions.weightBrutto !== 'number' || nextDimensions.weightBrutto <= 0)) {
+    throw new Error('В карточке ВБ не указан вес в упаковке. Уточните его перед изменением габаритов.');
+  }
+  const displayed = (item: Json) => [item.length, item.width, item.height].map(value => typeof value === 'number' ? value : '—').join(' × ') + ' см';
   const fields = [
     ...(marketplace === 'wildberries' ? [
       { field: 'Название', before: String(card.title ?? ''), after: changes.name },
       { field: 'Бренд', before: String(card.brand ?? ''), after: changes.brand },
     ] : []),
     { field: 'Описание', before: String(card.description ?? ''), after: changes.description },
+    ...(nextDimensions ? [{ field: 'Габариты в упаковке', before: displayed(beforeDimensions), after: displayed(nextDimensions) }] : []),
   ].filter(row => row.after.trim() && row.after !== row.before);
-  const fingerprint = createHash('sha256').update(JSON.stringify([sku, externalId, fields])).digest('hex');
-  return { fields, fingerprint, card };
+  const fingerprint = createHash('sha256').update(JSON.stringify([sku, externalId, fields, ...(nextDimensions ? [nextDimensions] : [])])).digest('hex');
+  return { fields, fingerprint, card, dimensions: nextDimensions };
 }
 
 export async function sendCardChanges(marketplace: Marketplace, keys: Credentials, sku: string, plan: Awaited<ReturnType<typeof prepareCardChanges>>) {
@@ -69,6 +77,10 @@ export async function sendCardChanges(marketplace: Marketplace, keys: Credential
   const allowed = ['nmID', 'vendorCode', 'kizMarked', 'brand', 'title', 'gtin', 'description', 'dimensions', 'documents', 'characteristics', 'sizes'];
   const enriched = Object.fromEntries(allowed.filter(key => card[key] != null).map(key => [key, card[key]]));
   for (const row of plan.fields) {
+    if (row.field === 'Габариты в упаковке' && plan.dimensions) {
+      enriched.dimensions = plan.dimensions;
+      continue;
+    }
     const key = row.field === 'Название' ? 'title' : row.field === 'Бренд' ? 'brand' : 'description';
     enriched[key] = row.after;
   }

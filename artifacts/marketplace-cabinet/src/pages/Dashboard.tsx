@@ -11,21 +11,22 @@ import { ArrowUp, ChevronDown, ClipboardPen, Sparkles } from "lucide-react";
 import {
   getMarketplaceStores,
   type MarketplaceStore,
-  type WildberriesFinanceReport,
   type OzonFinanceReport,
   type OzonExpenseBreakdown,
-  type SellerExpensesReport,
 } from "@/lib/marketplace-api";
 import { workspaceRequest as request } from "@/lib/collaboration-api";
 import { getDashboardWindow } from "@/lib/dashboard-api";
 import SalesDetails from "./SalesDetails";
 import SalesAttention from "./SalesAttention";
-import {completedFinanceWindows,financePeriodAmounts,financeComparisonBaseline} from '@/lib/finance-comparison';
+import {completedFinanceWindows,financeComparisonBaseline} from '@/lib/finance-comparison';
+import {financeMetric,sumAmounts,type FinanceOverview} from '@/lib/finance-overview';
 import {
   completeSum,
   change,
   metricCoverage,
   chartCoverage,
+  dashboardDatePrefix,
+  limitDashboardWindow,
   dailyMetricSum,
   sameDailyMetricCohort,
   metricSum,
@@ -144,7 +145,8 @@ function CoverageNotice({stores,window,metrics,previous,coherent=false}:{stores:
     const premium=reasons.find(reason=>/Требуется Premium/.test(reason!));
     return `${platformName(store.marketplace)} · ${store.storeName} — ${premium?premium.replace('Требуется','требуется'):'не все данные загружены'}`;
   }).join('; ')}. {chartCoverage(stores,window,metrics).included.length?'График без этих магазинов.':'Нет магазинов с полным набором показателей.'}</p>;
-  return <p className="dashboard-coverage" role="note" title={changed ? 'Сравнение скрыто: за периоды доступен разный состав магазинов.' : undefined}>{missing.length ? `Показаны доступные данные. Часть данных не загружена: ${names}.` : 'Сравнение периодов недоступно.'} {reasons}</p>;
+  const available = metrics.some(key => metricCoverage(stores, window, key, true).included.length > 0);
+  return <p className="dashboard-coverage" role="note" title={changed ? 'Сравнение скрыто: за периоды доступен разный состав магазинов.' : undefined}>{missing.length ? `${available ? 'Показаны доступные данные. ' : ''}Часть данных ещё не загружена: ${names}.` : 'Сравнение периодов недоступно.'} {reasons}</p>;
 }
 function sumMetric(
   stores: MarketplaceStore[],
@@ -232,7 +234,7 @@ function Summary({
             <span className="metric-caption">{label}</span>
             <div className="metric-periods">
               <div>
-                <span>2 недели</span>
+                <span>{calendarDays(window.from, window.to).length} дн.</span>
                 <span>
                   <strong>
                     {formatter(period.value)}
@@ -444,12 +446,9 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set()),
     [financeOpen, setFinanceOpen] = useState<Set<string>>(new Set(metricLabels.map((m) => m[0]))),
     [units, setUnits] = useState<Record<string, "count" | "money">>({});
-  const [reports, setReports] = useState<
-      Record<number, WildberriesFinanceReport>
-    >({}),
+  const [financeOverview, setFinanceOverview] = useState<FinanceOverview>(),
     [ozonReports,setOzonReports]=useState<Record<number,OzonFinanceReport>>({}),
     [previousOzonReports,setPreviousOzonReports]=useState<Record<number,OzonFinanceReport>>({}),
-    [extra, setExtra] = useState<number | null>(null),
     [financeErrors, setFinanceErrors] = useState<string[]>([]),
     [topVisible, setTopVisible] = useState(false),
     [fixed, setFixed] = useState(false),
@@ -467,6 +466,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
       workspace?.role === "admin" ||
       !!member?.canSeeFinance);
   const canFinance = view === "dashboard" && canSeeMoney;
+  const canOpenFinance = workspace?.role === "owner" || workspace?.role === "admin" || member?.sections.includes("finance");
   const heading = storeId ? "Дашборд магазина" : view === "sales" ? "Продажи" : view === "funnel" ? "Воронка ВБ" : "Главная (Дашборд)";
   useEffect(() => {
     let active = true;
@@ -552,7 +552,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
         } else
           warnings.push(r.reason?.message ?? "Не удалось загрузить данные.");
       });
-      setWindows(next);
+      setWindows(saved => ({ ...saved, ...next }));
       setErrors([...new Set(warnings)]);
       setLoading(false);
     }); };
@@ -565,33 +565,22 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
   }, [platform, store, view]);
   useEffect(() => {
     let active = true;
-    setReports({});
+    setFinanceOverview(undefined);
     setOzonReports({});
     setPreviousOzonReports({});
-    setExtra(null);
     setFinanceErrors([]);
     if (!canFinance || !stores.length) return;
-    const wb = selected.filter((s) => s.marketplace === "wildberries"),ozon=selected.filter(s=>s.marketplace==='ozon');
-    const refreshFinance = () => { void Promise.allSettled(
-      wb.map((s) =>
-        request<WildberriesFinanceReport>(
-          "/api/marketplace/finance/wildberries?" +
-            new URLSearchParams({
-              ...financeCurrent,
-              storeId: String(s.id),
-            }),
-        ),
-      ),
-    ).then((result) => {
+    const ozon=selected.filter(s=>s.marketplace==='ozon');
+    const filter = storeId ?? store;
+    const query = new URLSearchParams({ marketplace: platform, ...(filter ? { storeId: filter } : {}) });
+    const refreshFinance = () => {
+    void request<FinanceOverview>("/api/marketplace/finance/overview?" + query).then((result) => {
       if (!active) return;
-      const next: Record<number, WildberriesFinanceReport> = {},
-        warnings: string[] = [];
-      result.forEach((r, i) => {
-        if (r.status === "fulfilled") next[wb[i].id] = r.value;
-        else warnings.push(wb[i].storeName + ": " + r.reason.message);
-      });
-      setReports(next);
-      setFinanceErrors(current=>[...current.filter(message=>message.startsWith('Ozon · ')),...warnings]);
+      setFinanceOverview(result);
+      setFinanceErrors(result.shops.flatMap(shop => shop.current.detail
+        ? [platformName(shop.marketplace) + " · " + shop.name + ". " + shop.current.detail] : []));
+    }).catch(error => {
+      if (active) setFinanceErrors([error instanceof Error ? error.message : "Не удалось получить сводку по финансам."]);
     });
     void Promise.all(ozon.map(async s=>({store:s,results:await Promise.allSettled([
       request<OzonFinanceReport>('/api/marketplace/finance/ozon?'+new URLSearchParams({...financeCurrent,storeId:String(s.id)})),
@@ -600,22 +589,12 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
       if(!active)return;
       const next:Record<number,OzonFinanceReport>={};
       const past:Record<number,OzonFinanceReport>={};
-      const warnings:string[]=[];
       results.forEach(({store,results:[current,previous]})=>{
-        if(current.status==='fulfilled')next[store.id]=current.value;else warnings.push('Ozon · '+store.storeName+': '+current.reason.message);
-        if(previous.status==='fulfilled')past[store.id]=previous.value;else warnings.push('Ozon · '+store.storeName+', сравнение: '+previous.reason.message);
+        if(current.status==='fulfilled')next[store.id]=current.value;
+        if(previous.status==='fulfilled')past[store.id]=previous.value;
       });
-      setOzonReports(next);setPreviousOzonReports(past);setFinanceErrors(current=>[...current.filter(message=>!message.startsWith('Ozon · ')),...warnings]);
+      setOzonReports(next);setPreviousOzonReports(past);
     });
-    if (platform === "all" && !store)
-      void request<SellerExpensesReport>(
-        "/api/marketplace/finance/expenses?" +
-          new URLSearchParams(financeCurrent),
-      )
-        .then((r) => {
-          if (active) setExtra(r.total);
-        })
-        .catch(() => undefined);
     };
     refreshFinance();
     const timer = window.setInterval(refreshFinance, 30_000);
@@ -623,50 +602,40 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
       active = false;
       window.clearInterval(timer);
     };
-  }, [canFinance, stores, platform, store, today]);
+  }, [canFinance, stores, platform, store, storeId, today]);
+  const extra = financeOverview?.includeOwn ? sumAmounts(financeOverview.expenses
+    .filter(item => item.date >= financeCurrent.from && item.date <= financeCurrent.to)
+    .map(item => Number(item.amount))) : null;
   const finances = useMemo(
     () =>
       Object.fromEntries(
         selected.map((s) => {
-          const result = blankFinance(),
-            report = reports[s.id];
-          if(s.marketplace==='ozon'){
-            const ozon=ozonReports[s.id];
-            result.revenue=ozon?.dashboard?.revenue??null;
-            result.expenses=ozon?.dashboard?.expenses??null;
-            result.ads=ozon?.expenseBreakdown?.ads??null;
-            // ordered_units is not financial sold quantity; no COGS substitution.
-            if(ozon&&!ozon.productSalesMetric&&ozon.catalogCost?.unmatchedUnits===0)result.cost=ozon.catalogCost.costOfGoods;
-            return [s.id,result];
+          const result = blankFinance();
+          const shop = financeOverview?.shops.find(item => item.id === s.id);
+          if (shop && financeOverview) {
+            const data = { ...financeOverview, shops: [shop] };
+            for (const key of ["revenue", "expenses", "cost"] as const) result[key] = financeMetric(data, key).current;
           }
-          if (report && !report.incomplete && report.rowsCount > 0) {
-            result.revenue = report.totals.retailAmount;
-            result.expenses = completeSum([
-              report.totals.marketplaceReward,
-              report.totals.delivery,
-              report.totals.storage,
-              report.totals.acceptance,
-              report.totals.penalties,
-              report.totals.deductions,
-              report.totals.acquiring,
-            ]);
-            if (
-              report.catalogCost?.unmatchedUnits === 0 &&
-              report.soldItems.length > 0
-            )
-              result.cost = report.catalogCost.costOfGoods;
-          }
+          if (s.marketplace === "ozon") result.ads = ozonReports[s.id]?.expenseBreakdown?.ads ?? null;
           return [s.id, result];
         }),
       ),
-    [reports,ozonReports, selected.map((s) => s.id).join(",")],
+    [financeOverview,ozonReports, selected.map((s) => s.id).join(",")],
   ) as Record<number, Finance>;
   const previousFinances=Object.fromEntries(selected.map(store=>{
-    const amounts=financePeriodAmounts(previousOzonReports[store.id],financePrevious.from,financePrevious.to);
-    return [store.id,{...blankFinance(),revenue:amounts?.revenue??null,expenses:amounts?.expenses??null}];
+    const shop=financeOverview?.shops.find(item=>item.id===store.id);
+    const result=blankFinance();
+    if (shop && financeOverview) {
+      const data={...financeOverview,shops:[shop]};
+      for (const key of ["revenue", "expenses", "cost"] as const) {
+        const metric=financeMetric(data,key);
+        if(metric.current!==null && metric.comparison!==null) result[key]=sumAmounts([metric.current,-metric.comparison]);
+      }
+    }
+    return [store.id,result];
   })) as Record<number,Finance>;
   const financeBaseline=(own:MarketplaceStore[],key:FinanceKey)=>financeComparisonBaseline(own,finances,previousFinances,key);
-  const financeComparisonTitle=`Изменение к ${dateLabel(financePrevious.from)} — ${dateLabel(financePrevious.to)}: одинаковый состав магазинов.`;
+  const financeComparisonTitle=`Сравнение с ${dateLabel(financePrevious.from)} — ${dateLabel(financePrevious.to)} по тем же магазинам и соответствующим дням.`;
   const totals = Object.fromEntries(
     metricLabels.map(([key]) => [
       key,
@@ -687,7 +656,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
         missingValues: "null означает отсутствие данных",
       }),
     );
-  }, [windows, period, platform, store, reports, extra, canFinance, heading]);
+  }, [windows, period, platform, store, financeOverview, ozonReports, extra, canFinance, heading]);
   useEffect(() => {
     const update = () => {
       const button = anchor.current?.querySelector("button");
@@ -829,21 +798,34 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
     if (!canSeeMoney) return [kind];
     return kind === "orders" ? ["orders", "orderAmount"] : ["bought", "boughtAmount"];
   }
+  function chartPeriods(own: MarketplaceStore[], metrics: DashboardMetric[]) {
+    const visibleDates = dashboardDatePrefix(own, chosen, dates, metrics);
+    return {
+      visibleDates,
+      chartWindow: limitDashboardWindow(chosen, visibleDates),
+      chartPrevious: previous && limitDashboardWindow(previous, calendarDays(previous.from, previous.to).slice(0, visibleDates.length)),
+    };
+  }
+  const buyoutPeriods = chartPeriods(wbStores, ["bought"]);
+  const funnelPeriods = chartPeriods(wbStores, ["views", "carts", "orders", "bought"]);
   function chart(
     kind: "orders" | "bought" | "funnel",
     own: MarketplaceStore[],
     id: string,
     aggregate: boolean,
+    visible = { visibleDates: dates, chartWindow: chosen, chartPrevious: previous },
   ) {
+    const { visibleDates, chartWindow, chartPrevious } = visible;
     const coverageMetrics = groupMetrics(kind);
-    const currentOwn=aggregate?chartCoverage(own,chosen,coverageMetrics).included:own;
-    const previousOwn=aggregate?chartCoverage(own,previous,coverageMetrics).included:own;
-    const sameGroup=!aggregate||currentOwn.length>0&&currentOwn.map(s=>s.id).sort().join(',')===previousOwn.map(s=>s.id).sort().join(',');
-    const currentPoints = dayPoints(currentOwn, chosen, dates,!aggregate),
-      previousDates = previous
-        ? calendarDays(previous.from, previous.to)
-        : dates,
-      previousPoints = dayPoints(previousOwn, previous, previousDates,!aggregate),
+    const coherent = aggregate && kind !== "orders";
+    const currentOwn=coherent?chartCoverage(own,chartWindow,coverageMetrics).included:own;
+    const previousOwn=coherent?chartCoverage(own,chartPrevious,coverageMetrics).included:own;
+    const sameGroup=!coherent||currentOwn.length>0&&currentOwn.map(s=>s.id).sort().join(',')===previousOwn.map(s=>s.id).sort().join(',');
+    const currentPoints = dayPoints(currentOwn, chartWindow, visibleDates,!coherent),
+      previousDates = chartPrevious
+        ? calendarDays(chartPrevious.from, chartPrevious.to)
+        : visibleDates,
+      previousPoints = dayPoints(previousOwn, chartPrevious, previousDates,!coherent),
       unit = canSeeMoney ? units[id] ?? "count" : "count",
       label =
         kind === "funnel"
@@ -862,7 +844,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
               : kind,
           ];
     const colors = ["#d63dd0", "#8651d0", "#16a59c", "#4184d4"];
-    const comparable=(key:DashboardMetric,index:number)=>sameGroup&&sameMetricCohort(currentOwn,chosen,previous,key,true)&&(aggregate||sameDailyMetricCohort(own,chosen,previous,dates[index],previousDates[index],key));
+    const comparable=(key:DashboardMetric,index:number)=>sameGroup&&sameMetricCohort(currentOwn,chartWindow,chartPrevious,key,true)&&(coherent||sameDailyMetricCohort(own,chartWindow,chartPrevious,visibleDates[index],previousDates[index],key));
     const series: ChartSeries[] = metrics.flatMap((key, i) => [
       {
         key,
@@ -893,10 +875,14 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
     ]);
     return (
       <>
-      {!loading && <CoverageNotice stores={own} window={chosen} metrics={aggregate?coverageMetrics:metrics} previous={previous} coherent={aggregate} />}
+      <p className="dashboard-coverage" role="note">
+        {datesLabel(chartWindow)} · {visibleDates.length} дн.
+        {chartWindow.to !== chosen.to && " · Последние дни ещё загружаются"}
+      </p>
+      {!loading && <CoverageNotice stores={own} window={chartWindow} metrics={coherent?coverageMetrics:metrics} previous={chartPrevious} coherent={coherent} />}
       <DashboardChart
         title={label}
-        dates={dates}
+        dates={visibleDates}
         series={
           kind === "funnel" && aggregate
             ? series.filter((s) => !s.previous)
@@ -911,13 +897,13 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
       </>
     );
   }
-  function funnelMetrics(selectedStores: MarketplaceStore[],coherent=false) {
-    const own=coherent?chartCoverage(selectedStores,chosen,['views','carts','orders','bought']).included:selectedStores;
+  function funnelMetrics(selectedStores: MarketplaceStore[], chartWindow: DashboardWindow, chartPrevious?: DashboardWindow) {
+    const own=selectedStores;
     const currentDay = windows.current?.to ?? today,
       yesterday = new Date(Date.parse(currentDay + "T00:00:00Z") - 86400000)
         .toISOString()
         .slice(0, 10),
-      points = dayPoints(own, windows.current, [currentDay, yesterday],!coherent);
+      points = dayPoints(own, windows.current, [currentDay, yesterday],true);
     return (
       <div className="platform-funnel-legend">
         {(
@@ -928,20 +914,20 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
             ["bought", "Выкупили"],
           ] as const
         ).map(([key, label]) => {
-          const period = platformPeriodMetric(own, chosen, key, !coherent);
+          const period = platformPeriodMetric(own, chartWindow, key, true);
           return (
           <span className="legend-item" key={key}>
             <span className={"stage-dot " + key} />
             {label}
-            {!coherent && [...new Set(selectedStores.map(store=>chosen.stores.find(item=>item.id===store.id)?.data.reasons?.[key]).filter((reason):reason is string=>!!reason&&/Требуется Premium/.test(reason)))].map(reason=><small key={reason} className="card-sub" style={{display:'block'}}>{key==='views'?'Просмотры':label} — {reason.replace('Требуется','требуется')}</small>)}
+            {[...new Set(selectedStores.map(store=>chartWindow.stores.find(item=>item.id===store.id)?.data.reasons?.[key]).filter((reason):reason is string=>!!reason&&/Требуется Premium/.test(reason)))].map(reason=><small key={reason} className="card-sub" style={{display:'block'}}>{key==='views'?'Просмотры':label} — {reason.replace('Требуется','требуется')}</small>)}
             <div className="metric-periods">
               <div>
-                <span>2 недели</span>
+                <span>{calendarDays(chartWindow.from, chartWindow.to).length} дн.</span>
                 <span>
                   <strong>{quantity(period.value)}</strong>{" "}
                   {period.partial ? <small>По доступным дням</small> : <Change
-                    value={sumMetric(own, chosen, key)}
-                    previous={sameMetricCohort(own,chosen,previous,key) ? sumMetric(own, previous, key) : null}
+                    value={sumMetric(own, chartWindow, key)}
+                    previous={sameMetricCohort(own,chartWindow,chartPrevious,key) ? sumMetric(own, chartPrevious, key) : null}
                   />}
                 </span>
               </div>
@@ -1077,9 +1063,14 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
         {loading && (
           <p role="status">Загружаем данные подключённых магазинов…</p>
         )}
-        {!loading && selected.length > 0 && <details className="dashboard-source-status">
-          <summary>{fullThrough ? "Данные по " + dateLabel(fullThrough) : "Данные загружены частично"}
-            {Number.isFinite(nextRetry) && " · Следующая попытка " + retryLabel(nextRetry)} · Подробнее</summary>
+        {!loading && selected.length > 0 && <div className="dashboard-source-status">
+          <p>{fullThrough ? "Данные по " + dateLabel(fullThrough) : "Данные загружены частично"}
+            {Number.isFinite(nextRetry) && " · Следующая попытка " + retryLabel(nextRetry)}</p>
+          <details>
+          <summary className="btn btn-card-action">
+            <span className="card-details-closed">Подробнее о загрузке данных</span>
+            <span className="card-details-open">Свернуть сведения о загрузке</span>
+          </summary>
           {coverage.map(({ item, missing, through, retry }) => <div key={item.id}>
             <p><strong>{platformName(item.marketplace)} · {item.storeName}</strong> · {through ? "Данные по " + dateLabel(through) : "Начало периода не покрыто"}</p>
             {missing.length > 0 && <p>Неполные дни: {missing.map(dateLabel).join(", ")}</p>}
@@ -1087,9 +1078,28 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
           </div>)}
           {coverage.some(({ missing }) => missing.length > 0) && <p>Время завершения загрузки пока неизвестно.</p>}
           {errors.map(error => <p key={error}>{error}</p>)}
-        </details>}
+          </details>
+        </div>}
         {!loading && !selected.length && errors.map(error => <p key={error} role="status">{error}</p>)}
       </header>
+      {view !== "funnel" && !loading && <nav className="dashboard-shortcuts header-actions" aria-label={view === "sales" ? "Блоки продаж" : "Блоки дашборда"}>
+        {view === "dashboard" && selected.length > 0 && <a className="btn btn-outline" href="#sales-attention">Требует внимания</a>}
+        <a className="btn btn-outline" href="#orders-chart">{view === "sales" ? "Динамика заказов" : "Заказы"}</a>
+        <a className="btn btn-outline" href="#orders-breakdown">Заказы по {view === "sales" ? "магазинам" : "площадкам"}</a>
+        {wbStores.length > 0 && <a className="btn btn-outline" href="#bought-chart">Выкупы ВБ</a>}
+        {view === "sales" ? <>
+          <a className="btn btn-outline" href="#sales-top-products">Самые продаваемые товары</a>
+          <a className="btn btn-outline" href="#sales-products">Продажи по товарам</a>
+          <a className="btn btn-outline" href="#returns">Отмены и возвраты</a>
+          <a className="btn btn-outline" href="#sales-abc-xyz">ABC/XYZ-анализ</a>
+          <a className="btn btn-outline" href="#sales-geography">География продаж</a>
+          <a className="btn btn-outline" href="#all-orders">Все заказы</a>
+        </> : <>
+          {wbStores.length > 0 && <a className="btn btn-outline" href="#funnel-chart">Воронка ВБ</a>}
+          {canFinance && <><a className="btn btn-outline" href="#finance-summary">Сводка по финансам</a>
+            <a className="btn btn-outline" href="#stores-section">По магазинам</a></>}
+        </>}
+      </nav>}
       {storeId && storesLoaded && !selected.length && <div className="acc-empty" role="status">Магазин недоступен.</div>}
       {!storeId && !loading && !stores.length && (
         <div className="acc-empty">
@@ -1102,6 +1112,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
       {view !== "funnel" && (() => {
         const kind = "orders";
         const graphStores = selected;
+        const orderPeriods = chartPeriods(graphStores, ["orders"]);
         const chartTitle = view === "sales" ? "Динамика заказов" : "Заказы";
         const breakdown = view === "sales" ? graphStores.map(item => ({
           p: item.marketplace, own: [item], label: platformName(item.marketplace) + " · " + item.storeName, key: String(item.id),
@@ -1115,22 +1126,23 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
             id={kind + "-chart"}
             title={chartTitle}
             stores={graphStores}
-            period={datesLabel(chosen)}
+            period={datesLabel(orderPeriods.chartWindow)}
             sourceData={contextData(graphStores)}
             headerUnits={unitControls(kind + "-total")}
             headerSummary={
               <Summary
-                stores={chartCoverage(graphStores,chosen,groupMetrics(kind)).included}
-                window={chosen}
-                previous={previous}
+                stores={graphStores}
+                window={orderPeriods.chartWindow}
+                previous={orderPeriods.chartPrevious}
                 current={windows.current}
                 kind={kind}
+                partial
               />
             }
           >
-            {chart(kind, graphStores, kind + "-total", true)}
+            {chart(kind, graphStores, kind + "-total", true, orderPeriods)}
           </Block>
-          <section className="breakdown-section" data-primary={kind + "-chart"}>
+          <section className="breakdown-section" id="orders-breakdown" data-primary={kind + "-chart"}>
             <div className="section-heading">
               <h2>Заказы{grouping}</h2>
               <Toggle
@@ -1223,23 +1235,23 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
         id="bought-chart"
         title={view === "sales" ? "Динамика выкупов · ВБ*" : "Выкупы · ВБ*"}
         stores={wbStores}
-        period={datesLabel(chosen)}
+        period={datesLabel(buyoutPeriods.chartWindow)}
         sourceData={contextData(wbStores)}
         headerUnits={unitControls("bought-total")}
-        headerSummary={<Summary stores={wbStores} partial window={chosen} previous={previous} current={windows.current} kind="bought" />}
+        headerSummary={<Summary stores={wbStores} partial window={buyoutPeriods.chartWindow} previous={buyoutPeriods.chartPrevious} current={windows.current} kind="bought" />}
       >
-        {chart("bought", wbStores, "bought-total", false)}
+        {chart("bought", wbStores, "bought-total", false, buyoutPeriods)}
         <p className="card-sub">* Ozon на стандартном тарифе не передаёт ежедневные выкупы для этого графика.</p>
       </Block>}
       {view !== "sales" && wbStores.length > 0 && <Block
         id="funnel-chart"
         title="Воронка продаж · ВБ*"
         stores={wbStores}
-        period={datesLabel(chosen)}
+        period={datesLabel(funnelPeriods.chartWindow)}
         sourceData={contextData(wbStores)}
       >
-        {funnelMetrics(wbStores)}
-        {chart("funnel", wbStores, "funnel-total", false)}
+        {funnelMetrics(wbStores, funnelPeriods.chartWindow, funnelPeriods.chartPrevious)}
+        {chart("funnel", wbStores, "funnel-total", false, funnelPeriods)}
         <p className="card-sub">* Ozon на стандартном тарифе не передаёт все этапы воронки для этого графика.</p>
       </Block>}
       {view === "sales" && !loading && <SalesDetails from={chosen.from} to={chosen.to} platform={platform} store={store} period={period} />}
@@ -1272,9 +1284,12 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                 {message}
               </p>
             ))}
-            {selected.filter(store => reports[store.id]?.rowsCount === 0).map(store =>
-              <p className="dashboard-warning" key={store.id}>ВБ · {store.storeName}. В финансовом отчёте за этот период пока нет строк.</p>
-            )}
+            {financeOverview?.shops.map(shop => {
+              const dates=shop.current.days.filter(day=>day.revenue!==null || day.expenses!==null).map(day=>day.date);
+              return dates.length && dates.length<30 ? <p className="dashboard-warning" key={shop.id}>
+                {platformName(shop.marketplace)} · {shop.name}. Начисления за {dates.length} из 30 дн. · {dateLabel(dates[0])} — {dateLabel(dates.at(-1)!)}.
+              </p> : null;
+            })}
             <div className="finance-grid">
               {metricLabels.map(([key, label]) => (
                 <Block
@@ -1346,6 +1361,9 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                 </Block>
               ))}
             </div>
+            {canOpenFinance && <Link className="btn btn-card-action" href={"/finance?" + new URLSearchParams({
+              platform, store: storeId ?? store, return: "dashboard", dashboardStore: storeId ?? "", period,
+            })}>Открыть финансовый отчёт →</Link>}
           </section>
           <section className="stores-section" id="stores-section">
             <div className="section-heading">
@@ -1359,32 +1377,12 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
             <div className="stores-list">
               {selected.map((s) => {
                 const finance = finances[s.id] ?? blankFinance(),
-                  report = reports[s.id],
+                  financeDays = financeOverview?.shops.find(shop => shop.id===s.id)?.current.days ?? [],
                   isOzon = s.marketplace === "ozon",
                   ozonBreakdown = ozonReports[s.id]?.expenseBreakdown,
-                  expenses = [
-                    ["Комиссия", report?.rowsCount ? report.totals.marketplaceReward : null],
-                    ["Логистика", report?.rowsCount ? report.totals.delivery : null],
-                    [
-                      "Услуги",
-                      report?.rowsCount
-                        ? completeSum([
-                            report.totals.storage,
-                            report.totals.acceptance,
-                            report.totals.acquiring,
-                          ])
-                        : null,
-                    ],
-                    [
-                      "Прочее",
-                      report?.rowsCount
-                        ? completeSum([
-                            report.totals.penalties,
-                            report.totals.deductions,
-                          ])
-                        : null,
-                    ],
-                  ] as const;
+                  entries = financeDays.flatMap(day => day.articles),
+                  expenses = [...new Map(entries.map(item=>[item.key,item.title])).entries()]
+                    .map(([key,title])=>[title,sumAmounts(entries.filter(item=>item.key===key).map(item=>item.amount))] as const);
                 return (
                   <article className="store" key={s.id}>
                     <div className="store-title">
@@ -1429,7 +1427,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                         {isOzon ? (
                           <OzonExpenseDetails
                             breakdown={ozonBreakdown}
-                            previous={previousOzonReports[s.id]}
+                            previous={financeDays.length === 30 ? previousOzonReports[s.id] : undefined}
                             from={financePrevious.from}
                             to={financePrevious.to}
                             comparisonTitle={financeComparisonTitle}

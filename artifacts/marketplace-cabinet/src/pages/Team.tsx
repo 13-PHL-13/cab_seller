@@ -5,7 +5,7 @@ import type { CompanyRole, Workspace } from "@/lib/workspace-api";
 import { getMarketplaceStores } from "@/lib/marketplace-api";
 
 const ROLE_LABEL: Record<CompanyRole, string> = { owner: "Владелец", admin: "Администратор", lead: "Руководитель", employee: "Сотрудник" };
-const SECTION_LABELS: Record<string, string> = { dashboard: "Дашборд", marketplaces: "Маркетплейсы", funnel: "Воронка", analytics: "Аналитика", finance: "Финансы", products: "Товары", tasks: "Задачи", settings: "Настройки" };
+const SECTION_LABELS: Record<string, string> = { dashboard: "Дашборд", marketplaces: "Маркетплейсы", funnel: "Воронка", analytics: "Аналитика", inbox: "Отзывы и чаты", inventory: "Запасы и поставки", finance: "Финансы", quality: "Качество и штрафы", events: "События магазинов", products: "Товары", tasks: "Задачи", settings: "Настройки" };
 
 export default function TeamPage() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);

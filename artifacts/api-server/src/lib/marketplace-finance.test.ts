@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { aggregateWildberriesFinance } from "./marketplace-finance.ts";
+import { aggregateWildberriesFinance, wbFinanceDays } from "./marketplace-finance.ts";
+import { historicalWbCosts } from "./finance-overview.ts";
 
 test("aggregates finance report amounts from numeric and string fields", () => {
   const result = aggregateWildberriesFinance([
@@ -55,6 +56,29 @@ test("ignores missing, malformed and non-finite amounts without producing NaN", 
   assert.equal(result.retailAmount, 1234.5);
   assert.equal(result.sellerPayout, 0);
   assert.equal(result.delivery, 0);
+});
+
+test("projects WB Finance API fields, subtracts returns and uses cost on the original sale date", () => {
+  const rows = [
+    { rrDate: "2026-11-02", saleDt: "2026-10-20T11:00:00Z", docTypeName: "Продажа", sellerOperName: "Продажа",
+      vendorCode: "SKU-A", nmId: 123, quantity: 2, retailAmount: "1200.00", forPay: 1000,
+      deliveryService: "30.50", paidStorage: 5, paidAcceptance: 2, acquiringFee: 20, ppvzReward: 75 },
+    { rrDate: "2026-11-02", saleDt: "2026-10-20T11:00:00Z", docTypeName: "Возврат", sellerOperName: "Возврат",
+      vendorCode: "SKU-A", nmId: 123, quantity: 1, retailAmount: 600, forPay: 500 },
+  ];
+  const [day] = wbFinanceDays(rows, "2026-11-01", "2026-11-02")!;
+  assert.equal(day.revenue, 600);
+  assert.equal(day.expenses, 137.5);
+  assert.equal(day.items.length, 2);
+  const links = [{ id: "1", sku: "sku-a", externalId: "123" }];
+  const history = [
+    { productId: "1", unitCost: "200.00", effectiveAt: new Date("2026-10-19T10:00:00Z") },
+    { productId: "1", unitCost: "500.00", effectiveAt: new Date("2026-10-21T10:00:00Z") },
+  ];
+  assert.deepEqual(historicalWbCosts(day, links, history), { cost: 200, missingCost: [] });
+  assert.equal(historicalWbCosts(day, links, history.slice(1)).cost, null);
+  assert.equal(wbFinanceDays([{ ...rows[0], forPay: undefined }], "2026-11-01", "2026-11-02")?.[0].expenses, null);
+  assert.equal(wbFinanceDays([{ ...rows[0], rrDate: undefined }], "2026-11-01", "2026-11-02"), undefined);
 });
 
 

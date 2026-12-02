@@ -1,0 +1,137 @@
+import { useEffect, useState } from 'react';
+import { workspaceRequest } from '@/lib/collaboration-api';
+
+type Action = { id: number; title: string; status: string; type: string; active: boolean | null;
+  from: string; to: string; count: number | null; discount: number | null; discountType: string;
+  budget?: number | null; spent?: number | null; minimumOrder?: number | null };
+type Product = { id: number | null; article: string; title: string; currency: string; price?: number | null; actionPrice?: number | null };
+type Report = { actions?: Action[]; products?: Product[]; total?: number | null; next?: number | null;
+  canEdit?: boolean; waiting?: boolean; error?: string; sync?: { stale: boolean; state: string } };
+const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
+const mechanic: Record<string, string> = {
+  DISCOUNT: 'Скидка', VOUCHER_DISCOUNT: 'Промокод', DISCOUNT_WITH_CONDITION: 'Скидка от суммы заказа',
+  INSTALLMENT: 'Рассрочка', OZON_ACCOUNT_DISCOUNT: 'Скидка с картой Ozon', MULTI_LEVEL_DISCOUNT_ON_AMOUNT: 'Многоуровневая скидка',
+  INDIVIDUAL_DISCOUNT_BY_PRODUCTS: 'Бонусы продавца',
+};
+const statusName: Record<string, string> = { ACTIVE: 'Активна', PAUSED: 'Приостановлена', ENDED: 'Завершена', PLANNED: 'Запланирована' };
+
+function useSellerActions(path: string, refresh = 0) {
+  const [state, setState] = useState<{ key: string; data?: Report; error?: string }>();
+  const key = path + ':' + refresh;
+  useEffect(() => {
+    if (!path) return;
+    const abort = new AbortController();
+    let timer: number | undefined;
+    async function load() {
+      try {
+        const data = await workspaceRequest<Report>(path, { signal: abort.signal });
+        if (abort.signal.aborted) return;
+        setState({ key, data });
+        if (data.waiting || (data.sync?.stale && data.sync.state !== 'blocked')) timer = window.setTimeout(load, 10_000);
+      } catch (error) {
+        if (!abort.signal.aborted) setState({ key, error: error instanceof Error ? error.message : 'Не удалось загрузить данные Ozon.' });
+      }
+    }
+    void load();
+    return () => { abort.abort(); window.clearTimeout(timer); };
+  }, [key, path]);
+  return state?.key === key ? state : undefined;
+}
+
+function ProductList({ path, action }: { path: string; action: Action }) {
+  const [candidates, setCandidates] = useState(false);
+  const [cursors, setCursors] = useState([0]);
+  const cursor = cursors[cursors.length - 1]!;
+  const state = useSellerActions(path + '&' + new URLSearchParams({
+    actionId: String(action.id), ...(candidates ? { candidates: '1' } : {}), ...(cursor ? { cursor: String(cursor) } : {}),
+  }));
+  const data = state?.data;
+  function price(value: number | null | undefined, currency: string) {
+    return value == null ? '—' : number.format(value) + (currency === 'RUB' ? ' ₽' : currency ? ' ' + currency : '');
+  }
+  return <div className="section-data-action">
+    <div className="toolbar">
+      <button type="button" className="btn btn-outline" aria-pressed={!candidates}
+        onClick={() => { setCandidates(false); setCursors([0]); }}>Участвуют</button>
+      <button type="button" className="btn btn-outline" aria-pressed={candidates}
+        onClick={() => { setCandidates(true); setCursors([0]); }}>Доступны для добавления</button>
+    </div>
+    {!state && <p role="status">Загружаем товары акции…</p>}
+    {(state?.error || data?.error) && <p role="status">{state?.error || data?.error}</p>}
+    {data?.products?.length === 0 && <p>Товаров в этом списке нет.</p>}
+    {!!data?.products?.length && <div className="table-wrap"><table className="data-table">
+      <thead><tr><th scope="col">Товар</th><th scope="col">Артикул</th>
+        {data.products.some(product => product.price !== undefined) && <><th scope="col">Базовая цена</th><th scope="col">Цена по акции</th></>}</tr></thead>
+      <tbody>{data.products.map((product, index) => <tr key={String(product.id ?? product.article) + ':' + index}>
+        <td>{product.title || '—'}</td><td>{product.article || '—'}</td>
+        {product.price !== undefined && <><td>{price(product.price, product.currency)}</td><td>{price(product.actionPrice, product.currency)}</td></>}
+      </tr>)}</tbody>
+    </table></div>}
+    <div className="toolbar">
+      {cursors.length > 1 && <button type="button" className="btn btn-outline" onClick={() => setCursors(cursors.slice(0, -1))}>Предыдущие товары</button>}
+      {data?.next && !cursors.includes(data.next) && <button type="button" className="btn btn-outline"
+        onClick={() => setCursors([...cursors, data.next!])}>Следующие товары</button>}
+    </div>
+  </div>;
+}
+
+export function OzonSellerActions({ storeId }: { storeId: number }) {
+  const [open, setOpen] = useState(false);
+  const [selected, setSelected] = useState<number>();
+  const [offset, setOffset] = useState(0);
+  const [revision, setRevision] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const path = '/api/marketplace/promotion/ozon-seller-actions?storeId=' + storeId;
+  const state = useSellerActions(open ? path + '&offset=' + offset : '', revision);
+  const data = state?.data;
+  const actions = data?.actions?.slice().sort((a, b) => Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE'));
+  async function toggle(action: Action) {
+    if (busy || action.active == null || !data?.canEdit) return;
+    const active = !action.active;
+    if (!window.confirm((active ? 'Включить' : 'Отключить') + ' акцию «' + action.title + '» в Ozon?')) return;
+    setBusy(true);
+    setStatus('');
+    try {
+      const result = await workspaceRequest<{ message: string }>(path.replace('?', '/activity?'), {
+        method: 'POST', body: JSON.stringify({ actionId: action.id, active }),
+      });
+      setStatus(result.message);
+      setRevision(current => current + 1);
+    } catch (error) { setStatus(error instanceof Error ? error.message : 'Не удалось изменить активность.'); }
+    finally { setBusy(false); }
+  }
+  return <details className="section-data-action" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Собственные акции Ozon</summary>
+    {open && <>
+      {!state && <p role="status">Загружаем собственные акции…</p>}
+      {(state?.error || data?.error) && <p role="status">{state?.error || data?.error}</p>}
+      {data?.sync?.stale && <p className="card-sub">Показан последний загруженный список акций.</p>}
+      {status && <p role="status">{status}</p>}
+      {actions?.length === 0 && <p>Собственных акций пока нет.</p>}
+      {actions?.map(action => <div className="section-data-action" key={action.id}>
+        <h3>{action.title || 'Акция ' + action.id}</h3>
+        <p>{[statusName[action.status], mechanic[action.type], action.from && action.to ? action.from.slice(0, 10) + ' — ' + action.to.slice(0, 10) : ''].filter(Boolean).join(' · ')}</p>
+        <p className="card-sub">{[
+          action.count != null && 'Товаров ' + number.format(action.count),
+          action.discount != null && 'Скидка ' + number.format(action.discount) + (action.discountType === 'PERCENT' ? '%' : ''),
+          action.minimumOrder != null && 'От суммы заказа ' + number.format(action.minimumOrder),
+          action.budget != null && 'Бюджет ' + number.format(action.budget),
+          action.spent != null && 'Потрачено ' + number.format(action.spent),
+        ].filter(Boolean).join(' · ')}</p>
+        {selected === action.id && <ProductList key={action.id} path={path} action={action} />}
+        {data?.canEdit && action.active != null && action.status !== 'ENDED' && <button type="button" className="btn btn-outline" disabled={busy || data?.sync?.stale}
+          onClick={() => void toggle(action)}>{action.active ? 'Отключить акцию' : 'Включить акцию'}</button>}
+        <button type="button" className="btn btn-card-action" aria-expanded={selected === action.id}
+          onClick={() => setSelected(selected === action.id ? undefined : action.id)}>
+          {selected === action.id ? 'Свернуть товары' : 'Открыть товары акции'}
+        </button>
+      </div>)}
+      <div className="toolbar">
+        {offset > 0 && <button type="button" className="btn btn-outline" disabled={busy} onClick={() => setOffset(offset - 100)}>Предыдущие акции</button>}
+        {data?.total != null && data.total > offset + 100 && <button type="button" className="btn btn-outline" disabled={busy || offset >= 10000}
+          onClick={() => setOffset(offset + 100)}>Следующие акции</button>}
+      </div>
+    </>}
+  </details>;
+}

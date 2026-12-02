@@ -40,6 +40,46 @@ export function completeSum(
     : null;
 }
 type StoreIdentity = {id:number;storeName:string;marketplace:string};
+
+/** Remove unreported trailing days without hiding a gap inside the period. */
+export function coveredChartDates(dates: string[], series: Array<Array<number | null | undefined>>) {
+  const reporting = series.filter(values => values.some(value => typeof value === "number" && Number.isFinite(value)));
+  if (!reporting.length) return dates;
+  for (let index = dates.length - 1; index >= 0; index--) {
+    if (reporting.every(values => typeof values[index] === "number" && Number.isFinite(values[index]))) {
+      return dates.slice(0, index + 1);
+    }
+  }
+  return dates;
+}
+
+export function dashboardDatePrefix(stores: StoreIdentity[], window: DashboardWindow, dates: string[], metrics: DashboardMetric[]) {
+  return coveredChartDates(dates, stores.map(store => {
+    const data = window.stores.find(item => item.id === store.id)?.data;
+    const days = new Map(data?.daily.map(point => [point.date, point]));
+    return dates.map(date => completeSum(metrics.map(metric => days.get(date)?.[metric])));
+  }));
+}
+
+export function limitDashboardWindow(window: DashboardWindow, dates: string[]): DashboardWindow {
+  const to = dates.at(-1);
+  if (!to || to === window.to) return window;
+  const selected = new Set(dates);
+  return {
+    ...window,
+    to,
+    stores: window.stores.map(store => {
+      const daily = store.data.daily.filter(point => selected.has(point.date));
+      const byDate = new Map(daily.map(point => [point.date, point]));
+      const totals = { ...store.data.totals };
+      for (const metric of Object.keys(totals) as DashboardMetric[]) {
+        totals[metric] = completeSum(dates.map(date => byDate.get(date)?.[metric]));
+      }
+      return { ...store, data: { ...store.data, daily, totals } };
+    }),
+  };
+}
+
 export function dailyMetricSum(stores:StoreIdentity[],window:DashboardWindow|undefined,date:string,key:DashboardMetric,partial=false){
   const values=metricCoverage(stores,window,key,true).included.map(store=>window?.stores.find(item=>item.id===store.id)?.data.daily.find(point=>point.date===date)?.[key]);
   return completeSum(partial?values.filter(value=>typeof value==='number'&&Number.isFinite(value)):values);
@@ -87,9 +127,10 @@ export function platformPeriodMetric(stores: StoreIdentity[], window: DashboardW
       values.push(total);
       continue;
     }
-    if (store.marketplace !== 'wildberries') continue;
     partial = true;
-    const days = data?.daily.map(day => day[key]).filter((value): value is number =>
+    if (store.marketplace !== 'wildberries' && key !== 'orders' && key !== 'orderAmount') continue;
+    const days = data?.daily.filter(day => day.date >= window.from && day.date <= window.to)
+      .map(day => day[key]).filter((value): value is number =>
       typeof value === 'number' && Number.isFinite(value)) ?? [];
     if (days.length) values.push(days.reduce((sum, value) => sum + value, 0));
   }
