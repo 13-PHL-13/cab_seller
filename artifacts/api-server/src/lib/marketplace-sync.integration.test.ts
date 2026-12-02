@@ -334,5 +334,20 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
       stop();
       queryMock.mock.restore();
     }
+
+    const stopScheduled = startMarketplaceSync({
+      ...handlers,
+      attention: async () => ({ groups: [] }),
+    });
+    try {
+      const deadline = Date.now() + 5000;
+      const scheduled = () => pool.query("SELECT kind FROM marketplace_sync_jobs WHERE connection_id=$1 AND kind='attention'", [connection.id]);
+      let result = await scheduled();
+      while (!result.rowCount && Date.now() < deadline) {
+        await delay(25);
+        result = await scheduled();
+      }
+      assert.equal(result.rowCount, 1, 'the dashboard attention source is scheduled without a page request');
+    } finally { stopScheduled(); }
   } finally { await pool.end(); }
 });

@@ -5,7 +5,7 @@ import type { CompanyRole, Workspace } from "@/lib/workspace-api";
 import { getMarketplaceStores } from "@/lib/marketplace-api";
 
 const ROLE_LABEL: Record<CompanyRole, string> = { owner: "Владелец", admin: "Администратор", lead: "Руководитель", employee: "Сотрудник" };
-const SECTION_LABELS: Record<string, string> = { dashboard: "Дашборд", marketplaces: "Маркетплейсы", funnel: "Воронка", analytics: "Аналитика", inbox: "Отзывы и чаты", inventory: "Запасы и поставки", finance: "Финансы", quality: "Качество и штрафы", events: "События магазинов", products: "Товары", tasks: "Задачи", settings: "Настройки" };
+const SECTION_LABELS: Record<string, string> = { dashboard: "Дашборд", marketplaces: "Маркетплейсы", funnel: "Продвижение и акции", analytics: "Продажи", inbox: "Отзывы и чаты", inventory: "Запасы и поставки", finance: "Финансы", quality: "Качество и штрафы", events: "События магазинов", products: "Товары", tasks: "Поручения", settings: "Подключения API" };
 
 export default function TeamPage() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
@@ -40,7 +40,7 @@ export default function TeamPage() {
     <header className="page-header"><div><h1>Компания и команда</h1><p>Общие магазины, товары и отчёты с настраиваемыми правами доступа</p></div><button className="btn" onClick={() => void refresh()} disabled={busy}><RefreshCw size={16} /> Обновить</button></header>
     {error && <div className="alert alert-error" role="alert">{error}</div>}{message && <div className="alert alert-success" role="status">{message}</div>}
     {invitation && <section className="card" style={{ marginBottom: 20 }}><h2>Приглашение в компанию</h2><p>Компания «{invitation.companyName}» приглашает {invitation.email} с ролью «{ROLE_LABEL[invitation.role as CompanyRole] ?? invitation.role}».</p><button className="btn btn-primary" disabled={busy} onClick={() => void accept()}>Принять приглашение</button></section>}
-    <section className="card" style={{ marginBottom: 20 }}><h2><Building2 size={19} /> Мои компании</h2>
+    <section className="card" id="team-companies" style={{ marginBottom: 20 }}><h2><Building2 size={19} /> Мои компании</h2>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
         <select value={workspace?.activeCompanyId ?? ""} onChange={(e) => void chooseCompany(e.target.value)} disabled={!workspace || busy} aria-label="Активная компания">
           {workspace?.companies.map((company) => <option key={company.id} value={company.id}>{company.name} · {ROLE_LABEL[company.role]}</option>)}
@@ -62,7 +62,7 @@ export default function TeamPage() {
       </form>
       {inviteLink && <div style={{ display: "flex", gap: 8, marginTop: 12 }}><input readOnly value={inviteLink} aria-label="Ссылка приглашения" /><button type="button" className="btn" onClick={() => void copyLink()}><Copy size={16} /> Скопировать ссылку</button></div>}
     </section>}
-    <section className="card" style={{ marginBottom: 20 }}><h2><Users size={19} /> Участники ({workspace?.members.length ?? 0})</h2>
+    <section className="card" id="team-members" style={{ marginBottom: 20 }}><h2><Users size={19} /> Участники ({workspace?.members.length ?? 0})</h2>
       <div style={{ overflowX: "auto" }}><table><thead><tr><th>Участник</th><th>Роль</th><th>Разделы</th><th>Права</th><th></th></tr></thead><tbody>{workspace?.members.map((member) => <tr key={member.userId}><td>{member.email}{member.userId === workspace.currentUserId ? " (вы)" : ""}</td><td>{ROLE_LABEL[member.role]}</td><td>{member.sections.map((section) => SECTION_LABELS[section] ?? section).join(", ")}</td><td>{[member.canSeeFinance && "Финансы", member.canEditCogs && "Себестоимость", member.canApprovePrices && "Цены", member.canIssueTasks && "Задачи"].filter(Boolean).join(", ") || "—"}</td><td>{canManage && member.role !== "owner" && member.userId !== workspace.currentUserId && <button className="btn" title="Удалить участника" disabled={busy} onClick={() => void remove(member.userId)}><Trash2 size={15} /></button>}</td></tr>)}</tbody></table></div>
     </section>
     {canManage && <section className="card"><h2>Ожидают принятия ({workspace?.invitations.length ?? 0})</h2><div style={{ overflowX: "auto" }}><table><thead><tr><th>Email</th><th>Роль</th><th>Срок</th><th></th></tr></thead><tbody>{workspace?.invitations.map((item) => <tr key={item.id}><td>{item.email}</td><td>{ROLE_LABEL[item.role]}</td><td>{new Date(item.expiresAt).toLocaleDateString("ru-RU")}</td><td><button className="btn" title="Отозвать приглашение" disabled={busy} onClick={() => void revoke(item.id)}><Trash2 size={15} /> Отозвать</button></td></tr>)}</tbody></table></div></section>}

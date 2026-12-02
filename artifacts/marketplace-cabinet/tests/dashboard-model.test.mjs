@@ -3,6 +3,21 @@ import assert from 'node:assert/strict';
 import { completeSum,change,calendarDays,metricCoverage,metricSum,sameMetricCohort,chartCoverage,dailyMetricSum,sameDailyMetricCohort } from '../src/lib/dashboard-model.ts';
 import {completedFinanceWindows,financePeriodAmounts,financeComparisonBaseline} from '../src/lib/finance-comparison.ts';
 import { coveredChartDates, dashboardDatePrefix, limitDashboardWindow, platformPeriodMetric } from '../src/lib/dashboard-model.ts';
+import { shopExpenseComparison } from '../src/lib/finance-overview.ts';
+
+test('store expense comparison pairs dates and does not add an expense category twice', () => {
+  const overview = { current: { from: '2026-11-01', to: '2026-11-02' }, previous: { from: '2026-10-30', to: '2026-10-31' } };
+  const day = (date, revenue, expenses, fee) => ({ date, revenue, expenses, articles: [{ key: 'commission', title: 'Комиссия', amount: fee }] });
+  const shop = {
+    current: { days: [day('2026-11-01', 120, 150, 70), day('2026-11-02', null, 10, 5)] },
+    previous: { days: [day('2026-10-30', 210, 130, 40)] },
+  };
+  const result = shopExpenseComparison(overview, shop);
+  assert.equal(result.expenses - result.revenue, 30);
+  assert.equal(result.breakdownTotal, 75);
+  assert.equal(result.days, 1);
+  assert.equal(result.rows[0].previous, null);
+});
 
 test('WB shows saved days as partial without replacing official totals or filling missing days', () => {
  const [store] = [{ id: 1, storeName: 'WB', marketplace: 'wildberries' }];

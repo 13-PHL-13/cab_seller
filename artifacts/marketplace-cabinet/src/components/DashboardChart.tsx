@@ -62,6 +62,7 @@ export default function DashboardChart({
   height,
   categoryLabels,
   metricOnly = false,
+  metricNotes,
 }: {
   title: string;
   dates: string[];
@@ -73,6 +74,7 @@ export default function DashboardChart({
   height?: number;
   categoryLabels?: string[];
   metricOnly?: boolean;
+  metricNotes?: Array<string | null>;
 }) {
   const container = useRef<HTMLDivElement>(null),
     [width, setWidth] = useState(800),
@@ -381,6 +383,7 @@ export default function DashboardChart({
               {metricOnly ? <div className="chart-tooltip-row">
                 <span className="chart-tooltip-label">{title}</span>
                 <strong>{metricValue(series[0]?.values[active] ?? null)}</strong>
+                {metricNotes?.[active] && <span className="chart-tooltip-detail">{metricNotes[active]}</span>}
                 {series.some(item => item.previous) && <span className="chart-tooltip-detail previous">
                   Пред. период: {metricValue(series.find(item => item.previous)?.values[active] ?? null)}
                 </span>}

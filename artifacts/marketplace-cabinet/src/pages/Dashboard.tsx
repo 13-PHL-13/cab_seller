@@ -19,7 +19,7 @@ import { getDashboardWindow } from "@/lib/dashboard-api";
 import SalesDetails from "./SalesDetails";
 import SalesAttention from "./SalesAttention";
 import {completedFinanceWindows,financeComparisonBaseline} from '@/lib/finance-comparison';
-import {financeMetric,sumAmounts,type FinanceOverview} from '@/lib/finance-overview';
+import {financeMetric,shopExpenseComparison,sumAmounts,type FinanceOverview} from '@/lib/finance-overview';
 import {
   completeSum,
   change,
@@ -1377,12 +1377,12 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
             <div className="stores-list">
               {selected.map((s) => {
                 const finance = finances[s.id] ?? blankFinance(),
-                  financeDays = financeOverview?.shops.find(shop => shop.id===s.id)?.current.days ?? [],
+                  shopFinance = financeOverview?.shops.find(shop => shop.id===s.id),
                   isOzon = s.marketplace === "ozon",
                   ozonBreakdown = ozonReports[s.id]?.expenseBreakdown,
-                  entries = financeDays.flatMap(day => day.articles),
-                  expenses = [...new Map(entries.map(item=>[item.key,item.title])).entries()]
-                    .map(([key,title])=>[title,sumAmounts(entries.filter(item=>item.key===key).map(item=>item.amount))] as const);
+                  comparison = shopExpenseComparison(financeOverview, shopFinance),
+                  costKnown = shopFinance != null && financeOverview != null &&
+                    financeMetric({ ...financeOverview, shops: [shopFinance] }, "cost").completeCurrent;
                 return (
                   <article className="store" key={s.id}>
                     <div className="store-title">
@@ -1397,7 +1397,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                     <div className="store-panels">
                       <Block
                         id={"store-" + s.id + "-revenue"}
-                        title="Из чего складывается выручка"
+                        title="Выручка и расходы"
                         stores={[s]}
                         period={financeCurrent.from + " — " + financeCurrent.to}
                         sourceData={isOzon ? { ...finance, expenses: ozonBreakdown?.expenses ?? null, ads: ozonBreakdown?.ads ?? null, extra: null, fbo: ozonBreakdown?.fbo ?? null } : finance}
@@ -1407,7 +1407,8 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                           Выручка: <FinanceValue value={finance.revenue} />
                           <Change value={finance.revenue} previous={financeBaseline([s],'revenue')} title={financeComparisonTitle} />
                         </p>
-                        <Waterfall finance={finance} name={s.storeName} isOzon={isOzon} breakdown={ozonBreakdown} />
+                        <StoreBalanceSummary result={comparison} />
+                        <Waterfall finance={{ ...finance, cost: costKnown ? finance.cost : null }} name={s.storeName} isOzon={isOzon} breakdown={ozonBreakdown} />
                         <div className="profitability">
                           <span>Рентабельность</span>
                           {finance.profitability === null ? <strong>Не рассчитана</strong> : <FinanceValue value={finance.profitability} percent />}
@@ -1420,14 +1421,14 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                         period={financeCurrent.from + " — " + financeCurrent.to}
                         sourceData={{
                           expenses: isOzon ? ozonBreakdown?.expenses : finance.expenses,
-                          items: isOzon ? ozonBreakdown?.articles : expenses,
+                          items: isOzon ? ozonBreakdown?.articles : comparison.rows,
                         }}
                         small
                       >
                         {isOzon ? (
                           <OzonExpenseDetails
                             breakdown={ozonBreakdown}
-                            previous={financeDays.length === 30 ? previousOzonReports[s.id] : undefined}
+                            previous={shopFinance?.current.days.length === 30 ? previousOzonReports[s.id] : undefined}
                             from={financePrevious.from}
                             to={financePrevious.to}
                             comparisonTitle={financeComparisonTitle}
@@ -1437,22 +1438,17 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                           <FinanceValue value={finance.expenses} />
                           {change(finance.expenses, financeBaseline([s], "expenses")) !== null && <Change value={finance.expenses} previous={financeBaseline([s], "expenses")} inverse title={financeComparisonTitle} />}
                         </div>
-                        {expenses.map(([label, raw]) => {
-                          const value = raw ?? null,
-                            share =
-                              value !== null &&
-                              finance.expenses !== null &&
-                              finance.expenses > 0
-                                ? (value / finance.expenses) * 100
-                                : null;
+                        {comparison.rows.map(({ key, title: label, amount: value, previous }) => {
+                          const share = comparison.breakdownTotal > 0 ? value / comparison.breakdownTotal * 100 : null;
                           return (
-                            <div className="expense-item" key={label}>
+                            <div className="expense-item" key={key}>
                               <div className="expense-line">
                                 <span>{label}</span>
                                 <span className="expense-amount">
                                   <FinanceValue value={value} />
+                                  {change(value, previous) !== null && <Change value={value} previous={previous} inverse title={financeComparisonTitle} />}
                                   {share !== null && <small>
-                                    Доля{" "}
+                                    Доля в расшифровке{" "}
                                     {share.toLocaleString("ru-RU", {
                                           maximumFractionDigits: 1,
                                         }) + "%"}
@@ -1519,7 +1515,7 @@ function OzonExpenseDetails({ breakdown, previous, from, to, comparisonTitle }: 
     {breakdown.articles.map(article => {
       const prior = completeSum(priorDays.map(day =>
         !day?.complete ? null : day.articles.find(entry => entry.key === article.key)?.amount ?? 0));
-      const share = breakdown.complete && amount !== null && amount > 0 ? article.amount / amount * 100 : null;
+      const share = amount !== null && amount > 0 ? article.amount / amount * 100 : null;
       return <details className="expense-item ozon-expense-article" key={article.key}>
         <summary className="ozon-expense-summary">
           <span className="expense-line">
@@ -1527,7 +1523,7 @@ function OzonExpenseDetails({ breakdown, previous, from, to, comparisonTitle }: 
           <span className="expense-amount">
             <FinanceValue value={article.amount} />
             {breakdown.complete && change(article.amount, prior) !== null && <Change value={article.amount} previous={prior} inverse title={comparisonTitle} />}
-            {share !== null && <small>Доля {share.toLocaleString("ru-RU", { maximumFractionDigits: 1 })}%</small>}
+            {share !== null && <small>Доля подтверждённых статей {share.toLocaleString("ru-RU", { maximumFractionDigits: 1 })}%</small>}
           </span>
           </span>
           {share !== null && share > 0 && <span className="expense-progress">
@@ -1542,6 +1538,26 @@ function OzonExpenseDetails({ breakdown, previous, from, to, comparisonTitle }: 
     {!breakdown.complete && <p className="store-finance-note">Для полного итога нужна сверка начислений Ozon.</p>}
     {breakdown.complete && amount === 0 && !breakdown.articles.length && <p className="store-finance-note">За этот период расходов нет.</p>}
   </>;
+}
+
+function StoreBalanceSummary({ result }: { result: ReturnType<typeof shopExpenseComparison> }) {
+  if (result.revenue === null || result.expenses === null) {
+    return <p className="store-finance-note">Для сравнения нужны выручка и расходы за одни и те же дни.</p>;
+  }
+  const difference = sumAmounts([result.revenue, -result.expenses]);
+  const share = result.revenue > 0 ? result.expenses / result.revenue * 100 : null;
+  return <div className="store-balance-summary">
+    <dl>
+      <div><dt>Выручка после возвратов</dt><dd>{money(result.revenue)}</dd></div>
+      <div><dt>Всего расходов площадки</dt><dd>{money(result.expenses)}</dd></div>
+    </dl>
+    <strong className={difference < 0 ? "store-balance-deficit" : undefined}>
+      {difference < 0 ? "Расходы выше выручки на " + money(-difference) : "Разница после расходов площадки " + money(difference)}
+    </strong>
+    <small>До учёта себестоимости и собственных расходов · {result.days} из {result.totalDays} дн.
+      {share !== null && " · расходы " + share.toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + "% от выручки"}
+    </small>
+  </div>;
 }
 
 function Waterfall({ finance, name, isOzon, breakdown }: {

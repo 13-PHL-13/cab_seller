@@ -3,7 +3,7 @@ import { getOzonSnapshot, getWildberriesFunnelDay, getWildberriesFunnelWeek, get
 import { getOzonFinanceReport } from './marketplace-finance-ozon';
 import { getWildberriesFinanceReport } from './marketplace-finance';
 import { loadOzonCatalogPrices, loadProductsForImport, loadWbCatalogPrices } from './marketplace-catalog';
-import { sharedDataset,type startMarketplaceSync } from './marketplace-sync';
+import { reserveMarketplaceRequest, sharedDataset,type startMarketplaceSync } from './marketplace-sync';
 import {getOzonSubscription,type OzonSubscription} from './ozon-subscription';
 import {SyncRejected} from './sync-context';
 import { getOzonBuyouts } from './ozon-buyouts';
@@ -19,6 +19,7 @@ import { loadOzonSellerActions, loadOzonSellerActionProducts } from './ozon-sell
 import { fetchFinanceBalance } from './finance-overview';
 import { loadOzonProductDocuments } from './marketplace-documents';
 import { loadOzonGeneratedReport } from './ozon-generated-reports';
+import { loadOzonAdvertisingPhrases } from './ozon-ad-phrases';
 
 const ozonReport = (kind: 'placement' | 'buyer-price') =>
   (connection: Parameters<typeof loadOzonGeneratedReport>[0], params: { from?: string; to?: string }) => {
@@ -112,6 +113,10 @@ export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
     if (connection.marketplace === 'wildberries') return loadWbSearchTerms(credentials.apiKey, from, to);
     if (connection.marketplace === 'ozon' && sku) return loadOzonSearchTerms(credentials, sku, from, to);
     throw new Error('Не выбран товар для отчёта Ozon.');
+  },
+  'ozon-ad-phrases': (connection, { from, to, campaignId }) => {
+    if (connection.marketplace !== 'ozon' || !from || !to || !campaignId) throw new Error('Выберите кампанию Ozon с показами в поиске.');
+    return loadOzonAdvertisingPhrases(connection, campaignId, from, to, url => reserveMarketplaceRequest(connection, url));
   },
   orders: (connection, params) => {
     if (!params.from || !params.to) throw new Error('Не задан период заказов.');

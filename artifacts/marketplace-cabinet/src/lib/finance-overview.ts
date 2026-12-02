@@ -1,4 +1,4 @@
-import { calendarDays } from './dashboard-model';
+import { calendarDays } from './dashboard-model.ts';
 
 export type Range = { from: string; to: string };
 type Article = { key: string; title: string; amount: number };
@@ -66,6 +66,26 @@ export function financeWeeks(data: FinanceOverview) {
       previous: rows.length && rows.every(row => row.previous !== null) ? sumAmounts(rows.map(row => row.previous!)) : null,
     };
   });
+}
+
+export function shopExpenseComparison(data: FinanceOverview | undefined, shop: FinanceShop | undefined) {
+  const current = shop?.current.days.filter(day => day.expenses !== null) ?? [];
+  const currentDates = data ? calendarDays(data.current.from, data.current.to) : [];
+  const previousDates = data ? calendarDays(data.previous.from, data.previous.to) : [];
+  const previous = new Map(shop?.previous.days.map(day => [day.date, day]));
+  const paired = current.map(day => previous.get(previousDates[currentDates.indexOf(day.date)]));
+  const comparable = current.length > 0 && paired.every(day => day?.expenses != null);
+  const items = new Map(current.flatMap(day => day.articles.map(article => [article.key, article.title] as const)));
+  const rows = [...items].map(([key, title]) => ({
+    key, title,
+    amount: sumAmounts(current.flatMap(day => day.articles.filter(item => item.key === key).map(item => item.amount))),
+    previous: comparable ? sumAmounts(paired.flatMap(day => day?.articles.filter(item => item.key === key).map(item => item.amount) ?? [])) : null,
+  })).sort((a, b) => b.amount - a.amount);
+  const breakdownTotal = sumAmounts(rows.map(item => item.amount));
+  const days = current.filter(day => day.revenue !== null);
+  const revenue = days.length ? sumAmounts(days.map(day => day.revenue!)) : null;
+  const expenses = days.length ? sumAmounts(days.map(day => day.expenses!)) : null;
+  return { rows, breakdownTotal, revenue, expenses, days: days.length, totalDays: currentDates.length };
 }
 
 export function bankStatement(text: string) {

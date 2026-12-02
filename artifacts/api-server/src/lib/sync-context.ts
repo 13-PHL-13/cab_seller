@@ -79,6 +79,9 @@ export function syncPolicy(url: string): { group: string; interval: number; ttl:
     if (pathname.startsWith('/api/v1/tariffs/')) return { group: 'wb:tariffs:' + pathname, interval: 3600_000, ttl: 24 * 3600_000 };
     if (hostname === 'advert-api.wildberries.ru' && pathname === '/api/advert/v4/fullstats') return { group: 'wb:ads-stats', interval: 3600_000, ttl: 6 * 3600_000 };
     if (hostname === 'advert-api.wildberries.ru' && pathname === '/adv/v1/normquery/stats') return { group: 'wb:search-clusters', interval: 30 * 60_000, ttl: 6 * 3600_000 };
+    if (hostname === 'advert-api.wildberries.ru' && /^\/(?:adv\/v(?:0|1|2)\/(?:auction\/(?:nms|placements)|seacat\/save-ad|budget\/deposit|rename|start|pause)|api\/advert\/v1\/bids)$/.test(pathname)) {
+      return { group: 'wb:campaign-write:' + pathname, interval: 12 * 60_000, ttl: 0 };
+    }
     if (hostname === 'advert-api.wildberries.ru' && pathname === '/api/advert/v3/adverts') return { group: 'wb:ads-list', interval: 60 * 60_000, ttl: 6 * 3600_000 };
     if (hostname === 'advert-api.wildberries.ru' && pathname === '/api/advert/v2/budget') return { group: 'wb:ads-budget', interval: 15 * 60_000, ttl: 3600_000 };
     if (hostname === 'dp-calendar-api.wildberries.ru') return { group: 'wb:calendar', interval: 60 * 60_000, ttl: 6 * 3600_000 };

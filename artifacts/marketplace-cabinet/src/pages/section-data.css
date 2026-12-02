@@ -71,3 +71,14 @@
 .inventory-supply-page .tabs { display:flex; flex-wrap:wrap; justify-self:start; margin-bottom:0; }
 .inventory-supply-page dl { margin:0; }
 .inventory-supply-page dd { margin:0; overflow-wrap:anywhere; }
+.abc-shortlist { display: grid; padding: 0; list-style: none; }
+.abc-shortlist li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 9px 0; border-bottom: 1px solid #dce9e4; }
+.abc-shortlist li > span:last-child { text-align: right; white-space: nowrap; }
+.abc-shortlist small { display: block; color: #456157; }
+.abc-full-table table { min-width: 60rem; }
+.search-term-bar, .search-term-bar > span { display: block; height: 5px; border-radius: 4px; }
+.search-term-bar { margin-top: 4px; background: #e3eeea; }
+.search-term-bar > span { background: #2f7a6a; }
+.integration-detail { display: block; margin-top: 4px; min-width: 12rem; }
+.campaign-editor .form-grid { margin-top: 12px; }
+.campaign-editor fieldset label { display: block; }
