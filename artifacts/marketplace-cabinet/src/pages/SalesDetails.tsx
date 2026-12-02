@@ -374,16 +374,18 @@ function Geography({ items, period }: { items: Row[]; period: OrderChartPeriod }
 const periodKey = "navigator-abc-period";
 const noPromptKey = "navigator-abc-hide-period-prompt";
 const periods = [{ days: 91, title: "13 недель" }, { days: 30, title: "30 дней" }, { days: 14, title: "14 дней" }, { days: 7, title: "7 дней" }];
-function AbcXyz({ filters }: { filters: Filters }) {
-  const [full, setFull] = useState(false);
+function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod = "current" }: {
+  filters: Filters; full?: boolean; initialDays?: number; initialMode?: string; salesPeriod?: string;
+}) {
   const [period, setPeriod] = useState(() => {
-    const saved = Number(localStorage.getItem(periodKey));
+    const saved = initialDays ?? Number(localStorage.getItem(periodKey));
     return periods.some(item => item.days === saved) ? saved : 91;
   });
   const [ask, setAsk] = useState(false);
   const [hide, setHide] = useState(false);
   const [defaultPeriod, setDefaultPeriod] = useState(period);
-  const [mode, setMode] = useState("ABC/XYZ");
+  const [mode, setMode] = useState(initialMode === "ABC" || initialMode === "XYZ" ? initialMode : "ABC/XYZ");
+  const [query, setQuery] = useState("");
   const from = new Date(Date.parse(filters.to) - (period - 1) * 86400_000).toISOString().slice(0, 10);
   const { value, error } = useOrders({ ...filters, from });
   const available = value?.shops.filter(shop => shop.sources.some(source =>
@@ -408,19 +410,32 @@ function AbcXyz({ filters }: { filters: Filters }) {
     }
     const mean = weeks.length ? weeks.reduce((sum, units) => sum + units, 0) / weeks.length : 0;
     const variation = mean > 0 ? Math.sqrt(weeks.reduce((sum, units) => sum + (units - mean) ** 2, 0) / weeks.length) / mean : null;
-    return { ...item, abc: canCompare ? share < .8 ? "A" : share < .95 ? "B" : "C" : "—",
+    return { ...item, share: total ? item.units / total : 0, cumulative: total ? cumulative / total : 0,
+      mean: canCompare && fullWeeks >= 2 ? mean : null, variation: canCompare && fullWeeks >= 2 ? variation : null,
+      abc: canCompare ? share < .8 ? "A" : share < .95 ? "B" : "C" : "—",
       xyz: canCompare && fullWeeks >= 2 && variation !== null ? variation <= .1 ? "X" : variation <= .25 ? "Y" : "Z" : "—" };
   });
-  const table = (entries: typeof ranked) => <div className="table-wrap"><table className="table">
-    <thead><tr><th scope="col">Товар</th><th scope="col">Заказано, шт.</th>
-      {mode !== "XYZ" && <th scope="col">ABC по количеству</th>}
-      {mode !== "ABC" && <th scope="col">XYZ по спросу</th>}</tr></thead>
-    <tbody>{entries.map(item => <tr key={item.key}><td>{item.name}{item.sku ? " · " + item.sku : ""}</td><td>{quantity(item.units)}</td>
-      {mode !== "XYZ" && <td>{item.abc}</td>}{mode !== "ABC" && <td>{item.xyz}</td>}
+  const pct = (ratio: number | null) => ratio === null ? "—" : ratio.toLocaleString("ru-RU", { style: "percent", maximumFractionDigits: 1 });
+  const table = (entries: typeof ranked) => <div className="table-wrap abc-full-table" tabIndex={0} role="region" aria-label="Таблица ABC/XYZ"><table className="table">
+    <thead><tr><th scope="col">Товар</th><th scope="col">Артикул</th><th scope="col">Заказано, шт.</th>
+      {value?.finance && <th scope="col">Сумма заказов</th>}
+      {mode !== "XYZ" && <><th scope="col">Доля количества</th><th scope="col">Накопленная доля</th><th scope="col">ABC</th></>}
+      {mode !== "ABC" && <><th scope="col">В среднем за неделю, шт.</th><th scope="col">Колебание спроса</th><th scope="col">XYZ</th></>}</tr></thead>
+    <tbody>{entries.map(item => <tr key={item.key}><td>{item.name}</td><td>{item.sku || "—"}</td><td>{quantity(item.units)}</td>
+      {value?.finance && <td>{money(item.amount)}</td>}
+      {mode !== "XYZ" && <><td>{pct(canCompare ? item.share : null)}</td><td>{pct(canCompare ? item.cumulative : null)}</td><td>{item.abc}</td></>}
+      {mode !== "ABC" && <><td>{item.mean === null ? "—" : item.mean.toLocaleString("ru-RU", { maximumFractionDigits: 1 })}</td><td>{pct(item.variation)}</td><td>{item.xyz}</td></>}
     </tr>)}</tbody>
   </table></div>;
+  const shortlist = (entries: typeof ranked) => <ul className="abc-shortlist">{entries.map(item => <li key={item.key}>
+    <span>{item.name}{item.sku && <small>{item.sku}</small>}</span>
+    <span><strong>{quantity(item.units)} шт.</strong>
+      <small>{[mode !== "XYZ" && item.abc, mode !== "ABC" && item.xyz].filter(label => label && label !== "—").join(" · ")}</small>
+    </span>
+  </li>)}</ul>;
+  const filtered = ranked.filter(item => (item.name + " " + item.sku).toLocaleLowerCase("ru-RU").includes(query.trim().toLocaleLowerCase("ru-RU")));
   return <section className="card" id="sales-abc-xyz">
-    <h2>ABC/XYZ-анализ</h2>
+    {full ? <h1>ABC/XYZ-анализ</h1> : <h2>ABC/XYZ-анализ</h2>}
       <div className="header-actions">
         <select className="select" aria-label="Период ABC и XYZ" value={period} onChange={event => {
           setPeriod(Number(event.target.value));
@@ -447,16 +462,17 @@ function AbcXyz({ filters }: { filters: Filters }) {
       {!canCompare && ranked.length > 0 && <p className="card-sub" role="status">Показан рейтинг по загруженным заказам. Классы появятся после загрузки данных всех выбранных магазинов.</p>}
       {canCompare && mode !== "ABC" && fullWeeks < 2 && <p className="card-sub">Для XYZ нужны две полные недели.</p>}
       {value && !ranked.length && <p className="card-sub">{canCompare ? "Заказов без отмен за учтённый период нет." : "Данные для рейтинга пока недоступны."}</p>}
-      {ranked.length > 0 && <>
+      {full && ranked.length > 0 && <>
+        <p className="card-sub">ABC показывает вклад товара в заказанное количество. XYZ оценивает стабильность заказов по полным неделям.</p>
+        <label>Найти товар <input className="select" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название или артикул" /></label>
+        {filtered.length ? table(filtered) : <p>Товары по этому запросу не найдены.</p>}
+      </>}
+      {!full && ranked.length > 0 && <>
         <div className="grid-2-even">
-          <div><h3>Больше всего заказали</h3>{table(ranked.slice(0, 5))}</div>
-          <div><h3>Меньше всего заказали</h3>{table(ranked.slice(-5).reverse())}</div>
+          <div><h3>Больше всего заказали</h3>{shortlist(ranked.slice(0, 5))}</div>
+          <div><h3>Меньше всего заказали</h3>{shortlist(ranked.slice(-5).reverse())}</div>
         </div>
-        <button className="btn btn-card-action" type="button" aria-expanded={full} aria-controls="sales-abc-xyz-full"
-          onClick={() => setFull(current => !current)}>{full ? "Свернуть таблицу" : "Подробнее"}</button>
-        <div id="sales-abc-xyz-full" hidden={!full}>
-          {full && <><h3>Все товары</h3>{table(ranked)}</>}
-        </div>
+        <Link className="btn btn-card-action" href={"/sales/abc-xyz?" + new URLSearchParams({ ...filters, days: String(period), mode, period: salesPeriod })}>Подробнее об ABC/XYZ →</Link>
       </>}
   </section>;
 }
@@ -522,6 +538,16 @@ export function SalesProductPage() {
   return <FullProductTable filters={{ from, to, platform: params.get("platform") ?? "all", store: params.get("store") ?? "" }} />;
 }
 
+export function SalesAbcXyzPage() {
+  const params = new URLSearchParams(useSearch());
+  const to = params.get("to");
+  if (!to || !/^\d{4}-\d{2}-\d{2}$/.test(to) || !Number.isFinite(Date.parse(to)) || new Date(to).toISOString().slice(0, 10) !== to) {
+    return <section className="card"><h1>ABC/XYZ-анализ</h1><Link href="/sales#sales-abc-xyz">Выбрать период в продажах →</Link></section>;
+  }
+  return <AbcXyz full filters={{ from: to, to, platform: params.get("platform") ?? "all", store: params.get("store") ?? "" }}
+    initialDays={params.has("days") ? Number(params.get("days")) : undefined} initialMode={params.get("mode") ?? undefined} />;
+}
+
 export default function SalesDetails({ period = "current", ...filters }: Filters & { period?: string }) {
   const { value, error } = useOrders(filters);
   const { value: previous } = useOrders(previousOrderRange(filters), Boolean(value));
@@ -557,7 +583,7 @@ export default function SalesDetails({ period = "current", ...filters }: Filters
     <section className="card" id="returns"><h2>Причины отмен, невыкупов и возвратов</h2>
       {all.some(row => row.category !== "order") ? <Reasons items={all} /> : <p className="card-sub">Доступных записей за выбранный период нет.</p>}
     </section>
-    <AbcXyz filters={filters} />
+    <AbcXyz filters={filters} salesPeriod={period} />
     <section className="card" id="sales-geography"><h2>География продаж</h2><Geography items={orders} period={chartPeriod} /></section>
     <section className="card" id="all-orders"><h2>Все заказы</h2><OrdersTable items={all} finance={Boolean(value?.finance)} /></section>
   </div>;

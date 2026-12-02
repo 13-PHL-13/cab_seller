@@ -19,7 +19,7 @@ import StoreEvents, { IntegrationStatus } from '@/pages/StoreEvents';
 import { UnitPage } from '@/pages/Commerce';
 import StoreCatalog from '@/pages/StoreCatalog';
 import OzonPlacement from '@/pages/OzonPlacement';
-import { SalesProductPage } from '@/pages/SalesDetails';
+import { SalesAbcXyzPage, SalesProductPage } from '@/pages/SalesDetails';
 import ProductDocuments from '@/pages/ProductDocuments';
 import SettingsPage from '@/pages/Settings';
 import NotFoundPage from '@/pages/NotFound';
@@ -60,13 +60,35 @@ const SERVICE_NAV: NavItem[] = [
   { href: '/marketplaces', label: 'Маркетплейсы', icon: Store, sections: ['marketplaces'], aliases: ['/marketplace'] },
 ];
 
+const SUB_NAV: Record<string, ReadonlyArray<readonly [string, string]>> = {
+  '/': [['#orders-chart', 'Заказы'], ['#orders-breakdown', 'Заказы по площадкам'], ['#finance-summary', 'Сводка по финансам'], ['#stores-section', 'По магазинам']],
+  '/sales': [['#orders-chart', 'Динамика заказов'], ['#orders-breakdown', 'Заказы по магазинам'], ['#sales-top-products', 'Самые продаваемые товары'],
+    ['#sales-products', 'Продажи по товарам'], ['#returns', 'Отмены и возвраты'], ['#sales-abc-xyz', 'ABC/XYZ-анализ'], ['#sales-geography', 'География продаж'], ['#all-orders', 'Все заказы']],
+  '/promotion': [['/promotion/campaigns', 'Продвижение'], ['/promotion/actions', 'Акции'], ['/promotion/search', 'Поисковые запросы'], ['/promotion/funnel', 'Воронка ВБ']],
+  '/inbox': [['/inbox/feedbacks', 'Отзывы ВБ'], ['/inbox/questions', 'Вопросы ВБ'], ['/inbox/chats', 'Чаты ВБ']],
+  '/products': [['/products/prices', 'Цены'], ['/products/archive', 'Архив и корзина'], ['/products/documents', 'Документы'], ['/products/minimum', 'Минимальные цены']],
+  '/inventory': [['#inventory-overview', 'Обзор'], ['#inventory-stock', 'Остатки'], ['#inventory-supplies', 'Поставки'], ['#inventory-warehouses', 'Склады и фулфилмент'],
+    ['#inventory-rates', 'Тарифы логистики'], ['#inventory-removal', 'Вывоз и списания']],
+  '/finance': [['#finance-overview', 'Обзор и прибыль'], ['#finance-accruals', 'Начисления и удержания'], ['#finance-balance', 'Баланс, выплаты и сверка'],
+    ['#finance-cost', 'Себестоимость и собственные расходы'], ['#finance-unit', 'Юнит-экономика и минимальная цена'], ['#finance-documents', 'Документы и отчёты']],
+  '/quality': [['/quality?source=rating', 'Рейтинги Ozon'], ['/quality?source=index', 'Индекс ошибок Ozon'], ['/quality?source=measurements', 'Замеры ВБ'],
+    ['/quality?source=penalties', 'Надбавки ВБ'], ['/quality?source=blocked', 'Блокировки ВБ']],
+  '/events': [['/events?tab=notices', 'Важное от площадок'], ['/events?tab=orders', 'Статусы заказов']],
+  '/settings': [['/settings/integrations', 'Состояние интеграций']],
+  '/team': [['#team-companies', 'Мои компании'], ['#team-members', 'Участники']],
+  '/tasks': [['/tasks', 'Активные'], ['/tasks?view=archive', 'Архив']],
+};
+
 const MOBILE_NAVIGATION = '(max-width: 900px)';
 
 function Workspace({ children, userEmail, onLogout }: { children: React.ReactNode; userEmail: string; onLogout: () => void }) {
   const collaboration = useCollaboration();
   const receivedCount = collaboration.tasks.filter(task => task.assigneeUserId === collaboration.workspace?.currentUserId && !['completed','archived'].includes(task.status)).length;
   const [location] = useLocation();
-  const backLink = parentPage(location, useSearch());
+  const search = useSearch();
+  const backLink = parentPage(location, search);
+  const previousPath = useRef(location);
+  const browserBack = useRef(false);
   const [mobile, setMobile] = useState(() => window.matchMedia(MOBILE_NAVIGATION).matches);
   const [open, setOpen] = useState(false);
   const { allowed: aiAllowed, panelOpen, setPanelOpen } = useAiWorkspace();
@@ -91,6 +113,32 @@ function Workspace({ children, userEmail, onLogout }: { children: React.ReactNod
     setOpen(false);
     setPanelOpen(false);
   }, [location, setPanelOpen]);
+  useEffect(() => {
+    const restore = () => { browserBack.current = true; requestAnimationFrame(() => { browserBack.current = false; }); };
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, []);
+  useEffect(() => {
+    const changedPage = previousPath.current !== location;
+    previousPath.current = location;
+    const hash = window.location.hash.slice(1);
+    if (!hash || hash.length > 100) {
+      if (changedPage && !browserBack.current && !new URLSearchParams(search).has('block')) window.scrollTo(0, 0);
+      return;
+    }
+    const target = () => {
+      const element = document.getElementById(hash);
+      element?.scrollIntoView({ block: 'start' });
+      return Boolean(element);
+    };
+    if (target()) return;
+    const main = document.querySelector('main');
+    if (!main) return;
+    const observer = new MutationObserver(() => { if (target()) observer.disconnect(); });
+    observer.observe(main, { childList: true, subtree: true });
+    const stop = window.setTimeout(() => observer.disconnect(), 5000);
+    return () => { observer.disconnect(); window.clearTimeout(stop); };
+  }, [location, search]);
   useEffect(() => {
     if (activePanel) {
       document.querySelector<HTMLButtonElement>(`#workspace-${activePanel} .mobile-panel-close`)?.focus({ preventScroll: true });
@@ -139,7 +187,16 @@ function Workspace({ children, userEmail, onLogout }: { children: React.ReactNod
       const active = [href, ...(aliases ?? [])].some(path => path === location || (path && path !== '/' && location.startsWith(path + '/')));
       const content = <><Icon size={17} aria-hidden="true" />{label}{href === '/tasks' && <span className="task-count">{receivedCount}</span>}</>;
       if (!href) return <span key={label} className="nav-item nav-item-unavailable" aria-disabled="true">{content}</span>;
-      return <Link key={href} href={href} className={`nav-item${active ? ' active' : ''}`} aria-current={active ? 'page' : undefined} onClick={() => setOpen(false)}>{content}</Link>;
+      const items = active ? SUB_NAV[href]?.filter(([to]) => !['#finance-summary', '#stores-section'].includes(to) || elevated || currentMember?.canSeeFinance) : undefined;
+      const onNavigate = () => setOpen(false);
+      return <div key={href} className="sidebar-branch">
+        <Link href={href} className={`nav-item${active ? ' active' : ''}`} aria-current={active ? 'page' : undefined} onClick={onNavigate}>{content}</Link>
+        {items?.length ? <ul className="sidebar-subnav" aria-label={label + ' · подразделы'}>{items.map(([to, title]) => <li key={to}>
+          {to.startsWith('#') && (location === href || (href === '/' && location.startsWith('/dashboard/')))
+            ? <a href={to} onClick={onNavigate}>{title}</a>
+            : <Link href={to.startsWith('#') ? href + to : to} onClick={onNavigate}>{title}</Link>}
+        </li>)}</ul> : null}
+      </div>;
     });
   return (
     <div className="app" data-mobile-panel={activePanel} onKeyDown={(event) => {
@@ -198,6 +255,7 @@ export default function App({ userEmail, onLogout }: { userEmail: string; onLogo
     <Route path="/dashboard/:storeId">{({ storeId }) => <DashboardPage key={storeId} storeId={storeId} />}</Route>
     <Route path="/sales"><DashboardPage view="sales" /></Route>
     <Route path="/sales/products" component={SalesProductPage} />
+    <Route path="/sales/abc-xyz" component={SalesAbcXyzPage} />
     <Route path="/inbox"><Inbox /></Route>
     <Route path="/inbox/feedbacks"><Inbox tab="feedbacks" /></Route>
     <Route path="/inbox/questions"><Inbox tab="questions" /></Route>

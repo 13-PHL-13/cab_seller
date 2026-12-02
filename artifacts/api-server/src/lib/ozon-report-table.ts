@@ -56,15 +56,19 @@ const attribute = (tag: string, name: string) => tag.match(new RegExp(`(?:^|\\s)
 const elements = (xml: string, name: string) => xml.matchAll(new RegExp(`<${name}(?=\\s|>)([^>]*)(?<!/)>([\\s\\S]*?)<\/${name}>`, 'g'));
 const richText = (fragment: string) => [...elements(fragment, 't')].map(match => unescapeXml(match[2])).join('');
 
-function readXlsx(content: Buffer) {
-  const zip = xlsxEntries(content);
+type Spreadsheet = ReturnType<typeof xlsxEntries>;
+
+function firstSheet(zip: Spreadsheet) {
   const first = zip.read('xl/workbook.xml').match(/<sheet(?=\s)[^>]+>/)?.[0] ?? '';
   const relationship = attribute(first, 'r:id');
   const target = [...zip.read('xl/_rels/workbook.xml.rels').matchAll(/<Relationship(?=\s)[^>]+>/g)]
     .map(match => match[0]).find(tag => attribute(tag, 'Id') === relationship);
   const path = target && attribute(target, 'Target');
-  const name = path ? path.replace(/^\/?xl\//, '').replace(/^\//, '') : 'worksheets/sheet1.xml';
-  const sheet = zip.read('xl/' + name);
+  return path ? 'xl/' + path.replace(/^\/?xl\//, '').replace(/^\//, '') : 'xl/worksheets/sheet1.xml';
+}
+
+function readXlsx(zip: Spreadsheet, name: string) {
+  const sheet = zip.read(name);
   if (!sheet) throw new Error('Первый лист отчёта Ozon недоступен.');
   const shared = [...elements(zip.read('xl/sharedStrings.xml'), 'si')].map(match => richText(match[2]));
   return [...elements(sheet, 'row')].map(row => {
@@ -102,11 +106,13 @@ function readCsv(text: string) {
 }
 
 export function readOzonReportTable(content: Buffer) {
-  return content.subarray(0, 2).toString() === 'PK' ? readXlsx(content) : readCsv(decoder.decode(content));
+  if (content.subarray(0, 2).toString() !== 'PK') return readCsv(decoder.decode(content));
+  const zip = xlsxEntries(content);
+  return readXlsx(zip, firstSheet(zip));
 }
 
 function columns(rows: string[][], amountColumn: RegExp) {
-  for (let i = 0; i < Math.min(rows.length, 40); i++) {
+  for (let i = 0; i < Math.min(rows.length, 120); i++) {
     const header = rows[i].map(value => value.trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' '));
     const sku = header.findIndex(value => /^(?:(?:ozon )?sku(?: id| ozon)?|артикул ozon|id товара ozon)$/.test(value));
     const seller = header.findIndex(value => /^(артикул(?: продавца| товара)?|offer[_ ]id)$/.test(value));
@@ -115,7 +121,7 @@ function columns(rows: string[][], amountColumn: RegExp) {
       return { sku, seller, amount, name: header.findIndex(x => /^(название|наименование)(?: товара)?$/.test(x)), start: i + 1 };
     }
   }
-  throw new Error('Не удалось найти нужные столбцы в отчёте Ozon.');
+  return null;
 }
 
 function money(value: string | undefined) {
@@ -128,10 +134,26 @@ function money(value: string | undefined) {
 export type OzonTableAmount = { sku: string; sellerSku: string; name: string; amount: number };
 
 export function parseOzonTableAmounts(content: Buffer, kind: 'placement' | 'buyer-price'): OzonTableAmount[] {
-  const rows = readOzonReportTable(content);
-  const fields = columns(rows, kind === 'placement'
+  const amountColumn = kind === 'placement'
     ? /^(?:(?:итого )?(?:сумма|стоимость|затраты)(?: за| на)? (?:платн(?:ое|ого) )?размещени[ея](?: товаров)?(?: на складах ozon)?|плата за размещение)(?:[, (].*)?$/
-    : /^цена на сайте(?:[, (].*)?$/);
+    : /^цена на сайте(?:[, (].*)?$/;
+  const zip = kind === 'placement' && content.subarray(0, 2).toString() === 'PK' ? xlsxEntries(content) : null;
+  let rows: string[][] = [];
+  let fields: ReturnType<typeof columns> = null;
+  if (zip) {
+    const first = firstSheet(zip);
+    const sheets = [first, ...zip.names.filter(name => name !== first && /^xl\/worksheets\/sheet\d+\.xml$/.test(name))];
+    for (const name of sheets) {
+      if (!zip.names.includes(name)) continue;
+      rows = readXlsx(zip, name);
+      fields = columns(rows, amountColumn);
+      if (fields) break;
+    }
+  } else {
+    rows = readOzonReportTable(content);
+    fields = columns(rows, amountColumn);
+  }
+  if (!fields) throw new Error('В файле Ozon не найдены столбцы с артикулом и суммой. Проверьте формат отчёта.');
   const result = new Map<string, OzonTableAmount>();
   let recognized = 0;
   let invalid = 0;

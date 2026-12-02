@@ -1,4 +1,4 @@
-import { providerFetch } from './sync-context';
+import { providerFetch } from './sync-context.ts';
 
 type Json = Record<string, unknown>;
 const record = (value: unknown): Json => value && typeof value === 'object' ? value as Json : {};
@@ -45,7 +45,7 @@ export async function loadAttention(platform: 'ozon' | 'wildberries', keys: { ap
         const id = string(row.id);
         return id ? [{ id, date: string(row.date), article: string(row.article), name: string(row.name) }] : [];
       });
-      const count = kind === 'cancellations' ? json.counter : null;
+      const count = platform === 'wildberries' ? json.total : kind === 'cancellations' ? json.counter : null;
       const total = typeof count === 'number' && count >= list.length
         ? count : value.length < (platform === 'wildberries' ? 100 : 50) ? list.length : null;
       return { kind, items: list, total };
@@ -57,7 +57,7 @@ export async function loadAttention(platform: 'ozon' | 'wildberries', keys: { ap
     ? await Promise.all([load('returns', 'https://returns-api.wildberries.ru/api/v1/claims?is_archive=false&limit=100&offset=0')])
     : await Promise.all([
       load('cancellations', 'https://api-seller.ozon.ru/v2/conditional-cancellation/list', { filters: { state: 'ON_APPROVAL' }, with: { counter: true }, limit: 50 }),
-      load('returns', 'https://api-seller.ozon.ru/v2/returns/rfbs/list', { filter: { group_state: 'New' }, limit: 50 }),
+      load('returns', 'https://api-seller.ozon.ru/v2/returns/rfbs/list', { filter: { group_state: ['New'] }, last_id: 0, limit: 50 }),
     ]);
   return { groups };
 }

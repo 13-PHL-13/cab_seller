@@ -7,9 +7,10 @@ import { syncHandlers } from './lib/sync-handlers';
 import { ensureStoreCatalogSchema } from './lib/store-catalog';
 import { ensureGeneratedReportsSchema } from './lib/ozon-generated-reports';
 
+const workerOnly = process.argv.includes('--marketplace-worker');
 const rawPort = process.env["PORT"];
 
-if (!rawPort) {
+if (!workerOnly && !rawPort) {
   throw new Error(
     "PORT environment variable is required but was not provided.",
   );
@@ -17,7 +18,7 @@ if (!rawPort) {
 
 const port = Number(rawPort);
 
-if (Number.isNaN(port) || port <= 0) {
+if (!workerOnly && (Number.isNaN(port) || port <= 0)) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
 }
 
@@ -26,10 +27,13 @@ await ensureCommerceSchema();
 await ensureMarketplaceSyncSchema();
 await ensureStoreCatalogSchema();
 await ensureGeneratedReportsSchema();
-const stopMarketplaceSync = startMarketplaceSync(syncHandlers);
-process.once('SIGTERM', stopMarketplaceSync);
+if (workerOnly || process.env.MARKETPLACE_SYNC_EXTERNAL !== '1') {
+  const stopMarketplaceSync = startMarketplaceSync(syncHandlers, workerOnly);
+  process.once('SIGTERM', stopMarketplaceSync);
+}
 
-app.listen(port, (err) => {
+if (workerOnly) logger.info('Marketplace background worker started');
+else app.listen(port, (err) => {
   if (err) {
     logger.error({ err }, "Error listening on port");
     process.exit(1);

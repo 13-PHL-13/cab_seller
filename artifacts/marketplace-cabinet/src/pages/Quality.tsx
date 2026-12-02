@@ -139,6 +139,8 @@ export default function Quality() {
   const query = new URLSearchParams(useSearch());
   const [store, setStore] = useState(() => query.get('store') ?? localStorage.getItem('navigator-active-store-id') ?? '');
   const [selected, setSelected] = useState(() => query.get('source') ?? undefined);
+  const sourceParam = query.get('source');
+  useEffect(() => { if (sourceParam) setSelected(sourceParam); }, [sourceParam]);
   const [stores, setStores] = useState<MarketplaceStore[]>([]);
   useEffect(() => { void getMarketplaceStores().then(result => setStores(result.stores)).catch(() => undefined); }, []);
   const activeStore = stores.find(item => String(item.id) === store);

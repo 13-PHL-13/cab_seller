@@ -13,8 +13,9 @@ export function parentPage(path: string, search: string): string | undefined {
     period, platform: query.get("returnPlatform") ?? "all", store: query.get("returnStore") ?? "",
     block: query.get("returnBlock") ?? "dashboard-view",
   });
-  if (section === "sales" && detail === "products") return "/sales?" + new URLSearchParams({
-    period, platform: query.get("platform") ?? "all", store: query.get("store") ?? "", block: "sales-products",
+  if (section === "sales" && (detail === "products" || detail === "abc-xyz")) return "/sales?" + new URLSearchParams({
+    period, platform: query.get("platform") ?? "all", store: query.get("store") ?? "",
+    block: detail === "abc-xyz" ? "sales-abc-xyz" : "sales-products",
   });
   if (section === "products" && detail) {
     if (store && item && (detail === "minimum" || detail === "prices")) return "/products/prices";

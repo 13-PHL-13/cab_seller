@@ -13,11 +13,12 @@ import { safeAttentionPage } from './marketplace-attention';
 import { safeInboxPage } from './marketplace-inbox';
 import { safeInventoryPage, type InventorySource, type SupplyDetailSource } from './marketplace-inventory';
 import { savedPromotionDays, type MarketingData } from './marketplace-promotion';
-import { safeQualityPage, type QualitySource } from './marketplace-quality';
+import { qualitySources, safeQualityPage, type QualitySource } from './marketplace-quality';
 import { safeNoticePage } from './marketplace-notices';
 import { safeSellerActionsPage } from './ozon-seller-actions';
+import { ozonReportWindow } from './ozon-generated-reports';
 
-export type DatasetKind = 'snapshot' | 'finance' | 'finance-balance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'campaign-details' | 'search-terms' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed' | 'wb-inbox' | 'wb-chat-events' | 'inventory' | 'quality' | 'notices' | 'wb-finance-documents' | 'supply-detail' | 'ozon-seller-actions';
+export type DatasetKind = 'snapshot' | 'finance' | 'finance-balance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'campaign-details' | 'search-terms' | 'ozon-ad-phrases' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed' | 'wb-inbox' | 'wb-chat-events' | 'inventory' | 'quality' | 'notices' | 'wb-finance-documents' | 'supply-detail' | 'ozon-seller-actions';
 type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number; sku?: string; campaignId?: string; campaignMode?: string; strategy?: string; inboxTab?: string; answered?: boolean; page?: number; cursor?: number; inventorySource?: InventorySource; qualitySource?: QualitySource;
   supplyId?: string; preorder?: boolean; supplySource?: SupplyDetailSource; candidates?: boolean };
 type Job = { id: string; connection_id: number; revision: string; kind: DatasetKind; params: Params; generation: Date; lease_token: string; failures: number; result: string | null; partial_result: string | null; updated_at: Date | null };
@@ -25,10 +26,12 @@ type Handler = (connection: MarketplaceConnection, params: Params) => Promise<un
 type Handlers = Record<'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription', Handler> & Partial<Record<DatasetKind, Handler>>;
 export type SyncStatus = { state: string; updatedAt: string | null; nextAttemptAt: string; stale: boolean };
 const revisionOf = (ciphertext: string) => createHash('sha256').update(ciphertext).digest('hex');
-const datasetTtl = (kind: DatasetKind) => {
-  if (kind === 'finance-balance' || kind === 'wb-finance-documents') return 24 * 3600_000;
+const datasetTtl = (kind: DatasetKind, params: Params = {}) => {
+  if (['finance-balance', 'wb-finance-documents', 'placement', 'buyer-price', 'documents', 'quality', 'ozon-ad-phrases'].includes(kind) ||
+    (kind === 'inventory' && ['box', 'pallet', 'return', 'removal-stock', 'removal-supply'].includes(params.inventorySource ?? ''))) return 24 * 3600_000;
   if (kind === 'ozon-seller-actions') return 3600_000;
-  if (kind === 'subscription' || kind === 'wb-inbox' || kind === 'wb-chat-events' || kind === 'inventory' || kind === 'supply-detail') return 3600_000;
+  if (kind === 'subscription' || kind === 'wb-inbox' || kind === 'wb-chat-events' || kind === 'inventory' || kind === 'supply-detail' || kind === 'attention' || kind === 'notices') return 3600_000;
+  if (kind === 'orders' || kind === 'wb-order-feed') return 3 * 3600_000;
   if (kind === 'snapshot') return 2 * 3600_000;
   if (kind === 'finance') return 12 * 3600_000;
   return 6 * 3600_000;
@@ -425,7 +428,7 @@ async function repairLegacyWbFinanceCooldown() {
 export async function sharedDataset<T>(connection: MarketplaceConnection, kind: DatasetKind, params: Params): Promise<T & { sync: SyncStatus }> {
   const revision = revisionOf(connection.credentialsCiphertext);
   const id = jobId(connection, revision, kind, params);
-  const ttl = datasetTtl(kind);
+  const ttl = datasetTtl(kind, params);
   const { rows } = await pool.query(`
     INSERT INTO marketplace_sync_jobs(id,connection_id,revision,kind,params) VALUES($1,$2,$3,$4,$5)
     ON CONFLICT(id) DO UPDATE SET accessed_at=now(),
@@ -523,6 +526,13 @@ export async function queueSellerActionsRefresh(connection: MarketplaceConnectio
   `, [connection.id, revisionOf(connection.credentialsCiphertext)]);
 }
 
+export async function queueCampaignRefresh(connection: MarketplaceConnection) {
+  await pool.query(`
+    UPDATE marketplace_sync_jobs SET state='queued',next_attempt_at=now(),generation=now(),last_error=NULL
+    WHERE connection_id=$1 AND revision=$2 AND kind IN ('promotion','campaign-details') AND state IN ('ready','queued','waiting')
+  `, [connection.id, revisionOf(connection.credentialsCiphertext)]);
+}
+
 async function pageFetch(job: Job, connection: MarketplaceConnection, url: string, init: RequestInit): Promise<Response> {
   assertReplaySafe(url, init.method ?? 'GET');
   const policy = syncPolicy(url);
@@ -532,7 +542,9 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   const sourceLabel:Record<string,string>={'wb:funnel':'ВБ — воронка','wb:sales':'ВБ — продажи','wb:finance':'ВБ — финансовый отчёт','wb:prices':'ВБ — цены','ozon:analytics':'Ozon — аналитика','ozon:subscription':'Ozon — тариф'};
   const source=sourceLabel[policy.group]??(connection.marketplace==='ozon'?'Ozon':'ВБ');
   const pageId = hash(`${connection.companyId}:${connection.id}:${job.revision}:${init.method ?? 'GET'}:${url}:${String(init.body ?? '')}`);
-  const refreshByGeneration = job.kind === 'ozon-seller-actions' || (job.kind === 'inventory' && job.params.inventorySource === 'seller-stock'
+  const refreshByGeneration = job.kind === 'ozon-seller-actions' || job.kind === 'campaign-details'
+    || (job.kind === 'promotion' && (path === '/api/client/campaign' || path === '/api/advert/v3/adverts'))
+    || (job.kind === 'inventory' && job.params.inventorySource === 'seller-stock'
     && (path.endsWith('/seller-warehouses') || path === '/v2/product/info/stocks-by-warehouse/fbs'));
   const cached = await pool.query(`
     SELECT payload,status,fetched_at FROM marketplace_sync_pages
@@ -598,7 +610,9 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
   const { rows } = await pool.query(`UPDATE marketplace_sync_jobs SET state='running',lease_until=now()+interval '2 minutes',lease_token=$1
     WHERE id=(SELECT id FROM marketplace_sync_jobs WHERE kind=ANY($2::text[]) AND
       ((state IN ('queued','waiting') AND next_attempt_at<=now()) OR (state='running' AND lease_until<now()))
-      ORDER BY CASE WHEN kind='wb-funnel-week' THEN 0 ELSE 1 END,next_attempt_at,accessed_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`, [token, Object.keys(handlers)]);
+      ORDER BY CASE WHEN kind='wb-funnel-week' THEN 0
+        WHEN kind='finance' AND params @> $3::jsonb THEN 1 ELSE 2 END,
+        next_attempt_at,accessed_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`, [token, Object.keys(handlers), completedFinanceWindows().current]);
   const job = rows[0] as Job | undefined;
   if (!job) return false;
   const heartbeat = setInterval(() => { void pool.query("UPDATE marketplace_sync_jobs SET lease_until=now()+interval '2 minutes' WHERE id=$1 AND lease_token=$2", [job.id, token]).catch(() => {}); }, 20_000);
@@ -652,8 +666,10 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
       await pool.query(`UPDATE marketplace_sync_jobs SET partial_result=$3,state='waiting',next_attempt_at=$4,updated_at=CASE WHEN result IS NULL THEN $5 ELSE updated_at END,lease_until=NULL,lease_token=NULL,last_error=$6 WHERE id=$1 AND lease_token=$2`, [job.id, token, serialized, new Date(Math.min(...context.deferredUntil)),sourceAt,context.deferredMessages?.at(-1)??null]);
     } else {
       if (job.kind === 'catalog') await applyCatalogSnapshot(connection, value as ImportedMarketplaceProduct[], sourceAt.toISOString());
-      const ttl = datasetTtl(job.kind);
-      await pool.query(`UPDATE marketplace_sync_jobs SET result=$3,partial_result=NULL,state='ready',updated_at=$5,next_attempt_at=$4,lease_until=NULL,lease_token=NULL,failures=0,last_error=NULL WHERE id=$1 AND lease_token=$2`, [job.id, token, serialized, new Date(Math.max(Date.now()+5000, sourceAt.getTime()+ttl)), sourceAt]);
+      const ttl = job.kind === 'finance' && connection.marketplace === 'wildberries' ? 24 * 3600_000 : datasetTtl(job.kind, job.params);
+      const attention = job.kind === 'attention' ? (value as { groups?: { kind: string; error?: string }[] }).groups ?? [] : [];
+      const warning = attention.filter(group => group.error).map(group => (group.kind === 'returns' ? 'Возвраты' : 'Отмены') + ': ' + group.error).join(' · ') || null;
+      await pool.query(`UPDATE marketplace_sync_jobs SET result=$3,partial_result=NULL,state='ready',updated_at=$5,next_attempt_at=$4,lease_until=NULL,lease_token=NULL,failures=0,last_error=$6 WHERE id=$1 AND lease_token=$2`, [job.id, token, serialized, new Date(Math.max(Date.now()+5000, sourceAt.getTime()+ttl)), sourceAt, warning]);
       await pool.query('UPDATE marketplace_connections SET last_sync_at=GREATEST(last_sync_at,$2) WHERE id=$1', [connection.id,sourceAt]);
     }
   } catch (error) {
@@ -669,7 +685,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
   return true;
 }
 
-export function startMarketplaceSync(handlers: Handlers): () => void {
+export function startMarketplaceSync(handlers: Handlers, keepAlive = false): () => void {
   let stopped = false;
   let running = false;
   let refreshing = false;
@@ -680,7 +696,7 @@ export function startMarketplaceSync(handlers: Handlers): () => void {
     refreshing = true;
     lastSeed = Date.now();
     try {
-      await seedCommonDatasets();
+      await seedCommonDatasets(handlers);
       // Refresh historic ranges only while they have recent consumers.
       await pool.query(`UPDATE marketplace_sync_jobs SET state='queued',generation=now()
         WHERE state='ready' AND kind<>'wb-funnel-day' AND next_attempt_at<=now() AND accessed_at>now()-interval '10 minutes'`);
@@ -705,26 +721,72 @@ export function startMarketplaceSync(handlers: Handlers): () => void {
     void refresh();
   };
   const timer = setInterval(poll, 2000);
-  timer.unref();
+  if (!keepAlive) timer.unref();
   poll();
   return () => { stopped = true; clearInterval(timer); };
 }
 
-async function seedCommonDatasets(): Promise<void> {
+async function seedCommonDatasets(handlers: Handlers): Promise<void> {
   const { rows } = await pool.query("SELECT * FROM marketplace_connections WHERE marketplace IN ('ozon','wildberries')");
   const current = dashboardWindow('current');
   const previous = dashboardWindow('previous');
   const finance = completedFinanceWindows();
+  const queued: { id: string; connection: number; revision: string; kind: DatasetKind; params: Params }[] = [];
   for (const raw of rows) {
     const connection = { id: raw.id, companyId: raw.company_id, marketplace: raw.marketplace, storeName: raw.store_name, credentialsCiphertext: raw.credentials_ciphertext } as MarketplaceConnection;
     const to = raw.marketplace === 'ozon' ? [current.to,new Date().toISOString().slice(0,10)].sort()[0] : current.to;
-    // Maintain the current dashboard and refresh the connected stores' catalog.
+    const wb = connection.marketplace === 'wildberries';
+    const revision = revisionOf(connection.credentialsCiphertext);
+    const add = (kind: DatasetKind, params: Params = {}) => {
+      if (handlers[kind]) queued.push({ id: jobId(connection, revision, kind, params), connection: connection.id, revision, kind, params });
+    };
+    add('attention', { sourceVersion: 2 });
+    add('notices', { from: finance.current.from });
+    add('finance-balance', wb ? {} : finance.current);
+    add('orders', current);
+    add('orders', previous);
+    add('promotion', current);
+    add('promotion', previous);
+    for (const inventorySource of ['platform-stock', 'seller-stock', 'supplies', 'warehouses'] as const) {
+      add('inventory', { inventorySource, ...(inventorySource !== 'warehouses' ? { sourceVersion: inventorySource === 'platform-stock' ? 3 : 2 } : {}) });
+    }
+    for (const qualitySource of Object.keys(qualitySources) as QualitySource[]) {
+      if (qualitySources[qualitySource].marketplace === connection.marketplace) {
+        add('quality', { qualitySource, ...(['rating', 'index', 'blocked'].includes(qualitySource) ? {} : finance.current) });
+      }
+    }
+    if (wb) {
+      add('finance', { ...finance.current, sourceVersion: 2 });
+      add('finance', { ...finance.previous, sourceVersion: 2 });
+      add('wb-order-feed', current);
+      add('wb-finance-documents', finance.current);
+      add('search-terms', { ...current, sourceVersion: 2 });
+      add('search-terms', { ...previous, sourceVersion: 2 });
+      for (const inventorySource of ['box', 'pallet', 'return'] as const) add('inventory', { inventorySource, to: current.to });
+      for (const inboxTab of ['feedbacks', 'questions']) {
+        for (const answered of [false, true]) add('wb-inbox', { inboxTab, answered, page: 0 });
+      }
+      add('wb-inbox', { inboxTab: 'chats' });
+    } else {
+      add('placement', { ...ozonReportWindow(), sourceVersion: 2 });
+      add('buyer-price', ozonReportWindow());
+      add('documents');
+      add('ozon-seller-actions', { page: 1 });
+      for (const inventorySource of ['removal-stock', 'removal-supply'] as const) add('inventory', { inventorySource, ...finance.current });
+    }
     await Promise.allSettled([
       sharedSnapshot(connection,current.from,to), sharedSnapshot(connection,previous.from,previous.to),
-      sharedDataset(connection,'finance',finance.current),
-      ...(connection.marketplace === 'ozon' ? [sharedDataset(connection,'finance',finance.previous)] : []),
+      ...(!wb ? [sharedDataset(connection,'finance',finance.current), sharedDataset(connection,'finance',finance.previous)] : []),
       sharedDataset(connection,'catalog',{}),
       sharedDataset(connection,'catalog-prices',{}),
     ]);
   }
+  if (!queued.length) return;
+  await pool.query(`
+    INSERT INTO marketplace_sync_jobs(id,connection_id,revision,kind,params)
+    SELECT id,connection,revision,kind,params FROM jsonb_to_recordset($1)
+      AS job(id text,connection integer,revision text,kind text,params jsonb)
+    ON CONFLICT(id) DO UPDATE SET state='queued',generation=now()
+    WHERE marketplace_sync_jobs.state='ready' AND marketplace_sync_jobs.next_attempt_at<=now()
+  `, [JSON.stringify(queued)]);
 }

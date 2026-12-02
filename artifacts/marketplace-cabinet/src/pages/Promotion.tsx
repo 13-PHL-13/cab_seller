@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import DashboardChart from "@/components/DashboardChart";
 import { OzonSellerActions } from "./OzonSellerActions";
+import CampaignEditor from "./CampaignEditor";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { calendarDays, change, completeSum, coveredChartDates, money, quantity } from "@/lib/dashboard-model";
 import "./section-data.css";
@@ -11,6 +12,7 @@ type Day = { id: string; date: string; orders: number | null; expense: number | 
 type Setting = { name: string; value: string };
 type Campaign = {
   id: string; name: string; type: string; status: string; settings: Setting[];
+  payment?: string; strategy?: string; searchPlacement?: boolean;
   details?: { itemKind: 'products' | 'objects'; items?: { id: string; title?: string; sellerSku?: string; settings: Setting[] }[];
     settings: Setting[]; detail?: string; pending: boolean; stale?: boolean };
 };
@@ -21,8 +23,9 @@ type ActionDetail = {
   nextAttemptAt?: string;
   sync?: { stale: boolean };
 };
-type Shop = { id: number; name: string; marketplace: string; campaigns: Campaign[]; days: Day[]; actions: Action[]; errors: string[]; sync?: { state: string }; placementNote?: string | null };
-type Marketing = { from: string; to: string; canSeeFinance: boolean; shops: Shop[] };
+type Shop = { id: number; name: string; marketplace: string; campaigns: Campaign[]; days: Day[]; actions: Action[]; errors: string[]; sync?: { state: string }; placementNote?: string | null;
+  storeOrders?: { date: string; orders: number | null }[] };
+type Marketing = { from: string; to: string; canSeeFinance: boolean; canManageCampaigns?: boolean; shops: Shop[] };
 type View = "overview" | "campaigns" | "actions" | "search";
 type SearchReport = {
   sku?: string;
@@ -80,6 +83,7 @@ function overviewOrderSeries(shops: Shop[], previous: Map<number, Shop>, dates: 
   const stores = shops.map(shop => ({
     current: series(shop.days, "orders", dates),
     previous: series(previous.get(shop.id)?.days ?? [], "orders", previousDates),
+    base: orderBase(shop, dates),
   }));
   const displayedDates = coveredChartDates(dates, stores.map(store => store.current));
   const current = displayedDates.map((_, index) => completeSum(stores.map(store => store.current[index]).filter(value => value !== null)));
@@ -88,14 +92,21 @@ function overviewOrderSeries(shops: Shop[], previous: Map<number, Shop>, dates: 
     return comparable ? completeSum(stores.map(store => store.previous[index]).filter(value => value !== null)) : null;
   });
   const partial = current.some(value => value !== null) && stores.some(store => store.current.slice(0, displayedDates.length).includes(null));
-  return { dates: displayedDates, current, comparison, partial };
+  const base = displayedDates.map((_, index) => completeSum(stores.filter(store => store.current[index] !== null).map(store => store.base[index])));
+  return { dates: displayedDates, current, comparison, partial, base };
 }
 
-function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, ratioTotals }: {
+function orderBase(shop: Shop, dates: string[]) {
+  const orders = new Map(shop.storeOrders?.map(point => [point.date, point.orders]));
+  return dates.map(date => orders.get(date) ?? null);
+}
+
+function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, ratioTotals, storeOrders }: {
   title: string; dates: string[]; data: Array<number | null>; previous?: Array<number | null>;
   categoryLabels?: string[]; unit?: "money" | "percent";
   toggle?: { open: boolean; change: () => void };
   ratioTotals?: { current: number | null; previous: number | null; days: number };
+  storeOrders?: Array<number | null>;
 }) {
   const comparison = previous?.some(value => value !== null) ? previous : undefined;
   const chartSeries = [{ key: "current", label: title, color: "#2f7a6a", values: data }];
@@ -107,6 +118,13 @@ function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, rat
   const previousTotal = ratioTotals ? ratioTotals.previous : canCompare ? completeSum(known.map(index => previous[index])) : null;
   const delta = unit === "percent" && total !== null && previousTotal !== null ? total - previousTotal : change(total, previousTotal);
   const last = dates.at(-1);
+  const pairs = storeOrders ? known.filter(index => storeOrders[index] != null) : [];
+  const base = storeOrders ? completeSum(pairs.map(index => storeOrders[index])) : null;
+  const attributed = completeSum(pairs.map(index => data[index]));
+  const ratioText = (orders: number | null, all: number | null) => orders !== null && all !== null && all > 0 && orders <= all
+    ? quantity(orders) + " из " + quantity(all) + " заказов магазина · " + quantity(orders / all * 100) + "%"
+    : null;
+  const share = ratioText(attributed, base);
   const shortDate = (value: string) => value.slice(8) + "." + value.slice(5, 7);
   return <section className="section-data-chart">
     <div className="section-data-chart-head">
@@ -122,12 +140,16 @@ function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, rat
         {delta !== null && <> · {delta > 0 ? "+" : ""}{quantity(delta)}{unit === "percent" ? " п. п." : "%"} к предыдущему периоду</>}
       </>}
     </p>}
+    {visible && storeOrders && <p className="card-sub">{share
+      ? <>Доля заказов из рекламы · <strong>{share}</strong> · {pairs.length} из {dates.length} дн.</>
+      : "Доля от заказов магазина пока недоступна для этих данных."}</p>}
     {visible && <div className="prototype-dashboard">
       {comparison && <div className="comparison-legend">
         <span className="legend-item"><span className="legend-line" />Текущий период</span>
         <span className="legend-item"><span className="legend-line previous" />Предыдущий период</span>
       </div>}
       {dates.length ? <DashboardChart key={dates[0]} title={title} dates={dates} categoryLabels={categoryLabels} unit={unit} height={136} bar metricOnly
+        metricNotes={storeOrders?.map((all, index) => ratioText(data[index], all))}
         series={comparison ? [...chartSeries, { key: "previous", label: "Предыдущий период", color: "#9baaa6", values: comparison, previous: true }] : chartSeries}
       /> : <p className="card-sub">Нет доступных данных.</p>}
     </div>}
@@ -211,11 +233,66 @@ function ShopSearchTerms({ shop, period }: { shop: Shop; period: "current" | "pr
     {report?.terms?.length === 0 && <p className="card-sub">За этот период площадка не вернула поисковых запросов.</p>}
     {Boolean(report?.terms?.length) && <div className="table-wrap"><table>
       <thead><tr><th scope="col">{isOzon ? "Запрос" : "Кластер"}</th><th scope="col">{isOzon ? "Искали товар" : "Показы"}</th>
+        {isOzon && <th scope="col">Увидели товар</th>}
         {!isOzon && <th scope="col">Клики</th>}<th scope="col">Заказы</th></tr></thead>
       <tbody>{report?.terms?.map(({ text, buyers, views, clicks, orders }, index) => <tr key={index + ":" + text}>
-        <td>{text}</td><td>{quantity(isOzon ? buyers : views)}</td>{!isOzon && <td>{quantity(clicks)}</td>}<td>{quantity(orders)}</td>
+        <td>{text}</td><td>{quantity(isOzon ? buyers : views)}</td>{isOzon ? <td>{quantity(views)}</td> : <td>{quantity(clicks)}</td>}<td>{quantity(orders)}</td>
       </tr>)}</tbody>
     </table></div>}
+    {report?.terms && <SearchTermChart terms={report.terms} field={isOzon ? "buyers" : "clicks"}
+      title={isOzon ? "Фразы по числу покупателей, искавших товар" : "Кластеры рекламы ВБ по кликам"} />}
+  </section>;
+}
+
+function SearchTermChart({ terms, field, title }: { terms: NonNullable<SearchReport["terms"]>; field: "buyers" | "clicks"; title: string }) {
+  const rows = terms.filter(term => term[field] !== null).sort((a, b) => b[field]! - a[field]!).slice(0, 6);
+  const max = Math.max(1, ...rows.map(term => term[field]!));
+  if (!rows.length) return null;
+  return <section className="section-data-chart">
+    <h4>{title}</h4>
+    <ul className="abc-shortlist">{rows.map(term => <li key={term.text}>
+      <span>{term.text}<span className="search-term-bar" aria-hidden="true"><span style={{ width: term[field]! / max * 100 + "%" }} /></span></span>
+      <strong>{quantity(term[field])}</strong>
+    </li>)}</ul>
+  </section>;
+}
+
+function AdPhrasesOzon({ shop, period }: { shop: Shop; period: "current" | "previous" }) {
+  const campaigns = shop.campaigns.filter(item => item.payment === "CPC" && item.searchPlacement);
+  const [campaignId, setCampaignId] = useState("");
+  const [report, setReport] = useState<Omit<SearchReport, "products">>();
+  useEffect(() => {
+    if (!campaignId) return;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    setReport(undefined);
+    const query = new URLSearchParams({ storeId: String(shop.id), campaignId, period });
+    const load = () => void workspaceRequest<Omit<SearchReport, "products">>("/api/marketplace/promotion/ad-phrases?" + query, { signal: controller.signal })
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setReport(result);
+        if (result.pending) timer = window.setTimeout(load, 30_000);
+      }).catch(error => { if (!controller.signal.aborted) setReport({ detail: error instanceof Error ? error.message : "Не удалось загрузить отчёт." }); });
+    load();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [shop.id, period, campaignId]);
+  return <section className="section-data-action">
+    <h3>Поисковые фразы рекламы Ozon</h3>
+    {campaigns.length ? <label>Кампания в поиске <select className="select" value={campaignId} onChange={event => setCampaignId(event.target.value)}>
+      <option value="">Выбрать кампанию</option>
+      {campaigns.map(campaign => <option key={campaign.id} value={campaign.id}>{campaign.name}</option>)}
+    </select></label> : <p className="card-sub">Для отчёта нужна CPC-кампания с размещением в поиске.</p>}
+    {campaignId && !report && <p role="status">Готовим данные кампании…</p>}
+    {campaignId && report?.detail && <p role="status">{report.detail}</p>}
+    {campaignId && report?.terms?.length === 0 && <p>За выбранный период площадка не вернула поисковых фраз.</p>}
+    {campaignId && report?.terms && <>
+      <p className="card-sub">{report.from} — {report.to}</p>
+      <SearchTermChart terms={report.terms} field="clicks" title="Рекламные фразы по кликам" />
+      {report.terms.length > 0 && <div className="table-wrap"><table className="data-table">
+        <thead><tr><th>Фраза</th><th>Показы</th><th>Клики</th><th>Заказы</th></tr></thead>
+        <tbody>{report.terms.map(term => <tr key={term.text}><td>{term.text}</td><td>{quantity(term.views)}</td><td>{quantity(term.clicks)}</td><td>{quantity(term.orders)}</td></tr>)}</tbody>
+      </table></div>}
+    </>}
   </section>;
 }
 
@@ -249,6 +326,7 @@ function CampaignDetails({ shop, previous, campaign, full, finance, dates, previ
       return <div className="section-data-graph" key={metric.id}>
         <Chart title={metric.title} dates={dates} data={series(days, metric.id, dates)}
           previous={series(previousDays, metric.id, previousDates)} unit={metric.unit}
+          storeOrders={metric.id === "orders" ? orderBase(shop, dates) : undefined}
           ratioTotals={currentRatio ? {
             current: currentRatio.sum > 0 ? currentRatio.expense / currentRatio.sum * 100 : null,
             previous: previousRatio && previousRatio.keys === currentRatio.keys && previousRatio.sum > 0 ? previousRatio.expense / previousRatio.sum * 100 : null,
@@ -439,7 +517,7 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
           : id === "campaigns" && overviewOrders ? <>
             {overviewOrders.dates.length < dates.length && <p className="card-sub">Показаны данные за {overviewOrders.dates[0].slice(5).split("-").reverse().join(".")} — {overviewOrders.dates.at(-1)?.slice(5).split("-").reverse().join(".")}. Последние дни ещё загружаются.</p>}
             {overviewOrders.partial && <p className="card-sub">Данные по доступным магазинам и датам.</p>}
-            <Chart title={graphTitle} dates={overviewOrders.dates} data={overviewOrders.current} previous={overviewOrders.comparison} />
+            <Chart title={graphTitle} dates={overviewOrders.dates} data={overviewOrders.current} previous={overviewOrders.comparison} storeOrders={overviewOrders.base} />
           </>
           : <Chart title={graphTitle} dates={actionShops.map(shop => String(shop.id))} categoryLabels={actionShops.map(shopLabel)}
             data={actionShops.map(shop => shop.actions.length)} />}
@@ -448,11 +526,15 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     })}
     {view === "campaigns" && !storeId && shops.map(shop => <article className="card" key={shop.id}>
       <div className="card-head"><h2>{shopLabel(shop)}</h2></div>
+      {data?.canManageCampaigns && <CampaignEditor shop={shop} onCreated={id => navigate(`/promotion/campaigns/${shop.id}/${id}`)} />}
       <Chart title="Заказы из рекламы" dates={dates} data={series(shop.days, "orders", dates)}
-        previous={series(previousShops.get(shop.id)?.days ?? [], "orders", previousDates)} />
+        previous={series(previousShops.get(shop.id)?.days ?? [], "orders", previousDates)} storeOrders={orderBase(shop, dates)} />
       <Link className="btn btn-card-action" aria-label={`Подробнее о продвижении магазина «${shop.name}»`}
         href={promotionLink(`/promotion/campaigns/${shop.id}`, period)}>Подробнее →</Link>
     </article>)}
+    {view === "campaigns" && storeId && shops[0] && data?.canManageCampaigns &&
+      (!campaignId || campaign) && <CampaignEditor key={shops[0].id + ":" + (campaign?.id ?? "new")} shop={shops[0]} campaign={campaign}
+        onCreated={id => navigate(`/promotion/campaigns/${shops[0].id}/${id}`)} />}
     {view === "campaigns" && storeId && shops[0] && (campaignId
       ? campaign ? <CampaignDetails key={campaign.id} shop={shops[0]} previous={previousShops.get(shops[0].id)} campaign={campaign} full
           finance={Boolean(data?.canSeeFinance)} dates={dates} previousDates={previousDates} period={period} /> : <p>Кампания недоступна.</p>
@@ -484,8 +566,9 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     </article>)}
     {view === "search" && data && shops.map(shop => <article className="card" key={shop.id}>
       <h2>{shopLabel(shop)}</h2>
-      {impressions(shop)}
       <ShopSearchTerms key={period + ":" + shop.id} shop={shop} period={period} />
+      {shop.marketplace === "ozon" && <AdPhrasesOzon shop={shop} period={period} />}
+      <details className="section-data-action"><summary>Статистика рекламных показов</summary>{impressions(shop)}</details>
     </article>)}
   </div>;
 }

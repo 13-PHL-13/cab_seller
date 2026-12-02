@@ -7,6 +7,8 @@ type CampaignSetting = { name: string; value: string };
 type CampaignItem = { id: string; title?: string; settings: CampaignSetting[] };
 export type Campaign = {
   id: string; name: string; type: string; status: string; settings: CampaignSetting[];
+  payment?: string;
+  searchPlacement?: boolean;
   searchItems?: number[];
   items?: CampaignItem[];
   financeSettings?: CampaignSetting[];
@@ -131,7 +133,7 @@ async function request(url: string, headers: Record<string, string>): Promise<Re
 }
 
 const bearer = new Map<string, { token: string; expires: number }>();
-async function performanceHeaders(credentials: OzonStoreCredentials) {
+export async function performanceHeaders(credentials: OzonStoreCredentials) {
   const input = parsePerformanceCredentials(credentials.performance);
   if (!input) throw new Error('Подключите Ozon Performance API в настройках магазина.');
   const key = createHash('sha256').update(JSON.stringify(input)).digest('hex');
@@ -171,7 +173,7 @@ async function wbCampaigns(apiKey: string) {
       const items = Array.isArray(row.nms) ? wbCampaignItems(row.nms, text(row.currency)) : undefined;
       const canChangeNms = record(row.restrictions).canChangeNms;
       result.set(id, {
-        id, name: text(info.name) || 'Кампания ' + id, status: text(row.status), type,
+        id, name: text(info.name) || 'Кампания ' + id, status: text(row.status), type, payment: text(info.paymentType),
         items, searchItems: items?.map(item => Number(item.id)).filter(Number.isSafeInteger),
         settings: [
           { name: 'Тип оплаты', value: type },
@@ -245,7 +247,8 @@ async function ozonCampaigns(headers: Record<string, string>) {
       const mode = text(row.productCampaignMode);
       const payment = text(row.paymentType);
       result.set(id, {
-        id, name: text(row.title) || 'Кампания ' + id, status: text(row.state), type: text(row.advObjectType || row.paymentType), strategy,
+        id, name: text(row.title) || 'Кампания ' + id, status: text(row.state), type: text(row.advObjectType || row.paymentType), strategy, payment,
+        searchPlacement: (Array.isArray(row.placement) ? row.placement : [row.placement]).includes('PLACEMENT_TOP_PROMOTION'),
         settings: [
           { name: 'Тип оплаты', value: paymentLabels[payment] ?? payment },
           { name: 'Начало', value: text(row.fromDate) }, { name: 'Окончание', value: text(row.toDate) },
@@ -357,8 +360,35 @@ export async function loadOzonSearchTerms(credentials: OzonStoreCredentials, sku
   const period = record(data.analytics_period);
   return { terms: list(data.queries).flatMap((item): SearchTerm[] => {
     const phrase = text(item.query).trim();
-    return phrase ? [{ text: phrase, buyers: number(item.unique_search_users), orders: number(item.order_count), views: null, clicks: null }] : [];
+    return phrase ? [{ text: phrase, buyers: number(item.unique_search_users), orders: number(item.order_count), views: number(item.unique_view_users), clicks: null }] : [];
   }), partial: false, from: text(period.date_from).slice(0, 10) || from, to: text(period.date_to).slice(0, 10) || to };
+}
+
+export function parseOzonAdvertisingPhrases(csv: string): SearchTerm[] {
+  const lines = csv.replace(/^\uFEFF/, '').split(/\r?\n/);
+  for (const [index, line] of lines.slice(0, 20).entries()) {
+    const separator = line.includes(';') ? ';' : line.includes('\t') ? '\t' : ',';
+    const titles = csvCells(line, separator).map(cell => cell.toLocaleLowerCase('ru'));
+    const phrase = titles.findIndex(cell => /^(поисков(ый запрос|ая фраза)|фраза|запрос)$/.test(cell));
+    const metric = (key: RegExp) => titles.findIndex(cell => key.test(cell));
+    const views = metric(/^показы/), clicks = metric(/^клики/), orders = metric(/^заказы(?:$|[, (])/);
+    if (phrase < 0 || [views, clicks, orders].every(column => column < 0)) continue;
+    const terms = new Map<string, SearchTerm>();
+    for (const raw of lines.slice(index + 1)) {
+      const cells = csvCells(raw, separator);
+      const text = cells[phrase]?.trim();
+      if (!text || /^(всего|итого)$/i.test(text)) continue;
+      const existing = terms.get(text);
+      const sum = (prior: number | null | undefined, column: number) => {
+        const value = number(cells[column]);
+        return value === null ? prior ?? null : (prior ?? 0) + value;
+      };
+      terms.set(text, { text, views: sum(existing?.views, views), clicks: sum(existing?.clicks, clicks),
+        orders: sum(existing?.orders, orders), buyers: null });
+    }
+    return [...terms.values()].sort((a, b) => (b.clicks ?? b.views ?? -1) - (a.clicks ?? a.views ?? -1)).slice(0, 50);
+  }
+  throw new Error('Ozon: в отчёте рекламы не найдены столбцы с поисковыми фразами.');
 }
 
 async function ozonActions(credentials: OzonStoreCredentials) {
@@ -467,4 +497,109 @@ export async function loadMarketing(
     ? await recover('Статистика', isWb ? wbDays(credentials.apiKey, campaigns, from, to) : headers!.then(value => ozonDays(value, from, to)))
     : [];
   return { campaigns, days, actions, errors, campaignReportVersion: 3 };
+}
+
+type CampaignRequest = { path: string; method: 'GET' | 'POST' | 'PATCH' | 'PUT'; body?: object };
+const campaignDigits = /^[1-9]\d{0,19}$/;
+const wbId = (value: string) => campaignDigits.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
+
+function campaignMoney(value: unknown, scale: number) {
+  if (typeof value !== 'string' || !/^\d{1,12}(?:[.,]\d{1,2})?$/.test(value)) return null;
+  const amount = Math.round(Number(value.replace(',', '.')) * scale);
+  return Number.isSafeInteger(amount) && amount > 0 ? amount : null;
+}
+
+export function campaignCommand(platform: 'ozon' | 'wildberries', value: unknown, campaign?: Campaign): CampaignRequest | null {
+  const input = record(value);
+  const command = text(input.command);
+  const title = text(input.title).trim();
+  const wb = platform === 'wildberries';
+  const productIds = Array.isArray(input.productIds) ? [...new Set(input.productIds.map(text))] : [];
+  const productsValid = productIds.length > 0 && productIds.length <= (wb ? 50 : 500) &&
+    productIds.every(id => wb ? wbId(id) !== null : campaignDigits.test(id) && BigInt(id) <= 18446744073709551615n);
+  const root = '/api/client/campaign';
+  const budget = campaignMoney(input.amount, wb ? 1 : 1_000_000);
+  const placements = Array.isArray(input.placements) ? [...new Set(input.placements.map(text))] : [];
+  const zonesValid = placements.length > 0 && placements.every(zone => ['search', 'recommendations'].includes(zone));
+  if (command === 'create' && !campaign && title.length > 0 && title.length <= 100) {
+    if (wb && productsValid && zonesValid && ['cpc', 'cpm'].includes(text(input.payment))) {
+      return { path: '/adv/v2/seacat/save-ad', method: 'POST', body: {
+        name: title, nms: productIds.map(Number), bid_type: 'manual', payment_type: input.payment, placement_types: placements,
+      } };
+    }
+    if (!wb && budget && ['search', 'search-and-category'].includes(text(input.placement))) {
+      const search = input.placement === 'search';
+      const strategy = text(input.strategy);
+      if (!(search ? ['TOP_MAX_CLICKS', 'TOP_PROMOTION'] : ['MAX_CLICKS', 'TARGET_BIDS', 'TARGET_CIR']).includes(strategy)) return null;
+      return { path: root + '/cpc/v2/product', method: 'POST', body: {
+        title, weeklyBudget: String(budget), placement: search ? 'PLACEMENT_TOP_PROMOTION' : 'PLACEMENT_SEARCH_AND_CATEGORY',
+        productAutopilotStrategy: strategy,
+      } };
+    }
+  }
+  if (!campaign || !campaignDigits.test(campaign.id)) return null;
+  const id = campaign.id;
+  if (wb) {
+    const advertId = wbId(id);
+    if (!advertId || !['cpc', 'cpm', 'Оплата за клики', 'Оплата за показы'].includes(campaign.payment ?? campaign.type) || !['4', '7', '9', '11'].includes(campaign.status)) return null;
+    if (command === 'rename' && title && title.length <= 100) return { path: '/adv/v0/rename', method: 'POST', body: { advertId, name: title } };
+    if (command === 'budget' && budget && /^\d{1,12}$/.test(text(input.amount)) && [0, 1, 3].includes(Number(input.funding))) {
+      return { path: '/adv/v1/budget/deposit?id=' + id, method: 'POST', body: { sum: budget, type: Number(input.funding), return: true } };
+    }
+    if (command === 'start' || command === 'pause') return { path: '/adv/v0/' + command + '?id=' + id, method: 'GET' };
+    if (command === 'placements' && zonesValid) return { path: '/adv/v0/auction/placements', method: 'PUT', body: {
+      placements: [{ advert_id: advertId, placements: { search: placements.includes('search'), recommendations: placements.includes('recommendations') } }],
+    } };
+    if (productsValid && (command === 'add' || command === 'remove')) return { path: '/adv/v0/auction/nms', method: 'PATCH', body: {
+      nms: [{ advert_id: advertId, nms: { [command === 'add' ? 'add' : 'delete']: productIds.map(Number) } }],
+    } };
+    const bid = campaignMoney(input.amount, 100);
+    if (command === 'bid' && productsValid && bid && /^[a-z]+$/.test(text(input.placement)) &&
+        ['search', 'recommendations', 'combined'].includes(text(input.placement))) return {
+      path: '/api/advert/v1/bids', method: 'PATCH', body: {
+        bids: [{ advert_id: advertId, nm_bids: productIds.map(nmId => ({ nm_id: Number(nmId), bid_kopecks: bid, placement: input.placement })) }],
+      },
+    };
+    return null;
+  }
+  if (campaign.type !== 'SKU' || (campaign.payment && campaign.payment !== 'CPC') ||
+      ['CAMPAIGN_STATE_ARCHIVED', 'CAMPAIGN_STATE_FINISHED'].includes(campaign.status)) return null;
+  const path = root + '/' + id;
+  if (command === 'start' || command === 'pause') return { path: path + (command === 'start' ? '/activate' : '/deactivate'), method: 'POST', body: {} };
+  if (command === 'budget' && budget) return { path, method: 'PATCH', body: { weeklyBudget: String(budget) } };
+  if (command === 'dates') {
+    const dates = [text(input.from), text(input.to)];
+    const valid = (date: string) => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
+    if (dates.every(valid) && dates[0] <= dates[1]) return { path, method: 'PATCH', body: { fromDate: dates[0], toDate: dates[1] } };
+  }
+  if (productsValid && command === 'add') return { path: path + '/products', method: 'POST', body: { bids: productIds.map(sku => ({ sku })) } };
+  if (productsValid && command === 'remove') return { path: path + '/products/delete', method: 'POST', body: { sku: productIds } };
+  if (productsValid && command === 'bid') {
+    const value = campaignMoney(input.amount, 1_000_000);
+    const targetCir = typeof input.amount === 'string' ? Number(input.amount.replace(',', '.')) : NaN;
+    const topPosition = text(input.amount);
+    const bid = campaign.strategy === 'TARGET_BIDS' && value ? { bid: String(value) }
+      : campaign.strategy === 'TARGET_CIR' && targetCir >= 10 && targetCir <= 100 ? { targetCir }
+        : campaign.strategy === 'TOP_PROMOTION' && ['4', '12', '20', '30'].includes(topPosition) ? { topPosition } : null;
+    if (bid) return { path: path + '/products', method: 'PUT', body: { bids: productIds.map(sku => ({ sku, ...bid })) } };
+  }
+  return null;
+}
+
+export async function submitCampaignCommand(platform: 'ozon' | 'wildberries', credentials: OzonStoreCredentials,
+  operation: CampaignRequest, reserve: (url: string) => Promise<(headers: Headers) => Promise<number>>) {
+  const url = (platform === 'ozon' ? 'https://api-performance.ozon.ru' : 'https://advert-api.wildberries.ru') + operation.path;
+  const headers = platform === 'ozon' ? await performanceHeaders(credentials) : { Authorization: credentials.apiKey };
+  const defer = await reserve(url);
+  const response = await fetch(url, {
+    method: operation.method, headers: { ...headers, 'Content-Type': 'application/json' },
+    body: operation.body ? JSON.stringify(operation.body) : undefined,
+    signal: AbortSignal.timeout(20_000), redirect: 'error',
+  }).catch(() => undefined);
+  if (!response || response.status === 408 || response.status >= 500) return { accepted: false, campaignId: null };
+  if (response.status === 429) throw new SyncDeferred(await defer(response.headers), 'provider');
+  if (!response.ok) throw new SyncRejected(response.status);
+  const result: unknown = await response.json().catch(() => null);
+  const id = text(record(result).campaignId ?? result);
+  return { accepted: true, campaignId: campaignDigits.test(id) ? id : null };
 }
