@@ -17,6 +17,31 @@ type Period = 'current' | 'previous';
 const cents = (value: number) => Math.round(value * 100);
 export const sumAmounts = (values: Iterable<number>) => Array.from(values).reduce((sum, value) => sum + cents(value), 0) / 100;
 
+export function alignedFinanceResult(data: FinanceOverview, own: number | null = null) {
+  const dates = new Set(calendarDays(data.current.from, data.current.to));
+  const matched = data.shops.flatMap(shop => shop.current.days.filter(day =>
+    dates.has(day.date) && day.revenue !== null && day.expenses !== null));
+  const revenue = matched.length ? sumAmounts(matched.map(day => day.revenue!)) : null;
+  const expenses = matched.length ? sumAmounts(matched.map(day => day.expenses!)) : null;
+  const complete = matched.length > 0 && matched.length === dates.size * data.shops.length;
+  const cost = matched.length && matched.every(day => day.cost !== null) ? sumAmounts(matched.map(day => day.cost!)) : null;
+  const ownIncluded = complete ? own : null;
+  const margin = revenue === null || expenses === null ? null : sumAmounts([revenue, -expenses, -(cost ?? 0), -(ownIncluded ?? 0)]);
+  return { revenue, expenses, cost, complete, ownIncluded, margin, days: new Set(matched.map(day => day.date)).size,
+    profitability: margin !== null && revenue !== null && revenue > 0 ? margin / revenue * 100 : null };
+}
+
+export function financeMarginForRange(data: FinanceOverview | undefined, storeIds: number[], range: Range, period: Period) {
+  if (!data) return null;
+  const source = data[period];
+  const shops = data.shops.filter(shop => storeIds.includes(shop.id)).map(shop => ({ ...shop, current: shop[period] }));
+  const from = range.from > source.from ? range.from : source.from;
+  const to = range.to < source.to ? range.to : source.to;
+  if (!shops.length || from > to) return null;
+  const result = alignedFinanceResult({ ...data, current: { from, to }, shops });
+  return { ...result, complete: result.complete && shops.length === storeIds.length && from === range.from && to === range.to };
+}
+
 export function financeMetric(data: FinanceOverview, key: AmountKey) {
   const currentDates = calendarDays(data.current.from, data.current.to);
   const previousDates = calendarDays(data.previous.from, data.previous.to);
@@ -40,12 +65,14 @@ export function financeMetric(data: FinanceOverview, key: AmountKey) {
   // is available only when the costs of all sales and returns are covered.
   const allowCurrent = key !== 'cost' || completeCurrent;
   const allowPrevious = key !== 'cost' || completePrevious;
-  const comparison = allowCurrent && allowPrevious && paired.length && paired.length === current.length
-    ? sumAmounts(paired.map(item => item.value)) - sumAmounts(paired.map(item => item.prior)) : null;
+  const canCompare = allowCurrent && allowPrevious && paired.length > 0 && paired.length === current.length;
+  const comparisonCurrent = canCompare ? sumAmounts(paired.map(item => item.value)) : null;
+  const comparisonPrevious = canCompare ? sumAmounts(paired.map(item => item.prior)) : null;
+  const comparison = comparisonCurrent === null || comparisonPrevious === null ? null : sumAmounts([comparisonCurrent, -comparisonPrevious]);
   return {
     current: allowCurrent && current.length ? sumAmounts(current.map(item => item.value)) : null,
     previous: allowPrevious && previous.length ? sumAmounts(previous.map(item => item.value)) : null,
-    comparison, matchedDays: new Set(paired.map(item => item.offset)).size,
+    comparison, comparisonCurrent, comparisonPrevious, matchedDays: new Set(paired.map(item => item.offset)).size,
     currentDates: [...new Set(current.map(item => item.date))], previousDates: [...new Set(previous.map(item => item.date))],
     completeCurrent, completePrevious,
   };

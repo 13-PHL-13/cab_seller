@@ -3,6 +3,7 @@ import { pool } from '@workspace/db';
 import { json, Router, type IRouter, type Request } from 'express';
 import { requireUser } from '../middlewares/requireUser';
 import { isSupportId, isSupportOperator, readSupportScreenshot, SUPPORT_SCREENSHOT_HOURS } from '../lib/support-policy';
+import { loadSupportActivity, recordSupportActivity } from '../lib/support-store';
 import { requireSameOrigin } from './auth';
 
 const router: IRouter = Router();
@@ -24,6 +25,11 @@ router.get('/support', async (req, res) => {
       WHERE v.user_id=$1 AND v.company_id=$2 ORDER BY v.viewed_at DESC LIMIT 20`, [req.userId, req.companyId]),
   ]);
   res.json({ canViewUsers: operator(req), screenshot: screenshots.rows[0] ?? null, views: views.rows });
+});
+
+router.post('/support/activity', requireSameOrigin, async (req, res) => {
+  await recordSupportActivity(req.userId!);
+  res.sendStatus(204);
 });
 
 router.post('/support/screenshots', requireSameOrigin, json({ limit: '3mb' }), async (req, res) => {
@@ -63,9 +69,17 @@ router.use('/support/users', (req, res, next) => {
   next();
 });
 
+function registryPeriod(value: unknown) {
+  return value === '7' ? 7 : value === '90' ? 90 : 30;
+}
+
+router.get('/support/users/activity', async (req, res) => {
+  res.json(await loadSupportActivity(registryPeriod(req.query.period)));
+});
+
 router.get('/support/users', async (req, res) => {
   const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0,254) : '';
-  const period = req.query.period === '7' ? 7 : req.query.period === '90' ? 90 : 30;
+  const period = registryPeriod(req.query.period);
   const page = typeof req.query.page === 'string' && /^\d{1,4}$/.test(req.query.page) ? Number(req.query.page) : 0;
   const [totals, matching, users] = await Promise.all([
     pool.query(`SELECT count(*)::integer AS total,

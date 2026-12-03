@@ -1,4 +1,6 @@
+import SortableTable from "@/components/SortableTable";
 import { useEffect, useState } from "react";
+import { CircleAlert } from "lucide-react";
 import { Link } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { money } from "@/lib/dashboard-model";
@@ -12,6 +14,16 @@ type Group = {
 type Shop = { id: number; marketplace: string; name: string; groups: Group[]; error?: string; sync?: { stale: boolean };
   placement?: { from?: string; to?: string; amount: number | null; detail?: string } | null };
 const title = (kind: Group["kind"]) => kind === "cancellations" ? "Отмены к рассмотрению" : "Возвраты к рассмотрению";
+const shopName = (shop: Shop) => `${shop.marketplace === "ozon" ? "Ozon" : "ВБ"} · ${shop.name}`;
+const hasNoRequests = (group: Group) => group.total === 0 && group.items.length === 0 && !group.error;
+
+function PlacementLine({ shop }: { shop: Shop }) {
+  if (!shop.placement) return null;
+  return <div className="attention-line">
+    <Link href={`/inventory/ozon-placement/${shop.id}`}>Стоимость размещения Ozon FBO →</Link>
+    <span>{shop.placement.amount === null ? shop.placement.detail || "Начисления уточняются" : money(shop.placement.amount)}</span>
+  </div>;
+}
 
 export default function SalesAttention({ dashboard, platform, store }: { dashboard?: boolean; platform: string; store: string }) {
   const [shops, setShops] = useState<Shop[] | null>(null);
@@ -28,30 +40,59 @@ export default function SalesAttention({ dashboard, platform, store }: { dashboa
     const timer = window.setInterval(refresh, 45_000);
     return () => { active = false; window.clearInterval(timer); };
   }, [dashboard, platform, store]);
-  if (shops?.length === 0) return dashboard ? <section className="card dashboard-attention" id="sales-attention">
-    <h2>Требует внимания</h2><p className="card-sub">Нет доступных заявок по выбранным магазинам.</p>
-  </section> : null;
-  return <section className={dashboard ? "card dashboard-attention" : "card"} id="sales-attention">
-    <h2>{dashboard ? "Требует внимания" : "Заявки к рассмотрению"}</h2>
+  if (dashboard) {
+    const byStore = shops?.map(shop => ({
+      shop,
+      requests: shop.groups.filter(group => !hasNoRequests(group)),
+      clear: shop.groups.filter(hasNoRequests),
+    })) ?? [];
+    const alerts = byStore.filter(({ shop, requests }) => requests.length || shop.error || shop.sync?.stale ||
+      (shop.placement && (shop.placement.amount !== 0 || shop.placement.detail)));
+    const clear = byStore.filter(({ shop, clear }) => clear.length || shop.placement?.amount === 0 && !shop.placement.detail);
+    return <section className="card dashboard-attention" id="sales-attention">
+      <h2 className="attention-heading"><CircleAlert size={20} aria-hidden="true" />Требует внимания</h2>
+      {error && <p className="card-sub" role="status">{error}</p>}
+      {!shops && !error && <p className="card-sub" role="status">Проверяем заявки магазинов…</p>}
+      {shops && !alerts.length && <p className="card-sub">По доступным данным срочных действий нет.</p>}
+      {alerts.map(({ shop, requests }) => <div className="attention-shop" key={shop.id}>
+        <h3>{shopName(shop)}</h3>
+        {shop.error && <p className="card-sub">{shop.error}</p>}
+        {shop.sync?.stale && <p className="card-sub">Заявки обновляются.</p>}
+        {shop.placement && (shop.placement.amount !== 0 || shop.placement.detail) && <PlacementLine shop={shop} />}
+        {requests.map(group => <div className="attention-line" key={group.kind}>
+          <span>{title(group.kind)} · {group.error ? "Нет данных" : group.total ?? (group.items.length ? `Показано ${group.items.length}` : "Уточняем количество")}</span>
+          {group.error && <span className="card-sub">{group.error}</span>}
+          {group.items.length > 0 && <Link href={"/sales?" + new URLSearchParams({ platform: shop.marketplace, store: String(shop.id), block: "sales-attention" })}>Открыть заявки →</Link>}
+        </div>)}
+      </div>)}
+      {clear.length > 0 && <details className="attention-clear">
+        <summary>Показатели без заявок и начислений</summary>
+        {clear.map(({ shop, clear: groups }) => <div className="attention-shop" key={shop.id}>
+          <h3>{shopName(shop)}</h3>
+          {shop.placement?.amount === 0 && !shop.placement.detail && <PlacementLine shop={shop} />}
+          {groups.map(group => <div className="attention-line" key={group.kind}>{title(group.kind)} · 0</div>)}
+        </div>)}
+      </details>}
+    </section>;
+  }
+  if (shops?.length === 0) return null;
+  return <section className="card" id="sales-attention">
+    <h2>Заявки к рассмотрению</h2>
     {error && <p role="status">{error}</p>}
     {!shops && !error && <p role="status">Проверяем заявки магазинов…</p>}
     {shops?.map(shop => <div key={shop.id}>
-      <h3>{shop.marketplace === "ozon" ? "Ozon" : "ВБ"} · {shop.name}</h3>
+      <h3>{shopName(shop)}</h3>
       {shop.error && <p className="card-sub">{shop.error}</p>}
       {shop.sync?.stale && <p className="card-sub">Заявки обновляются.</p>}
-      {dashboard && shop.placement && <div className="section-data-action">
-        <Link href={`/inventory/ozon-placement/${shop.id}`}>Стоимость размещения Ozon FBO →</Link>
-        <p>{shop.placement.amount === null ? shop.placement.detail : money(shop.placement.amount)}</p>
-      </div>}
       {shop.groups.map(group => <div className="section-data-action" key={group.kind}>
         <p>{title(group.kind)} · {group.error ? "Нет данных" : group.total ?? `Показано ${group.items.length}`}</p>
         {group.error && <p className="card-sub">{group.error}</p>}
-        {dashboard && group.items.length > 0 && <Link href={"/sales?" + new URLSearchParams({ platform: shop.marketplace, store: String(shop.id), block: "sales-attention" })}>Открыть заявки →</Link>}
-        {!dashboard && group.items.length > 0 && <div className="table-wrap">
-          <table className="data-table"><thead><tr><th>Дата</th><th>{shop.marketplace === "ozon" ? "Отправление" : "Артикул ВБ"}</th><th>Сведения</th></tr></thead>
-            <tbody>{group.items.map(item => <tr key={item.id}><td>{item.date.slice(0, 10)}</td><td>{item.article}</td><td>{item.name || "Нет данных"}</td></tr>)}</tbody>
-          </table>
-        </div>}
+        {group.items.length > 0 && <SortableTable label={title(group.kind)} rows={group.items} rowKey={item => item.id}
+          columns={[
+            { key: "date", title: "Дата", value: item => item.date, render: item => item.date.slice(0, 10) },
+            { key: "article", title: shop.marketplace === "ozon" ? "Отправление" : "Артикул ВБ", value: item => item.article },
+            { key: "name", title: "Сведения", value: item => item.name, render: item => item.name || "Нет данных" },
+          ]} />}
       </div>)}
     </div>)}
   </section>;

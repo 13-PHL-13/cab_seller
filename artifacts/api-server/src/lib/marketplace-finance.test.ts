@@ -165,3 +165,15 @@ test("aggregates Ozon accrual totals by top-level category without double counti
     missingAmountRows: 1,
   });
 });
+
+test("WB advertising deductions stay inside the published expense total", () => {
+  const base = { rrDate: "2026-11-02", retailAmount: 0, forPay: 0 };
+  const [day] = wbFinanceDays([
+    { ...base, deduction: 30, bonusTypeName: "ВБ.Продвижение" },
+    { ...base, deduction: 5, bonusTypeName: "Прочее удержание" },
+    { ...base, deduction: -3, bonusTypeName: "Корректировка ВБ.Продвижение" },
+  ], "2026-11-02", "2026-11-02")!;
+  assert.equal(day.advertising, 27);
+  assert.equal(day.deductions, 32);
+  assert.equal(day.expenses, 32);
+});

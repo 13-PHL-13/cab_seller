@@ -1,0 +1,15 @@
+.sortable-table-wrap { max-width: 100%; overflow-x: auto; }
+.sortable-table { width: 100%; border-collapse: collapse; }
+.sortable-table th, .sortable-table td { padding: 9px 12px; vertical-align: top; border-bottom: 1px solid var(--border); }
+.sortable-table th { min-width: 92px; text-align: start; }
+.sortable-table th:first-child { min-width: 180px; }
+.sortable-table th button { display: inline-flex; align-items: baseline; gap: 5px; text-align: inherit; color: inherit; font: inherit; cursor: pointer; }
+.sortable-table th button svg { flex: none; color: var(--muted); }
+.sortable-table th[aria-sort] button svg { color: var(--brand-strong); }
+.sortable-table .sortable-numeric { text-align: end; font-variant-numeric: tabular-nums; }
+.sortable-table td.sortable-numeric { white-space: nowrap; }
+.sortable-detail td { background: #f5faf7; }
+@media (max-width: 620px) {
+  .sortable-table th, .sortable-table td { padding: 8px 9px; }
+  .sortable-table th:first-child { min-width: 145px; }
+}

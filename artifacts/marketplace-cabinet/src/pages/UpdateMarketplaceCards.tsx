@@ -1,3 +1,4 @@
+import SortableTable from '@/components/SortableTable';
 import { useState } from "react";
 import { previewCardChanges, sendCardChanges, type StoreCatalog } from "@/lib/cogs-api";
 import "./section-data.css";
@@ -64,10 +65,12 @@ export default function UpdateMarketplaceCards({ productId, catalog }: { product
       <h3>{row.target.label}</h3>
       {row.message && <p role="status">{row.message}</p>}
       {row.preview?.fields.length === 0 && <p>В поддерживаемых полях изменений нет.</p>}
-      {Boolean(row.preview?.fields.length) && <div className="table-wrap"><table className="table">
-        <thead><tr><th>Поле</th><th>Было</th><th>Станет</th></tr></thead>
-        <tbody>{row.preview?.fields.map(field => <tr key={field.field}><td>{field.field}</td><td>{field.before || "Пусто"}</td><td>{field.after}</td></tr>)}</tbody>
-      </table></div>}
+      {!!row.preview?.fields.length && <SortableTable label="Изменения карточки" rows={row.preview.fields}
+        rowKey={item => item.field} columns={[
+          { key: "field", title: "Поле", value: item => item.field },
+          { key: "before", title: "Было", value: item => item.before, render: item => item.before || "Пусто" },
+          { key: "after", title: "Станет", value: item => item.after },
+        ]} />}
     </div>)}
   </details>;
 }

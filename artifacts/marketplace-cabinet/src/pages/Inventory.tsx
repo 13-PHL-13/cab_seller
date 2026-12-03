@@ -1,3 +1,4 @@
+import SortableTable, { type SortColumn } from '@/components/SortableTable';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import { useCollaboration } from '@/components/CollaborationProvider';
@@ -187,18 +188,22 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
         {shop.error && <p className="card-sub" role="status">{shop.error}</p>}
         {shop.sync?.stale && <p className="card-sub" role="status">Показана последняя доступная выгрузка. {shop.sync.state === 'blocked' ? 'Обновление недоступно.' : 'Отчёт обновляется.'}</p>}
         {rows?.length === 0 && <p className="card-sub">Записей по этому отбору нет.</p>}
-        {rows && rows.length > 0 && <div className="table-wrap"><table className="data-table">
-          <thead><tr>{visibleColumns.map(([key, name]) => <th scope="col" key={key}>{name}</th>)}{(editable || showSupplyLink) && <th scope="col">Действие</th>}</tr></thead>
-          <tbody>{rows.slice(0, overview ? 5 : limit).map((row, index) => <tr key={index}>
-            {visibleColumns.map(([key]) => <td key={key}>{formatField(row[key])}</td>)}
-            {showSupplyLink && <td>{row.detailId && <Link className="btn btn-outline" href={'/inventory/supply/' + encodeURIComponent(row.detailId) + '?' + new URLSearchParams({
-              store: String(shop.id), marketplace: shop.marketplace, number: String(row.id ?? row.detailId), ...(row.preorder ? { preorder: '1' } : {}),
-            })}>Открыть поставку</Link>}</td>}
-            {editable && <td>{row.warehouseId && row.article && typeof row.available === 'number'
-              && (shop.marketplace === 'ozon' ? typeof row.reserved === 'number' : Boolean(row.size))
-              && <button type="button" className="btn btn-outline" onClick={() => setEditing({ shop, row })}>Изменить остаток</button>}</td>}
-          </tr>)}</tbody>
-        </table></div>}
+        {rows && rows.length > 0 && <SortableTable label={title + ' · ' + shop.name} rows={rows}
+          rowKey={row => rows.indexOf(row)} limit={overview ? 5 : limit}
+          columns={[
+            ...visibleColumns.map(([key, name]): SortColumn<Row> => ({
+              key, title: name, numeric: rows.some(row => typeof row[key] === 'number'),
+              value: row => row[key] as string | number | null, render: row => formatField(row[key]),
+            })),
+            ...(showSupplyLink ? [{ key: 'open-supply', title: 'Поставка', sortable: false, value: () => null,
+              render: (row: Row) => row.detailId && <Link className="btn btn-outline" href={'/inventory/supply/' + encodeURIComponent(row.detailId) + '?' + new URLSearchParams({
+                store: String(shop.id), marketplace: shop.marketplace, number: String(row.id ?? row.detailId), ...(row.preorder ? { preorder: '1' } : {}),
+              })}>Открыть поставку</Link> }] : []),
+            ...(editable ? [{ key: 'edit-stock', title: 'Действие', sortable: false, value: () => null,
+              render: (row: Row) => row.warehouseId && row.article && typeof row.available === 'number'
+                && (shop.marketplace === 'ozon' ? typeof row.reserved === 'number' : Boolean(row.size))
+                && <button type="button" className="btn btn-outline" onClick={() => setEditing({ shop, row })}>Изменить остаток</button> }] : []),
+          ]} />}
         {shop.more && <p className="card-sub">Отчёт содержит первую страницу данных площадки.</p>}
         {!overview && rows && rows.length > limit && <button className="btn btn-outline" type="button" onClick={() => setLimit(limit + 30)}>Показать ещё 30</button>}
       </div>;
@@ -240,17 +245,18 @@ function FboReplenishment({ store, region, article }: { store: string; region?: 
         {shop.error && <p role="status">{shop.error}</p>}
         {shop.sync?.stale && <p className="card-sub">Расчёт по последней доступной выгрузке.</p>}
         {available && !suggestions.length && <p>Для этого отбора нет рекомендаций. Они появляются при нехватке запаса и наличии данных о продажах, остатке и поставках в пути.</p>}
-        {!!suggestions.length && <div className="table-wrap"><table className="data-table">
-          <thead><tr><th scope="col">Товар</th><th scope="col">Кластер</th><th scope="col">Продаж в день</th><th scope="col">Доступно, шт.</th><th scope="col">В пути, шт.</th><th scope="col">Пополнить, шт.</th>
-            {canDraft && <th scope="col">Поставка</th>}</tr></thead>
-          <tbody>{suggestions.slice(0, limit).map(row => <tr key={row.article + ':' + row.region}>
-            <td>{row.article}{row.title && <div className="card-sub">{row.title}</div>}</td><td>{row.region}</td>
-            <td>{formatField(row.demand)}</td><td>{formatField(row.available)}</td><td>{formatField(row.transit)}</td>
-            <td><strong>{formatField(row.quantity)}</strong></td>
-            {canDraft && <td>{row.sku > 0 && Number.isSafeInteger(row.sku) && row.clusterId > 0 && Number.isSafeInteger(row.clusterId) &&
-              <button type="button" className="btn btn-outline" onClick={() => setDraftProposal({ shop, row })}>Подготовить черновик</button>}</td>}
-          </tr>)}</tbody>
-        </table></div>}
+        {!!suggestions.length && <SortableTable label={'Пополнение · ' + shop.name} rows={suggestions} limit={limit}
+          rowKey={row => row.article + ':' + row.region} columns={[
+            { key: 'article', title: 'Товар', value: row => row.article, render: row => <>{row.article}{row.title && <div className="card-sub">{row.title}</div>}</> },
+            { key: 'region', title: 'Кластер', value: row => row.region },
+            { key: 'demand', title: 'Продаж в день', value: row => row.demand, numeric: true, render: row => formatField(row.demand) },
+            { key: 'available', title: 'Доступно, шт.', value: row => row.available, numeric: true, render: row => formatField(row.available) },
+            { key: 'transit', title: 'В пути, шт.', value: row => row.transit, numeric: true, render: row => formatField(row.transit) },
+            { key: 'quantity', title: 'Пополнить, шт.', value: row => row.quantity, numeric: true, render: row => <strong>{formatField(row.quantity)}</strong> },
+            ...(canDraft ? [{ key: 'draft', title: 'Поставка', sortable: false, value: () => null, render: (row: Replenishment) =>
+              row.sku > 0 && Number.isSafeInteger(row.sku) && row.clusterId > 0 && Number.isSafeInteger(row.clusterId) &&
+              <button type="button" className="btn btn-outline" onClick={() => setDraftProposal({ shop, row })}>Подготовить черновик</button> }] : []),
+          ]} />}
         {shop.more && <p className="card-sub">Расчёт охватывает товары из доступной части выгрузки.</p>}
         {suggestions.length > limit && <button className="btn btn-card-action" type="button" onClick={() => setLimit(current => current + 30)}>Показать ещё</button>}
       </div>;
@@ -281,6 +287,8 @@ export default function Inventory() {
   const store = query.get('store') ?? '';
   const region = query.get('region') ?? '';
   const article = query.get('article') ?? '';
+  const section = query.get('section') ?? (region || article ? 'supplies' : window.location.hash.slice(11));
+  const selectedSection = sections.find(([id]) => id === 'inventory-' + section)?.[0];
   const [stores, setStores] = useState<{ id: number; storeName: string; marketplace: string }[]>([]);
   const { workspace } = useCollaboration();
   const me = workspace?.members.find(member => member.userId === workspace.currentUserId);
@@ -291,43 +299,47 @@ export default function Inventory() {
       .then(data => setStores(data.stores)).catch(() => undefined);
     return () => controller.abort();
   }, []);
-  useEffect(() => {
-    if (region || article) document.getElementById('inventory-supplies')?.scrollIntoView();
-    else if (window.location.hash === '#inventory-rates') document.getElementById('inventory-rates')?.scrollIntoView();
-  }, [region, article, store]);
   return <div className="sales-details inventory-page">
     <div className="page-header">
       <h1>Запасы и поставки</h1>
       <label className="form-field"><span>Магазин</span>
-        <select value={store} onChange={event => navigate('/inventory' + (event.target.value ? '?' + new URLSearchParams({ store: event.target.value }) : ''))}>
+        <select value={store} onChange={event => navigate('/inventory?' + new URLSearchParams({ ...(section ? { section } : {}), ...(event.target.value ? { store: event.target.value } : {}) }))}>
           <option value="">Все магазины</option>
           {store && !stores.some(item => String(item.id) === store) && <option value={store}>Выбранный магазин</option>}
           {stores.map(item => <option key={item.id} value={item.id}>{item.marketplace === 'ozon' ? 'Ozon' : 'ВБ'} · {item.storeName}</option>)}
         </select>
       </label>
     </div>
-    <nav className="header-actions" aria-label="Блоки запасов и поставок">
-      {sections.map(([id, title]) => <a className="btn btn-outline" key={id} href={'#' + id}>{title}</a>)}
-    </nav>
-    <section className="card" id="inventory-overview">
+    {(!selectedSection || selectedSection === "inventory-overview") && <section className="card" id="inventory-overview">
       <h2>Обзор</h2>
       <InventoryReport source="platform-stock" store={store} overview="stock" />
       <InventoryReport source="supplies" store={store} overview="supplies" />
-    </section>
-    <section className="card" id="inventory-stock">
+    </section>}
+    {!selectedSection && sections.slice(1).map(([id, title]) => <section className="card" key={id}>
+      <h2>{title}</h2>
+      <p className="card-sub">{{
+        'inventory-stock': 'Остатки площадок и складов продавца',
+        'inventory-supplies': 'Поставки к действию и расчёт пополнения',
+        'inventory-warehouses': 'Склады, маршруты и вывоз с вашего склада',
+        'inventory-rates': 'Тарифы и фактические начисления',
+        'inventory-removal': 'Заявки и товары к вывозу',
+      }[id]}</p>
+      <Link className="btn btn-card-action" href={'/inventory?' + new URLSearchParams({ section: id.slice(10), ...(store ? { store } : {}) })}>Подробнее →</Link>
+    </section>)}
+    {selectedSection === "inventory-stock" && <section className="card" id="inventory-stock">
       <h2>Остатки</h2>
       <ExpandReport source="platform-stock" store={store} />
       <ExpandReport source="seller-stock" store={store} />
-    </section>
-    <section className="card" id="inventory-supplies">
+    </section>}
+    {selectedSection === "inventory-supplies" && <section className="card" id="inventory-supplies">
       <h2>Поставки</h2>
       <FboReplenishment store={store} region={region} article={article} />
       <ExpandReport source="supplies" store={store} />
       <WbSupplyDrafts key={store} stores={stores.filter(item => item.marketplace === 'wildberries' && (!store || String(item.id) === store))}
         canEdit={workspace?.role === 'owner' || workspace?.role === 'admin'} />
       <a className="btn btn-card-action" href="https://seller.wildberries.ru/">Открыть кабинет ВБ для бронирования</a>
-    </section>
-    <section className="card" id="inventory-warehouses">
+    </section>}
+    {selectedSection === "inventory-warehouses" && <section className="card" id="inventory-warehouses">
       <h2>Склады и фулфилмент</h2>
       <ExpandReport source="warehouses" store={store} />
       {stores.some(item => item.marketplace === 'ozon' && (!store || String(item.id) === store)) && <>
@@ -335,8 +347,8 @@ export default function Inventory() {
         <ExpandReport source="ozon-pickup-planning" store={store} />
         <ExpandReport source="ozon-pickup-history" store={store} />
       </>}
-    </section>
-    <section className="card" id="inventory-rates">
+    </section>}
+    {selectedSection === "inventory-rates" && <section className="card" id="inventory-rates">
       <h2>Тарифы логистики</h2>
       {finance ? <>
         {['box', 'pallet', 'return'].map(source => <ExpandReport source={source} store={store} key={source} />)}
@@ -346,8 +358,8 @@ export default function Inventory() {
             Стоимость размещения Ozon FBO · {item.storeName}
           </Link>)}
       </> : <p className="card-sub">Доступ к тарифам и начислениям зависит от прав в компании.</p>}
-    </section>
-    <section className="card" id="inventory-removal">
+    </section>}
+    {selectedSection === "inventory-removal" && <section className="card" id="inventory-removal">
       <h2>Вывоз и списания</h2>
       <ExpandReport source="removal-stock" store={store} />
       <ExpandReport source="removal-supply" store={store} />
@@ -355,6 +367,6 @@ export default function Inventory() {
         <a className="btn btn-outline" href="https://seller.ozon.ru/">Открыть кабинет Ozon</a>
         <a className="btn btn-outline" href="https://seller.wildberries.ru/">Открыть кабинет ВБ</a>
       </div>
-    </section>
+    </section>}
   </div>;
 }

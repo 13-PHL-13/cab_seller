@@ -9,6 +9,12 @@
 .support-card h2 { display: flex; gap: 8px; align-items: center; margin: 0 0 12px; font-weight: 750; font-size: 1.06rem; }
 .support-card h3 { margin-block: 18px 8px; font-weight: 700; }
 .support-stats strong { color: var(--brand-strong); font-size: 1.65rem; font-variant-numeric: tabular-nums; }
+.support-activity-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 12px; }
+.support-activity-heading h2 { margin-bottom: 4px; }
+.support-activity-heading p { margin: 0; }
+.support-online { display: grid; gap: 2px; color: var(--brand-strong); }
+.support-online strong { font-size: 1.65rem; font-variant-numeric: tabular-nums; }
+.support-activity-total { margin: 12px 0 0; }
 .support-form { display: grid; gap: 12px; }
 .support-form label, .support-filters label { display: grid; min-width: 0; gap: 5px; font-weight: 650; }
 .support-form input, .support-form textarea { max-width: 100%; }

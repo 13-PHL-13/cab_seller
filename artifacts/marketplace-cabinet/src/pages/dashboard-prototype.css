@@ -114,9 +114,19 @@
 .prototype-dashboard .store-panel .expense-line{align-items:baseline;gap:8px 16px}
 .prototype-dashboard .store-panel .expense-line>span:first-child{min-width:0}
 .prototype-dashboard .store-finance-note{font-size:12px;line-height:1.5;color:#526c60;margin:10px 0}
+.prototype-dashboard .finance-period-label { margin-block: 2px 7px; }
+.cost-warning { color: #a0272b; font-size: .9em; }
+.cost-warning svg { display: inline-block; vertical-align: text-bottom; }
+.prototype-dashboard .store-panels { align-items: start; }
 .prototype-dashboard .store-finance-chart{max-width:100%;container-type:inline-size}
 .prototype-dashboard .store-panel .waterfall{display:block;width:100%;max-height:none}
 .prototype-dashboard .store-finance-mobile-bars{display:none}
+.prototype-dashboard .platform-heading { flex-wrap: wrap; gap: 7px 14px; }
+.prototype-dashboard .platform-heading .orders-metrics { flex: 1 1 320px; margin-left: 0; align-self: start; }
+.prototype-dashboard .chart-title-stack { gap: 5px; }
+.prototype-dashboard .chart-title-stack .dashboard-store-links { margin: 0; font-size: 11px; }
+.prototype-dashboard .platform-charts { gap: 7px; }
+.prototype-dashboard .chart-detail-dock:not(.is-open) { margin-bottom: 4px; min-height: 24px; padding-block: 4px; }
 .prototype-dashboard .plot{overflow:hidden}
 .prototype-dashboard .time-chart{min-width:0;height:auto;touch-action:pan-y}
 .prototype-dashboard .chart-tap-hint{display:none}

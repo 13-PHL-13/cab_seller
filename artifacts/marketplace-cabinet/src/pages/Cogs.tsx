@@ -1,3 +1,4 @@
+import SortableTable from "@/components/SortableTable";
 import { useEffect, useState, type FormEvent } from "react";
 import { Clock3, Pencil, Save, Trash2, X } from "lucide-react";
 import { deleteCogsProduct, getCogsHistory, listCogsProducts, saveCogsProduct, type CogsHistoryEntry, type CogsMarketplace, type CogsProduct } from "@/lib/cogs-api";
@@ -72,22 +73,26 @@ export default function CogsPage() {
     </div>
     <div className="card">
       <div className="card-head"><h2 className="card-title">Мои товары</h2><span className="badge badge-gray">{products.length}</span></div>
-      {loading ? <div className="empty-state">Загружаем справочник…</div> : products.length === 0 ? <div className="empty-state">Пока нет товаров. Добавьте первый артикул и его себестоимость выше.</div> : <div style={{ overflowX: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}><thead><tr>{["Площадка","Артикул","Товар","Себестоимость","Изменён","Действия"].map((label) => <th key={label} style={{ padding: 10, borderBottom: "1px solid var(--border)", whiteSpace: "nowrap" }}>{label}</th>)}</tr></thead>
-          <tbody>{products.map((product) => <tr key={product.id}>
-            <td style={{ padding: 10, borderBottom: "1px solid var(--border)" }}>{product.marketplace === "both" ? "Общий" : product.marketplace === "ozon" ? "Ozon" : "Wildberries"}</td>
-            <td style={{ padding: 10, borderBottom: "1px solid var(--border)" }}>{product.sellerSku}</td>
-            <td style={{ padding: 10, borderBottom: "1px solid var(--border)", minWidth: 160 }}>{product.productName}</td>
-            <td style={{ padding: 10, borderBottom: "1px solid var(--border)", whiteSpace: "nowrap", fontWeight: 700 }}>{money(product.unitCost)}</td>
-            <td style={{ padding: 10, borderBottom: "1px solid var(--border)", whiteSpace: "nowrap" }}>{new Date(product.updatedAt).toLocaleDateString("ru-RU")}</td>
-            <td style={{ padding: 10, borderBottom: "1px solid var(--border)", whiteSpace: "nowrap" }}>
-              <button className="btn btn-outline btn-sm" title="История себестоимости" onClick={() => void toggleHistory(product.id)}><Clock3 size={14} /></button>{" "}
-              <button className="btn btn-outline btn-sm" title="Изменить" onClick={() => beginEdit(product)}><Pencil size={14} /></button>{" "}
-              <button className="btn btn-outline btn-sm" title="Удалить" onClick={() => void remove(product)}><Trash2 size={14} /></button>
-            </td>
-          </tr>)}{historyOpen && history[historyOpen] ? <tr><td colSpan={6} style={{ padding: 12, background: "var(--surface-muted)" }}><strong>История изменения себестоимости</strong>{history[historyOpen].map((entry) => <div key={entry.id} style={{ display: "flex", justifyContent: "space-between", padding: "6px 0" }}><span>{new Date(entry.effectiveAt).toLocaleString("ru-RU")}</span><strong>{money(entry.unitCost)}</strong></div>)}</td></tr> : null}</tbody>
-        </table>
-      </div>}
+      {loading ? <div className="empty-state">Загружаем справочник…</div> : products.length === 0 ? <div className="empty-state">Пока нет товаров. Добавьте первый артикул и его себестоимость выше.</div> : <SortableTable label="Себестоимость товаров" rows={products} rowKey={product => product.id}
+        columns={[
+          { key: 'market', title: 'Площадка', value: product => product.marketplace === "both" ? "Общий" : product.marketplace === "ozon" ? "Ozon" : "ВБ" },
+          { key: 'sku', title: 'Артикул', value: product => product.sellerSku },
+          { key: 'name', title: 'Товар', value: product => product.productName },
+          { key: 'cost', title: 'Себестоимость', value: product => Number(product.unitCost), numeric: true,
+            render: product => <strong>{money(product.unitCost)}</strong> },
+          { key: 'updated', title: 'Изменён', value: product => product.updatedAt, render: product => new Date(product.updatedAt).toLocaleDateString("ru-RU") },
+          { key: 'action', title: 'Действия', sortable: false, value: () => null, render: product => <>
+            <button className="btn btn-outline btn-sm" title="История себестоимости" onClick={() => void toggleHistory(product.id)}><Clock3 size={14} /></button>{" "}
+            <button className="btn btn-outline btn-sm" title="Изменить" onClick={() => beginEdit(product)}><Pencil size={14} /></button>{" "}
+            <button className="btn btn-outline btn-sm" title="Удалить" onClick={() => void remove(product)}><Trash2 size={14} /></button>
+          </> },
+        ]}
+        expanded={product => historyOpen === product.id && history[product.id] && <>
+          <strong>История изменения себестоимости</strong>
+          {history[product.id].map(entry => <div key={entry.id} className="section-data-action">
+            <span>{new Date(entry.effectiveAt).toLocaleString("ru-RU")} · </span><strong>{money(entry.unitCost)}</strong>
+          </div>)}
+        </>} />}
     </div>
   </>;
 }

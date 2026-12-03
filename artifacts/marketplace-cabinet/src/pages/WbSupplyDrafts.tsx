@@ -1,3 +1,4 @@
+import SortableTable from '@/components/SortableTable';
 import { useEffect, useState, type FormEvent } from 'react';
 import { workspaceRequest } from '@/lib/collaboration-api';
 
@@ -107,16 +108,18 @@ export function WbSupplyDrafts({ stores, canEdit }: { stores: Store[]; canEdit: 
         {!draft && current?.data && canEdit && <button className="btn btn-card-action" type="button" disabled={busy}
           onClick={() => void change({ action: 'create' })}>Создать пустой черновик в ВБ</button>}
         {current?.data?.items?.length === 0 && <p>В черновике пока нет товаров.</p>}
-        {!!current?.data?.items?.length && <div className="table-wrap"><table className="data-table">
-          <thead><tr><th scope="col">Товар</th><th scope="col">SKU</th><th scope="col">Штук</th>{canEdit && <th scope="col">Действие</th>}</tr></thead>
-          <tbody>{current.data.items.map(item => <tr key={item.sku}>
-            <td>{[item.title || item.article, item.size].filter(Boolean).join(' · ') || '—'}</td>
-            <td>{item.sku}</td><td>{item.quantity ?? '—'}</td>
-            {canEdit && <td><button type="button" className="btn btn-outline" disabled={busy} onClick={() => {
-              if (window.confirm('Удалить SKU ' + item.sku + ' из черновика ВБ?')) void change({ action: 'remove', id: draft, sku: item.sku });
-            }}>Удалить товар</button></td>}
-          </tr>)}</tbody>
-        </table></div>}
+        {!!current?.data?.items?.length && <SortableTable label="Товары в черновике ВБ" rows={current.data.items}
+          rowKey={item => item.sku} columns={[
+            { key: 'title', title: 'Товар', value: item => item.title || item.article },
+            { key: 'article', title: 'Артикул', value: item => item.article },
+            { key: 'size', title: 'Размер', value: item => item.size },
+            { key: 'sku', title: 'SKU', value: item => item.sku },
+            { key: 'quantity', title: 'Штук', value: item => item.quantity, numeric: true },
+            ...(canEdit ? [{ key: 'action', title: 'Действие', value: () => null, sortable: false, render: (item: Item) =>
+              <button type="button" className="btn btn-outline" disabled={busy} onClick={() => {
+                if (window.confirm('Удалить SKU ' + item.sku + ' из черновика ВБ?')) void change({ action: 'remove', id: draft, sku: item.sku });
+              }}>Удалить товар</button> }] : []),
+          ]} />}
         {draft && current?.data && canEdit && <form className="section-data-action" onSubmit={add}>
           <div className="form-grid">
             <label>SKU товара (штрихкод ВБ)<input value={sku} onChange={event => setSku(event.target.value)} maxLength={150} required disabled={busy} /></label>

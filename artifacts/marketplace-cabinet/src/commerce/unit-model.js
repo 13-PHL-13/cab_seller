@@ -15,8 +15,8 @@ export function summarize(rows,unavailable=false){
  r.missingCost=rows.reduce((n,x)=>n+(x.missingCost||0),0);r.missingTax=rows.reduce((n,x)=>n+(x.missingTax||0),0);
  r.expenses=moneyRound(r.commission+r.logistics+r.ads+r.other+r.tax+r.extra);
  r.payout=moneyRound(r.revenue-r.commission-r.logistics-r.other);
- r.margin=r.missingCost?null:moneyRound(r.revenue-r.cost-r.commission-r.logistics-r.ads-r.other);
- r.profit=r.margin===null||r.missingTax?null:moneyRound(r.margin-r.tax-r.extra);
+ r.margin=moneyRound(r.revenue-(r.missingCost?0:r.cost)-r.commission-r.logistics-r.ads-r.other);
+ r.profit=r.missingCost||r.missingTax?null:moneyRound(r.margin-r.tax-r.extra);
  r.unitProfit=r.bought&&r.profit!==null?moneyRound(r.profit/r.bought):null;
  r.unitCost=r.bought&&!r.missingCost?moneyRound(r.cost/r.bought):null;
  r.profitRate=r.revenue&&r.profit!==null?r.profit/r.revenue*100:null;

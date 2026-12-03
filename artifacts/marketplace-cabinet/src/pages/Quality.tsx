@@ -1,5 +1,6 @@
+import SortableTable, { type SortColumn } from '@/components/SortableTable';
 import { useEffect, useState } from 'react';
-import { Link, useSearch } from 'wouter';
+import { Link, useLocation, useSearch } from 'wouter';
 import { useCollaboration } from '@/components/CollaborationProvider';
 import { workspaceRequest } from '@/lib/collaboration-api';
 import { getMarketplaceStores, type MarketplaceStore } from '@/lib/marketplace-api';
@@ -65,7 +66,7 @@ function CorrectDimensions({ storeId, row }: { storeId: number; row: Row }) {
   </div>;
 }
 
-function QualityReport({ source, store }: { source: typeof reports[number]; store: string }) {
+function QualityReport({ source, store, preview }: { source: typeof reports[number]; store: string; preview?: string }) {
   const [result, setResult] = useState<Result>();
   const [error, setError] = useState('');
   const [limit, setLimit] = useState(30);
@@ -106,18 +107,20 @@ function QualityReport({ source, store }: { source: typeof reports[number]; stor
       {shop.error && <p role="status">{shop.error}</p>}
       {shop.sync?.stale && shop.sync.updatedAt && <p className="card-sub">Последняя загрузка {new Date(shop.sync.updatedAt).toLocaleString('ru-RU')}</p>}
       {shop.rows?.length === 0 && <p>В отчёте нет записей.</p>}
-      {!!shop.rows?.length && <div style={{ overflowX: 'auto' }}><table>
-        <thead><tr><th scope="col">Показатель или запись</th><th scope="col">Дата</th><th scope="col">Значение</th><th scope="col">Подробности</th></tr></thead>
-        <tbody>{shop.rows.slice(0, limit).map((row, index) => <tr key={row.id + ':' + index}>
-          <td>{row.title}</td><td>{row.date ? formatDate(row.date) : '—'}</td>
-          <td>{row.value !== undefined ? number.format(row.value) + (row.unit ? ' ' + row.unit : '') : '—'}</td>
-          <td>{row.detail}
-            {row.previous !== undefined && <div>Предыдущее значение {number.format(row.previous)}{row.unit && ' ' + row.unit}</div>}
-            {row.charge !== undefined && <div>Начислено {displayMoney(row.charge, row.currency)}</div>}
-            {!!row.reversal && <div>Сторно {displayMoney(row.reversal, row.currency)}</div>}
+      {!!shop.rows?.length && (preview ? <ul>{shop.rows.slice(0, 3).map((row, index) =>
+        <li key={row.id + ':' + index}>{row.title}{row.value !== undefined && ' · ' + number.format(row.value) + (row.unit ? ' ' + row.unit : '')}</li>)}</ul>
+        : <SortableTable label={source.label + ' · ' + shop.name} rows={shop.rows} limit={limit}
+          rowKey={row => row.id + ':' + shop.rows!.indexOf(row)} columns={([
+            { key: 'title', title: 'Показатель или запись', value: row => row.title },
+            { key: 'date', title: 'Дата', value: row => row.date, render: row => row.date ? formatDate(row.date) : '—' },
+            { key: 'value', title: 'Значение', value: row => row.value, numeric: true, render: row => row.value === undefined ? '—' : number.format(row.value) + (row.unit ? ' ' + row.unit : '') },
+            { key: 'previous', title: 'Предыдущее значение', value: row => row.previous, numeric: true, render: row => row.previous === undefined ? '—' : number.format(row.previous) + (row.unit ? ' ' + row.unit : '') },
+            { key: 'charge', title: 'Начислено', value: row => row.charge, numeric: true, render: row => row.charge === undefined ? '—' : displayMoney(row.charge, row.currency) },
+            { key: 'reversal', title: 'Сторно', value: row => row.reversal, numeric: true, render: row => row.reversal === undefined ? '—' : displayMoney(row.reversal, row.currency) },
+            { key: 'sku', title: 'Артикул', value: row => row.sellerSku },
+            { key: 'detail', title: 'Подробности', value: row => row.detail, render: row => <>{row.detail}
             {row.photos?.map((url, index) => <div key={url}><a href={url} target="_blank" rel="noreferrer">Фото замера {index + 1}</a></div>)}
-            {row.sellerSku && <div>Артикул {row.sellerSku}</div>}
-            {row.sellerSku && canOpenProduct && <Link className="btn btn-card-action" href={'/products?' + new URLSearchParams({
+            {row.sellerSku && canOpenProduct && <Link className="btn btn-card-action" href={'/products/catalog?' + new URLSearchParams({
               store: String(shop.id), article: row.sellerSku, return: 'quality',
             })}>Открыть товар</Link>}
             {row.dimensions && (elevated || member?.canEditCogs) && <CorrectDimensions
@@ -125,40 +128,42 @@ function QualityReport({ source, store }: { source: typeof reports[number]; stor
             {source.platform === 'wildberries' && canCreate && <button type="button" className="btn btn-outline"
               onClick={() => createTask({ section: source.label, stores: 'ВБ · ' + shop.name, period: row.date ? formatDate(row.date) : '',
                 storeIds: [String(shop.id)], reference: [row.title, row.sellerSku, row.detail].filter(Boolean).join(' · ') })}>Поручить</button>}
-          </td>
-        </tr>)}</tbody>
-      </table></div>}
+            </> },
+          ] satisfies SortColumn<Row>[]).filter(column => column.key === 'title' || column.key === 'detail' || shop.rows!.some(row => column.value(row) != null))}
+        />)}
       {shop.truncated && <p className="card-sub">Площадка передала первую страницу. Полный отчёт доступен в кабинете продавца.</p>}
     </div>)}
-    {result?.shops.some(shop => (shop.rows?.length ?? 0) > limit)
+    {preview && <Link className="btn btn-card-action" href={preview}>Подробнее →</Link>}
+    {!preview && result?.shops.some(shop => (shop.rows?.length ?? 0) > limit)
       && <button type="button" className="btn btn-card-action" onClick={() => setLimit(current => current + 30)}>Показать ещё</button>}
   </section>;
 }
 
 export default function Quality() {
   const query = new URLSearchParams(useSearch());
-  const [store, setStore] = useState(() => query.get('store') ?? localStorage.getItem('navigator-active-store-id') ?? '');
-  const [selected, setSelected] = useState(() => query.get('source') ?? undefined);
+  const [, navigate] = useLocation();
+  const store = query.get('store') ?? localStorage.getItem('navigator-active-store-id') ?? '';
   const sourceParam = query.get('source');
-  useEffect(() => { if (sourceParam) setSelected(sourceParam); }, [sourceParam]);
+  const reportUrl = (source: string | null, shop: string) => '/quality?' + new URLSearchParams({
+    ...(source ? { source } : {}), store: shop,
+  });
   const [stores, setStores] = useState<MarketplaceStore[]>([]);
   useEffect(() => { void getMarketplaceStores().then(result => setStores(result.stores)).catch(() => undefined); }, []);
   const activeStore = stores.find(item => String(item.id) === store);
   const options = reports.filter(report => !activeStore || report.platform === activeStore.marketplace);
-  const source = options.find(report => report.id === selected) ?? options[0]!;
+  const source = options.find(report => report.id === sourceParam);
+  const columns = source ? [source] : options;
   return <>
     <div className="page-header"><h1>Качество и штрафы</h1></div>
     <div className="card">
       <div className="form-grid">
-        <label>Магазин<select value={store} onChange={event => setStore(event.target.value)}>
+        <label>Магазин<select value={store} onChange={event => navigate(reportUrl(sourceParam, event.target.value))}>
           <option value="">Все магазины</option>
           {stores.map(item => <option key={item.id} value={String(item.id)}>{item.marketplace === 'ozon' ? 'Ozon' : 'ВБ'} · {item.storeName}</option>)}
         </select></label>
-        <label>Отчёт<select value={source.id} onChange={event => setSelected(event.target.value)}>
-          {options.map(report => <option key={report.id} value={report.id}>{report.label}</option>)}
-        </select></label>
       </div>
     </div>
-    <QualityReport key={source.id + ':' + store} source={source} store={store} />
+    {columns.map(report => <QualityReport key={report.id + ':' + store} source={report} store={store}
+      preview={source ? undefined : reportUrl(report.id, store)} />)}
   </>;
 }

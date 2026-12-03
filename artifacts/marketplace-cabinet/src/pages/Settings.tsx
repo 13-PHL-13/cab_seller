@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'wouter';
-import { Eye, EyeOff, Info, KeyRound, User, Bell, X, Bot, Search, Download } from 'lucide-react';
+import { Link, useSearch } from 'wouter';
+import { Eye, EyeOff, Info, X, Search, Download } from 'lucide-react';
 import { loadSettings, saveSettings } from '@/data/settings';
 import type { AppSettings } from '@/data/settings';
 import ApiConnections from '@/components/ApiConnections';
@@ -18,7 +18,14 @@ const AI_PROVIDERS = [
 ];
 
 export default function SettingsPage() {
-  const [tab, setTab] = useState<Tab>('api');
+  const sections = [
+    { id: 'api', title: 'API-подключения', text: 'Подключённые магазины ВБ и Ozon' },
+    { id: 'ai', title: 'ИИ-помощник', text: 'Провайдер и модель для чатов с ИИ' },
+    { id: 'profile', title: 'Профиль', text: 'Настройки аккаунта' },
+    { id: 'notifications', title: 'Уведомления', text: 'Параметры уведомлений' },
+  ] as const satisfies ReadonlyArray<{ id: Tab; title: string; text: string }>;
+  const queryTab = new URLSearchParams(useSearch()).get('section');
+  const tab = sections.find(item => item.id === queryTab)?.id;
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [aiConfig, setAiConfig] = useState({ baseUrl: '', apiKey: '', model: '', configured: false, apiKeyConfigured: false });
   const [aiProvider, setAiProvider] = useState('custom');
@@ -90,23 +97,14 @@ export default function SettingsPage() {
         </div>
       </div>
 
-      <div className="tabs">
-        <button className={tab === 'api' ? 'active' : ''} onClick={() => setTab('api')}>
-          <KeyRound size={15} />
-          API Подключения
-        </button>
-        <button className={tab === 'ai' ? 'active' : ''} onClick={() => setTab('ai')}>
-          <Bot size={15} /> ИИ-помощник
-        </button>
-        <button className={tab === 'profile' ? 'active' : ''} onClick={() => setTab('profile')}>
-          <User size={15} />
-          Профиль
-        </button>
-        <button className={tab === 'notifications' ? 'active' : ''} onClick={() => setTab('notifications')}>
-          <Bell size={15} />
-          Уведомления
-        </button>
-      </div>
+      {!tab && sections.map(item => <section className="card" key={item.id}>
+        <h2>{item.title}</h2><p className="card-sub">{item.text}</p>
+        <Link className="btn btn-card-action" href={'/settings?section=' + item.id}>Подробнее →</Link>
+      </section>)}
+      {!tab && <section className="card">
+        <h2>Состояние интеграций</h2><p className="card-sub">Последние загрузки и время следующих попыток</p>
+        <Link className="btn btn-card-action" href="/settings/integrations">Подробнее →</Link>
+      </section>}
 
       {tab === 'api' && <>
         <ApiConnections />

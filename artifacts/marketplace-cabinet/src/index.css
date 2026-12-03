@@ -203,6 +203,16 @@ input, select, textarea { font-family: inherit; }
 /* ---------- Каркас ---------- */
 .app { display: flex; min-height: 100vh; }
 
+@media (min-width: 901px) {
+  .app { height: 100dvh; min-height: 0; overflow: clip; }
+  .app > .main {
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+    scrollbar-color: #91ada2 #f1f5f3;
+  }
+}
+
 .sidebar {
   width: 240px;
   flex-basis: 240px;

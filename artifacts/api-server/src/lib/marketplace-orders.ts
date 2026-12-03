@@ -42,7 +42,7 @@ export function safeOrderPage(path: string, value: unknown): unknown {
   }
   if (path === '/api/v1/supplier/orders') {
     if (!Array.isArray(value)) return {};
-    return rows(value).map(item => pick(item, ['srid', 'date', 'lastChangeDate', 'supplierArticle', 'subject', 'priceWithDisc', 'regionName', 'isCancel']));
+    return rows(value).map(item => pick(item, ['srid', 'date', 'lastChangeDate', 'supplierArticle', 'subject', 'priceWithDisc', 'regionName', 'oblastOkrugName', 'countryName', 'isCancel']));
   }
   const input = record(value);
   if (path === '/v1/returns/list') {
@@ -156,9 +156,13 @@ async function wbOrders(credentials: Credentials, from: string, to: string): Pro
       const id = str(item.srid);
       const date = str(item.date).slice(0, 10);
       if (!id || !date || date < from || date > to) continue;
+      const region = str(item.regionName).trim();
+      const district = str(item.oblastOkrugName).trim();
+      const country = str(item.countryName).trim();
+      const location = region || (district ? "Округ: " + district : country ? "Страна: " + country : "");
       result.set(id, {
         id, orderNumber: id, date, source: 'ВБ', sku: str(item.supplierArticle), name: str(item.subject),
-        units: 1, amount: num(item.priceWithDisc), location: str(item.regionName),
+        units: 1, amount: num(item.priceWithDisc), location,
         status: item.isCancel === true ? 'Отменён' : 'Заказан',
         category: item.isCancel === true ? 'cancelled' : 'order', reason: '',
       });

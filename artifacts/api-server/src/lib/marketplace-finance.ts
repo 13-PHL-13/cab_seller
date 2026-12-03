@@ -54,7 +54,7 @@ function textField(row: UnknownRecord, ...keys: string[]): string {
 
 const FIELDS = [
   "rrdId", "rrDate", "saleDt", "docTypeName", "sellerOperName", "currency", "retailAmount", "forPay", "vendorCode", "nmId", "quantity",
-  "deliveryService", "paidStorage", "paidAcceptance", "penalty",
+  "deliveryService", "paidStorage", "paidAcceptance", "penalty", "bonusTypeName",
   "additionalPayment", "deduction", "acquiringFee", "ppvzReward",
 ];
 
@@ -72,6 +72,7 @@ export type WbFinanceDay = {
   acceptance: number;
   penalties: number;
   deductions: number;
+  advertising?: number;
   adjustments: number;
   items: { sellerSku: string; externalProductId: string; purchasedOn: string; quantity: number }[];
   itemsComplete: boolean;
@@ -91,7 +92,7 @@ export function wbFinanceDays(input: unknown[], from: string, to: string): WbFin
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < from || date > to) return undefined;
     const day = days.get(date) ?? {
       date, sales: 0, returns: 0, revenue: 0, expenses: 0, commissionAndDifferences: 0, logistics: 0, storage: 0,
-      acceptance: 0, penalties: 0, deductions: 0, adjustments: 0, items: [], itemsComplete: true,
+      acceptance: 0, penalties: 0, deductions: 0, advertising: 0, adjustments: 0, items: [], itemsComplete: true,
     };
     const type = textField(row, 'docTypeName').toLocaleLowerCase('ru-RU');
     const operation = textField(row, 'sellerOperName').toLocaleLowerCase('ru-RU');
@@ -118,7 +119,12 @@ export function wbFinanceDays(input: unknown[], from: string, to: string): WbFin
     day.storage += amount(row.paidStorage ?? row.storageFee);
     day.acceptance += amount(row.paidAcceptance ?? row.acceptance);
     day.penalties += amount(row.penalty);
-    day.deductions += amount(row.deduction);
+    const deduction = amount(row.deduction);
+    day.deductions += deduction;
+    const detail = textField(row, 'bonusTypeName', 'bonus_type_name');
+    if (/(?:вб|wb|wildberries)[\s.\-]*продвижени/iu.test(`${operation} ${detail}`)) {
+      day.advertising = (day.advertising ?? 0) + deduction;
+    }
     day.adjustments += amount(row.additionalPayment);
     days.set(date, day);
   }
@@ -255,7 +261,7 @@ export async function getWildberriesFinanceReport(
     to,
     rowsCount: rows.length,
     incomplete: false,
-    dashboardVersion: 2,
+    dashboardVersion: 3,
     dashboardDaily: wbFinanceDays(rows, from, to),
     totals: aggregateWildberriesFinance(rows),
     soldItems: [...soldItemsByIdentity.values()].filter((item) => item.quantity !== 0),

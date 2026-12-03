@@ -457,6 +457,7 @@ export async function sharedDataset<T>(connection: MarketplaceConnection, kind: 
   // stay 'ready' until the next 12-hour finance refresh.
   const shape=result as Record<string,unknown>;
   const outdated=connection.marketplace==='ozon'&&kind==='finance'&&shape.dashboardVersion!==9
+    || connection.marketplace==='wildberries'&&kind==='finance'&&shape.dashboardVersion!==3
     || kind==='promotion'&&shape.campaignReportVersion!==3
     ||connection.marketplace==='wildberries'&&kind==='snapshot'&&shape.funnel&&!shape.wbDailyFunnel;
   if(outdated&&row.state==='ready'){

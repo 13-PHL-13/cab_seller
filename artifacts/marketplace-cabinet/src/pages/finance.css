@@ -17,3 +17,5 @@
   .finance-cascade { gap: 5px; }
   .finance-cascade > div { font-size: 11px; }
 }
+
+.finance-cost-warning, .finance-cost-warning a { color:#a62620; font-weight:650; }

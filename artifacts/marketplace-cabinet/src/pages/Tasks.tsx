@@ -1,9 +1,55 @@
-import { useState } from 'react';
-import { Link, useSearch, useLocation } from 'wouter';
+import SortableTable from '@/components/SortableTable';
+import { Link, useSearch } from 'wouter';
 import { ClipboardPen,ChevronDown } from 'lucide-react';
 import { useCollaboration } from '@/components/CollaborationProvider';
 import { finished,deadline,overdue,taskStatuses,type Task } from '@/lib/collaboration-api';
 export function TaskBadge({task}:{task:Task}){return <span className={`task-status task-status-${task.status}`}>{taskStatuses[task.status]}</span>;}
 function useGroups(archive=false){const {tasks,workspace}=useCollaboration(),user=workspace?.currentUserId;const shown=tasks.filter(t=>finished(t)===archive).sort((a,b)=>(`${a.dueDate??'9999'} ${a.dueTime??'23:59'}`).localeCompare(`${b.dueDate??'9999'} ${b.dueTime??'23:59'}`));return {received:shown.filter(t=>t.assigneeUserId===user),issued:shown.filter(t=>t.createdBy===user||t.delegators.includes(user??''))};}
 export function TasksDock(){const {openTask,createTask,canCreate,error,workspace}=useCollaboration(),groups=useGroups();const member=workspace?.members.find(m=>m.userId===workspace.currentUserId);if(workspace&&workspace.role!=='owner'&&workspace.role!=='admin'&&!member?.sections.includes('tasks'))return null;return <section className="tasks-dock" aria-label="Поручения"><div className="tasks-dock-head"><h2>Поручения</h2><Link href="/tasks" className="tasks-dock-all">Все поручения →</Link></div><div className="tasks-compact">{error&&<p role="alert" className="task-error">{error}</p>}{([['received','Мне поручили'],['issued','Я поручил']] as const).map(([key,title])=><details className="task-dock-group" open key={key}><summary><span>{title} <span className="task-count">{groups[key].length}</span></span><ChevronDown size={18}/></summary><div className="task-dock-list">{groups[key].length?groups[key].map(t=><button className="task-mini" key={t.id} onClick={()=>openTask(t.id)}><span>{t.title}</span><span className="task-mini-meta"><time className={overdue(t)?'task-overdue':''}>{deadline(t)}</time><TaskBadge task={t}/></span></button>):<p className="task-empty">Активных поручений нет</p>}</div></details>)}<Link className="task-archive-link" href="/tasks?view=archive">Показать архив</Link></div>{canCreate&&<footer className="tasks-dock-footer"><button className="task-from-analytics" onClick={()=>createTask()}><ClipboardPen size={16}/>Поручить</button></footer>}</section>;}
-export default function TasksPage(){const search=useSearch(),[,navigate]=useLocation();const archive=new URLSearchParams(search).get('view')==='archive',setArchive=(value:boolean)=>navigate('/tasks'+(value?'?view=archive':'')),groups=useGroups(archive);const {workspace,error,openTask,canCreate,createTask}=useCollaboration();const archiveGroups=useGroups(true),count=new Set([...archiveGroups.received,...archiveGroups.issued].map(t=>t.id)).size;return <div className="page prototype-tasks"><header className="task-page-heading"><div><h1>Поручения</h1><p>От назначения до принятого результата</p></div><span>{workspace?.companies.find(c=>c.id===workspace.activeCompanyId)?.name}</span>{canCreate&&<button type="button" className="btn btn-primary" onClick={()=>createTask()}>Новое поручение</button>}</header>{error&&<p className="task-error" role="alert">{error}</p>}<div className="task-view-tabs" role="group" aria-label="Показать поручения"><button aria-pressed={!archive} onClick={()=>setArchive(false)}>Активные</button><button aria-pressed={archive} onClick={()=>setArchive(true)}>Архив <span className="task-count">{count}</span></button><span>{archive?'Поручения с принятым результатом. Переписка сохранена.':'Выполненные поручения скрыты. На проверке — ещё активные.'}</span></div>{([['received','Мне поручили'],['issued','Я поручил']] as const).map(([key,title])=><section className="task-table-section" key={key}><div className="task-table-heading"><h2>{title} <span className="task-count">{groups[key].length}</span></h2><span>По дате и времени выполнения</span></div>{groups[key].length?<div className="task-table-scroll"><table className="task-table"><thead><tr><th>Поручение</th><th>{key==='received'?'Кто поручил':'Исполнитель'}</th><th>Магазин</th><th>Срок выполнения ↑</th><th>Статус</th></tr></thead><tbody>{groups[key].map(t=><tr key={t.id}><td><button className="task-title-link" onClick={()=>openTask(t.id)}>{t.title}</button><small>{t.context?.section??'Свободное поручение'}</small></td><td>{(key==='received'?t.creatorEmail:t.assigneeEmail)??'Участник'}</td><td>{t.context?.stores??'—'}</td><td className={overdue(t)?'task-overdue':''}>{deadline(t)}{overdue(t)&&<small>Просрочено</small>}</td><td><TaskBadge task={t}/></td></tr>)}</tbody></table></div>:<p className="task-empty">Поручений пока нет</p>}</section>)}</div>;}
+export default function TasksPage() {
+  const view = new URLSearchParams(useSearch()).get('view');
+  const active = useGroups();
+  const archive = useGroups(true);
+  const { workspace, error, openTask, canCreate, createTask } = useCollaboration();
+  const sections = [
+    { id: 'active', label: 'Активные', groups: active },
+    { id: 'archive', label: 'Архив', groups: archive },
+  ];
+  const current = sections.find(item => item.id === view);
+  return <div className="page prototype-tasks">
+    <header className="task-page-heading">
+      <h1>{current ? 'Поручения · ' + current.label : 'Поручения'}</h1>
+      <span>{workspace?.companies.find(company => company.id === workspace.activeCompanyId)?.name}</span>
+      {canCreate && <button type="button" className="btn btn-primary" onClick={() => createTask()}>Новое поручение</button>}
+    </header>
+    {error && <p className="task-error" role="alert">{error}</p>}
+    {!current && sections.map(section => {
+      const tasks = [...new Map([...section.groups.received, ...section.groups.issued].map(task => [task.id, task])).values()];
+      return <section className="card" key={section.id}>
+        <h2>{section.label} <span className="task-count">{tasks.length}</span></h2>
+        {tasks.length ? <ul>{tasks.slice(0, 3).map(task => <li key={task.id}>{task.title} · {taskStatuses[task.status]}</li>)}</ul>
+          : <p className="task-empty">Поручений пока нет</p>}
+        <Link className="btn btn-card-action" href={'/tasks?view=' + section.id}>Подробнее →</Link>
+      </section>;
+    })}
+    {current && (['received', 'issued'] as const).map(key => {
+      const rows = current.groups[key];
+      const title = key === 'received' ? 'Мне поручили' : 'Я поручил';
+      return <section className="task-table-section" key={key}>
+        <div className="task-table-heading"><h2>{title} <span className="task-count">{rows.length}</span></h2></div>
+        {rows.length ? <SortableTable label={title} rows={rows} rowKey={task => task.id} initialSort={{ key: 'deadline', ascending: true }}
+          columns={[
+            { key: 'task', title: 'Поручение', value: task => task.title, render: task => <>
+              <button className="task-title-link" onClick={() => openTask(task.id)}>{task.title}</button>
+              <small>{task.context?.section ?? 'Свободное поручение'}</small></> },
+            { key: 'person', title: key === 'received' ? 'Кто поручил' : 'Исполнитель',
+              value: task => (key === 'received' ? task.creatorEmail : task.assigneeEmail) ?? 'Участник' },
+            { key: 'store', title: 'Магазин', value: task => task.context?.stores },
+            { key: 'deadline', title: 'Срок выполнения', value: task => task.dueDate && task.dueDate + 'T' + (task.dueTime || '23:59'),
+              render: task => <span className={overdue(task) ? 'task-overdue' : undefined}>{deadline(task)}{overdue(task) && <small>Просрочено</small>}</span> },
+            { key: 'status', title: 'Статус', value: task => taskStatuses[task.status], render: task => <TaskBadge task={task} /> },
+          ]} /> : <p className="task-empty">Поручений пока нет</p>}
+      </section>;
+    })}
+  </div>;
+}

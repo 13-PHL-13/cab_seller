@@ -1,3 +1,4 @@
+import SortableTable from '@/components/SortableTable';
 import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
@@ -110,11 +111,7 @@ export default function ProductDocuments({ brands = false }: { brands?: boolean 
     return () => { active = false; window.clearInterval(timer); };
   }, []);
   return <div className="section-data-page">
-    <div className="page-header"><h1>Документы</h1><Link href="/products">← К каталогу</Link></div>
-    <nav className="header-actions" aria-label="Документы товаров">
-      <Link className={brands ? "btn btn-outline" : "btn btn-primary"} href="/products/documents">Сертификаты и декларации</Link>
-      <Link className={brands ? "btn btn-primary" : "btn btn-outline"} href="/products/documents/brands">Права на бренд</Link>
-    </nav>
+    <div className="page-header"><h1>Документы</h1><Link href="/products/catalog">← К каталогу</Link></div>
     {error && <p role="alert">{error}</p>}
     {!shops && !error && <p role="status">Проверяем документы магазинов…</p>}
     {shops?.length === 0 && <p>Доступных магазинов Ozon нет.</p>}
@@ -122,18 +119,22 @@ export default function ProductDocuments({ brands = false }: { brands?: boolean 
       <h2>Ozon · {shop.name}</h2>
       {!brands && canEdit && <CertificateForm storeId={shop.id} onReceipt={id => setBinding({ storeId: shop.id, id })} />}
       {(shop.error || (brands ? shop.brandError : shop.certificateError)) && <p role="status">{shop.error ?? (brands ? shop.brandError : shop.certificateError)}</p>}
-      {brands && shop.brands && <div className="table-wrap"><table className="table">
-        <thead><tr><th>Бренд</th><th>Документ в кабинете Ozon</th></tr></thead>
-        <tbody>{shop.brands.map(brand => <tr key={brand.name}><td>{brand.name}</td><td>{brand.required === null ? "Нет данных" : brand.required ? "Требуется сертификат" : "Сертификат не требуется"}</td></tr>)}</tbody>
-      </table>{!shop.brands.length && <p>Ozon вернул пустой список брендов.</p>}</div>}
-      {!brands && shop.certificates && <div className="table-wrap"><table className="table">
-        <thead><tr><th>Документ</th><th>Номер</th><th>Статус</th><th>Срок действия</th><th>Товары</th></tr></thead>
-        <tbody>{shop.certificates.map(item => <tr key={item.id}><td>{item.name || types[item.type] || item.type}</td><td>{item.number}</td>
-          <td>{item.status}{item.reason && <p className="card-sub">{item.reason}</p>}</td>
-          <td>{item.issued.slice(0, 10)} {item.expires ? "— " + item.expires.slice(0, 10) : ""}</td><td>{item.count ?? "Нет данных"}
-            {canEdit && <button className="btn btn-outline btn-sm" onClick={() => setBinding({ storeId: shop.id, id: item.id })}>Привязать товары</button>}</td>
-        </tr>)}</tbody>
-      </table>{!shop.certificates.length && <p>Ozon вернул пустой список документов.</p>}</div>}
+      {brands && shop.brands && (shop.brands.length ? <SortableTable label="Права на бренд" rows={shop.brands} rowKey={brand => brand.name}
+        columns={[
+          { key: "brand", title: "Бренд", value: brand => brand.name },
+          { key: "required", title: "Документ в кабинете Ozon", value: brand => brand.required === null ? "Нет данных" : brand.required ? "Требуется сертификат" : "Сертификат не требуется" },
+        ]} /> : <p>Ozon вернул пустой список брендов.</p>)}
+      {!brands && shop.certificates && (shop.certificates.length ? <SortableTable label="Документы на товары" rows={shop.certificates} rowKey={item => item.id}
+        columns={[
+          { key: "name", title: "Документ", value: item => item.name || types[item.type] || item.type },
+          { key: "number", title: "Номер", value: item => item.number },
+          { key: "status", title: "Статус", value: item => item.status, render: item => <>{item.status}{item.reason && <p className="card-sub">{item.reason}</p>}</> },
+          { key: "issued", title: "Выдан", value: item => item.issued.slice(0, 10) },
+          { key: "expires", title: "Действует до", value: item => item.expires?.slice(0, 10) },
+          { key: "count", title: "Товары", value: item => item.count, numeric: true,
+            render: item => <>{item.count ?? "Нет данных"}
+              {canEdit && <button className="btn btn-outline btn-sm" onClick={() => setBinding({ storeId: shop.id, id: item.id })}>Привязать товары</button>}</> },
+        ]} /> : <p>Ozon вернул пустой список документов.</p>)}
       {!brands && canEdit && binding?.storeId === shop.id && <CertificateProducts key={binding.id} storeId={shop.id} document={binding.id} close={() => setBinding(null)} />}
       <a href="https://seller.ozon.ru/" target="_blank" rel="noopener noreferrer">Открыть кабинет Ozon ↗</a>
     </section>)}

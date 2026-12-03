@@ -19,7 +19,7 @@ import StoreEvents, { IntegrationStatus } from '@/pages/StoreEvents';
 import { UnitPage } from '@/pages/Commerce';
 import StoreCatalog from '@/pages/StoreCatalog';
 import OzonPlacement from '@/pages/OzonPlacement';
-import { SalesAbcXyzPage, SalesProductPage } from '@/pages/SalesDetails';
+import { SalesAbcXyzPage, SalesProductPage, SalesReportPage } from '@/pages/SalesDetails';
 import ProductDocuments from '@/pages/ProductDocuments';
 import SettingsPage from '@/pages/Settings';
 import NotFoundPage from '@/pages/NotFound';
@@ -32,6 +32,7 @@ import { getMarketplaceStores } from '@/lib/marketplace-api';
 import type { Workspace } from '@/lib/workspace-api';
 import { ErrorBoundary } from '@/components/error-boundary';
 import { parentPage } from '@/lib/parent-page';
+import { supportRequest } from '@/lib/support-api';
 import { EMPTY_SUB_NAV, isSidebarPath, SUB_NAV, useCurrentSubsection } from '@/components/sidebar-navigation';
 import './index.css';
 
@@ -100,7 +101,12 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   const [location] = useLocation();
   const search = useSearch();
   const backLink = parentPage(location, search);
-  const previousPath = useRef(location);
+  const pageParams = new URLSearchParams(search);
+  const pageQuery = location === '/events' ? pageParams.get('tab') : location === '/quality' ? pageParams.get('source')
+    : location === '/inventory' || location === '/finance' || location === '/settings' || location === '/team' ? pageParams.get('section')
+    : location === '/tasks' ? pageParams.get('view') : undefined;
+  const pageKey = location + (pageQuery ? ':' + pageQuery : '');
+  const previousPath = useRef(pageKey);
   const browserBack = useRef(false);
   const [mobile, setMobile] = useState(() => window.matchMedia(MOBILE_NAVIGATION).matches);
   const [open, setOpen] = useState(false);
@@ -127,18 +133,21 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   useEffect(() => {
     setOpen(false);
     setPanelOpen(false);
-  }, [location, setPanelOpen]);
+  }, [pageKey, setPanelOpen]);
   useEffect(() => {
     const restore = () => { browserBack.current = true; requestAnimationFrame(() => { browserBack.current = false; }); };
     window.addEventListener('popstate', restore);
     return () => window.removeEventListener('popstate', restore);
   }, []);
   useEffect(() => {
-    const changedPage = previousPath.current !== location;
-    previousPath.current = location;
+    const changedPage = previousPath.current !== pageKey;
+    previousPath.current = pageKey;
     const hash = window.location.hash.slice(1);
     if (!hash || hash.length > 100) {
-      if (changedPage && !browserBack.current && !new URLSearchParams(search).has('block')) window.scrollTo(0, 0);
+      if (changedPage && !browserBack.current && !new URLSearchParams(search).has('block')) {
+        if (window.matchMedia(MOBILE_NAVIGATION).matches) window.scrollTo(0, 0);
+        else main.current?.scrollTo(0, 0);
+      }
       return;
     }
     const target = () => {
@@ -147,13 +156,13 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
       return Boolean(element);
     };
     if (target()) return;
-    const main = document.querySelector('main');
-    if (!main) return;
+    const container = main.current;
+    if (!container) return;
     const observer = new MutationObserver(() => { if (target()) observer.disconnect(); });
-    observer.observe(main, { childList: true, subtree: true });
+    observer.observe(container, { childList: true, subtree: true });
     const stop = window.setTimeout(() => observer.disconnect(), 5000);
     return () => { observer.disconnect(); window.clearTimeout(stop); };
-  }, [location, search]);
+  }, [pageKey, search]);
   useEffect(() => {
     if (activePanel) {
       document.querySelector<HTMLButtonElement>(`#workspace-${activePanel} .mobile-panel-close`)?.focus({ preventScroll: true });
@@ -232,10 +241,19 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
             const current = to === currentSubsection ? (anchor ? 'location' : 'page') : undefined;
             const item = <><SubIcon size={16} aria-hidden="true" /><span className="sidebar-label">{title}</span></>;
             const linkProps = { title, 'aria-label': title, 'aria-current': current as 'page' | 'location' | undefined, onClick: onNavigate };
+            const [targetPath, targetSearch] = to.split('?');
+            const preserve = href === '/inventory' || href === '/finance' || href === '/quality'
+              ? ['store', 'platform'] : href === '/promotion' ? ['period'] : href === '/inbox' ? ['store'] : [];
+            const targetParams = new URLSearchParams(targetSearch);
+            for (const name of preserve) {
+              const value = pageParams.get(name);
+              if (value !== null && !targetParams.has(name)) targetParams.set(name, value);
+            }
+            const target = !anchor && targetParams.size ? targetPath + '?' + targetParams : to;
             return <li key={to}>
               {anchor && (location === href || (href === '/' && location.startsWith('/dashboard/')))
                 ? <a href={to} {...linkProps}>{item}</a>
-                : <Link href={anchor ? href + to : to} {...linkProps}>{item}</Link>}
+                : <Link href={anchor ? href + to : target} {...linkProps}>{item}</Link>}
             </li>;
           })}
         </ul>}
@@ -296,12 +314,30 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
 }
 
 export default function App({ onLogout }: { onLogout: () => void }) {
+  useEffect(() => {
+    const controller = new AbortController();
+    const reportActivity = () => {
+      if (document.visibilityState === 'visible') {
+        void supportRequest<void>('/activity', { method: 'POST', signal: controller.signal }).catch(() => undefined);
+      }
+    };
+    reportActivity();
+    const timer = window.setInterval(reportActivity, 90_000);
+    document.addEventListener('visibilitychange', reportActivity);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', reportActivity);
+    };
+  }, []);
+
   return <ErrorBoundary><CollaborationProvider><AiProvider><Workspace onLogout={onLogout}><Switch>
     <Route path="/"><DashboardPage /></Route>
     <Route path="/dashboard/:storeId">{({ storeId }) => <DashboardPage key={storeId} storeId={storeId} />}</Route>
     <Route path="/sales"><DashboardPage view="sales" /></Route>
     <Route path="/sales/products" component={SalesProductPage} />
     <Route path="/sales/abc-xyz" component={SalesAbcXyzPage} />
+    <Route path="/sales/report/:name">{({ name }) => <SalesReportPage key={name} name={name} />}</Route>
     <Route path="/inbox"><Inbox /></Route>
     <Route path="/inbox/feedbacks"><Inbox tab="feedbacks" /></Route>
     <Route path="/inbox/questions"><Inbox tab="questions" /></Route>
@@ -319,7 +355,8 @@ export default function App({ onLogout }: { onLogout: () => void }) {
     <Route path="/promotion/funnel"><DashboardPage view="funnel" /></Route>
     <Route path="/marketplaces" component={MarketplacesPage} />
     <Route path="/marketplace/:id" component={MarketplaceDetailPage} />
-    <Route path="/products"><StoreCatalog /></Route>
+    <Route path="/products"><StoreCatalog key="overview" view="overview" /></Route>
+    <Route path="/products/catalog"><StoreCatalog key="catalog" /></Route>
     <Route path="/inventory" component={Inventory} />
     <Route path="/inventory/supply/:id">{({ id }) => <InventorySupply key={id} id={id} />}</Route>
     <Route path="/finance" component={Finance} />

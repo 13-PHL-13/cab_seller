@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useRoute } from "wouter";
-import DashboardChart from "@/components/DashboardChart";
+import DashboardChart, { Change } from "@/components/DashboardChart";
 import { getDashboardWindow } from "@/lib/dashboard-api";
 import { calendarDays, change, completeSum, coveredChartDates, dailyMetricSum, metricSum,
   money, quantity, sameDailyMetricCohort, type DashboardWindow } from "@/lib/dashboard-model";
@@ -23,7 +23,7 @@ export default function MarketplaceDetailPage() {
     setLoading(true);
     setCurrent(undefined);
     setPrevious(undefined);
-    const store = localStorage.getItem("navigator-active-store-id") ?? "";
+    const store = "";
     getDashboardWindow("current", marketplace, store, "platform").then((value) => { if (active) { setCurrent(value); setError(""); } })
       .catch((reason) => { if (active) setError(formatApiError(reason)); })
       .finally(() => { if (active) setLoading(false); });
@@ -52,7 +52,7 @@ export default function MarketplaceDetailPage() {
   const name = marketplace === "ozon" ? "Ozon" : "Wildberries";
 
   return <>
-    <div className="page-header"><div><h1>{name}</h1><div className="subtitle">Реальные данные API за 30 дней</div></div><div className="header-actions"><Link href="/marketplaces" className="btn btn-outline">Все площадки</Link><Link href="/settings" className="btn btn-outline">Настройки API</Link></div></div>
+    <div className="page-header"><div><h1>{name}</h1><div className="subtitle">Реальные данные API за 30 дней</div></div></div>
     {error ? <div className="info-banner" role="alert">{error}</div> : null}
     {current?.partialErrors.map((item) => <div className="info-banner" role="status" key={item}>{item}</div>)}
     <div className="kpi-grid">
@@ -65,7 +65,7 @@ export default function MarketplaceDetailPage() {
       <h2 className="card-title">Сумма заказов по дням</h2>
       {known.length > 0 && <p className="card-sub"><strong>{money(total)}</strong> · {shortDate(dates[0])} — {shortDate(dates.at(-1)!)}
         {" · " + known.length + " из " + allDates.length + " дн."}
-        {delta !== null && " · " + (delta > 0 ? "+" : "") + quantity(delta) + "% к предыдущему периоду"}
+        {delta !== null && <> · <Change value={total} previous={completeSum(known.map(index => comparableValues[index]))} /> к предыдущему периоду</>}
       </p>}
       {dates.length ? <div className="prototype-dashboard"><DashboardChart title="Сумма заказов" dates={dates} bar unit="money"
         series={[
@@ -74,5 +74,6 @@ export default function MarketplaceDetailPage() {
             ? [{ key: "previous", label: "Предыдущий период", color: "#9baaa6", values: comparableValues, previous: true }] : []),
         ]} /></div> : <div className="empty-state">{loading ? "Загружаем…" : "Нет данных за выбранный период."}</div>}
     </div>
+    <Link className="btn btn-card-action" href="/settings?section=api">Настроить подключение →</Link>
   </>;
 }
