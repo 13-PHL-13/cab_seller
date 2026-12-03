@@ -7,7 +7,6 @@ type EditableCampaign = {
 };
 type Result = { accepted: boolean; campaignId: string | null; message: string };
 type Candidate = { id: string; title?: string; sellerSku?: string };
-type BidAdvice = { top?: number | null; middle?: number | null; base?: number | null; current?: string | null; detail?: string };
 const actions = {
   rename: "Переименовать",
   dates: "Изменить даты",
@@ -89,9 +88,6 @@ export default function CampaignEditor(props: EditorProps) {
 function CampaignForm({ shop, campaign, onCreated, command }: EditorProps & { command: CampaignAction | "create" }) {
   const wb = shop.marketplace === "wildberries";
   const [selected, setSelected] = useState<string[]>([]);
-  const [bidProduct, setBidProduct] = useState("");
-  const [bidAdvice, setBidAdvice] = useState<BidAdvice>();
-  const [bidLoading, setBidLoading] = useState(false);
   const [zone, setZone] = useState("search-and-category");
   const [limitEnabled, setLimitEnabled] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -109,20 +105,6 @@ function CampaignForm({ shop, campaign, onCreated, command }: EditorProps & { co
       : topPosition ? "Позиция в поиске"
         : command === "bid" ? "Ставка, ₽" : wb ? "Сумма пополнения, ₽"
           : campaign?.budgetMode === "daily" ? "Дневной бюджет, ₽" : "Недельный бюджет, ₽";
-  const canCheckBid = wb && command === "bid" && (campaign?.payment || campaign?.type)?.toLowerCase() === "cpc";
-  async function checkBid() {
-    if (!campaign || !bidProduct || bidLoading) return;
-    setBidLoading(true);
-    setBidAdvice(undefined);
-    try {
-      const params = new URLSearchParams({ storeId: String(shop.id), campaignId: campaign.id, sku: bidProduct });
-      setBidAdvice(await workspaceRequest<BidAdvice>("/api/marketplace/promotion/campaign-bid?" + params));
-    } catch (reason) {
-      setBidAdvice({ detail: reason instanceof Error ? reason.message : "Рекомендация ВБ недоступна." });
-    } finally { setBidLoading(false); }
-  }
-  const currentBid = bidAdvice?.current ? Number(bidAdvice.current.replace(/[^\d,.]/g, "").replace(",", ".")) : NaN;
-
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || (result && !result.accepted)) return;
@@ -170,8 +152,7 @@ function CampaignForm({ shop, campaign, onCreated, command }: EditorProps & { co
       </fieldset>}
       {command === "add" && campaign && <CampaignPicker shop={shop} campaign={campaign} selected={selected} onSelect={setSelected} />}
       {products && command !== "add" && (productChoices?.length ? <label>Товары кампании
-        <select name="selectedProduct" multiple size={Math.min(productChoices.length + 1, 6)} required
-          onChange={event => { setBidProduct(event.target.selectedOptions.length === 1 ? event.target.value : ""); setBidAdvice(undefined); }}>
+        <select name="selectedProduct" multiple size={Math.min(productChoices.length + 1, 6)} required>
           {productChoices.map(item => <option key={item.id} value={item.id}>{[item.title, item.sellerSku, item.id].filter(Boolean).join(" · ")}</option>)}
         </select>
       </label> : <label>{wb ? "Артикулы ВБ (nmID)" : "SKU Ozon"}
@@ -182,17 +163,6 @@ function CampaignForm({ shop, campaign, onCreated, command }: EditorProps & { co
       {command === "bid" && wb && <label>Место показов <select name="placement">
         {bidPlacements.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>}
-      {canCheckBid && <>
-        <button className="btn btn-outline" type="button" disabled={!bidProduct || bidLoading} onClick={() => void checkBid()}>
-          {bidLoading ? "Запрашиваем рекомендацию…" : "Проверить ставку выбранного товара"}
-        </button>
-        {bidAdvice && <div role="status">
-          {bidAdvice.detail ?? (bidAdvice.base == null ? "ВБ пока не рассчитал ставку для позиций 11–34." : <>
-            <span>Рекомендация ВБ для позиций 11–34 · {bidAdvice.base.toLocaleString("ru-RU")}{bidAdvice.current?.includes("₽") ? " ₽" : ""}</span>
-            {Number.isFinite(currentBid) && <p>Текущая ставка поиска {currentBid < bidAdvice.base ? "ниже рекомендации" : currentBid > bidAdvice.base ? "выше рекомендации" : "совпадает с рекомендацией"}.</p>}
-          </>)}
-        </div>}
-      </>}
       {command === "daily-limit" && <>
         <label>Дневной лимит <select name="enabled" value={limitEnabled ? "on" : "off"} onChange={event => setLimitEnabled(event.target.value === "on")}>
           <option value="on">Установить лимит</option><option value="off">Снять лимит</option>
