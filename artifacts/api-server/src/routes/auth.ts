@@ -1,6 +1,6 @@
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { Router, type IRouter } from "express";
-import { db, companiesTable, companyMembershipsTable, emailVerificationTokensTable, passwordResetTokensTable, sessionsTable, usersTable } from "@workspace/db";
+import { db, companiesTable, companyInvitationsTable, companyMembershipsTable, emailVerificationTokensTable, passwordResetTokensTable, sessionsTable, usersTable } from "@workspace/db";
 import { clearSessionCookie, createOpaqueToken, hashPassword, hashToken, normalizeEmail, readSessionCookie, sessionCookie, sessionExpiry, verifyPassword } from "../lib/auth";
 import { sendPasswordResetEmail, sendVerificationEmail } from "../lib/mailer";
 import { requireUser } from "../middlewares/requireUser";
@@ -79,6 +79,20 @@ router.post("/auth/register", rateLimit, requireSameOrigin, async (req, res, nex
   } catch (error) {
     next(error);
   }
+});
+
+router.post("/auth/invitation-preview", rateLimit, requireSameOrigin, async (req, res, next) => {
+  try {
+    const token = typeof req.body?.token === "string" ? req.body.token : "";
+    if (!token || token.length > 256) { res.sendStatus(404); return; }
+    const [invitation] = await db.select({ companyName: companiesTable.name }).from(companyInvitationsTable)
+      .innerJoin(companiesTable, eq(companyInvitationsTable.companyId, companiesTable.id))
+      .where(and(eq(companyInvitationsTable.tokenHash, hashToken(token)), gt(companyInvitationsTable.expiresAt, new Date()),
+        isNull(companyInvitationsTable.acceptedAt), isNull(companyInvitationsTable.revokedAt))).limit(1);
+    if (!invitation) { res.sendStatus(404); return; }
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json(invitation);
+  } catch (error) { next(error); }
 });
 
 router.post("/auth/verify-email", rateLimit, requireSameOrigin, async (req, res, next) => {
