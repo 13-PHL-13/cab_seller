@@ -9,6 +9,8 @@ export type OrderLine = {
   id: string;
   orderNumber: string;
   date: string;
+  orderedAt?: string;
+  wbItemId?: string;
   source: Source;
   sku: string;
   name: string;
@@ -42,7 +44,7 @@ export function safeOrderPage(path: string, value: unknown): unknown {
   }
   if (path === '/api/v1/supplier/orders') {
     if (!Array.isArray(value)) return {};
-    return rows(value).map(item => pick(item, ['srid', 'date', 'lastChangeDate', 'supplierArticle', 'subject', 'priceWithDisc', 'regionName', 'oblastOkrugName', 'countryName', 'isCancel']));
+    return rows(value).map(item => pick(item, ['srid', 'date', 'lastChangeDate', 'nmId', 'supplierArticle', 'subject', 'priceWithDisc', 'regionName', 'oblastOkrugName', 'countryName', 'isCancel']));
   }
   const input = record(value);
   if (path === '/v1/returns/list') {
@@ -162,6 +164,7 @@ async function wbOrders(credentials: Credentials, from: string, to: string): Pro
       const location = region || (district ? "Округ: " + district : country ? "Страна: " + country : "");
       result.set(id, {
         id, orderNumber: id, date, source: 'ВБ', sku: str(item.supplierArticle), name: str(item.subject),
+        orderedAt: str(item.date), wbItemId: str(item.nmId),
         units: 1, amount: num(item.priceWithDisc), location,
         status: item.isCancel === true ? 'Отменён' : 'Заказан',
         category: item.isCancel === true ? 'cancelled' : 'order', reason: '',
