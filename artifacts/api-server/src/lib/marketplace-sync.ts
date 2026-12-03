@@ -792,6 +792,7 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       }
     }
     if (wb) {
+      add('orders', { ...finance.current, sourceVersion: 2 });
       add('finance', { ...finance.current, sourceVersion: 2 });
       add('finance', { ...finance.previous, sourceVersion: 2 });
       add('wb-order-feed', current);
