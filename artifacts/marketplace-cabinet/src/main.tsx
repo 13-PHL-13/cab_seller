@@ -23,6 +23,19 @@ function AuthScreen({ onAuthenticated, showOverview }: { onAuthenticated: (user:
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [invitingCompany, setInvitingCompany] = useState("");
+  useEffect(() => {
+    if (window.location.pathname !== "/invitations/accept") return;
+    const token = new URLSearchParams(window.location.search).get("token");
+    if (!token) return;
+    const controller = new AbortController();
+    void fetch("/api/auth/invitation-preview", { method: "POST", signal: controller.signal,
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }),
+    }).then(async response => {
+      if (response.ok) setInvitingCompany((await response.json()).companyName);
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, []);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -60,13 +73,14 @@ function AuthScreen({ onAuthenticated, showOverview }: { onAuthenticated: (user:
       </section>}
       <form className="public-cabinet-form" aria-labelledby="cabinet-auth-title" onSubmit={submit}>
         {showOverview ? <h2 id="cabinet-auth-title">{title}</h2> : <h1 id="cabinet-auth-title">{title}</h1>}
+        {invitingCompany && <p>Вас приглашают в компанию «{invitingCompany}». Войдите или зарегистрируйтесь на адрес, на который пришло приглашение.</p>}
         {mode !== "forgot" && <div className="public-cabinet-auth-switch" aria-label="Вход и регистрация" role="group">
           <button type="button" className="btn" aria-pressed={mode === "login"} disabled={busy} onClick={() => changeMode("login")}>Войти</button>
           <button type="button" className="btn" aria-pressed={mode === "register"} disabled={busy} onClick={() => changeMode("register")}>Регистрация</button>
         </div>}
         <label>Электронная почта<input type="email" autoComplete="email" required value={email} onChange={e => setEmail(e.target.value)} /></label>
         {mode !== "forgot" && <label>Пароль<input type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={12} maxLength={128} required value={password} onChange={e => setPassword(e.target.value)} /></label>}
-        {mode === "register" && <small>Пароль от 12 символов. Для входа подтвердите почту по ссылке из письма.</small>}
+        {mode === "register" && <small>Пароль от 12 символов. Для входа подтвердите почту по ссылке из письма.{invitingCompany && " Приглашение появится в кабинете после входа."}</small>}
         {mode === "forgot" && <small>Если аккаунт существует, мы отправим ссылку для восстановления пароля.</small>}
         {error && <p className="public-cabinet-form-error" role="alert">{error}</p>}
         {message && <p className="public-cabinet-form-success" role="status">{message}</p>}
