@@ -32,6 +32,39 @@ export function providerFetch(url: string, init: RequestInit): Promise<Response>
   return syncContext.getStore()?.fetch(url, init) ?? fetch(url, init);
 }
 
+export function providerTransportFailure(error: unknown): string {
+  const reasons: Record<string, string> = {
+    ENOTFOUND: 'DNS не нашёл адрес провайдера',
+    EAI_AGAIN: 'DNS временно не ответил',
+    EHOSTUNREACH: 'сервер провайдера недостижим',
+    ENETUNREACH: 'нет маршрута к сети провайдера',
+    ECONNREFUSED: 'сетевое соединение отклонено',
+    ECONNRESET: 'сетевое соединение сброшено',
+    UND_ERR_SOCKET: 'провайдер закрыл соединение до ответа',
+    UND_ERR_CONNECT_TIMEOUT: 'таймаут подключения',
+    UND_ERR_HEADERS_TIMEOUT: 'таймаут получения заголовков HTTP',
+    ETIMEDOUT: 'таймаут сетевого соединения',
+    CERT_HAS_EXPIRED: 'истёк срок HTTPS-сертификата',
+    DEPTH_ZERO_SELF_SIGNED_CERT: 'не подтверждён HTTPS-сертификат',
+    SELF_SIGNED_CERT_IN_CHAIN: 'не подтверждена цепочка HTTPS-сертификатов',
+    UNABLE_TO_VERIFY_LEAF_SIGNATURE: 'не подтверждена цепочка HTTPS-сертификатов',
+    ERR_TLS_CERT_ALTNAME_INVALID: 'HTTPS-сертификат выдан для другого домена',
+    ERR_SSL_WRONG_VERSION_NUMBER: 'ошибка согласования TLS',
+  };
+  const pending = [error];
+  const matched = new Set<string>();
+  for (let i = 0; i < pending.length && i < 12; i++) {
+    const item = pending[i];
+    if (!item || typeof item !== 'object') continue;
+    const { name, code, cause, errors } = item as { name?: unknown; code?: unknown; cause?: unknown; errors?: unknown };
+    if (name === 'TimeoutError') matched.add('истекло время ожидания ответа');
+    if (typeof code === 'string' && Object.hasOwn(reasons, code)) matched.add(reasons[code]! + ` (${code})`);
+    if (cause) pending.push(cause);
+    if (Array.isArray(errors)) pending.push(...errors.slice(0, 4));
+  }
+  return matched.size ? [...matched].join(', ') : 'сетевой клиент не получил HTTP-ответ';
+}
+
 export function retryAtFromHeaders(headers: Headers, now: number, fallbackMs: number): number {
   const candidates: number[] = [];
   const seconds = headers.get('X-Ratelimit-Retry');
