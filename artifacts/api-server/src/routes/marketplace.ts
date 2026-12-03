@@ -19,7 +19,7 @@ import { completedFinanceWindows, dashboardWindow, dashboardStoreData } from '..
 import { applyWbOrderFeed, wbOrderFeedWindow, type loadWbOrderFeed, type OrderSource } from '../lib/marketplace-orders';
 import { campaignOrderHours, campaignScheduleHours, ozonPlanningWindow } from '../lib/wb-campaign-planning';
 import { disableOzonSchedule, ozonScheduleStatuses, withOzonScheduleLock } from '../lib/ozon-campaign-schedule';
-import { PHOTO_BYTES, photoHash, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
+import { PHOTO_BYTES, photoCatalogCard, photoHash, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
 import { ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
 import type { loadAttention } from '../lib/marketplace-attention';
 import { isInboxTab, wbReply, type loadInbox, type loadChatEvents } from '../lib/marketplace-inbox';
@@ -535,8 +535,8 @@ async function readActionReports(connection: MarketplaceConnection, actions: { i
 }
 
 async function placementCatalog(connection: MarketplaceConnection) {
-  const { rows } = await pool.query<{ productId: string; sku: string; nmId: string; subjectId: string; sellerSku: string; name: string; archived: boolean }>(`
-    SELECT (l.item->>'marketplaceData')::jsonb->>'productId' AS "productId",
+  const { rows } = await pool.query<{ externalId: string; productId: string; sku: string; nmId: string; subjectId: string; sellerSku: string; name: string; archived: boolean }>(`
+    SELECT l.external_id AS "externalId",(l.item->>'marketplaceData')::jsonb->>'productId' AS "productId",
       (l.item->>'marketplaceData')::jsonb->>'ozonSku' AS sku,
       (l.item->>'marketplaceData')::jsonb->>'nmId' AS "nmId",
       (l.item->>'marketplaceData')::jsonb->>'subjectId' AS "subjectId", l.seller_sku AS "sellerSku",
@@ -681,11 +681,11 @@ async function photoStores(req: import('express').Request, storeId: number | nul
   return groups.flatMap(value => value ?? []);
 }
 
-async function photoCampaigns(connection: MarketplaceConnection, productId: string) {
+async function photoCampaigns(connection: MarketplaceConnection, campaignItemId: string) {
   const { from, to } = dashboardWindow('current');
   const { campaigns } = await sharedPromotion(connection, from, to);
   if (connection.marketplace === 'wildberries') {
-    return campaigns.filter(campaign => campaign.status === '9' && campaign.items?.some(item => item.id === productId))
+    return campaigns.filter(campaign => campaign.status === '9' && campaign.items?.some(item => item.id === campaignItemId))
       .map(({ id, name }) => ({ id, name }));
   }
   const eligible = campaigns.filter(campaign => isOzonClickCampaign(campaign) && campaign.status === 'CAMPAIGN_STATE_RUNNING');
@@ -697,7 +697,7 @@ async function photoCampaigns(connection: MarketplaceConnection, productId: stri
     })));
     for (const { campaign, details } of batch) {
       pending ||= details.pending;
-      if (details.items?.some(item => item.id === productId)) result.push({ id: campaign.id, name: campaign.name });
+      if (details.items?.some(item => item.id === campaignItemId)) result.push({ id: campaign.id, name: campaign.name });
     }
   }
   if (!result.length && pending) throw new SyncDeferred(Date.now() + 60_000);
@@ -708,25 +708,27 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
   const nmId = req.query.nmId;
   const storeId = storeIdFromRequest(req);
   const stores = await photoStores(req, storeId);
-  const { rows } = await pool.query('SELECT ' + photoTestFields + ' FROM wb_photo_tests ' +
-    'WHERE connection_id=ANY($1::int[]) AND ($2::text IS NULL OR nm_id=$2) ORDER BY created_at DESC LIMIT 100',
-    [stores.map(store => store.id), storeId && validWbPhotoId(nmId) ? nmId : null]);
   const [store] = stores;
   const ozon = store?.marketplace === 'ozon';
+  let historyId = storeId && validWbPhotoId(nmId) ? nmId : null;
   let card: { name: string; sellerSku: string } | null = null;
   let campaigns: { id: string; name: string }[] | null = null;
   let detail: string | undefined;
   if (storeId && store && validWbPhotoId(nmId)) {
     try {
-      const found = (await placementCatalog(store)).find(item => (ozon ? item.productId : item.nmId) === nmId && !item.archived);
-      if (found) {
-        card = { name: found.name, sellerSku: found.sellerSku };
+      const listing = photoCatalogCard(store.marketplace, await placementCatalog(store), nmId);
+      if (listing) historyId = listing.productId;
+      if (listing && !listing.card.archived) {
+        card = { name: listing.card.name, sellerSku: listing.card.sellerSku };
         if (ozon && !ozonPhotoDeliveryAvailable()) detail = 'Для теста фото Ozon нужен публичный HTTPS-адрес Навигатора.';
-        else if (ozon && !validWbPhotoId(found.sku)) detail = 'Тест будет доступен после загрузки SKU товара Ozon.';
-        else campaigns = await photoCampaigns(store, ozon ? found.sku : nmId);
-      } else detail = 'Карточка появится после загрузки каталога.';
+        else if (!listing.campaignItemId) detail = 'Тест будет доступен после загрузки SKU товара Ozon.';
+        else campaigns = await photoCampaigns(store, listing.campaignItemId);
+      } else detail = listing?.card.archived ? 'Для нового теста сначала восстановите карточку из архива.' : 'Карточка появится после загрузки каталога.';
     } catch (error) { detail = errorMessage(error); }
   }
+  const { rows } = await pool.query('SELECT ' + photoTestFields + ' FROM wb_photo_tests ' +
+    'WHERE connection_id=ANY($1::int[]) AND ($2::text IS NULL OR nm_id=$2) ORDER BY created_at DESC LIMIT 100',
+    [stores.map(store => store.id), historyId]);
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ tests: rows, card, campaigns, detail, marketplace: storeId ? store?.marketplace : undefined, editable: photoCanEdit(req) });
 });
@@ -751,14 +753,16 @@ router.post('/marketplace/wb-photo-tests', requireSameOrigin, async (req, res, n
         res.status(400).json({ error: 'Выберите карточку, кампанию и два разных фото ' + formats + '.' }); return;
       }
       try {
-        const card = (await placementCatalog(store)).find(item => (ozon ? item.productId === nmId && validWbPhotoId(item.sku) : item.nmId === nmId) && !item.archived);
-        const campaign = card && (await photoCampaigns(store, ozon ? card.sku : nmId)).find(item => item.id === campaignId);
-        if (!card || !campaign) { res.status(409).json({ error: ozon ? 'Нужна активная кампания Ozon с оплатой за клик, в которую добавлен этот товар.' : 'Нужна активная кампания с этим товаром ВБ.' }); return; }
+        const listing = photoCatalogCard(store.marketplace, await placementCatalog(store), nmId);
+        if (!listing || listing.card.archived) { res.status(409).json({ error: 'Карточка недоступна для теста. Проверьте её в каталоге.' }); return; }
+        const { card, productId, campaignItemId } = listing;
+        const campaign = campaignItemId && (await photoCampaigns(store, campaignItemId)).find(item => item.id === campaignId);
+        if (!campaign) { res.status(409).json({ error: ozon ? 'Нужна активная кампания Ozon с оплатой за клик, в которую добавлен этот товар.' : 'Нужна активная кампания с этим товаром ВБ.' }); return; }
         const id = randomUUID();
         const result = await pool.query(`
           INSERT INTO wb_photo_tests(id,connection_id,nm_id,sku,title,campaign_id,campaign_name,start_day,image_a,image_b,ozon_sku)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING
-        `, [id, store.id, nmId, card.sellerSku, card.name, campaign.id, campaign.name, photoTestDay(), a, b, ozon ? card.sku : null]);
+        `, [id, store.id, productId, card.sellerSku, card.name, campaign.id, campaign.name, photoTestDay(), a, b, ozon ? campaignItemId : null]);
         if (!result.rowCount) { res.status(409).json({ error: 'Для этой карточки уже есть незавершённый тест.' }); return; }
         res.status(201).json({ id });
       } catch (error) {

@@ -10,6 +10,20 @@ export const PHOTO_BYTES = 10 * 1024 * 1024;
 const isoDay = (time: number) => new Date(time).toISOString().slice(0, 10);
 export const photoTestDay = (time = Date.now()) => isoDay(time + 3 * 60 * minute);
 export const validWbPhotoId = (value: unknown): value is string => typeof value === 'string' && /^[1-9]\d{0,15}$/.test(value);
+
+type PhotoCatalogItem = { externalId: string; productId: string; sku: string; nmId: string };
+
+export function photoCatalogCard<T extends PhotoCatalogItem>(platform: string, items: T[], id: string) {
+  const ozon = platform === 'ozon';
+  const card = ozon
+    ? items.find(item => item.externalId === id) ?? items.find(item => item.productId === id)
+    : items.find(item => item.nmId === id);
+  if (!card) return null;
+  const productId = ozon ? card.productId : card.nmId;
+  if (!validWbPhotoId(productId)) return null;
+  const campaignItemId = ozon ? card.sku : productId;
+  return { card, productId, campaignItemId: validWbPhotoId(campaignItemId) ? campaignItemId : null };
+}
 const midnight = (date: string) => Date.parse(date + 'T00:00:00+03:00');
 export const photoHash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 

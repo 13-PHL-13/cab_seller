@@ -9,7 +9,7 @@ import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
 import { campaignOrderHours, campaignScheduleHours, moscowHourSlot, ozonPlanningWindow, ozonScheduleAction } from './wb-campaign-planning.ts';
-import { photoPlan, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
+import { photoCatalogCard, photoPlan, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
 import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat } from './ozon-photo-contract.ts';
 import { loadMarketplaceOrders, type OrderLine } from './marketplace-orders.ts';
 
@@ -109,6 +109,19 @@ test('Ozon photo replacement sends the offer ID and preserves the ordered galler
     { nmId: '900123', advertId: '12', date: '2026-12-04', views: 200, clicks: 13 });
   assert.equal(ozonPhotoStat([row, row], row.sku, row.campaignId, row.date), undefined);
   assert.equal(ozonPhotoStat([{ ...row, clicks: '0', views: '0' }], row.sku, row.campaignId, row.date), undefined);
+});
+
+test('photo tests resolve the catalog link to the product ID and keep the Ozon advertising SKU', () => {
+  const ozon = { externalId: '10120', sku: '10120', productId: '71003', nmId: '' };
+  const another = { externalId: '12500', sku: '12500', productId: '10120', nmId: '' };
+  const expected = { card: ozon, productId: '71003', campaignItemId: '10120' };
+  assert.deepEqual(photoCatalogCard('ozon', [another, ozon], '10120'), expected);
+  assert.deepEqual(photoCatalogCard('ozon', [another, ozon], '71003'), expected);
+  assert.equal(photoCatalogCard('ozon', [ozon], '99'), null);
+  assert.equal(photoCatalogCard('ozon', [{ ...ozon, productId: '' }], '10120'), null);
+  assert.equal(photoCatalogCard('ozon', [{ ...ozon, sku: '' }], '10120')?.campaignItemId, null);
+  const wb = { externalId: '90420', nmId: '90420', sku: '', productId: '' };
+  assert.deepEqual(photoCatalogCard('wildberries', [wb], '90420'), { card: wb, productId: '90420', campaignItemId: '90420' });
 });
 
 test('WB photo results use matched weekdays and only the selected product and campaign', () => {

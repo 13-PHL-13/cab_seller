@@ -5,7 +5,7 @@ import "./wb-tools.css";
 
 type Metrics = { dates: string[]; views: number; clicks: number; ctr: number | null };
 type Test = {
-  id: string; nm_id: string; sku: string; title: string; campaign_name: string; state: string;
+  id: string; sku: string; title: string; campaign_name: string; state: string;
   marketplace?: "ozon" | "wildberries";
   variant: "a" | "b" | "original" | null; start_day: string; detail: string | null; has_original: boolean;
   report: { a: Metrics; b: Metrics; higher: "a" | "b" | null } | null; samples: Record<string, "a" | "b">;
@@ -48,6 +48,7 @@ export default function WbPhotoTests() {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
+    setData(undefined);
     const controller = new AbortController();
     const refresh = () => void workspaceRequest<Screen>(url, { signal: controller.signal }).then(setData)
       .catch(reason => { if (!controller.signal.aborted) setError(reason.message); });
@@ -96,7 +97,7 @@ export default function WbPhotoTests() {
     } finally { setBusy(false); }
   }
 
-  const tests = data?.tests.filter(test => !cardMode || test.nm_id === nmId) ?? [];
+  const tests = data?.tests ?? [];
   const active = tests.some(test => !["done", "report"].includes(test.state));
   const ozon = data?.marketplace === "ozon";
   const platform = ozon ? "Ozon" : "ВБ";
