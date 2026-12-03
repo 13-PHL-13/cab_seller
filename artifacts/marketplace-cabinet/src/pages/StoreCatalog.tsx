@@ -38,8 +38,8 @@ function PriceChart({ card, compact }: { card: StoreCatalogCard; compact?: boole
   const first = history[0];
   const delta = latest.price - first.price;
   return <>
-    {compact && <strong className="catalog-sparkline-value" aria-label={"Последняя цена " + rubles.format(history.at(-1)!.price)}>
-      {rubles.format(history.at(-1)!.price)}
+    {compact && <strong className="catalog-sparkline-value" aria-label={"Последняя цена " + rubles.format(latest.price)}>
+      {rubles.format(latest.price)}
     </strong>}
     {!compact && <p className="card-sub">
       <strong>{priceLabel.format(latest.price)}</strong> · {first.day === latest.day ? latest.day : first.day + " — " + latest.day}
@@ -328,7 +328,9 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
             { key: "ownMin", title: "Наш минимум", value: card => Number(card.minimumPrice) || null, numeric: true,
               render: card => <>{price(card.minimumPrice)} {data.canEdit && card.productId && <Link className="btn btn-outline btn-sm"
                 href={'/products/minimum/' + card.storeId + '/' + encodeURIComponent(card.sellerSku)}>Настроить минимум</Link>}</> },
-            { key: "history", title: "История цен", value: () => null, sortable: false,
+            { key: "history", title: "Последняя цена в истории", numeric: true,
+              value: card => card.history?.reduce<number | null>((latest, point) =>
+                Number(point.sellerPrice) > 0 ? Number(point.sellerPrice) : latest, null),
               render: card => <Link className="catalog-sparkline" href={'/products/prices/' + card.storeId + '/' + encodeURIComponent(card.sellerSku)} aria-label={'История цены ' + card.sellerSku}>
                 <PriceChart card={card} compact />
               </Link> },
