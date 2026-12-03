@@ -88,14 +88,21 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
   const finance = kind !== 'placement' && kind !== 'buyer-price';
   const key = createHash('sha256').update(JSON.stringify([connection.id, connection.credentialsCiphertext, kind, from, to])).digest('hex');
   const credentials = decryptCredentials<{ clientId: string; apiKey: string }>(connection.credentialsCiphertext);
-  const seller = (path: string, body: object) => {
+  const seller = async (path: string, body: object) => {
     const url = new URL(path, 'https://api-seller.ozon.ru');
     if (!origins.has(url.origin)) throw new Error('Недопустимый адрес отчёта.');
-    return fetch(url, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(25_000),
-      headers: { 'Content-Type': 'application/json', 'Client-Id': credentials.clientId, 'Api-Key': credentials.apiKey },
-      body: JSON.stringify(body),
-    });
+    try {
+      return await fetch(url, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(25_000),
+        headers: { 'Content-Type': 'application/json', 'Client-Id': credentials.clientId, 'Api-Key': credentials.apiKey },
+        body: JSON.stringify(body),
+      });
+    } catch (error) {
+      if (kind !== 'realization-check') throw error;
+      const stage = path.endsWith('/list') ? 'запрос списка отчётов'
+        : path.endsWith('/create') ? 'запрос формирования отчёта' : 'запрос статуса отчёта';
+      throw new Error(`Ozon не ответил · ${stage}.`);
+    }
   };
   await pool.query(`INSERT INTO marketplace_generated_reports(id,connection_id)
     VALUES($1,$2) ON CONFLICT DO NOTHING`, [key, connection.id]);
@@ -133,7 +140,10 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
       }
       throw new OzonRealizationCheckError('формирование позаказного отчёта', response.status);
     }
-    const result = await response.json() as { code?: unknown; result?: { code?: unknown } } | null;
+    const result = await response.json().catch(error => {
+      if (kind !== 'realization-check') throw error;
+      throw new Error('Ozon: ответ при формировании отчёта не в формате JSON.');
+    }) as { code?: unknown; result?: { code?: unknown } } | null;
     const token = result?.code ?? result?.result?.code;
     if (typeof token !== 'string' || !/^[\w-]{8,250}$/.test(token)) throw new Error('Ozon: площадка не вернула номер отчёта.');
     code = token;
@@ -147,7 +157,10 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
     if (kind === 'realization-check') throw new OzonRealizationCheckError('статус сформированного отчёта', response.status);
     throw new SyncRejected(response.status);
   }
-  const payload = await response.json() as { result?: { status?: string; file?: string; report_type?: string } } | null;
+  const payload = await response.json().catch(error => {
+    if (kind !== 'realization-check') throw error;
+    throw new Error('Ozon: статус отчёта получен в неизвестном формате.');
+  }) as { result?: { status?: string; file?: string; report_type?: string } } | null;
   const report = payload?.result;
   if (report?.status === 'waiting' || report?.status === 'processing') {
     throw new SyncDeferred(Date.now() + 60_000, 'budget', 'Ozon готовит отчёт.');
@@ -183,7 +196,9 @@ export async function checkOzonRealizationReport(connection: MarketplaceConnecti
     const response = await seller('/v1/report/finance/realization/list', { from, to });
     if (response.status === 429) throw new SyncDeferred(retryAtFromHeaders(response.headers, Date.now(), 60_000), 'provider', 'Ozon ограничил запрос списка отчётов.');
     if (!response.ok) throw new OzonRealizationCheckError('список отчётов', response.status);
-    const result = await response.json() as { reports?: { from?: unknown; to?: unknown; number?: unknown }[] } | null;
+    const result = await response.json().catch(() => {
+      throw new Error('Ozon: список отчётов получен в неизвестном формате.');
+    }) as { reports?: { from?: unknown; to?: unknown; number?: unknown }[] } | null;
     if (!Array.isArray(result?.reports)) throw new Error('Ozon: формат списка отчётов не распознан.');
     const day = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(?:$|T)/.test(value) ? value.slice(0, 10) : '';
     const entry = result.reports.flatMap(row => {
@@ -196,8 +211,17 @@ export async function checkOzonRealizationReport(connection: MarketplaceConnecti
       : 'Ozon вернул список, но в нём нет подходящего отчёта с номером и завершённым периодом.');
     return { number: entry.number };
   });
-  const bytes = await downloadReport(file);
-  return { month, format: bytes.subarray(0, 2).toString() === 'PK' ? 'XLSX' : 'CSV', fields: inspectOzonRealizationReport(bytes) };
+  const bytes = await downloadReport(file).catch(error => {
+    if (error instanceof Error && error.message.startsWith('Ozon:')) throw error;
+    throw new Error('Ozon сформировал отчёт, но скачивание файла прервалось.');
+  });
+  if (!bytes.length) throw new Error('Ozon сформировал отчёт, но вернул пустой файл.');
+  const format = bytes.subarray(0, 2).toString() === 'PK' ? 'XLSX' : 'CSV';
+  try {
+    return { month, format, fields: inspectOzonRealizationReport(bytes) };
+  } catch {
+    return { month, format, fields: {} };
+  }
 }
 
 export async function loadOzonPlacementFile(connection: MarketplaceConnection, bySupplies: boolean, window: { from: string; to: string }) {
