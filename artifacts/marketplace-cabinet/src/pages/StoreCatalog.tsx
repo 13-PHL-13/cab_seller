@@ -235,6 +235,8 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
       <span>{platformName(location.marketplace)} · {location.name}</span>
       <span>{card.sellerSku} {card.manual && <small>Связь задана вручную</small>}</span>
       {url && <a href={url} target="_blank" rel="noopener noreferrer">Открыть на витрине ↗</a>}
+      {data?.canEdit && !card.archived && location.marketplace === "wildberries" && /^[1-9]\d{0,15}$/.test(card.externalId) &&
+        <Link className="btn btn-outline btn-sm" href={"/products/photo-tests?" + new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId })}>Сравнить два фото</Link>}
       {data?.canEdit && <button type="button" className="btn btn-outline btn-sm" onClick={() => { setInteractionError(""); setEdit({ card, type: "link", value: card.productId ?? "" }); }}>
         {card.productId ? "Изменить связь" : "Связать с товаром"}
       </button>}
@@ -268,7 +270,10 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
   return <div className="section-data-page">
     <header className="page-header">
       <div><h1>{view === "catalog" ? "Каталог" : view === "prices" ? "Цены" : view === "archive" ? "Архив и корзина" : "История цен"}</h1></div>
-      {view === "catalog" && data?.canEdit && <Link className="btn btn-primary" href="/products/new">Создать товар</Link>}
+      {view === "catalog" && <div className="header-actions">
+        <Link className="btn btn-outline" href="/products/photo-tests">Тесты главного фото</Link>
+        {data?.canEdit && <Link className="btn btn-primary" href="/products/new">Создать товар</Link>}
+      </div>}
     </header>
     {loadingError && <p role="alert">{loadingError}</p>}
     {!data && !loadingError && <p role="status">Загружаем каталог…</p>}
