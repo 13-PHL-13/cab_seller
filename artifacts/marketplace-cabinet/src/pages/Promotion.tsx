@@ -4,6 +4,7 @@ import DashboardChart from "@/components/DashboardChart";
 import SortableTable, { type SortColumn } from "@/components/SortableTable";
 import { OzonSellerActions } from "./OzonSellerActions";
 import CampaignEditor, { type CampaignAction } from "./CampaignEditor";
+import DashboardPage from "./Dashboard";
 import WbBidRecommendation, { campaignParameterNumber, type SavedBidRecommendation } from "./WbBidRecommendation";
 import WbCampaignPlanning from "./WbCampaignPlanning";
 import { workspaceRequest } from "@/lib/collaboration-api";
@@ -14,7 +15,7 @@ import "./dashboard-prototype.css";
 type Day = { id: string; date: string; orders: number | null; expense: number | null; orderAmount: number | null; placement?: string; views?: number | null; clicks?: number | null };
 type Setting = { name: string; value: string };
 type CampaignItem = { id: string; title?: string; sellerSku?: string; settings: Setting[];
-  bidRecommendation?: SavedBidRecommendation };
+  bidRecommendation?: SavedBidRecommendation; placementCost?: number };
 type Campaign = {
   id: string; name: string; type: string; status: string; settings: Setting[];
   payment?: string; strategy?: string; searchPlacement?: boolean;
@@ -22,7 +23,7 @@ type Campaign = {
   details?: { itemKind: 'products' | 'objects'; items?: CampaignItem[];
     settings: Setting[]; detail?: string; pending: boolean; stale?: boolean };
 };
-type Action = { id: string; name: string; type: string; from: string; to: string; eligible: number | null; participating: number | null; autoAddDates?: string[]; placementEligible?: boolean };
+type Action = { id: string; name: string; type: string; from: string; to: string; eligible: number | null; participating: number | null; autoAddDates?: string[]; placementEligible?: boolean; placementParticipating?: boolean };
 type ActionDetail = {
   products: ActionProduct[];
   voucher?: boolean;
@@ -223,7 +224,8 @@ function AdOrdersChart({ counts, amounts, finance, storeOrders, orderScope, togg
 
 function CampaignSettings({ shop, campaign, finance }: { shop: Shop; campaign: Campaign; finance: boolean }) {
   const details = campaign.details;
-  const settings = [...campaign.settings, ...(details?.settings ?? [])].filter(item => item.value);
+  const settings = [...new Map([...campaign.settings, ...(details?.settings ?? [])].filter(item => item.value)
+    .map(item => [item.name, item])).values()];
   const isProducts = details?.itemKind !== "objects";
   const showBids = isProducts && finance;
   const showAdvice = showBids && shop.marketplace === "wildberries" && (campaign.payment ?? campaign.type).toLowerCase() === "cpc";
@@ -242,8 +244,9 @@ function CampaignSettings({ shop, campaign, finance }: { shop: Shop; campaign: C
   }) : [];
   return <section>
     <h3>Настройки кампании</h3>
-    {settings.length > 0 ? <dl>{settings.map(item => <div key={item.name}><dt>{item.name}</dt><dd>{item.value}</dd></div>)}</dl>
+    {settings.length > 0 ? <dl className="campaign-settings-grid">{settings.map((item, index) => <div key={item.name + index}><dt>{item.name}</dt><dd>{item.value}</dd></div>)}</dl>
       : <p className="card-sub">Площадка пока не передала настройки кампании.</p>}
+    {shop.marketplace === "wildberries" && finance && <p className="card-sub">В кабинете ВБ счёт и баланс для взаимозачёта показаны вместе. Состояние автопополнения можно проверить <a href="https://cmp.wildberries.ru/campaigns/finances">в кабинете ВБ</a>.</p>}
     <h3>{isProducts ? "Товары кампании" : "Объекты кампании"}</h3>
     {!details && <p className="card-sub" role="status">Информация о составе кампании пока недоступна.</p>}
     {details?.detail && <p className="card-sub" role={details.pending ? "status" : undefined}>{details.detail}</p>}
@@ -255,6 +258,11 @@ function CampaignSettings({ shop, campaign, finance }: { shop: Shop; campaign: C
         { key: "title", title: isProducts ? "Товар" : "Объект", value: item => item.title || item.sellerSku || item.id },
         { key: "sku", title: "Артикул", value: item => item.sellerSku },
         { key: "id", title: "ID на площадке", value: item => item.id },
+        ...(details.items.some(item => item.placementCost !== undefined) ? [{
+          key: "placement", title: "Платное размещение", numeric: true, value: (item: CampaignItem) => item.placementCost,
+          render: (item: CampaignItem) => item.placementCost === undefined ? "—"
+            : <Link href={`/inventory/ozon-placement/${shop.id}`}>{money(item.placementCost)} →</Link>,
+        }] : []),
         ...parameters,
       ]} />}
   </section>;
@@ -434,9 +442,7 @@ function CampaignDetails({ shop, previous, campaign, full, finance, canManage, d
     {!full && finance && <button className="btn btn-outline" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
       {expanded ? "Свернуть ДРР" : "Показать ДРР"}
     </button>}
-    {full ? <>{(shop.marketplace === "wildberries" ||
-      (shop.marketplace === "ozon" && ["SKU", "CPC"].includes(campaign.type.toUpperCase()) && (!campaign.payment || campaign.payment === "CPC"))) &&
-      <WbCampaignPlanning key={shop.id + ":" + campaign.id} storeId={shop.id} campaignId={campaign.id} ozon={shop.marketplace === "ozon"} />}
+    {full ? <><WbCampaignPlanning key={shop.id + ":" + campaign.id} storeId={shop.id} campaignId={campaign.id} ozon={shop.marketplace === "ozon"} />
       <CampaignSettings shop={shop} campaign={campaign} finance={finance} />
       {canManage && <CampaignEditor shop={shop} campaign={campaign} />}
     </> :
@@ -738,13 +744,8 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
         <Link className="btn btn-card-action" aria-label={`Подробнее о разделе «${label}»`}
           href={promotionLink(`/promotion/${id}`, period)}>Подробнее →</Link></article>;
     })}
-    {view === "overview" && <article className="card">
-      <h2>Воронка ВБ</h2><p className="card-sub">Переходы в карточки, добавления в корзину, заказы и выкупы</p>
-      <Link className="btn btn-card-action" href={promotionLink("/promotion/funnel", period)}>Подробнее →</Link>
-    </article>}
     {view === "campaigns" && !campaignId && shops.map(shop => <article className="card" key={shop.id}>
       <div className="card-head"><h2>{shopLabel(shop)}</h2></div>
-      {data?.canManageCampaigns && <CampaignEditor shop={shop} onCreated={id => navigate(`/promotion/campaigns/${shop.id}/${id}`)} />}
       <AdOrdersChart finance={Boolean(data?.canSeeFinance)} storeOrders={orderBase(shop, dates)}
         counts={{ dates, current: series(shop.days, "orders", dates), comparison: series(previousShops.get(shop.id)?.days ?? [], "orders", previousDates) }}
         amounts={{ dates, current: series(shop.days, "orderAmount", dates), comparison: series(previousShops.get(shop.id)?.days ?? [], "orderAmount", previousDates) }} />
@@ -753,6 +754,8 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
       {!storeId && <Link className="btn btn-card-action" aria-label={`Подробнее о продвижении магазина «${shop.name}»`}
         href={promotionLink(`/promotion/campaigns/${shop.id}`, period)}>Подробнее →</Link>}
     </article>)}
+    {view === "campaigns" && storeId && !campaignId && shops[0]?.marketplace === "wildberries" &&
+      <section className="card" id="promotion-wb-funnel"><DashboardPage storeId={storeId} view="funnel" embedded /></section>}
     {view === "campaigns" && storeId && shops[0] && (campaignId
       ? campaign ? <CampaignDetails key={campaign.id} shop={shops[0]} previous={previousShops.get(shops[0].id)} campaign={campaign} full
           finance={Boolean(data?.canSeeFinance)} canManage={data?.canManageCampaigns} dates={dates} previousDates={previousDates} period={period} /> : <p>Кампания недоступна.</p>
@@ -790,7 +793,8 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
         setOpenActions(current => { const next = new Set(current); if (open) next.add(key); else next.delete(key); return next; });
       }}>
         <summary>{action.name}{(action.participating ?? 0) > 0 && <span className="card-sub"> · Участвуем</span>}</summary>
-        {(action.placementEligible || placement && shop.marketplace === "ozon") && <p className="dashboard-coverage">Можно добавить товар с платным размещением</p>}
+        {action.placementParticipating && <p className="dashboard-coverage">Участвуют товары с платным размещением</p>}
+        {action.placementEligible && <p className="dashboard-coverage">Можно добавить товар с платным размещением</p>}
         <p>{action.from.slice(0, 10)} — {action.to.slice(0, 10)}</p>
         {action.participating !== null && <p>В акции · {quantity(action.participating)} товаров</p>}
         {action.eligible !== null && <p>Можно добавить · {quantity(action.eligible)} товаров</p>}

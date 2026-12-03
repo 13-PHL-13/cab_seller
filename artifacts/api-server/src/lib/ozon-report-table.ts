@@ -177,6 +177,18 @@ export function placementReportColumns(content: Buffer) {
   return [];
 }
 
+export function inspectOzonRealizationReport(content: Buffer) {
+  const headers = [...placementTables(content)].flatMap(table => table.slice(0, 45).flat().map(normalizedHeader));
+  return {
+    posting: headers.some(value => /^(?:номер отправления|номер заказа|posting[_ ]number)(?:$|[ ,(])/u.test(value)),
+    product: headers.some(value => skuHeader.test(value) || articleHeader.test(value)),
+    quantity: headers.some(value => /^(?:количество|quantity)(?:$|[ ,(])/u.test(value)),
+    saleDate: headers.some(value => /^(?:дата продажи|дата реализации|дата доставки|sale[_ ]date)(?:$|[ ,(])/u.test(value)),
+    returnDate: headers.some(value => /^(?:дата возврата|return[_ ]date)(?:$|[ ,(])/u.test(value)),
+    operation: headers.some(value => /^(?:тип операции|вид операции|operation[_ ]type|признак продажи|продажа|возврат)(?:$|[ ,(])/u.test(value)),
+  };
+}
+
 export type OzonTableAmount = { sku: string; sellerSku: string; name: string; amount: number };
 
 export function parseOzonTableAmounts(content: Buffer, kind: 'placement' | 'buyer-price'): OzonTableAmount[] {

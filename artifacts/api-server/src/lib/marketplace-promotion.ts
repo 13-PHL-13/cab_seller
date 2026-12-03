@@ -117,6 +117,44 @@ export async function loadWbCampaignBid(credentials: OzonStoreCredentials, adver
   return { top: range('range1To2'), middle: range('range3To10'), base: range('range11To34') };
 }
 
+export async function loadWbAdvertisingBalance(credentials: OzonStoreCredentials): Promise<CampaignDetailsData> {
+  const response = await providerFetch('https://advert-api.wildberries.ru/adv/v1/balance', {
+    headers: { Authorization: credentials.apiKey }, signal: AbortSignal.timeout(25_000), redirect: 'error',
+  });
+  if (!response.ok) throw new SyncRejected(response.status);
+  const raw = record(await response.json());
+  const currency = text(raw.currency);
+  const fields = [['balance', 'Счёт продвижения ВБ'], ['net', 'Баланс для взаимозачёта'], ['bonus', 'Бонусы ВБ']] as const;
+  return { settings: fields.flatMap(([key, name]) => {
+    const value = number(raw[key]);
+    return value === null ? [] : [{ name, value: currency === 'RUB' ? rubles(value, 1) : [value.toLocaleString('ru-RU'), currency].filter(Boolean).join(' ') }];
+  }) };
+}
+
+export async function loadWbDailyLimit(credentials: OzonStoreCredentials, campaignId: string): Promise<CampaignDetailsData> {
+  const query = new URLSearchParams({ advertIds: campaignId });
+  const response = await providerFetch('https://advert-api.wildberries.ru/api/advert/v0/daily-limits?' + query, {
+    headers: { Authorization: credentials.apiKey }, signal: AbortSignal.timeout(25_000), redirect: 'error',
+  });
+  if (!response.ok) throw new SyncRejected(response.status);
+  const raw = record(await response.json());
+  const limit = list(raw.adverts).find(item => text(item.advertId) === campaignId);
+  if (typeof limit?.enabled !== 'boolean') throw new Error('ВБ не вернул дневной лимит кампании.');
+  if (!limit.enabled) return { settings: [{ name: 'Дневной лимит', value: 'Выключен' }] };
+  const currency = text(limit.currency);
+  const amounts = [['dailyLimit', 'Дневной лимит'], ['spentToday', 'Потрачено сегодня'], ['requiredLimit', 'Рекомендуемый дневной лимит']] as const;
+  return { settings: [
+    ...amounts.flatMap(([key, name]) => {
+      const amount = number(limit[key]);
+      if (amount === null || (key === 'requiredLimit' && limit.valid !== false)) return [];
+      const value = currency === 'RUB' ? rubles(amount, 100) :
+        [(amount / 100).toLocaleString('ru-RU', { maximumFractionDigits: 2 }), currency].filter(Boolean).join(' ');
+      return [{ name, value }];
+    }),
+    ...(typeof limit.carryOverEnabled === 'boolean' ? [{ name: 'Перенос остатка дневного лимита', value: limit.carryOverEnabled ? 'Включён' : 'Выключен' }] : []),
+  ] };
+}
+
 export async function loadCampaignDetails(platform: 'ozon' | 'wildberries', credentials: OzonStoreCredentials, campaignId: string, mode?: string, strategy = ''): Promise<CampaignDetailsData> {
   if (!/^[1-9]\d{0,19}$/.test(campaignId)) throw new Error('Некорректный номер кампании.');
   if (platform === 'wildberries') {

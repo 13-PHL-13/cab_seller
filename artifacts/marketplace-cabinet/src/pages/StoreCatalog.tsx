@@ -158,6 +158,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
   const query = new URLSearchParams(useSearch());
   const [filter, setFilter] = useState(() => query.get('article') ?? "");
   const [shop, setShop] = useState(() => query.get('store') ?? "");
+  const [sorting, setSorting] = useState("stock");
   const [loadingError, setLoadingError] = useState("");
   const [interactionError, setInteractionError] = useState("");
   const [edit, setEdit] = useState<{ card: StoreCatalogCard; type: "link" | "visibility"; value: string } | null>(null);
@@ -165,13 +166,14 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
   const [wholesaleCard, setWholesaleCard] = useState<StoreCatalogCard>();
   const [saving, setSaving] = useState(false);
   const withBuyerPrices = view === "prices";
+  const withStock = view === "catalog";
 
   useEffect(() => {
     const controller = new AbortController();
     let timer: number | undefined;
     const load = async () => {
       try {
-        const catalog = await getStoreCatalog(controller.signal, withBuyerPrices);
+        const catalog = await getStoreCatalog(controller.signal, withBuyerPrices, withStock);
         if (controller.signal.aborted) return;
         setData(catalog);
         setLoadingError("");
@@ -182,7 +184,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
     };
     void load();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [withBuyerPrices]);
+  }, [withBuyerPrices, withStock]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -194,7 +196,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
       if (type === "link") await setStoreCatalogLink(card.storeId, card.sellerSku, value || null);
       else await setStoreCatalogVisibility(card.storeId, card.sellerSku, !card.archived);
       setEdit(null);
-      setData(await getStoreCatalog(undefined, withBuyerPrices));
+      setData(await getStoreCatalog(undefined, withBuyerPrices, withStock));
     } catch (error) {
       setInteractionError(error instanceof Error ? error.message : "Не удалось сохранить изменение.");
     } finally { setSaving(false); }
@@ -225,6 +227,17 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
     current.push(card);
     groups.set(key, current);
   }
+  const countStock = (cards: StoreCatalogCard[]) => {
+    const known = cards.flatMap(card => typeof card.availableStock === "number" ? [card.availableStock] : []);
+    return known.length ? known.reduce((sum, value) => sum + value, 0) : null;
+  };
+  const sortedGroups = [...groups].map(([id, cards]) => ({ id, cards, stock: countStock(cards) })).sort((a, b) => {
+    const first = a.cards[0]!, second = b.cards[0]!;
+    const byName = (first.productName ?? first.cardName).localeCompare(second.productName ?? second.cardName, "ru", { numeric: true });
+    if (sorting === "article") return (first.productSku ?? first.sellerSku).localeCompare(second.productSku ?? second.sellerSku, "ru", { numeric: true }) || byName;
+    if (sorting === "stock") return (b.stock ?? -1) - (a.stock ?? -1) || byName;
+    return byName;
+  });
 
   function renderCard(card: StoreCatalogCard) {
     const location = shopMap.get(card.storeId);
@@ -234,6 +247,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
       <CatalogPhoto image={card.image} />
       <span>{platformName(location.marketplace)} · {location.name}</span>
       <span>{card.sellerSku} {card.manual && <small>Связь задана вручную</small>}</span>
+      {withStock && <span>Доступно {card.availableStock == null ? "—" : card.availableStock + " шт."}{card.stockPartial && card.availableStock != null && " · по доступным складам"}</span>}
       {url && <a href={url} target="_blank" rel="noopener noreferrer">Открыть на витрине ↗</a>}
       {data?.canEdit && !card.archived && /^[1-9]\d{0,15}$/.test(card.externalId) &&
         <Link className="btn btn-outline btn-sm" href={"/products/photo-tests?" + new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId })}>Сравнить два фото</Link>}
@@ -248,6 +262,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
 
   if (view === "overview") {
     const branches = [
+      { title: "A/B-тест главного фото", path: "/products/photo-tests", detail: "Выберите товар и сравните два варианта по кликам и показам" },
       { title: "Каталог", path: "/products/catalog", detail: data ? groups.size + " товаров с карточками в магазинах" : "Карточки товаров и связи с каталогом" },
       ...(data?.canSeeFinance ? [{ title: "Цены", path: "/products/prices", detail: visible.filter(card => Number(card.sellerPrice) > 0).length + " карточек с ценой продавца" }] : []),
       { title: "Архив и корзина", path: "/products/archive", detail: data ? data.cards.filter(card => card.archived).length + " скрытых карточек" : "Архив Ozon и корзина ВБ" },
@@ -271,7 +286,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
     <header className="page-header">
       <div><h1>{view === "catalog" ? "Каталог" : view === "prices" ? "Цены" : view === "archive" ? "Архив и корзина" : "История цен"}</h1></div>
       {view === "catalog" && <div className="header-actions">
-        <Link className="btn btn-outline" href="/products/photo-tests">Тесты главного фото</Link>
+        <Link className="btn btn-outline" href="/products/photo-tests">A/B-тест главного фото</Link>
         {data?.canEdit && <Link className="btn btn-primary" href="/products/new">Создать товар</Link>}
       </div>}
     </header>
@@ -286,6 +301,9 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
           <label>Поиск <input value={filter} onChange={event => setFilter(event.target.value)} placeholder="Название или артикул" /></label>
           <label>Магазин <select value={shop} onChange={event => setShop(event.target.value)}><option value="">Все магазины</option>{data.shops.map(item =>
             <option value={item.id} key={item.id}>{platformName(item.marketplace)} · {item.name}</option>)}</select></label>
+          {withStock && <label>Сортировка <select value={sorting} onChange={event => setSorting(event.target.value)}>
+            <option value="stock">Сначала больше остатков</option><option value="name">По названию</option><option value="article">По артикулу</option>
+          </select></label>}
         </div>
         <details><summary>Загрузка товаров</summary>
           {data.shops.length ? <ul>{data.shops.map(item => <li key={item.id}>{platformName(item.marketplace)} · {item.name} — {item.error ??
@@ -294,13 +312,14 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
         </details>
       </section>
       <section className="card">
-        {(view === "catalog" || view === "archive") && [...groups].map(([key, cards]) => {
+        {(view === "catalog" || view === "archive") && sortedGroups.map(({ id: key, cards, stock }) => {
           const ordered = [...cards].sort((a, b) => Number(shopMap.get(b.storeId)?.marketplace === "wildberries")
             - Number(shopMap.get(a.storeId)?.marketplace === "wildberries") || (data.shops.findIndex(shop => shop.id === a.storeId) - data.shops.findIndex(shop => shop.id === b.storeId)));
           const first = ordered[0]!;
           const image = ordered.find(card => card.image)?.image;
           return <details key={key} className="section-data-action">
-            <summary><CatalogPhoto image={image} />{first.productName ?? first.cardName} · {first.productSku ?? first.sellerSku} · {cards.length} {cards.length === 1 ? "карточка" : cards.length < 5 ? "карточки" : "карточек"}</summary>
+            <summary><CatalogPhoto image={image} />{first.productName ?? first.cardName} · {first.productSku ?? first.sellerSku} · {cards.length} {cards.length === 1 ? "карточка" : cards.length < 5 ? "карточки" : "карточек"}
+              {withStock && <strong> · {stock === null ? "Остатки уточняются" : "Доступно " + stock + " шт." + (cards.some(card => card.stockPartial || card.availableStock == null) ? " по доступным данным" : "")}</strong>}</summary>
             {first.productId && <Link href={`/products/card/${first.productId}`}>Открыть товар</Link>}
             <ul className="catalog-store-cards">{ordered.map(renderCard)}</ul>
           </details>;

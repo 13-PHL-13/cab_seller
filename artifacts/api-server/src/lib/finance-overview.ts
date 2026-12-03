@@ -13,6 +13,7 @@ export type FinanceOverviewDay = {
   revenue: number | null;
   expenses: number | null;
   cost: number | null;
+  estimatedCost?: number;
   articles: FinanceArticle[];
   missingCost: Array<{ sku: string; date: string; quantity: number }>;
 };
@@ -20,7 +21,7 @@ const round = (value: number) => Math.round(value * 100) / 100;
 const clean = (text: string) => text.trim().toLocaleLowerCase('ru-RU');
 const validCurrency = (value: unknown) => typeof value === 'string' && ['RUB', 'RUR', '643'].includes(value.toUpperCase());
 
-export function historicalWbCosts(day: WbFinanceDay, links: ProductLink[], history: CostEntry[]) {
+export function historicalProductCosts(day: Pick<WbFinanceDay, 'items' | 'itemsComplete'>, links: ProductLink[], history: CostEntry[]) {
   const bySku = new Map<string, Set<string>>();
   const byExternalId = new Map<string, Set<string>>();
   const byProduct = new Map<string, CostEntry[]>();
@@ -66,14 +67,19 @@ export function financeOverviewDays(report: WildberriesFinanceResult | OzonFinan
   if (report.currency && !validCurrency(report.currency)) return [];
   if (report.marketplace === 'wildberries') return report.dashboardDaily?.map(day => ({
     date: day.date, sales: day.sales, returns: day.returns, revenue: day.revenue, expenses: day.expenses,
-    ...historicalWbCosts(day, links, history), articles: wbArticles(day),
+    ...historicalProductCosts(day, links, history), articles: wbArticles(day),
   })) ?? [];
-  return report.dailyDashboard?.map(day => ({
-    date: day.date, sales: day.sales ?? null, returns: day.returns ?? null, revenue: day.revenue,
-    expenses: day.expenses,
-    cost: day.revenue === 0 && day.sales === 0 && day.returns === 0 ? 0 : null,
-    missingCost: [], articles: day.expenseBreakdown?.articles.map(article => ({ key: article.key, title: article.label, amount: article.amount })) ?? [],
-  })) ?? [];
+  return report.dailyDashboard?.map(day => {
+    const estimate = day.accruedSales ? historicalProductCosts(day.accruedSales, links, history) : undefined;
+    return {
+      date: day.date, sales: day.sales ?? null, returns: day.returns ?? null, revenue: day.revenue,
+      expenses: day.expenses,
+      cost: day.revenue === 0 && day.sales === 0 && day.returns === 0 && day.accruedSales?.itemsComplete !== false ? 0 : null,
+      ...(estimate?.cost != null && { estimatedCost: estimate.cost }),
+      missingCost: estimate?.missingCost ?? [],
+      articles: day.expenseBreakdown?.articles.map(article => ({ key: article.key, title: article.label, amount: article.amount })) ?? [],
+    };
+  }) ?? [];
 }
 
 const jsonObject = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value)

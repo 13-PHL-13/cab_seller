@@ -6,7 +6,7 @@ import { downloadAttachment } from '@/lib/download-attachment';
 type Action = { id: number; title: string; status: string; type: string; active: boolean | null;
   from: string; to: string; count: number | null; discount: number | null; discountType: string;
   budget?: number | null; spent?: number | null; minimumOrder?: number | null };
-type Product = { id: number | null; article: string; title: string; currency: string; price?: number | null; actionPrice?: number | null };
+type Product = { id: number | null; article: string; title: string; currency: string; price?: number | null; actionPrice?: number | null; placementCost?: number };
 type Report = { actions?: Action[]; products?: Product[]; total?: number | null; next?: number | null;
   canEdit?: boolean; waiting?: boolean; error?: string; sync?: { stale: boolean; state: string } };
 const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
@@ -66,6 +66,10 @@ function ProductList({ path, action }: { path: string; action: Action }) {
       columns={[
         { key: 'title', title: 'Товар', value: product => product.title },
         { key: 'article', title: 'Артикул', value: product => product.article },
+        ...(data.products.some(product => product.placementCost !== undefined) ? [{
+          key: 'placementCost', title: 'Платное размещение', numeric: true, value: (product: Product) => product.placementCost,
+          render: (product: Product) => price(product.placementCost, 'RUB'),
+        }] : []),
         ...(data.products.some(product => product.price !== undefined) ? [
           { key: 'price', title: 'Базовая цена', value: (product: Product) => product.price, numeric: true,
             render: (product: Product) => price(product.price, product.currency) },

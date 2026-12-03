@@ -302,22 +302,28 @@ function OrdersTable({ items, finance, preview }: { items: Row[]; finance: boole
 }
 
 function Reasons({ items, preview }: { items: Row[]; preview?: boolean }) {
-  const rows = (["cancelled", "refusal", "return"] as const).flatMap(category => summaries(items.filter(item => item.category === category)).map(summary => {
+  const [platform, setPlatform] = useState("all");
+  const rows = ["ozon", "wildberries"].filter(value => platform === "all" || platform === value).flatMap(marketplace =>
+    (["cancelled", "refusal", "return"] as const).flatMap(category => summaries(items.filter(item => item.shop.marketplace === marketplace && item.category === category)).map(summary => {
       const counts = new Map<string, number>();
       for (const row of summary.rows) if (row.reason) counts.set(row.reason, (counts.get(row.reason) ?? 0) + row.units);
       const ordered = [...counts].sort((left, right) => right[1] - left[1]).slice(0, 5);
       const label = (entry: [string, number]) => entry[0] + " · " + Math.round(entry[1] / summary.units * 100) + "%";
-      return { key: category + summary.key, product: summary.name, units: summary.units, reasons: ordered.map(label),
+      return { key: marketplace + category + summary.key, marketplace: marketplace === "ozon" ? "Ozon" : "ВБ", product: summary.name, units: summary.units, reasons: ordered.map(label),
         event: category === "cancelled" ? "Отмена" : category === "refusal" ? "Невыкуп" : "Возврат" };
-    }));
-  return <SortableTable label="Причины отмен, невыкупов и возвратов" rows={rows} rowKey={row => row.key} limit={preview ? 5 : undefined}
+    })));
+  return <><label>Площадка <select value={platform} onChange={event => setPlatform(event.target.value)}>
+    <option value="all">Все площадки</option><option value="ozon">Ozon</option><option value="wildberries">ВБ</option>
+  </select></label>
+  {rows.length ? <SortableTable label="Причины отмен, невыкупов и возвратов" rows={rows} rowKey={row => row.key} limit={preview ? 5 : undefined}
     initialSort={{ key: "units", ascending: false }} columns={[
+      { key: "marketplace", title: "Площадка", value: row => row.marketplace },
       { key: "event", title: "Событие", value: row => row.event },
       { key: "product", title: "Товар", value: row => row.product },
       { key: "units", title: "Единиц", value: row => row.units, numeric: true },
       { key: "reason", title: "Основная причина", value: row => row.reasons[0],
         render: row => row.reasons.length ? <ReasonList labels={row.reasons} /> : "Площадка не передала причину" },
-    ]} />;
+    ]} /> : <p className="card-sub">По выбранной площадке события за период пока не получены.</p>}</>;
 }
 
 function ReasonList({ labels }: { labels: string[] }) {
@@ -455,6 +461,7 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
   const [defaultPeriod, setDefaultPeriod] = useState(period);
   const [mode, setMode] = useState(initialMode === "ABC" || initialMode === "XYZ" ? initialMode : "ABC/XYZ");
   const [query, setQuery] = useState("");
+  const [classFilter, setClassFilter] = useState(() => new URLSearchParams(window.location.search).get("class") ?? "");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const from = new Date(Date.parse(filters.to) - (period - 1) * 86400_000).toISOString().slice(0, 10);
   const { value, error } = useOrders({ ...filters, from });
@@ -506,6 +513,7 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
       : item.name },
     { key: "sku", title: "Артикул", value: item => item.sku || null },
     { key: "units", title: "Заказано, шт.", value: item => item.units, render: item => quantity(item.units), numeric: true },
+    { key: "orderDays", title: "Дней с заказами", value: item => new Set(item.rows.map(row => row.date)).size, numeric: true },
   ];
   if (value?.finance && ranked.some(item => item.amount !== null)) columns.push({ key: "amount", title: "Сумма заказов", value: item => item.amount, render: item => money(item.amount), numeric: true });
   if (showAbc) columns.push(
@@ -525,7 +533,15 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
       <small>{[mode !== "XYZ" && item.abc, mode !== "ABC" && item.xyz].filter(label => label && label !== "—").join(" · ")}</small>
     </span>
   </li>)}</ul>;
-  const filtered = ranked.filter(item => (item.name + " " + item.sku).toLocaleLowerCase("ru-RU").includes(query.trim().toLocaleLowerCase("ru-RU")));
+  const filtered = ranked.filter(item => (item.name + " " + item.sku).toLocaleLowerCase("ru-RU").includes(query.trim().toLocaleLowerCase("ru-RU")) &&
+    (!classFilter || [item.abc, item.xyz, (item.abc ?? "") + (item.xyz ?? "")].includes(classFilter)));
+  const detailHref = (group = "") => "/sales/abc-xyz?" + new URLSearchParams({
+    ...filters, days: String(period), mode, period: salesPeriod, ...(group ? { class: group } : {}),
+  });
+  const segment = (key: string) => ranked.filter(item => [item.abc, item.xyz, (item.abc ?? "") + (item.xyz ?? "")].includes(key));
+  const classNames = { A: "Основной вклад", B: "Средний вклад", C: "Небольшой вклад", X: "Ровный спрос", Y: "Умеренные колебания", Z: "Нестабильный спрос" };
+  const groupsForMode = mode === "ABC" ? ["A", "B", "C"] : mode === "XYZ" ? ["X", "Y", "Z"] :
+    showXyz ? ["AX", "AY", "AZ", "BX", "BY", "BZ", "CX", "CY", "CZ"] : ["A", "B", "C"];
   return <section className="card" id="sales-abc-xyz">
     {full ? <h1>ABC/XYZ-анализ</h1> : <h2>ABC/XYZ-анализ</h2>}
       <div className="header-actions">
@@ -533,7 +549,7 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
           setPeriod(Number(event.target.value));
           setAsk(localStorage.getItem(noPromptKey) !== "yes");
         }}>{periods.map(item => <option key={item.days} value={item.days}>{item.title}</option>)}</select>
-        <select className="select" aria-label="Таблица анализа" value={mode} onChange={event => setMode(event.target.value)}>
+        <select className="select" aria-label="Таблица анализа" value={mode} onChange={event => { setMode(event.target.value); setClassFilter(""); }}>
           {["ABC/XYZ", "ABC", "XYZ"].map(item => <option key={item}>{item}</option>)}
         </select>
       </div>
@@ -555,6 +571,22 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
       {!canCompare && ranked.length > 0 && <p className="card-sub" role="status">Показан рейтинг по загруженным заказам. Классы появятся после подтверждения периода.</p>}
       {canCompare && mode !== "ABC" && days.length < 14 && <p className="card-sub">Для XYZ нужны две полные недели.</p>}
       {value && !ranked.length && <p className="card-sub">{canCompare ? "Заказов без отмен за учтённый период нет." : "Данные для рейтинга пока недоступны."}</p>}
+      {canCompare && ranked.length > 0 && (showAbc || showXyz) && <section aria-label="Распределение товаров по группам ABC и XYZ">
+        <h3>{showAbc && showXyz ? "Матрица ассортимента" : "Группы товаров"}</h3>
+        <p className="card-sub">ABC оценивает вклад в количество заказов, XYZ — устойчивость спроса по полным неделям.</p>
+        <div className="abc-matrix">
+          {groupsForMode.map(key => {
+            const entries = segment(key);
+            const label = entries.length + " товаров · " + quantity(entries.reduce((sum, item) => sum + item.units, 0)) + " шт.";
+            const summary = <><strong>{key}</strong><span>{label}</span></>;
+            const title = key.split("").map(letter => classNames[letter as keyof typeof classNames]).join(", ");
+            return full ? <button key={key} type="button" title={title} disabled={!entries.length}
+              aria-pressed={classFilter === key} onClick={() => setClassFilter(value => value === key ? "" : key)}>{summary}</button>
+              : entries.length ? <Link key={key} href={detailHref(key)} title={title}>{summary}</Link> : <span key={key} title={title}>{summary}</span>;
+          })}
+        </div>
+        {full && classFilter && <button type="button" className="btn btn-outline" onClick={() => setClassFilter("")}>Все группы</button>}
+      </section>}
       {full && ranked.length > 0 && <>
         <p className="card-sub">ABC показывает вклад товара в заказанное количество. XYZ оценивает стабильность заказов по полным неделям.</p>
         <label>Найти товар <input className="select" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название или артикул" /></label>
@@ -567,7 +599,7 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
           <div><h3>Больше всего заказали</h3>{shortlist(ranked.slice(0, 5))}</div>
           <div><h3>Меньше всего заказали</h3>{shortlist(ranked.slice(-5).reverse())}</div>
         </div>
-        <Link className="btn btn-card-action" href={"/sales/abc-xyz?" + new URLSearchParams({ ...filters, days: String(period), mode, period: salesPeriod })}>Подробнее об ABC/XYZ →</Link>
+        <Link className="btn btn-card-action" href={detailHref()}>Подробнее об ABC/XYZ →</Link>
       </>}
   </section>;
 }

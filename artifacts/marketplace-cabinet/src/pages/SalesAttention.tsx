@@ -12,20 +12,26 @@ type Group = {
   error?: string;
 };
 type Shop = { id: number; marketplace: string; name: string; groups: Group[]; error?: string; sync?: { stale: boolean };
+  pickup?: { count: number | null; partial?: boolean; detail?: string } | null;
   placement?: { from?: string; to?: string; amount: number | null; detail?: string } | null };
 const title = (kind: Group["kind"]) => kind === "cancellations" ? "Отмены к рассмотрению" : "Возвраты к рассмотрению";
 const shopName = (shop: Shop) => `${shop.marketplace === "ozon" ? "Ozon" : "ВБ"} · ${shop.name}`;
+const dateLabel = (day: string) => day.split("-").reverse().join(".");
 const hasNoRequests = (group: Group) => group.total === 0 && group.items.length === 0 && !group.error;
 
 function PlacementLine({ shop }: { shop: Shop }) {
   if (!shop.placement) return null;
   return <div className="attention-line">
     <Link href={`/inventory/ozon-placement/${shop.id}`}>Стоимость размещения Ozon FBO →</Link>
-    <span>{shop.placement.amount === null ? shop.placement.detail || "Начисления уточняются" : money(shop.placement.amount)}</span>
+    <span>{shop.placement.amount === null ? shop.placement.detail || "Начисления уточняются" : money(shop.placement.amount)}
+      {shop.placement.from && shop.placement.to && <small className="card-sub"> · {dateLabel(shop.placement.from)} — {dateLabel(shop.placement.to)}</small>}</span>
   </div>;
 }
 
-export default function SalesAttention({ dashboard, platform, store }: { dashboard?: boolean; platform: string; store: string }) {
+export default function SalesAttention({ dashboard, platform, store, financeAlerts = [] }: {
+  dashboard?: boolean; platform: string; store: string;
+  financeAlerts?: { id: number; name: string; amount: number; period: string; href: string }[];
+}) {
   const [shops, setShops] = useState<Shop[] | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -47,18 +53,27 @@ export default function SalesAttention({ dashboard, platform, store }: { dashboa
       clear: shop.groups.filter(hasNoRequests),
     })) ?? [];
     const alerts = byStore.filter(({ shop, requests }) => requests.length || shop.error || shop.sync?.stale ||
-      (shop.placement && (shop.placement.amount !== 0 || shop.placement.detail)));
+      (shop.placement && (shop.placement.amount !== 0 || shop.placement.detail)) ||
+      (shop.pickup && (shop.pickup.count !== 0 || shop.pickup.partial)));
     const clear = byStore.filter(({ shop, clear }) => clear.length || shop.placement?.amount === 0 && !shop.placement.detail);
     return <section className="card dashboard-attention" id="sales-attention">
       <h2 className="attention-heading"><CircleAlert size={20} aria-hidden="true" />Требует внимания</h2>
       {error && <p className="card-sub" role="status">{error}</p>}
       {!shops && !error && <p className="card-sub" role="status">Проверяем заявки магазинов…</p>}
-      {shops && !alerts.length && <p className="card-sub">По доступным данным срочных действий нет.</p>}
+      {shops && !alerts.length && !financeAlerts.length && <p className="card-sub">По доступным данным срочных действий нет.</p>}
+      {financeAlerts.map(item => <div className="attention-line" key={item.id}>
+        <Link href={item.href}>{item.name} · расходы выше выручки →</Link>
+        <span>{money(item.amount)} · {item.period}</span>
+      </div>)}
       {alerts.map(({ shop, requests }) => <div className="attention-shop" key={shop.id}>
         <h3>{shopName(shop)}</h3>
         {shop.error && <p className="card-sub">{shop.error}</p>}
         {shop.sync?.stale && <p className="card-sub">Заявки обновляются.</p>}
         {shop.placement && (shop.placement.amount !== 0 || shop.placement.detail) && <PlacementLine shop={shop} />}
+        {shop.pickup && (shop.pickup.count !== 0 || shop.pickup.partial) && <div className="attention-line">
+          <Link href={'/inventory?section=pickup-returns&store=' + shop.id}>Возвраты к получению →</Link>
+          <span>{shop.pickup.count === null ? shop.pickup.detail : shop.pickup.partial ? `В последней доступной выгрузке · ${shop.pickup.count}` : shop.pickup.count}</span>
+        </div>}
         {requests.map(group => <div className="attention-line" key={group.kind}>
           <span>{title(group.kind)} · {group.error ? "Нет данных" : group.total ?? (group.items.length ? `Показано ${group.items.length}` : "Уточняем количество")}</span>
           {group.error && <span className="card-sub">{group.error}</span>}

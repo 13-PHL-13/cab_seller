@@ -20,7 +20,7 @@ const wbRates = 'https://common-api.wildberries.ru/api/v1/tariffs/';
 const wbWarehouses = 'https://marketplace-api.wildberries.ru/api/v3/warehouses';
 export const ozonDeliverySources = ['ozon-logistics', 'ozon-pickup-planning', 'ozon-pickup-history'] as const;
 export const wbDeliverySources = ['wb-pickup', 'wb-dbs', 'wb-dbw'] as const;
-export const inventorySources = ['platform-stock', 'seller-stock', 'supplies', 'warehouses', 'box', 'pallet', 'return', 'removal-stock', 'removal-supply', ...ozonDeliverySources, ...wbDeliverySources] as const;
+export const inventorySources = ['platform-stock', 'seller-stock', 'supplies', 'warehouses', 'box', 'pallet', 'return', 'removal-stock', 'removal-supply', 'ozon-pvz-returns', 'wb-pvz-returns', ...ozonDeliverySources, ...wbDeliverySources] as const;
 export type InventorySource = typeof inventorySources[number];
 export const supplyDetailSources = ['summary', 'items', 'packages', 'discrepancies'] as const;
 export type SupplyDetailSource = typeof supplyDetailSources[number];
@@ -33,6 +33,27 @@ const wbSupplyStates = ['Не запланирована', 'Запланиров
 
 export function safeInventoryPage(path: string, value: unknown): unknown {
   const payload = record(value);
+  if (path === '/api/analytics/v1/item-returns' && Array.isArray(payload.report)) return {
+    count: payload.count, report: list(payload.report).map(item => ({
+      srid: item.srid, nmId: item.nmId, subjectName: item.subjectName, brand: item.brand,
+      dstOfficeAddress: item.dstOfficeAddress, readyToReturnDt: item.readyToReturnDt, completedDt: item.completedDt,
+      expiredDt: item.expiredDt, returnStatus: item.returnStatus,
+    })),
+  };
+  if (path === '/v1/returns/list' && Array.isArray(payload.returns)) return {
+    has_next: payload.has_next,
+    returns: list(payload.returns).map(item => {
+      const product = record(item.product);
+      const place = record(item.target_place);
+      const storage = record(item.storage);
+      return {
+        id: item.id, product: { offer_id: product.offer_id, name: product.name, quantity: product.quantity },
+        target_place: { name: place.name, address: place.address },
+        storage: { arrived_moment: storage.arrived_moment, tariffication_start_date: storage.tariffication_start_date,
+          utilization_forecast_date: storage.utilization_forecast_date },
+      };
+    }),
+  };
   if (/^\/api\/v3\/(?:click-collect|dbs|dbw)\/orders\/new$/.test(path)) {
     if (value === null) return null;
     return { orders: payload.orders === null ? null : Array.isArray(payload.orders) ? list(payload.orders).map(order => ({
@@ -73,7 +94,23 @@ async function request(url: string, keys: Keys, body?: object) {
   return response.status === 204 ? null : await response.json();
 }
 
+export function wbPickupReturnWindow(day: string) {
+  return { from: new Date(Date.parse(day) - 29 * 86_400_000).toISOString().slice(0, 10), to: day };
+}
+
 async function wbInventory(source: InventorySource, keys: Keys, day: string): Promise<Page> {
+  if (source === 'wb-pvz-returns') {
+    const { from, to } = wbPickupReturnWindow(day);
+    const query = new URLSearchParams({ dateFrom: from, dateTo: to, status: 'active', limit: '1000', offset: '0' });
+    const page = record(await request('https://seller-analytics-api.wildberries.ru/api/analytics/v1/item-returns?' + query, keys));
+    const rows = list(page.report);
+    return { rows: rows.filter(item => str(item.returnStatus).trim().toLocaleLowerCase('ru-RU') === 'готов к выдаче' &&
+      !item.completedDt && (!item.expiredDt || str(item.expiredDt).slice(0, 10) >= to)).map(item => ({
+      id: str(item.srid), article: str(item.nmId), title: [str(item.subjectName), str(item.brand)].filter(Boolean).join(' · '),
+      destination: str(item.dstOfficeAddress), date: str(item.readyToReturnDt).slice(0, 10),
+      deadline: str(item.expiredDt).slice(0, 10), status: str(item.returnStatus),
+    })), more: rows.length === 1000 || Number(page.count) > rows.length };
+  }
   if (source === 'wb-pickup' || source === 'wb-dbs' || source === 'wb-dbw') {
     const kind = source === 'wb-pickup' ? 'click-collect' : source === 'wb-dbs' ? 'dbs' : 'dbw';
     const response = await request('https://marketplace-api.wildberries.ru/api/v3/' + kind + '/orders/new', keys);
@@ -121,6 +158,36 @@ async function wbInventory(source: InventorySource, keys: Keys, day: string): Pr
 }
 
 async function ozonInventory(source: InventorySource, keys: Keys, from: string, to: string): Promise<Page> {
+  if (source === 'ozon-pvz-returns') {
+    const rows = new Map<string, Row>();
+    const cursors = new Set([0]);
+    let lastId = 0;
+    for (let pageNumber = 0; pageNumber < 5; pageNumber++) {
+      const page = record(await request(ozon + '/v1/returns/list', keys, {
+        filter: { visual_status_name: 'ArrivedAtReturnPlace' }, limit: 500, last_id: lastId,
+      }));
+      const items = list(page.returns);
+      for (const item of items) {
+        const id = str(item.id);
+        if (!id) throw new Error('Ozon не передал номер возврата.');
+        const product = record(item.product);
+        const place = record(item.target_place);
+        const storage = record(item.storage);
+        rows.set(id, {
+          id, article: str(product.offer_id), title: str(product.name), quantity: num(product.quantity),
+          destination: [str(place.name), str(place.address)].filter(Boolean).join(' · '),
+          date: str(storage.arrived_moment).slice(0, 10), paidFrom: str(storage.tariffication_start_date).slice(0, 10),
+          deadline: str(storage.utilization_forecast_date).slice(0, 10),
+        });
+      }
+      if (page.has_next !== true) return { rows: [...rows.values()] };
+      const nextId = Number(items.at(-1)?.id);
+      if (!Number.isSafeInteger(nextId) || nextId <= 0 || cursors.has(nextId)) break;
+      cursors.add(nextId);
+      lastId = nextId;
+    }
+    return { rows: [...rows.values()], more: true };
+  }
   if (source === 'ozon-logistics') {
     const info = record(await request(ozon + '/v1/seller/ozon-logistics/info', keys, {}));
     if (typeof info.ozon_logistics_enabled !== 'boolean') throw new Error('Ozon не передал состояние подключения доставки.');
@@ -208,6 +275,23 @@ async function ozonInventory(source: InventorySource, keys: Keys, from: string, 
 
 export function loadInventory(platform: 'ozon' | 'wildberries', keys: Keys, source: InventorySource, from: string, to: string) {
   return platform === 'ozon' ? ozonInventory(source, keys, from, to) : wbInventory(source, keys, to);
+}
+
+export const ozonPickupBarcodeUrl = ozon + '/v1/return/giveout/get-png';
+export async function loadOzonPickupBarcode(keys: Keys, onLimit: (headers: Headers) => Promise<number>): Promise<string> {
+  const response = await providerFetch(ozonPickupBarcodeUrl, {
+    method: 'POST', body: '{}',
+    signal: AbortSignal.timeout(25_000), redirect: 'error',
+    headers: { 'Client-Id': keys.clientId ?? '', 'Api-Key': keys.apiKey, 'Content-Type': 'application/json' },
+  });
+  if (response.status === 429) throw new SyncDeferred(await onLimit(response.headers), 'provider');
+  if (!response.ok) throw new Error('Ozon вернул HTTP ' + response.status + '.');
+  const body = Buffer.from(await response.arrayBuffer());
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  if (body.length > 1_000_000) throw new Error('Ozon вернул слишком большой файл штрихкода.');
+  const image = body.subarray(0, 8).equals(signature) ? body : Buffer.from(str(record(JSON.parse(body.toString())).file_content), 'base64');
+  if (!image.subarray(0, 8).equals(signature)) throw new Error('Ozon не передал изображение штрихкода.');
+  return image.toString('base64');
 }
 
 async function wbSupplyDetail(keys: Keys, id: string, preorder: boolean, source: SupplyDetailSource): Promise<Page> {

@@ -6,7 +6,7 @@ type EditableCampaign = {
   details?: { items?: { id: string; title?: string; sellerSku?: string }[] };
 };
 type Result = { accepted: boolean; campaignId: string | null; message: string };
-type Candidate = { id: string; title?: string; sellerSku?: string };
+type Candidate = { id: string; title?: string; sellerSku?: string; placementCost?: number };
 const actions = {
   rename: "Переименовать",
   dates: "Изменить даты",
@@ -61,7 +61,7 @@ function CampaignPicker({ shop, campaign, selected, onSelect }: {
         !visible?.length ? <p>Подходящие товары не найдены.</p> : <ul>
           {visible.map(item => <li key={item.id}><label><input type="checkbox" checked={draft.includes(item.id)}
             onChange={event => { const checked = event.target.checked; setDraft(previous => checked ? [...previous, item.id] : previous.filter(id => id !== item.id)); }} />
-            {[item.title, item.sellerSku, item.id].filter(Boolean).join(" · ")}</label></li>)}
+            {[item.title, item.sellerSku, item.id, item.placementCost !== undefined ? "Платное размещение" : ""].filter(Boolean).join(" · ")}</label></li>)}
         </ul>}
       <div className="header-actions">
         <button type="button" className="btn btn-outline" onClick={() => dialog.current?.close()}>Закрыть</button>
@@ -80,9 +80,22 @@ export default function CampaignEditor(props: EditorProps) {
   </details>;
   const commands = props.campaign.commands ?? [];
   if (!commands.length) return <p className="card-sub">Для этой кампании площадка не предоставляет действий через API.</p>;
-  return <div className="campaign-edit-grid">
-    {commands.map(command => <CampaignForm {...props} key={command} command={command} />)}
-  </div>;
+  return <CampaignManagement {...props} commands={commands} initial={commands[0]!} />;
+}
+
+function CampaignManagement(props: EditorProps & { commands: CampaignAction[]; initial: CampaignAction }) {
+  const { commands, initial } = props;
+  const [selected, select] = useState(initial);
+  const current = commands.includes(selected) ? selected : initial;
+  return <section className="campaign-management">
+    <h3>Управление кампанией</h3>
+    <label>Действие <select value={current} onChange={event => select(event.target.value as CampaignAction)}>
+      {commands.map(command => <option key={command} value={command}>
+        {command === "budget" && props.shop.marketplace === "wildberries" ? "Пополнить бюджет" : actions[command]}
+      </option>)}
+    </select></label>
+    <CampaignForm {...props} key={current} command={current} />
+  </section>;
 }
 
 function CampaignForm({ shop, campaign, onCreated, command }: EditorProps & { command: CampaignAction | "create" }) {
@@ -151,11 +164,11 @@ function CampaignForm({ shop, campaign, onCreated, command }: EditorProps & { co
         <label><input type="checkbox" name="zones" value="recommendations" defaultChecked={campaign?.placements?.includes("recommendations") ?? false} /> Рекомендации</label>
       </fieldset>}
       {command === "add" && campaign && <CampaignPicker shop={shop} campaign={campaign} selected={selected} onSelect={setSelected} />}
-      {products && command !== "add" && (productChoices?.length ? <label>Товары кампании
-        <select name="selectedProduct" multiple size={Math.min(productChoices.length + 1, 6)} required>
-          {productChoices.map(item => <option key={item.id} value={item.id}>{[item.title, item.sellerSku, item.id].filter(Boolean).join(" · ")}</option>)}
-        </select>
-      </label> : <label>{wb ? "Артикулы ВБ (nmID)" : "SKU Ozon"}
+      {products && command !== "add" && (productChoices?.length ? <fieldset className="campaign-product-options">
+        <legend>Товары кампании</legend>
+        {productChoices.map(item => <label key={item.id}><input type="checkbox" name="selectedProduct" value={item.id} />
+          <span>{item.title || item.sellerSku || item.id}{item.sellerSku && item.title && <small>{item.sellerSku}</small>}</span></label>)}
+      </fieldset> : <label>{wb ? "Артикулы ВБ (nmID)" : "SKU Ozon"}
         <textarea name="products" placeholder="Через пробел или с новой строки" rows={3} required />
       </label>)}
       {command === "dates" && <><label>Новая дата начала <input type="date" name="from" /></label><label>Новая дата окончания <input type="date" name="to" /></label></>}

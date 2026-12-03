@@ -203,7 +203,7 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     await workOne(planHandlers);
     const oldFinance=await sharedDataset(ozon,'finance',{from:'rollout',to:'rollout'});
     assert.equal(oldFinance.sync.state,'queued');
-    await workOne({...planHandlers,finance:async()=>({value:2,dashboardVersion:9,dashboardDiagnostics:{postingRows:0}})});
+    await workOne({...planHandlers,finance:async()=>({value:2,dashboardVersion:10,dashboardDiagnostics:{postingRows:0}})});
     assert.equal((await sharedDataset(ozon,'finance',{from:'rollout',to:'rollout'})).sync.state,'ready');
     // A change of calendar window keeps saved days visible while new jobs are queued.
     await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');

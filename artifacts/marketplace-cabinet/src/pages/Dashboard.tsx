@@ -444,9 +444,10 @@ function Block({
     </section>
   );
 }
-export default function DashboardPage({ storeId, view = "dashboard" }: {
+export default function DashboardPage({ storeId, view = "dashboard", embedded = false }: {
   storeId?: string;
   view?: "dashboard" | "sales" | "funnel";
+  embedded?: boolean;
 } = {}) {
   const search = useSearch(),
     initial = new URLSearchParams(search);
@@ -999,6 +1000,13 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
     stores: chosen.stores.filter((s) => own.some((o) => o.id === s.id)),
     coverage: keys.map(key=>({metric:key,excluded:metricCoverage(own,chosen,key).excluded})),
   });
+  if (embedded) return <div className="prototype-dashboard">
+    <h2>Воронка ВБ</h2>
+    {loading ? <p role="status">Загружаем воронку…</p> : wbStores.length ? <>
+      {funnelMetrics(wbStores, funnelPeriods.chartWindow, funnelPeriods.chartPrevious)}
+      {chart("funnel", wbStores, "funnel-total", false, funnelPeriods)}
+    </> : <p className="card-sub">Данные магазина пока недоступны.</p>}
+  </div>;
   return (
     <div
       id="dashboard-view"
@@ -1134,7 +1142,15 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
           <a href="/settings">Магазины и подключения →</a>
         </div>
       )}
-      {view === "dashboard" && selected.length > 0 && <SalesAttention dashboard platform={platform} store={store} />}
+      {view === "dashboard" && selected.length > 0 && <SalesAttention dashboard platform={platform} store={store}
+        financeAlerts={canFinance ? selected.flatMap(shop => {
+          const result = shopExpenseComparison(financeOverview, financeOverview?.shops.find(item => item.id === shop.id));
+          if (result.revenue === null || result.expenses === null || result.expenses <= result.revenue) return [];
+          return [{ id: shop.id, name: platformName(shop.marketplace) + " · " + shop.storeName,
+            amount: sumAmounts([result.expenses, -result.revenue]),
+            period: result.days === result.totalDays ? financePeriodTitle : financePeriodTitle + ` · учтено ${result.days} из ${result.totalDays} дней`,
+            href: "#store-" + shop.id + "-revenue" }];
+        }) : []} />}
       {view !== "funnel" && (() => {
         const kind = "orders";
         const graphStores = selected;
@@ -1426,12 +1442,22 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                         small
                       >
                         <p className="card-sub finance-period-label">{financePeriodTitle}</p>
+                        <p className={"store-revenue store-margin" + ((finance.margin ?? 0) < 0 ? " store-balance-deficit" : "")}>
+                          Маржа <FinanceValue value={finance.margin} />
+                        </p>
                         <p className="store-revenue">
                           Выручка: <FinanceValue value={finance.revenue} />
                           <Change value={finance.revenue} previous={financeBaseline([s],'revenue')} title={financeComparisonTitle} />
                         </p>
                         <StoreBalanceSummary result={comparison} />
+                        {isOzon && comparison.costEstimate && <p className="store-finance-note">
+                          Оценка маржи по дате начисления · {money(comparison.costEstimate.margin)}.
+                          Себестоимость {money(comparison.costEstimate.cost)} · учтено {comparison.costEstimate.days} из {comparison.totalDays} дн.
+                        </p>}
                         <Waterfall finance={{ ...finance, cost: storeMargin?.cost ?? null }} name={s.storeName} isOzon={isOzon} breakdown={ozonBreakdown} />
+                        {isOzon && finance.margin === null && finance.revenue !== null && <p className="store-finance-note">
+                          Для маржи нужны подтверждённые продажи по товарам и их себестоимость на дату продажи.
+                        </p>}
                         {storeMargin?.cost == null && <CostWarning />}
                         <div className="profitability">
                           <span>Рентабельность</span>
@@ -1454,17 +1480,19 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                         {isOzon ? (
                           <OzonExpenseDetails
                             breakdown={ozonBreakdown}
+                            current={ozonReports[s.id]}
                             previous={shopFinance?.current.days.length === 30 ? previousOzonReports[s.id] : undefined}
                             from={financePrevious.from}
                             to={financePrevious.to}
                             comparisonTitle={financeComparisonTitle}
+                            storeId={s.id}
                           />
                         ) : <>
                         <div className="expenses-total">
                           <FinanceValue value={finance.expenses} />
                           {change(finance.expenses, financeBaseline([s], "expenses")) !== null && <Change value={finance.expenses} previous={financeBaseline([s], "expenses")} inverse title={financeComparisonTitle} />}
                         </div>
-                        {comparison.rows.map(({ key, title: label, amount: value, previous }) => {
+                        {[...comparison.rows].sort((a, b) => b.amount - a.amount).map(({ key, title: label, amount: value, previous }) => {
                           const share = comparison.breakdownTotal > 0 ? value / comparison.breakdownTotal * 100 : null;
                           return (
                             <div className="expense-item" key={key}>
@@ -1484,11 +1512,15 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                               {share !== null && <div className="expense-progress">
                                 <span style={{ width: Math.max(0, Math.min(100, share)) + "%", background: platformColor(s.marketplace) }} />
                               </div>}
-                              {label === "Логистика" && <p className="store-finance-note">Разбивка доставок, отмен и возвратов пока не загружена.</p>}
+                              {key === "ads" && <DeferredExpenseDetail title="Расходы по кампаниям">
+                                <ExpenseSource storeId={s.id} kind="campaigns" />
+                              </DeferredExpenseDetail>}
                             </div>
                           );
                         })}
-                        {!comparison.rows.some(row => row.key === "ads") && <p className="store-finance-note">Рекламные списания отдельной строкой в отчёте ВБ не найдены.</p>}
+                        {!comparison.rows.some(row => row.key === "ads") && <DeferredExpenseDetail title="Расходы по кампаниям">
+                          <ExpenseSource storeId={s.id} kind="campaigns" />
+                        </DeferredExpenseDetail>}
                         </>}
                       </Block>
                     </div>
@@ -1524,27 +1556,81 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
   );
 }
 function CostWarning() {
-  return <p className="cost-warning"><CircleAlert size={15} aria-hidden="true" /> Укажите себестоимость товара.</p>;
+  return <p className="cost-warning"><CircleAlert size={15} aria-hidden="true" /> <Link href="/products/minimum">Укажите себестоимость товара</Link></p>;
 }
 
-function OzonExpenseDetails({ breakdown, previous, from, to, comparisonTitle }: {
+type ExpenseDetailsResult = { from?: string; to?: string; rows?: { id?: string; name?: string; sku?: string; sellerSku?: string; amount: number }[];
+  status?: string; partial?: boolean; sync?: { stale: boolean } };
+
+function DeferredExpenseDetail({ title, children }: { title: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <details className="section-data-action" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{title}</summary>
+    {open && children}
+  </details>;
+}
+
+function ExpenseSource({ storeId, kind }: { storeId: number; kind: "campaigns" | "placement" }) {
+  const [data, setData] = useState<ExpenseDetailsResult>();
+  const [showAll, setShowAll] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: number | undefined;
+    const load = () => void request<ExpenseDetailsResult>(
+      "/api/marketplace/dashboard/" + (kind === "campaigns" ? "campaign-expenses" : "placement") + "?storeId=" + storeId,
+      { signal: controller.signal },
+    ).then(result => {
+      if (controller.signal.aborted) return;
+      setData(result);
+      if (!result.rows || result.sync?.stale) timer = window.setTimeout(load, 45_000);
+    }).catch((error: Error) => { if (!controller.signal.aborted) setData({ status: error.message }); });
+    setData(undefined);
+    load();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [storeId, kind]);
+  const rows = data?.rows?.slice().sort((a, b) => b.amount - a.amount);
+  return <>
+    <p role="status" className="store-finance-note">{!data ? "Загружаем расшифровку…" : data.status ??
+      [data.from && data.to ? dateLabel(data.from) + " — " + dateLabel(data.to) : "",
+        data.partial || data.sync?.stale ? "Показаны доступные данные" : "",
+        kind === "campaigns" ? "По статистике рекламного кабинета. Сумма может отличаться от начислений." : "По отчёту Ozon о размещении товаров."].filter(Boolean).join(" · ")}</p>
+    {rows?.length === 0 && <p className="store-finance-note">В доступной выгрузке нет строк с расходами.</p>}
+    {Boolean(rows?.length) && <ul className="ozon-expense-items">{(showAll ? rows : rows?.slice(0, 10))?.map((row, index) => <li key={row.id ?? row.sku ?? index}>
+      <span>{kind === "campaigns" && row.id ? <Link href={`/promotion/campaigns/${storeId}/${row.id}`}>{row.name} →</Link>
+        : [row.name, row.sellerSku].filter(Boolean).join(" · ") || row.sku || "Товар"}</span>
+      <FinanceValue value={row.amount} />
+    </li>)}</ul>}
+    {(rows?.length ?? 0) > 10 && <button type="button" className="btn btn-outline" aria-expanded={showAll} onClick={() => setShowAll(value => !value)}>
+      {showAll ? "Показать 10 крупнейших расходов" : `Показать все расходы · ${rows?.length}`}
+    </button>}
+    <Link className="btn btn-card-action" href={kind === "campaigns" ? `/promotion/campaigns/${storeId}` : `/inventory/ozon-placement/${storeId}`}>
+      {kind === "campaigns" ? "Перейти к настройкам кампаний" : "Открыть все расходы на размещение по товарам"} →
+    </Link>
+  </>;
+}
+
+function OzonExpenseDetails({ breakdown, current, previous, from, to, comparisonTitle, storeId }: {
   breakdown?: OzonExpenseBreakdown;
+  current?: OzonFinanceReport;
   previous?: OzonFinanceReport;
   from: string;
   to: string;
   comparisonTitle: string;
+  storeId: number;
 }) {
   if (!breakdown) return <p className="store-finance-note">Расшифровка начислений Ozon пока недоступна.</p>;
   const spending = [breakdown.expenses, breakdown.ads, breakdown.fbo];
   const amount = spending.some(value => value !== null) ? sumAmounts(spending.filter((value): value is number => value !== null)) : null;
   const priorDays = calendarDays(from, to).map(date =>
     previous?.dailyDashboard?.find(day => day.date === date)?.expenseBreakdown);
+  const currentDays = current ? calendarDays(current.from, current.to).map(date =>
+    current.dailyDashboard?.find(day => day.date === date)?.expenseBreakdown) : [];
   const previousExpense = completeSum(priorDays.map(day => day?.complete ? completeSum([day.expenses, day.ads, day.fbo]) : null));
   const articles = [
     ...breakdown.articles,
     ...(breakdown.ads === null ? [] : [{ key: "ads", label: "Реклама", amount: breakdown.ads, details: [] }]),
-    ...(breakdown.fbo === null ? [] : [{ key: "fbo", label: "Услуги FBO", amount: breakdown.fbo, details: [] }]),
-  ];
+    ...(breakdown.fbo === null ? [] : [{ key: "fbo", label: "Услуги FBO", amount: breakdown.fbo, details: breakdown.fboDetails ?? [] }]),
+  ].sort((a, b) => b.amount - a.amount);
   return <>
     <div className="expenses-total">
       <FinanceValue value={amount} />
@@ -1552,14 +1638,15 @@ function OzonExpenseDetails({ breakdown, previous, from, to, comparisonTitle }: 
       {!breakdown.complete && amount !== null && <small>По подтверждённым начислениям</small>}
     </div>
     {articles.map(article => {
-      const prior = completeSum(priorDays.map(day =>
-        !day?.complete ? null : article.key === "ads" ? day.ads : article.key === "fbo" ? day.fbo :
-          day.articles.find(entry => entry.key === article.key)?.amount ?? 0));
+      const valueOn = (day?: OzonExpenseBreakdown) => !day ? null : article.key === "ads" ? day.ads :
+        article.key === "fbo" ? day.fbo : day.articles.find(entry => entry.key === article.key)?.amount ?? (day.complete ? 0 : null);
+      const measured = currentDays.length === priorDays.length ? completeSum(currentDays.map(valueOn)) : null;
+      const prior = measured !== null && Math.round(measured * 100) === Math.round(article.amount * 100) ? completeSum(priorDays.map(valueOn)) : null;
       const share = amount !== null && amount > 0 ? article.amount / amount * 100 : null;
-      if (!article.details.length) return <div className="expense-item" key={article.key}>
+      if (!article.details.length && article.key !== "ads" && article.key !== "fbo") return <div className="expense-item" key={article.key}>
         <div className="expense-line"><span>{article.label}</span><span className="expense-amount">
           <FinanceValue value={article.amount} />
-          {breakdown.complete && change(article.amount, prior) !== null && <Change value={article.amount} previous={prior} inverse title={comparisonTitle} />}
+          {change(article.amount, prior) !== null && <Change value={article.amount} previous={prior} inverse title={comparisonTitle} />}
           {share !== null && <small>Доля расходов {quantity(share)}%</small>}
         </span></div>
         {share !== null && share > 0 && <div className="expense-progress"><span style={{ width: Math.min(100, share) + "%", background: platformColor("ozon") }} /></div>}
@@ -1570,7 +1657,7 @@ function OzonExpenseDetails({ breakdown, previous, from, to, comparisonTitle }: 
           <span className="ozon-expense-label"><ChevronDown size={14} aria-hidden="true" />{article.label}</span>
           <span className="expense-amount">
             <FinanceValue value={article.amount} />
-            {breakdown.complete && change(article.amount, prior) !== null && <Change value={article.amount} previous={prior} inverse title={comparisonTitle} />}
+            {change(article.amount, prior) !== null && <Change value={article.amount} previous={prior} inverse title={comparisonTitle} />}
             {share !== null && <small>Доля подтверждённых статей {share.toLocaleString("ru-RU", { maximumFractionDigits: 1 })}%</small>}
           </span>
           </span>
@@ -1578,9 +1665,11 @@ function OzonExpenseDetails({ breakdown, previous, from, to, comparisonTitle }: 
             <span style={{ width: Math.min(100, share) + "%", background: platformColor("ozon") }} />
           </span>}
         </summary>
-        <ul className="ozon-expense-items">
-          {article.details.map(item => <li key={item.label}><span>{item.label}</span><FinanceValue value={item.amount} /></li>)}
-        </ul>
+        {!!article.details.length && <ul className="ozon-expense-items">
+          {[...article.details].sort((a, b) => b.amount - a.amount).map(item => <li key={item.label}><span>{item.label}</span><FinanceValue value={item.amount} /></li>)}
+        </ul>}
+        {article.key === "ads" && <DeferredExpenseDetail title="Расходы по кампаниям"><ExpenseSource storeId={storeId} kind="campaigns" /></DeferredExpenseDetail>}
+        {article.key === "fbo" && <DeferredExpenseDetail title="Из них размещение по товарам"><ExpenseSource storeId={storeId} kind="placement" /></DeferredExpenseDetail>}
       </details>;
     })}
     {!breakdown.complete && <p className="store-finance-note">Для полного итога нужна сверка начислений Ozon.</p>}
@@ -1632,7 +1721,7 @@ function Waterfall({ finance, name, isOzon, breakdown }: {
   const high = Math.max(0, ...rows.map(bar => Math.max(bar.from, bar.to)));
   const span = high - low || 1;
   const y = (value: number) => 163 - (value - low) / span * 122;
-  const step = 560 / rows.length;
+  const step = 526 / rows.length;
   const barWidth = Math.min(50, step * 0.64);
   const fill = (tone: string, value: number | null) => tone === "revenue" ? "#2f7a6a" :
     tone === "margin" ? (value !== null && value < 0 ? "#ad4141" : "#83af99") :
@@ -1671,6 +1760,11 @@ function Waterfall({ finance, name, isOzon, breakdown }: {
             {bar.label.map((line, row) => <text key={line} x={x} y={186 + row * 13} textAnchor="middle" className="waterfall-label">{line}</text>)}
           </g>;
         })}
+        {finance.revenue !== null && total !== null && <>
+          {[finance.revenue, total].map((value, index) => <line key={index} x1={index === 0 ? 72 + step / 2 : 72 + step * (rows.length - 1.5)}
+            x2={616} y1={y(value)} y2={y(value)} stroke={index === 0 ? "#2f7a6a" : "#ae6843"} strokeDasharray="4 4" />)}
+          <line x1={616} x2={616} y1={y(finance.revenue)} y2={y(total)} stroke={total > finance.revenue ? "#ad4141" : "#2f7a6a"} strokeWidth={2} />
+        </>}
       </svg>
     </div>
   </>;

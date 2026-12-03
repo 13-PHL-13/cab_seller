@@ -8,7 +8,7 @@ import {getOzonSubscription,type OzonSubscription} from './ozon-subscription';
 import {SyncRejected} from './sync-context';
 import { getOzonBuyouts } from './ozon-buyouts';
 import { loadMarketplaceOrders, loadWbOrderFeed } from './marketplace-orders';
-import { loadActionProducts, loadCampaignDetails, loadMarketing, loadOzonSearchTerms, loadWbCampaignBid, loadWbSearchTerms } from './marketplace-promotion';
+import { loadActionProducts, loadCampaignDetails, loadMarketing, loadOzonSearchTerms, loadWbAdvertisingBalance, loadWbCampaignBid, loadWbDailyLimit, loadWbSearchTerms } from './marketplace-promotion';
 import { loadAttention } from './marketplace-attention';
 import { isInboxTab, loadInbox, loadChatEvents } from './marketplace-inbox';
 import { loadInventory, loadSupplyDetail } from './marketplace-inventory';
@@ -104,8 +104,10 @@ export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
     return actionId ? loadOzonSellerActionProducts(keys, actionId, Boolean(candidates), cursor) : loadOzonSellerActions(keys, page);
   },
   'campaign-details': (connection, params) => {
-    if (!params.campaignId || (connection.marketplace !== 'ozon' && connection.marketplace !== 'wildberries')) throw new Error('Не выбрана кампания.');
     const credentials = decryptCredentials<Parameters<typeof loadCampaignDetails>[1]>(connection.credentialsCiphertext);
+    if (connection.marketplace === 'wildberries' && params.campaignMode === 'billing') return loadWbAdvertisingBalance(credentials);
+    if (!params.campaignId || (connection.marketplace !== 'ozon' && connection.marketplace !== 'wildberries')) throw new Error('Не выбрана кампания.');
+    if (connection.marketplace === 'wildberries' && params.campaignMode === 'daily-limit') return loadWbDailyLimit(credentials, params.campaignId);
     if (connection.marketplace === 'wildberries' && params.campaignMode === 'bid-recommendation' && params.sku) {
       return loadWbCampaignBid(credentials, params.campaignId, params.sku);
     }

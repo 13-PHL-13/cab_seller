@@ -101,6 +101,7 @@ type AccrualType = { name: string; description: string };
 type ExpenseItem = { label: string; amount: number };
 type ExpenseArticle = ExpenseItem & { key: ExpenseGroup; details: ExpenseItem[] };
 type OzonExpenseBreakdown = {
+  fboDetails?: ExpenseItem[];
   complete: boolean;
   expenses: number | null;
   ads: number | null;
@@ -214,6 +215,7 @@ export function ozonExpenseBreakdown(rows: unknown[], types: ReadonlyMap<number,
     expenses: incomplete && !hasOrdinary ? null : ordinary.reduce((sum, key) => sum + amountOf(key), 0) / 100,
     ads: incomplete && !groups.has("ads") ? null : amountOf("ads") / 100,
     fbo: incomplete && !groups.has("fbo") ? null : amountOf("fbo") / 100,
+    fboDetails: groups.has("fbo") ? toItems(groups.get("fbo")!) : [],
     articles: ordinary.filter(key => groups.has(key)).map(key => ({
       key, label: expenseLabels[key], amount: amountOf(key) / 100, details: toItems(groups.get(key)!),
     })),
@@ -359,6 +361,31 @@ function realizedParts(rows: unknown[]) {
   };
 }
 
+function ozonAccruedSales(rows: unknown[], date: string) {
+  const items: Array<{ sellerSku: string; externalProductId: string; quantity: number; purchasedOn: string }> = [];
+  let itemsComplete = true;
+  for (const raw of rows) {
+    const row = asRecord(raw);
+    if (row.accrued_category !== 'POSTING') continue;
+    for (const rawProduct of asArray(asRecord(row.posting).products)) {
+      const product = asRecord(rawProduct);
+      const sale = amount(asRecord(asRecord(product.commission).sale_amount).amount);
+      const quantity = amount(product.quantity);
+      const sku = String(product.sku ?? '');
+      // A refund needs the cost from its original sale. The accrual date
+      // alone doesn't establish it.
+      if ((sale !== null && sale < 0) || (sale === 0 && quantity !== null && quantity > 0)) itemsComplete = false;
+      if (sale === null || sale <= 0) continue;
+      if (!/^[1-9]\d*$/.test(sku) || quantity === null || !Number.isSafeInteger(quantity) || quantity <= 0) {
+        itemsComplete = false;
+        continue;
+      }
+      items.push({ sellerSku: '', externalProductId: sku, quantity, purchasedOn: date });
+    }
+  }
+  return { items, itemsComplete };
+}
+
 // Counts only: diagnose schema coverage without exposing posting numbers,
 // SKUs, company details or raw provider responses.
 export function ozonAccrualShape(rows:unknown[]){
@@ -383,6 +410,7 @@ export function ozonDailyDashboard(rows:unknown[],from:string,to:string,types?:R
     const dailyRows = rows.filter(raw=>asRecord(raw).date===date);
     const summary = ozonDashboardFinance(dailyRows);
     return { date, ...summary, ...(summary.revenue === null ? { sales: null, returns: null } : realizedParts(dailyRows)),
+      ...(summary.revenue !== null ? { accruedSales: ozonAccruedSales(dailyRows, date) } : {}),
       ...(types && {expenseBreakdown: ozonExpenseBreakdown(dailyRows,types)}) };
   });
 }
@@ -526,7 +554,7 @@ export async function getOzonFinanceReport(
     dashboard,
     coveredThrough,
     dailyDashboard:coveredThrough ? ozonDailyDashboard(rows,from,coveredThrough,types) : undefined,
-    dashboardVersion:9,
+    dashboardVersion:10,
     expenseBreakdown:types ? ozonExpenseBreakdown(rows,types) : undefined,
     dashboardDiagnostics:ozonAccrualShape(rows),
     currency,

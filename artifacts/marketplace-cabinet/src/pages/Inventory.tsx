@@ -13,7 +13,9 @@ type Result = { shops: Shop[]; from?: string; to?: string };
 type Column = [string, string];
 const sections = [
   ['inventory-overview', 'Обзор'], ['inventory-stock', 'Остатки'], ['inventory-supplies', 'Поставки'],
-  ['inventory-warehouses', 'Склады и фулфилмент'], ['inventory-rates', 'Тарифы логистики'], ['inventory-removal', 'Вывоз и списания'],
+  ['inventory-warehouses', 'Склады и фулфилмент'], ['inventory-rates', 'Тарифы логистики'],
+  ['inventory-placement', 'Стоимость размещения Ozon'], ['inventory-pickup-returns', 'Возвраты к получению'],
+  ['inventory-removal', 'Вывоз и списания'],
 ];
 const reports: Record<string, { title: string; columns: Column[] }> = {
   'platform-stock': { title: 'Склады площадок · Ozon FBO и ВБ FBW',
@@ -52,6 +54,14 @@ const reports: Record<string, { title: string; columns: Column[] }> = {
       ['deliveryDumpSupReturnExpr', 'Невостребованный возврат']] },
   'removal-stock': { title: 'Ozon FBO · Со склада', columns: [['id', 'Номер'], ['article', 'Артикул'], ['title', 'Товар'],
     ['status', 'Статус'], ['quantity', 'Штук'], ['date', 'Дата'], ['warehouse', 'Склад'], ['destination', 'Место получения'], ['price', 'Цена доставки']] },
+  'ozon-pvz-returns': { title: 'Ozon · В пункте выдачи', columns: [
+    ['id', 'Возврат'], ['article', 'Артикул'], ['title', 'Товар'], ['quantity', 'Штук'], ['destination', 'Пункт выдачи'],
+    ['date', 'Прибыл'], ['paidFrom', 'Платное хранение с'], ['deadline', 'Плановая утилизация'],
+  ] },
+  'wb-pvz-returns': { title: 'ВБ · Готовы к получению по отчёту', columns: [
+    ['article', 'Артикул ВБ'], ['title', 'Категория и бренд'], ['destination', 'Пункт выдачи'],
+    ['status', 'Статус ВБ'], ['date', 'Готов к получению'], ['deadline', 'Хранение до'],
+  ] },
 };
 reports['removal-supply'] = { ...reports['removal-stock']!, title: 'Ozon FBO · С поставки' };
 const formatField = (value: string | number | null | undefined) => {
@@ -163,6 +173,26 @@ function StockEdit({ shop, row, close, refresh }: { shop: Shop; row: Row; close:
   </dialog>;
 }
 
+function PickupBarcode({ shop }: { shop: Shop }) {
+  const [state, setState] = useState<{ loading?: boolean; image?: string; error?: string }>({});
+  async function showBarcode() {
+    setState({ loading: true });
+    try {
+      const { image } = await workspaceRequest<{ image: string }>('/api/marketplace/inventory/ozon-pickup-barcode?storeId=' + shop.id);
+      setState({ image });
+    } catch (error) {
+      setState({ error: error instanceof Error ? error.message : 'Не удалось получить штрихкод.' });
+    }
+  }
+  return <div className="section-data-action">
+    <button type="button" className="btn btn-outline" disabled={state.loading} onClick={() => state.image ? setState({}) : void showBarcode()}>
+      {state.loading ? 'Получаем штрихкод…' : state.image ? 'Скрыть штрихкод' : 'Показать штрихкод для получения'}
+    </button>
+    {state.error && <p role="status">{state.error}</p>}
+    {state.image && <div><img style={{ maxWidth: '100%' }} src={'data:image/png;base64,' + state.image} alt={'Штрихкод для получения возвратов · ' + shop.name} /></div>}
+  </div>;
+}
+
 function InventoryReport({ source, store, overview }: { source: string; store: string;
   overview?: 'stock' | 'supplies' }) {
   const [limit, setLimit] = useState(30);
@@ -188,6 +218,8 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
         {shop.error && <p className="card-sub" role="status">{shop.error}</p>}
         {shop.sync?.stale && <p className="card-sub" role="status">Показана последняя доступная выгрузка. {shop.sync.state === 'blocked' ? 'Обновление недоступно.' : 'Отчёт обновляется.'}</p>}
         {rows?.length === 0 && <p className="card-sub">Записей по этому отбору нет.</p>}
+        {source === 'ozon-pvz-returns' && Boolean(rows?.length) && (workspace?.role === 'owner' || workspace?.role === 'admin') &&
+          <PickupBarcode shop={shop} />}
         {rows && rows.length > 0 && <SortableTable label={title + ' · ' + shop.name} rows={rows}
           rowKey={row => rows.indexOf(row)} limit={overview ? 5 : limit}
           columns={[
@@ -204,7 +236,7 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
                 && (shop.marketplace === 'ozon' ? typeof row.reserved === 'number' : Boolean(row.size))
                 && <button type="button" className="btn btn-outline" onClick={() => setEditing({ shop, row })}>Изменить остаток</button> }] : []),
           ]} />}
-        {shop.more && <p className="card-sub">Отчёт содержит первую страницу данных площадки.</p>}
+        {shop.more && <p className="card-sub">В отчёте показана часть записей площадки.</p>}
         {!overview && rows && rows.length > limit && <button className="btn btn-outline" type="button" onClick={() => setLimit(limit + 30)}>Показать ещё 30</button>}
       </div>;
     })}
@@ -321,7 +353,9 @@ export default function Inventory() {
         'inventory-stock': 'Остатки площадок и складов продавца',
         'inventory-supplies': 'Поставки к действию и расчёт пополнения',
         'inventory-warehouses': 'Склады, маршруты и вывоз с вашего склада',
-        'inventory-rates': 'Тарифы и фактические начисления',
+        'inventory-rates': 'Тарифы логистики площадок',
+        'inventory-placement': 'Фактические начисления за размещение товаров Ozon FBO',
+        'inventory-pickup-returns': 'Товары, которые можно забрать в пункте выдачи',
         'inventory-removal': 'Заявки и товары к вывозу',
       }[id]}</p>
       <Link className="btn btn-card-action" href={'/inventory?' + new URLSearchParams({ section: id.slice(10), ...(store ? { store } : {}) })}>Подробнее →</Link>
@@ -352,12 +386,17 @@ export default function Inventory() {
       <h2>Тарифы логистики</h2>
       {finance ? <>
         {['box', 'pallet', 'return'].map(source => <ExpandReport source={source} store={store} key={source} />)}
-        <h3>Фактические начисления</h3>
+      </> : <p className="card-sub">Тарифы доступны пользователям с правом просмотра финансов.</p>}
+    </section>}
+    {selectedSection === "inventory-placement" && <section className="card" id="inventory-placement">
+      <h2>Стоимость размещения Ozon</h2>
+      {finance ? <>
         {stores.filter(item => item.marketplace === 'ozon' && (!store || String(item.id) === store)).map(item =>
-          <Link className="btn btn-outline" key={item.id} href={'/inventory/ozon-placement/' + item.id + '?return=inventory'}>
+          <Link className="btn btn-card-action" key={item.id} href={'/inventory/ozon-placement/' + item.id + '?return=inventory'}>
             Стоимость размещения Ozon FBO · {item.storeName}
           </Link>)}
-      </> : <p className="card-sub">Доступ к тарифам и начислениям зависит от прав в компании.</p>}
+        {!stores.some(item => item.marketplace === 'ozon' && (!store || String(item.id) === store)) && <p>Выберите подключённый магазин Ozon.</p>}
+      </> : <p className="card-sub">Для просмотра начислений нужен доступ к финансам.</p>}
     </section>}
     {selectedSection === "inventory-removal" && <section className="card" id="inventory-removal">
       <h2>Вывоз и списания</h2>
@@ -367,6 +406,16 @@ export default function Inventory() {
         <a className="btn btn-outline" href="https://seller.ozon.ru/">Открыть кабинет Ozon</a>
         <a className="btn btn-outline" href="https://seller.wildberries.ru/">Открыть кабинет ВБ</a>
       </div>
+    </section>}
+    {selectedSection === "inventory-pickup-returns" && <section className="card" id="inventory-pickup-returns">
+      <h2>Возвраты к получению</h2>
+      {(!store || stores.some(item => String(item.id) === store && item.marketplace === 'ozon')) &&
+        <InventoryReport key={'ozon' + store} source="ozon-pvz-returns" store={store} />}
+      {(!store || stores.some(item => String(item.id) === store && item.marketplace === 'wildberries')) && <>
+        <InventoryReport key={'wb' + store} source="wb-pvz-returns" store={store} />
+        <p className="card-sub">QR-код для выдачи находится в разделе «Заказы» на сайте или в приложении Wildberries для покупателей.</p>
+        <a className="btn btn-card-action" href="https://seller.wildberries.ru/instructions/ru/ru/material/item-returns-to-seller-from-wb-warehouse">Как открыть QR-код ВБ →</a>
+      </>}
     </section>}
   </div>;
 }

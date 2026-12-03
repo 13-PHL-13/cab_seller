@@ -1,5 +1,8 @@
 .wb-planning { display: grid; gap: 10px; min-width: 0; }
 .wb-planning h3, .wb-planning p { margin: 0; }
+.wb-planning h3 { color: #126949; font-weight: 750; padding-top: .35rem; }
+.wb-heat-group { background: #e4f3ea; border: 1px solid #a8d1b9; border-radius: 4px; font: inherit; font-size: .82rem; color: #16543c; }
+.wb-heat-group[aria-pressed="true"] { background: #16634c; color: white; }
 .wb-heat-scroll { min-width: 0; max-width: 100%; overflow-x: auto; }
 .wb-heat-grid { display: grid; grid-template-columns: 33px repeat(24, minmax(29px, 1fr)); gap: 3px; min-width: 805px; padding: 2px 2px 6px; }
 .wb-heat-heading, .wb-heat-cell { display: grid; place-items: center; min-height: 30px; font-size: .82rem; }
@@ -11,6 +14,9 @@ button.wb-heat-cell { cursor: pointer; }
 .wb-photo-form { display: grid; gap: 1rem; max-width: 48rem; }
 .wb-photo-form select { width: 100%; }
 .wb-photo-form button { justify-self: start; }
+.photo-picker-list { display: grid; padding: 0; list-style: none; }
+.photo-picker-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; padding: .65rem 0; border-bottom: 1px solid #dceae1; }
+.photo-picker-list small { display: block; }
 .wb-photo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; max-width: 34rem; }
 .wb-photo-grid label { min-width: 0; }
 .wb-photo-grid input { width: 100%; }

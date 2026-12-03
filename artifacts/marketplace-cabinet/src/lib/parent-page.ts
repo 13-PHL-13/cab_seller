@@ -6,7 +6,7 @@ export function parentPage(path: string, search: string): string | undefined {
   const withPeriod = (href: string) => period === "previous" ? href + "?period=previous" : href;
   if (section === "promotion" && detail) {
     if (detail === "actions" && item && query.get("return") === "prices") return "/products/prices";
-    if (store && detail === "actions" && query.get("placement") === "1" && !item) return "/inventory/ozon-placement/" + store;
+    if (store && ["actions", "campaigns"].includes(detail) && query.get("placement") === "1" && !item) return "/inventory/ozon-placement/" + store;
     return withPeriod("/" + parts.slice(0, -1).join("/"));
   }
   if (section === "dashboard" && detail) return "/?" + new URLSearchParams({

@@ -90,6 +90,7 @@ export function syncPolicy(url: string): { group: string; interval: number; ttl:
     if (hostname === 'advert-api.wildberries.ru' && pathname === '/api/advert/v0/bids/recommendations') return { group: 'wb:ads-recommended-bid', interval: 3 * 60_000, ttl: 3600_000 };
     if (hostname === 'dp-calendar-api.wildberries.ru') return { group: 'wb:calendar', interval: 60 * 60_000, ttl: 6 * 3600_000 };
     if (pathname.includes('/sales-reports/')) return { group: 'wb:finance', interval: 12 * 3600_000, ttl: 12 * 3600_000 };
+    if (pathname === '/api/analytics/v1/item-returns') return { group: 'wb:item-returns', interval: 30 * 60_000, ttl: 3600_000 };
     if (pathname === '/api/v1/account/balance') return { group: 'wb:balance', interval: 24 * 3600_000, ttl: 24 * 3600_000 };
     if (hostname.startsWith('discounts-prices-api.')) return { group: 'wb:prices', interval: 15 * 60_000, ttl: 6 * 3600_000 };
     return { group: `wb:${hostname}`, interval: 60_000, ttl: 6 * 3600_000 };
@@ -161,6 +162,9 @@ export function assertReplaySafe(url: string, method: string): void {
     'GET https://advert-api.wildberries.ru/api/advert/v3/adverts',
     'GET https://advert-api.wildberries.ru/api/advert/v0/bids/recommendations',
     'POST https://advert-api.wildberries.ru/api/advert/v2/budget',
+    'GET https://advert-api.wildberries.ru/adv/v1/balance',
+    'GET https://advert-api.wildberries.ru/api/advert/v0/daily-limits',
+    'GET https://seller-analytics-api.wildberries.ru/api/analytics/v1/item-returns',
     'GET https://advert-api.wildberries.ru/api/advert/v4/fullstats',
     'POST https://advert-api.wildberries.ru/adv/v1/normquery/stats',
     'GET https://dp-calendar-api.wildberries.ru/api/v1/calendar/promotions',

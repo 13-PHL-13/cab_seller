@@ -4,6 +4,7 @@ export type Range = { from: string; to: string };
 type Article = { key: string; title: string; amount: number };
 export type FinanceDay = {
   date: string; sales: number | null; returns: number | null; revenue: number | null; expenses: number | null; cost: number | null;
+  estimatedCost?: number;
   articles: Article[]; missingCost: { sku: string; date: string; quantity: number }[];
 };
 export type FinancePeriod = { days: FinanceDay[]; detail?: string; waiting?: boolean; sync?: { stale: boolean; state: string; updatedAt?: string } };
@@ -117,7 +118,13 @@ export function shopExpenseComparison(data: FinanceOverview | undefined, shop: F
   const days = current.filter(day => day.revenue !== null);
   const revenue = days.length ? sumAmounts(days.map(day => day.revenue!)) : null;
   const expenses = days.length ? sumAmounts(days.map(day => day.expenses!)) : null;
-  return { rows, breakdownTotal, revenue, expenses, days: days.length, totalDays: currentDates.length };
+  const estimated = days.filter(day => day.estimatedCost != null);
+  const costEstimate = estimated.some(day => day.estimatedCost !== 0) ? {
+    cost: sumAmounts(estimated.map(day => day.estimatedCost!)),
+    margin: sumAmounts(estimated.flatMap(day => [day.revenue!, -day.expenses!, -day.estimatedCost!])),
+    days: estimated.length,
+  } : null;
+  return { rows, breakdownTotal, revenue, expenses, days: days.length, totalDays: currentDates.length, costEstimate };
 }
 
 export function bankStatement(text: string) {

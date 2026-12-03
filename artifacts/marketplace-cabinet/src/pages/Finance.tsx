@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import DashboardChart, { Change } from '@/components/DashboardChart';
+import { useCollaboration } from '@/components/CollaborationProvider';
 import { downloadAttachment } from '@/lib/download-attachment';
 import { workspaceRequest } from '@/lib/collaboration-api';
 import { createSellerExpense } from '@/lib/marketplace-api';
 import { calendarDays, change, money } from '@/lib/dashboard-model';
 import { formatDate as dateLabel } from '@/lib/format';
-import { alignedFinanceResult, bankStatement, financeMetric, financeWeeks, sumAmounts, type AmountKey, type FinanceOverview, type Range } from '@/lib/finance-overview';
+import { alignedFinanceResult, bankStatement, financeMetric, financeWeeks, shopExpenseComparison, sumAmounts, type AmountKey, type FinanceOverview, type Range } from '@/lib/finance-overview';
 import './finance.css';
 import './dashboard-prototype.css';
 
@@ -181,13 +182,14 @@ type FinanceDocumentsReport = Range & { shops: { id: number; name: string; error
   documents?: { id: string; name: string; category: string; createdAt: string; extensions: string[] }[] }[] };
 const documentsLoading = (data: FinanceDocumentsReport) => data.shops.some(shop => shop.waiting);
 
-function OzonFinanceDocuments({ stores }: { stores: { id: number; storeName: string }[] }) {
+function OzonFinanceDocuments({ stores, canCheck }: { stores: { id: number; storeName: string }[]; canCheck: boolean }) {
   const [selected, setSelected] = useState('');
   const store = stores.length === 1 ? String(stores[0]!.id) : selected;
   const today = new Date(Date.now() + 3 * 3600000).toISOString();
   const currentMonth = today.slice(0, 7);
   const [month, setMonth] = useState(() => new Date(Date.parse(currentMonth + '-01') - 86400000).toISOString().slice(0, 7));
   const [kind, setKind] = useState('mutual-settlement');
+  const checking = kind === 'realization-check';
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState(false);
@@ -219,10 +221,20 @@ function OzonFinanceDocuments({ stores }: { stores: { id: number; storeName: str
           } else setBusy(false);
           return;
         }
-        await downloadAttachment(response, 'Ozon-' + kind + '-' + month + (kind === 'marketplace-buyouts' ? '.csv' : '.xlsx'));
+        let message = 'Отчёт загружен.';
+        if (checking && response.ok) {
+          const result = await response.json() as { format: string; fields: Record<string, boolean> };
+          const names = { posting: 'номер отправления или заказа', product: 'идентификатор товара', quantity: 'количество',
+            saleDate: 'дата продажи или доставки', returnDate: 'дата возврата', operation: 'тип операции' };
+          const found = Object.entries(names).filter(([key]) => result.fields[key]).map(([, label]) => label);
+          message = 'Доступ к выгрузке подтверждён. Формат ' + result.format +
+            (found.length ? '. Найдены поля: ' + found.join(', ') + '.' : '. Заголовки требуют отдельной сверки.');
+        } else {
+          await downloadAttachment(response, 'Ozon-' + kind + '-' + month + (kind === 'marketplace-buyouts' ? '.csv' : '.xlsx'));
+        }
         if (!controller.signal.aborted) {
           setPending(false);
-          setStatus('Отчёт загружен.');
+          setStatus(message);
           setBusy(false);
         }
       } catch (error) {
@@ -252,11 +264,12 @@ function OzonFinanceDocuments({ stores }: { stores: { id: number; storeName: str
           <option value="decompensation">Отчёт о декомпенсациях</option>
           <option value="legal-sales">Реестр продаж юридическим лицам</option>
           <option value="marketplace-buyouts">Товары, выкупленные площадкой Ozon (CSV)</option>
+          {canCheck && <option value="realization-check">Позаказный отчёт о реализации — проверить доступ</option>}
         </select></label>
       </div>
       {status && <p role="status">{status}</p>}
       <button type="submit" className="btn btn-card-action" disabled={busy || !store || !month}>
-        {busy ? 'Ждём отчёт Ozon…' : pending ? 'Проверить готовность и скачать' : 'Подготовить и скачать отчёт'}
+        {busy ? 'Ждём отчёт Ozon…' : checking ? 'Проверить выгрузку' : pending ? 'Проверить готовность и скачать' : 'Подготовить и скачать отчёт'}
       </button>
     </form>
   </details>;
@@ -304,6 +317,7 @@ function WbFinanceDocuments({ store }: { store: string }) {
 }
 
 export default function Finance() {
+  const { workspace } = useCollaboration();
   const [, navigate] = useLocation();
   const query = new URLSearchParams(useSearch());
   const store = query.get('store') ?? '';
@@ -369,11 +383,17 @@ export default function Finance() {
         {days.length > 0 && <p className="card-sub">Даты с выручкой · {dateLabel(days[0])} — {dateLabel(days.at(-1)!)} · {days.length} из {calendarDays(data.current.from, data.current.to).length} дн.</p>}
         {revenue?.current !== null && !revenue?.completeCurrent && <p className="card-sub">Выручка показана по имеющимся начислениям.</p>}
         {profit !== null && result?.cost === null && <p className="finance-cost-warning">
-          Без учета себестоимости товаров. <Link href="/products/minimum">Укажите себестоимость!</Link>
+          Без учёта себестоимости товаров. <Link href="/products/minimum">Укажите себестоимость товара</Link>
         </p>}
         {profit !== null && !result?.complete && <p className="card-sub">Результат рассчитан по датам и магазинам, где есть и выручка, и расходы площадок.</p>}
         {profit !== null && result?.ownIncluded === null && <p className="card-sub">Собственные расходы компании в этот результат не входят.</p>}
         {profit === null && <p className="card-sub">Для расчёта прибыли нужны подтверждённые начисления, себестоимость на дату продажи и собственные расходы по выбранному охвату.</p>}
+        {data.shops.filter(shop => shop.marketplace === 'ozon').flatMap(shop => {
+          const { costEstimate, totalDays } = shopExpenseComparison(data, shop);
+          return costEstimate ? [<p className="card-sub" key={shop.id}>
+            Ozon · {shop.name} · оценка маржи по дате начисления {money(costEstimate.margin)}, учтено {costEstimate.days} из {totalDays} дн.
+          </p>] : [];
+        })}
         {!data.shops.length && <p className="card-sub">Доступных магазинов нет.</p>}
         <div className="finance-rows">
           {metrics.map(([key, label]) => {
@@ -467,7 +487,8 @@ export default function Finance() {
     {section === 'finance-documents' && <section className="card" id="finance-documents">
       <h2>Документы и отчёты</h2>
       {platform !== 'ozon' && <WbFinanceDocuments store={store} />}
-      {platform !== 'wildberries' && <OzonFinanceDocuments key={store} stores={stores.filter(item => item.marketplace === 'ozon' && (!store || String(item.id) === store))} />}
+      {platform !== 'wildberries' && <OzonFinanceDocuments key={store} canCheck={workspace?.role === 'owner' || workspace?.role === 'admin'}
+        stores={stores.filter(item => item.marketplace === 'ozon' && (!store || String(item.id) === store))} />}
       <a className="btn btn-card-action" href="https://seller.ozon.ru/">Открыть финансовые документы в Ozon →</a>
       <a className="btn btn-card-action" href="https://seller.wildberries.ru/">Открыть финансовые документы в ВБ →</a>
     </section>}
