@@ -22,6 +22,13 @@ type ReportDefinition = keyof typeof reportDefinitions;
 export const ozonFinanceDocumentTypes = ['mutual-settlement', 'compensation', 'decompensation', 'legal-sales'] as const;
 type FinanceDocument = typeof ozonFinanceDocumentTypes[number];
 
+class OzonRealizationCheckError extends SyncRejected {
+  constructor(step: string, status: number) {
+    super(status);
+    this.message = `Ozon · ${step} · HTTP ${status}.`;
+  }
+}
+
 export async function ensureGeneratedReportsSchema() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS marketplace_generated_reports (
@@ -119,7 +126,13 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
       await pool.query('UPDATE marketplace_generated_reports SET requested_at=NULL,retry_at=$2 WHERE id=$1', [key, new Date(retry)]);
       throw new SyncDeferred(retry, 'provider', 'Ozon: достигнут лимит создания отчётов.');
     }
-    if (!response.ok) throw new SyncRejected(response.status);
+    if (!response.ok) {
+      if (kind !== 'realization-check') throw new SyncRejected(response.status);
+      if (response.status < 500) {
+        await pool.query('UPDATE marketplace_generated_reports SET requested_at=NULL WHERE id=$1 AND code IS NULL', [key]);
+      }
+      throw new OzonRealizationCheckError('формирование позаказного отчёта', response.status);
+    }
     const result = await response.json() as { code?: unknown; result?: { code?: unknown } } | null;
     const token = result?.code ?? result?.result?.code;
     if (typeof token !== 'string' || !/^[\w-]{8,250}$/.test(token)) throw new Error('Ozon: площадка не вернула номер отчёта.');
@@ -130,7 +143,10 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
   if (response.status === 429 || response.status >= 500) {
     throw new SyncDeferred(retryAtFromHeaders(response.headers, Date.now(), 60_000), 'provider', 'Ozon: ждём статус отчёта.');
   }
-  if (!response.ok) throw new SyncRejected(response.status);
+  if (!response.ok) {
+    if (kind === 'realization-check') throw new OzonRealizationCheckError('статус сформированного отчёта', response.status);
+    throw new SyncRejected(response.status);
+  }
   const payload = await response.json() as { result?: { status?: string; file?: string; report_type?: string } } | null;
   const report = payload?.result;
   if (report?.status === 'waiting' || report?.status === 'processing') {
@@ -166,14 +182,18 @@ export async function checkOzonRealizationReport(connection: MarketplaceConnecti
   const file = await prepareOzonReport(connection, 'realization-check', from, to, async seller => {
     const response = await seller('/v1/report/finance/realization/list', { from, to });
     if (response.status === 429) throw new SyncDeferred(retryAtFromHeaders(response.headers, Date.now(), 60_000), 'provider', 'Ozon ограничил запрос списка отчётов.');
-    if (!response.ok) throw new SyncRejected(response.status);
-    const result = await response.json() as { reports?: { from: string; to: string; number: string }[] } | null;
+    if (!response.ok) throw new OzonRealizationCheckError('список отчётов', response.status);
+    const result = await response.json() as { reports?: { from?: unknown; to?: unknown; number?: unknown }[] } | null;
     if (!Array.isArray(result?.reports)) throw new Error('Ozon: формат списка отчётов не распознан.');
-    const entry = result.reports.filter(row => row && typeof row.number === 'string' && row.number.trim() &&
-      typeof row.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.from) &&
-      typeof row.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.to) && row.from >= from && row.to <= to && row.from <= row.to)
+    const day = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(?:$|T)/.test(value) ? value.slice(0, 10) : '';
+    const entry = result.reports.flatMap(row => {
+      const start = day(row?.from), end = day(row?.to);
+      if (!start || !end || start > end || start > to || end < from || end > to || typeof row?.number !== 'string' || !row.number.trim()) return [];
+      return [{ from: start, to: end, number: row.number }];
+    })
       .sort((a, b) => b.to.localeCompare(a.to) || a.from.localeCompare(b.from))[0];
-    if (!entry) throw new Error('Ozon ещё не сформировал отчёт за выбранный месяц.');
+    if (!entry) throw new Error(result.reports.length === 0 ? 'Ozon вернул пустой список отчётов за выбранный месяц.'
+      : 'Ozon вернул список, но в нём нет подходящего отчёта с номером и завершённым периодом.');
     return { number: entry.number };
   });
   const bytes = await downloadReport(file);

@@ -2394,10 +2394,11 @@ router.post('/marketplace/finance/documents/ozon', requireCompanySection('financ
       return;
     }
     res.status(error instanceof SyncRejected && [401, 403].includes(error.status) ? 403 : 502).json({
-      error: error instanceof SyncRejected && [401, 403].includes(error.status)
-        ? 'Ключ магазина Ozon не даёт доступа к этому отчёту.'
-        : document === 'realization-check' && error instanceof Error && error.message.startsWith('Ozon')
-          ? error.message : 'Ozon не вернул отчёт. Проверьте выбранный месяц в кабинете продавца.',
+      error: document === 'realization-check' && error instanceof Error && error.message.startsWith('Ozon')
+        ? error.message
+        : error instanceof SyncRejected && [401, 403].includes(error.status)
+          ? 'Ключ магазина Ozon не даёт доступа к этому отчёту.'
+          : 'Ozon не вернул отчёт. Проверьте выбранный месяц в кабинете продавца.',
     });
   }
 });
