@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { request as httpsRequest } from 'node:https';
+import { Readable } from 'node:stream';
 import { pool, type MarketplaceConnection } from '@workspace/db';
 import { decryptCredentials } from './marketplace-credentials';
 import { SyncDeferred, SyncRejected, providerTransportFailure, retryAtFromHeaders } from './sync-context';
@@ -27,6 +29,43 @@ class OzonRealizationCheckError extends SyncRejected {
     super(status);
     this.message = `Ozon · ${step} · HTTP ${status}.`;
   }
+}
+
+class OzonCheckTransportError extends Error {}
+
+function requestOzonCheck(url: URL, headers: Record<string, string>, payload: object, timeout: number): Promise<Response> {
+  const body = JSON.stringify(payload);
+  return new Promise((resolve, reject) => {
+    let stage = 'DNS';
+    const request = httpsRequest(url, {
+      method: 'POST', agent: false, signal: AbortSignal.timeout(timeout),
+      headers: { ...headers, 'Accept-Encoding': 'identity', 'Content-Length': String(Buffer.byteLength(body)) },
+    }, incoming => {
+      try {
+        const responseHeaders = new Headers();
+        for (let index = 0; index < incoming.rawHeaders.length; index += 2) {
+          responseHeaders.append(incoming.rawHeaders[index]!, incoming.rawHeaders[index + 1]!);
+        }
+        const status = incoming.statusCode ?? 502;
+        const empty = [204, 205, 304].includes(status);
+        if (empty) incoming.resume();
+        const stream = empty ? null : Readable.toWeb(incoming) as ReadableStream<Uint8Array>;
+        resolve(new Response(stream, { status, headers: responseHeaders }));
+      } catch {
+        incoming.destroy();
+        reject(new OzonCheckTransportError('не удалось обработать заголовки HTTP'));
+      }
+    });
+    request.once('socket', socket => {
+      socket.once('lookup', error => { if (!error) stage = 'TCP'; });
+      socket.once('connect', () => { stage = 'TLS'; });
+      socket.once('secureConnect', () => { stage = 'ожидание HTTP-ответа'; });
+    });
+    request.once('error', error => {
+      reject(new OzonCheckTransportError(`${stage} · ${providerTransportFailure(error)}`));
+    });
+    request.end(body);
+  });
 }
 
 export async function ensureGeneratedReportsSchema() {
@@ -93,8 +132,9 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
     const url = new URL(path, 'https://api-seller.ozon.ru');
     if (!origins.has(url.origin)) throw new Error('Недопустимый адрес отчёта.');
     try {
+      if (kind === 'realization-check') return await requestOzonCheck(url, headers, body, 25_000);
       return await fetch(url, {
-        method: 'POST', redirect: kind === 'realization-check' ? 'manual' : 'error', signal: AbortSignal.timeout(25_000),
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(25_000),
         headers,
         body: JSON.stringify(body),
       });
@@ -102,14 +142,12 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
       if (kind !== 'realization-check') throw error;
       const stage = path.endsWith('/list') ? 'запрос списка отчётов'
         : path.endsWith('/create') ? 'запрос формирования отчёта' : 'запрос статуса отчёта';
-      const reason = providerTransportFailure(error);
+      const reason = error instanceof OzonCheckTransportError ? error.message : providerTransportFailure(error);
       if (stage !== 'запрос списка отчётов') throw new Error(`Ozon · ${stage} · ${reason}.`);
-      const control = await fetch('https://api-seller.ozon.ru/v1/seller/info', {
-        method: 'POST', redirect: 'manual', headers, body: '{}', signal: AbortSignal.timeout(8_000),
-      }).then(response => {
+      const control = await requestOzonCheck(new URL('/v1/seller/info', url), headers, {}, 12_000).then(response => {
         void response.body?.cancel().catch(() => undefined);
         return `HTTP ${response.status}`;
-      }, providerTransportFailure);
+      }, error => error instanceof OzonCheckTransportError ? error.message : providerTransportFailure(error));
       throw new Error(`Ozon · ${stage} · ${reason}. Обычный метод Seller API · ${control}.`);
     }
   };
