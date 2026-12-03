@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { Layers,Plus,Send,Sparkles,X } from 'lucide-react';
 import { useCollaboration } from './CollaborationProvider';
 import { TasksDock } from '@/pages/Tasks';
+import { useInvitationCount } from './InvitationInbox';
 import { workspaceRequest as request,type Chat,type ChatMessage,type AiStatus } from '@/lib/collaboration-api';
 import { sendAiAssistantMessage } from '@/lib/marketplace-api';
 interface AiContext {chats:Chat[];selected:string|null;messages:ChatMessage[];draft:string;setDraft:(s:string)=>void;select:(id:string)=>void;create:()=>Promise<void>;openBlock:(context:string)=>Promise<void>;send:()=>Promise<void>;rename:(title:string)=>Promise<void>;archive:()=>Promise<void>;busy:boolean;loading:boolean;error:string;status:AiStatus|null;analytics:string;setAnalytics:(s:string)=>void;attached:boolean;attach:(value:boolean)=>void;panelOpen:boolean;setPanelOpen:(value:boolean)=>void;allowed:boolean}
@@ -28,6 +29,7 @@ function Messages(){const ai=useAiWorkspace();let source:{section?:string;stores
 function Composer({full=false}:{full?:boolean}){const ai=useAiWorkspace(),disabled=ai.busy||ai.loading||!!ai.chats.find(c=>c.id===ai.selected)?.archived;return <><div className="chat-context"><Layers size={13}/>{ai.attached?'Прикреплена аналитика':'Обычный чат · без данных магазинов'}</div><form className="chat-form" onSubmit={(e:FormEvent)=>{e.preventDefault();void ai.send();}}>{ai.attached&&<button className="ai-context-cancel" type="button" onClick={()=>ai.attach(false)}>Отменить</button>}<label htmlFor={full?'gpt-input':'chat-input'}>Ваш вопрос</label><div className="chat-input-wrap"><textarea id={full?'gpt-input':'chat-input'} rows={3} maxLength={2000} placeholder="Напишите сообщение…" value={ai.draft} disabled={disabled} onChange={e=>ai.setDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void ai.send();}}}/><button className="send-button" aria-label="Отправить вопрос" disabled={disabled||!ai.draft.trim()}><Send size={17}/></button></div><span className="chat-disclaimer">{ai.status?.configured?'Ответы ИИ могут содержать ошибки':'Подключите ИИ в разделе «Подключения API → ИИ-помощник»'}</span></form></>;}
 export function AiPanel({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => void }) {
   const ai = useAiWorkspace();
+  const invitations = useInvitationCount();
   return (
     <aside id="workspace-assistant" className={`prototype-ai ai-panel${mobileOpen ? ' open' : ''}`}
       role={mobileOpen ? 'dialog' : undefined} aria-modal={mobileOpen || undefined}
@@ -63,6 +65,7 @@ export function AiPanel({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
         <Messages />
         <Composer />
       </>}
+      {invitations > 0 && <Link className="btn btn-card-action" href="/invitations" onClick={onClose}>Приглашения в команду · {invitations}</Link>}
       <TasksDock />
     </aside>
   );

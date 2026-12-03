@@ -5,6 +5,7 @@ import SortableTable, { type SortColumn } from "@/components/SortableTable";
 import { OzonSellerActions } from "./OzonSellerActions";
 import CampaignEditor, { type CampaignAction } from "./CampaignEditor";
 import WbBidRecommendation, { campaignParameterNumber, type SavedBidRecommendation } from "./WbBidRecommendation";
+import WbCampaignPlanning from "./WbCampaignPlanning";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { calendarDays, change, completeSum, coveredChartDates, money, quantity } from "@/lib/dashboard-model";
 import "./section-data.css";
@@ -433,7 +434,8 @@ function CampaignDetails({ shop, previous, campaign, full, finance, canManage, d
     {!full && finance && <button className="btn btn-outline" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
       {expanded ? "Свернуть ДРР" : "Показать ДРР"}
     </button>}
-    {full ? <><CampaignSettings shop={shop} campaign={campaign} finance={finance} />
+    {full ? <>{shop.marketplace === "wildberries" && <WbCampaignPlanning storeId={shop.id} campaignId={campaign.id} />}
+      <CampaignSettings shop={shop} campaign={campaign} finance={finance} />
       {canManage && <CampaignEditor shop={shop} campaign={campaign} />}
     </> :
       <Link className="btn btn-card-action" href={promotionLink(`/promotion/campaigns/${shop.id}/${campaign.id}`, period)}>Открыть настройки кампании →</Link>}

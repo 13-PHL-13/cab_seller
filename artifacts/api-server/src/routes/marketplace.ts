@@ -17,6 +17,8 @@ import { financeOverviewDays, type FinanceBalance } from '../lib/finance-overvie
 import { routerBalance } from '../lib/ai-balance';
 import { completedFinanceWindows, dashboardWindow, dashboardStoreData } from '../lib/dashboard-layout';
 import { applyWbOrderFeed, wbOrderFeedWindow, type loadWbOrderFeed, type OrderSource } from '../lib/marketplace-orders';
+import { campaignOrderHours, campaignScheduleHours } from '../lib/wb-campaign-planning';
+import { PHOTO_BYTES, photoHash, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
 import type { loadAttention } from '../lib/marketplace-attention';
 import { isInboxTab, wbReply, type loadInbox, type loadChatEvents } from '../lib/marketplace-inbox';
 import { inventorySources, supplyDetailSources, wbDeliverySources, type InventorySource, type SupplyDetailSource, type loadInventory, type loadSupplyDetail } from '../lib/marketplace-inventory';
@@ -37,6 +39,9 @@ import type { MarketplaceConnection } from '@workspace/db';
 import { cogsProductMarketplacesTable } from "@workspace/db/schema";
 import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { Router, type IRouter } from "express";
+import multer from 'multer';
+import { randomUUID } from 'node:crypto';
+import { requireSameOrigin } from './auth';
 import { requireUser } from "../middlewares/requireUser";
 import { requireCompanyFinance, requireCompanySection, requireMarketplaceAccess } from "../middlewares/requireCompanyAccess";
 import {
@@ -68,6 +73,7 @@ router.use("/marketplace/finance", requireCompanyFinance);
 router.use("/marketplace/dashboard", requireCompanySection("dashboard"));
 router.use("/marketplace/sales", requireCompanySection("analytics"));
 router.use("/marketplace/promotion", requireCompanySection("funnel"));
+router.use("/marketplace/wb-photo-tests", requireCompanySection("products"));
 router.use("/marketplace/inbox", requireCompanySection("inbox"));
 router.use("/marketplace/inventory", requireCompanySection("inventory"));
 router.use("/marketplace/quality", requireCompanySection("quality"));
@@ -573,6 +579,174 @@ router.get('/marketplace/promotion/campaign-candidates', requireCompanyFinance, 
     res.json({ products: [...candidates.values()] });
   } catch (error) {
     res.status(error instanceof SyncDeferred ? 429 : 502).json({ error: errorMessage(error) });
+  }
+});
+
+router.route('/marketplace/promotion/wb-planning/:campaignId')
+  .all(async (req, res, next) => {
+    try {
+      const storeId = storeIdFromRequest(req);
+      const campaignId = String(req.params.campaignId);
+      if (!storeId || !/^[1-9]\d{0,15}$/.test(campaignId)) { res.status(400).json({ error: 'Выберите магазин и кампанию ВБ.' }); return; }
+      const [connection] = await findConnections(companyIdFromRequest(req), 'wildberries', storeId, allowedStoreIds(req)) ?? [];
+      if (!connection) { res.sendStatus(404); return; }
+      const window = dashboardWindow('current');
+      const campaign = (await sharedPromotion(connection, window.from, window.to)).campaigns.find(item => item.id === campaignId);
+      if (!campaign) { res.status(404).json({ error: 'Кампания ВБ недоступна.' }); return; }
+      res.locals.wbPlanning = { connection, campaign };
+      res.setHeader('Cache-Control', 'private, no-store');
+      next();
+    } catch (error) {
+      if (error instanceof SyncDeferred) { res.status(202).json({ detail: errorMessage(error), pending: true }); return; }
+      next(error);
+    }
+  })
+  .get(async (req, res, next) => {
+    try {
+      const { connection, campaign } = res.locals.wbPlanning as { connection: MarketplaceConnection; campaign: Campaign };
+      const planning = completedFinanceWindows();
+      const { from, to } = planning.current;
+      const { rows: [saved] } = await pool.query<{ hours: number[]; updated_at: Date }>(
+        'SELECT hours,updated_at FROM wb_campaign_schedules WHERE connection_id=$1 AND campaign_id=$2', [connection.id, campaign.id]);
+      const items = new Set(campaign.items?.map(item => item.id) ?? []);
+      const base = { from, to, schedule: saved?.hours ?? null, updatedAt: saved?.updated_at ?? null,
+        editable: req.companyRole === 'owner' || req.companyRole === 'admin', products: items.size };
+      if (!items.size) { res.json({ ...base, detail: 'Товары кампании пока недоступны.' }); return; }
+      const catalog = await placementCatalog(connection);
+      const articles = new Set(catalog.filter(item => items.has(item.nmId) && item.sellerSku).map(item => item.sellerSku));
+      try {
+        const result = await sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from, to, sourceVersion: 2 });
+        const source = result.sources.find(row => row.source === 'ВБ' && !row.error);
+        if (!source) { res.json({ ...base, detail: 'ВБ пока не предоставил заказы за этот период.' }); return; }
+        res.json({ ...base, ...campaignOrderHours(source.lines, items, articles), stale: result.sync.stale });
+      } catch (error) {
+        res.json({ ...base, detail: errorMessage(error), pending: error instanceof SyncDeferred });
+      }
+    } catch (error) { next(error); }
+  })
+  .put(async (req, res, next) => {
+    try {
+      if (!['owner', 'admin'].includes(req.companyRole ?? '')) { res.sendStatus(403); return; }
+      const hours = campaignScheduleHours(req.body?.hours);
+      if (!hours) { res.status(400).json({ error: 'Выберите часы от понедельника до воскресенья.' }); return; }
+      const { connection, campaign } = res.locals.wbPlanning as { connection: MarketplaceConnection; campaign: Campaign };
+      const { rows: [saved] } = await pool.query<{ hours: number[]; updated_at: Date }>(`
+        INSERT INTO wb_campaign_schedules(connection_id,campaign_id,hours) VALUES($1,$2,$3)
+        ON CONFLICT(connection_id,campaign_id) DO UPDATE SET hours=EXCLUDED.hours,updated_at=now()
+        RETURNING hours,updated_at
+      `, [connection.id, campaign.id, hours]);
+      res.json({ schedule: saved.hours, updatedAt: saved.updated_at });
+    } catch (error) { next(error); }
+  });
+
+const photoForm = multer({ limits: { files: 2, fileSize: PHOTO_BYTES, fields: 3, fieldSize: 256 } })
+  .fields([{ name: 'a', maxCount: 1 }, { name: 'b', maxCount: 1 }]);
+const photoTestFields = 'id,connection_id,nm_id,sku,title,campaign_name,state,variant,start_day,created_at,detail,report,samples,' +
+  'original IS NOT NULL AS has_original';
+const photoTestId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const photoCanEdit = (req: Express.Request) => req.companyRole === 'owner' || req.companyRole === 'admin';
+const photoCampaigns = (connection: MarketplaceConnection, nmId: string) => {
+  const { from, to } = dashboardWindow('current');
+  return sharedPromotion(connection, from, to).then(data => data.campaigns
+    .filter(campaign => campaign.status === '9' && campaign.items?.some(item => item.id === nmId))
+    .map(({ id, name }) => ({ id, name })));
+};
+
+router.get('/marketplace/wb-photo-tests', async (req, res) => {
+  const nmId = req.query.nmId;
+  const storeId = storeIdFromRequest(req);
+  const stores = await findConnections(companyIdFromRequest(req), 'wildberries', storeId, allowedStoreIds(req)) ?? [];
+  const { rows } = await pool.query('SELECT ' + photoTestFields + ' FROM wb_photo_tests ' +
+    'WHERE connection_id=ANY($1::int[]) ORDER BY created_at DESC LIMIT 100', [stores.map(store => store.id)]);
+  const [store] = stores;
+  let card: { name: string; sellerSku: string } | null = null;
+  let campaigns: { id: string; name: string }[] | null = null;
+  let detail: string | undefined;
+  if (storeId && store && validWbPhotoId(nmId)) {
+    try {
+      const found = (await placementCatalog(store)).find(item => item.nmId === nmId && !item.archived);
+      if (found) {
+        card = { name: found.name, sellerSku: found.sellerSku };
+        campaigns = await photoCampaigns(store, nmId);
+      } else detail = 'Карточка появится после загрузки каталога ВБ.';
+    } catch (error) { detail = errorMessage(error); }
+  }
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ tests: rows, card, campaigns, detail, editable: photoCanEdit(req) });
+});
+
+router.post('/marketplace/wb-photo-tests', requireSameOrigin, async (req, res, next) => {
+  if (!photoCanEdit(req)) { res.status(403).json({ error: 'Создать тест может владелец или администратор.' }); return; }
+  const storeId = storeIdFromRequest(req);
+  if (!storeId) { res.status(400).json({ error: 'Выберите магазин ВБ.' }); return; }
+  const [store] = await findConnections(companyIdFromRequest(req), 'wildberries', storeId, allowedStoreIds(req)) ?? [];
+  if (!store) { res.sendStatus(404); return; }
+  photoForm(req, res, error => {
+    if (error) { res.status(400).json({ error: 'Загрузите ровно два файла JPG, PNG или WebP размером до 10 МБ каждый.' }); return; }
+    void (async () => {
+      const { nmId, campaignId } = req.body ?? {};
+      const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+      const a = files?.a?.[0]?.buffer, b = files?.b?.[0]?.buffer;
+      if (!validWbPhotoId(nmId) || !validWbPhotoId(campaignId) || !a || !b || !photoType(a) || !photoType(b) || photoHash(a) === photoHash(b)) {
+        res.status(400).json({ error: 'Выберите карточку, кампанию и два разных фото JPG, PNG или WebP.' }); return;
+      }
+      try {
+        const card = (await placementCatalog(store)).find(item => item.nmId === nmId && !item.archived);
+        const campaign = card && (await photoCampaigns(store, nmId)).find(item => item.id === campaignId);
+        if (!card || !campaign) { res.status(409).json({ error: 'Нужна активная кампания с этим товаром ВБ.' }); return; }
+        const id = randomUUID();
+        const result = await pool.query(`
+          INSERT INTO wb_photo_tests(id,connection_id,nm_id,sku,title,campaign_id,campaign_name,start_day,image_a,image_b)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING
+        `, [id, store.id, nmId, card.sellerSku, card.name, campaign.id, campaign.name, photoTestDay(), a, b]);
+        if (!result.rowCount) { res.status(409).json({ error: 'Для этой карточки уже есть незавершённый тест.' }); return; }
+        res.status(201).json({ id });
+      } catch (error) {
+        if (!(error instanceof SyncDeferred)) throw error;
+        res.status(409).json({ error: errorMessage(error) });
+      }
+    })().catch(next);
+  });
+});
+
+router.get('/marketplace/wb-photo-tests/:id/image/:photo', async (req, res) => {
+  const id = String(req.params.id), photo = String(req.params.photo);
+  const column = photo === 'original' ? 'original' : photo === 'a' ? 'image_a' : photo === 'b' ? 'image_b' : null;
+  if (!column || !photoTestId.test(id)) { res.sendStatus(404); return; }
+  const stores = await findConnections(companyIdFromRequest(req), 'wildberries', null, allowedStoreIds(req)) ?? [];
+  const { rows: [row] } = await pool.query<{ bytes: Buffer | null }>(
+    'SELECT ' + column + ' AS bytes FROM wb_photo_tests WHERE id=$1 AND connection_id=ANY($2::int[])', [id, stores.map(store => store.id)]);
+  const type = row?.bytes && photoType(row.bytes);
+  if (!type) { res.sendStatus(404); return; }
+  res.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+  res.type(type).send(row.bytes);
+});
+
+router.patch('/marketplace/wb-photo-tests/:id', requireSameOrigin, async (req, res, next) => {
+  if (!photoCanEdit(req)) { res.sendStatus(403); return; }
+  const id = String(req.params.id);
+  const action: unknown = req.body?.action;
+  if (!photoTestId.test(id) || !['stop', 'restore', 'apply', 'close'].includes(String(action))) { res.sendStatus(400); return; }
+  const stores = await findConnections(companyIdFromRequest(req), 'wildberries', null, allowedStoreIds(req)) ?? [];
+  const allowed = stores.map(store => store.id);
+  try {
+    const result = action === 'stop' ? await pool.query(`
+      UPDATE wb_photo_tests SET stop_requested=true,next_at=now()
+      WHERE id=$1 AND connection_id=ANY($2::int[]) AND state IN ('queued','running','restoring')
+    `, [id, allowed]) : action === 'close' ? await pool.query(`
+      UPDATE wb_photo_tests SET state='done',detail='Тест закрыт вручную после проверки карточки.',target=NULL
+      WHERE id=$1 AND connection_id=ANY($2::int[]) AND state='review' AND lease_until IS NULL
+    `, [id, allowed]) : await pool.query(`
+      UPDATE wb_photo_tests SET state='applying',requested_photo=CASE WHEN $3='restore' THEN 'original' ELSE report->>'higher' END,next_at=now(),detail=NULL
+      WHERE id=$1 AND connection_id=ANY($2::int[]) AND target IS NULL AND lease_until IS NULL
+        AND ($3='restore' AND state IN ('review','done') AND original IS NOT NULL AND variant<>'original'
+          OR $3='apply' AND state='done' AND variant='original' AND report->>'higher' IN ('a','b'))
+    `, [id, allowed, action]);
+    if (!result.rowCount) { res.status(409).json({ error: 'Действие недоступно в текущем состоянии теста.' }); return; }
+    res.json({ ok: true });
+  } catch (error) {
+    if ((error as { code?: string }).code === '23505') { res.status(409).json({ error: 'Сначала завершите другой тест этой карточки.' }); return; }
+    next(error);
   }
 });
 

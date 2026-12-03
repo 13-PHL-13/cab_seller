@@ -24,6 +24,7 @@ export function parentPage(path: string, search: string): string | undefined {
   if (section === "products" && query.get("return") === "quality") return "/quality?" + new URLSearchParams({ source: "blocked", store: query.get("store") ?? "" });
   if (section === "products" && detail) {
     if (detail === "card" || detail === "new") return "/products/catalog";
+    if (detail === "photo-tests") return query.has("nmId") ? "/products/photo-tests" : "/products/catalog";
     if (store && item && (detail === "minimum" || detail === "prices")) return "/products/prices";
     if (detail === "documents" && store === "brands") return "/products/documents";
     return "/products";
@@ -57,6 +58,7 @@ export function parentPage(path: string, search: string): string | undefined {
   if (section === "marketplace" && detail) return "/marketplaces";
   if (section === "settings" && detail === "integrations") return "/settings";
   if (section === "invitations" && detail === "accept") return "/team";
+  if (section === "invitations") return "/";
   if (section === "support" && detail === "users") return store ? "/support/users" : "/support";
   return undefined;
 }

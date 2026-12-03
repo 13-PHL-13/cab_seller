@@ -7,6 +7,7 @@ import { syncHandlers } from './lib/sync-handlers';
 import { ensureStoreCatalogSchema } from './lib/store-catalog';
 import { ensureGeneratedReportsSchema } from './lib/ozon-generated-reports';
 import { ensureSupportSchema, purgeExpiredSupportScreenshots } from './lib/support-store';
+import { startWbPhotoTests } from './lib/wb-photo-tests';
 
 const workerOnly = process.argv.includes('--marketplace-worker');
 const rawPort = process.env["PORT"];
@@ -31,6 +32,7 @@ await ensureGeneratedReportsSchema();
 if (workerOnly || process.env.MARKETPLACE_SYNC_EXTERNAL !== '1') {
   const stopMarketplaceSync = startMarketplaceSync(syncHandlers, workerOnly);
   process.once('SIGTERM', stopMarketplaceSync);
+  process.once('SIGTERM', startWbPhotoTests());
 }
 
 if (workerOnly) logger.info('Marketplace background worker started');

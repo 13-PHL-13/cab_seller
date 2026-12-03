@@ -1,0 +1,7 @@
+.invitation-inbox { display: grid; gap: 10px; }
+.invitation-inbox-compact { margin-bottom: 12px; }
+.invitation-inbox-item { display: grid; gap: 6px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: #f3f9f6; }
+.invitation-inbox-item p, .invitation-notice p { margin: 0; }
+.invitation-inbox-item .btn { justify-self: start; }
+.invitation-notice { position: fixed; z-index: 110; inset: 66px 16px auto auto; width: min(375px, calc(100vw - 32px)); display: grid; gap: 12px; padding: 16px; border: 1px solid #88b9a3; border-radius: 14px; background: #f3f9f6; color: #15382b; box-shadow: 0 8px 24px #16382b24; overflow-wrap: anywhere; }
+.invitation-notice .header-actions { flex-wrap: wrap; }

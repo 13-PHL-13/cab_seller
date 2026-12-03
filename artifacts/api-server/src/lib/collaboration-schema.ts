@@ -10,6 +10,58 @@ export async function ensureCollaborationSchema():Promise<void>{
    ALTER TABLE company_tasks ADD COLUMN IF NOT EXISTS delegators text[] NOT NULL DEFAULT '{}';
    ALTER TABLE company_tasks ADD COLUMN IF NOT EXISTS context jsonb;
    ALTER TABLE ai_conversations ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false;
+   DO $$ BEGIN
+     IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='company_invitations'::regclass AND attname='notified_at' AND NOT attisdropped) THEN
+       ALTER TABLE company_invitations ADD COLUMN notified_at timestamptz;
+       UPDATE company_invitations SET notified_at=accepted_at WHERE accepted_at IS NOT NULL;
+     END IF;
+   END $$;
+   ALTER TABLE company_invitations ADD COLUMN IF NOT EXISTS email_sent_at timestamptz;
+   CREATE INDEX IF NOT EXISTS company_invitations_inbox_idx ON company_invitations (email,expires_at);
+   CREATE INDEX IF NOT EXISTS company_invitations_notices_idx ON company_invitations (created_by,accepted_at)
+     WHERE accepted_at IS NOT NULL AND notified_at IS NULL;
+   CREATE TABLE IF NOT EXISTS wb_campaign_schedules (
+     connection_id integer NOT NULL REFERENCES marketplace_connections(id) ON DELETE CASCADE,
+     campaign_id text NOT NULL,
+     hours smallint[] NOT NULL,
+     updated_at timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY(connection_id,campaign_id)
+   );
+   CREATE TABLE IF NOT EXISTS wb_photo_tests (
+     id uuid PRIMARY KEY,
+     connection_id integer NOT NULL REFERENCES marketplace_connections(id) ON DELETE CASCADE,
+     nm_id text NOT NULL,
+     sku text NOT NULL,
+     title text NOT NULL,
+     campaign_id text NOT NULL,
+     campaign_name text NOT NULL,
+     state text NOT NULL DEFAULT 'queued',
+     variant text,
+     target text,
+     start_day text NOT NULL,
+     next_at timestamptz NOT NULL DEFAULT now(),
+     lease_until timestamptz,
+     verified_at timestamptz,
+     stable_since timestamptz,
+     attempt_at timestamptz,
+     attempt_confirmed boolean,
+     stop_requested boolean NOT NULL DEFAULT false,
+     requested_photo text,
+     before_hash text,
+     original_hash text,
+     gallery text,
+     original bytea,
+     image_a bytea,
+     image_b bytea,
+     samples jsonb NOT NULL DEFAULT '{}',
+     report jsonb,
+     detail text,
+     created_at timestamptz NOT NULL DEFAULT now()
+   );
+   CREATE UNIQUE INDEX IF NOT EXISTS wb_photo_active_idx ON wb_photo_tests (connection_id,nm_id)
+     WHERE state IN ('queued','running','review','restoring','applying');
+   CREATE INDEX IF NOT EXISTS wb_photo_due_idx ON wb_photo_tests (next_at)
+     WHERE state IN ('queued','running','restoring','report','applying');
    ALTER TABLE company_tasks DROP CONSTRAINT IF EXISTS company_tasks_status_check;
    ALTER TABLE company_tasks ADD CONSTRAINT company_tasks_status_check CHECK (status IN ('open','in_progress','review','revision','completed','archived'));
   `);

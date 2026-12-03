@@ -16,8 +16,11 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   const { ensureSupportSchema, purgeExpiredSupportScreenshots, recordSupportError } = await import('./support-store.ts');
   const { default: express } = await import('express');
   const { default: supportRouter } = await import('../routes/support.ts');
+  const { default: workspaceRouter } = await import('../routes/workspace.ts');
+  const { ensureCollaborationSchema } = await import('./collaboration-schema.ts');
   const host = express();
   host.use('/api', supportRouter);
+  host.use('/api', express.json(), workspaceRouter);
   const server = host.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -28,7 +31,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   const company = randomUUID();
   const otherCompany = randomUUID();
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRwcAAAAASUVORK5CYII=';
-  const request = (path: string, token?: string, options?: RequestInit) => fetch(origin + '/api/support' + path, {
+  const request = (path: string, token?: string, options?: RequestInit) => fetch(origin + '/api' + (path.startsWith('/workspace') ? '' : '/support') + path, {
     ...options,
     headers: {
       Origin: origin,
@@ -45,16 +48,24 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       CREATE TABLE companies (id uuid PRIMARY KEY, name text NOT NULL);
       CREATE TABLE sessions (id uuid PRIMARY KEY, user_id uuid NOT NULL, active_company_id uuid,
         token_hash text NOT NULL, expires_at timestamptz NOT NULL, last_seen_at timestamptz DEFAULT now(), created_at timestamptz DEFAULT now());
-      CREATE TABLE company_memberships (id uuid PRIMARY KEY, user_id uuid NOT NULL, company_id uuid NOT NULL,
+      CREATE TABLE company_memberships (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, company_id uuid NOT NULL,
         role text NOT NULL, sections jsonb NOT NULL DEFAULT '[]', store_access jsonb NOT NULL DEFAULT '"all"',
         can_see_finance bool, can_edit_cogs bool, can_approve_prices bool, can_issue_tasks bool, token_limit integer,
-        created_at timestamptz NOT NULL DEFAULT now());
+        created_at timestamptz NOT NULL DEFAULT now(), UNIQUE (company_id,user_id));
+      CREATE TABLE company_invitations (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), company_id uuid NOT NULL, email text NOT NULL,
+        role text NOT NULL, sections jsonb, store_access jsonb, can_see_finance bool, can_edit_cogs bool, can_approve_prices bool,
+        can_issue_tasks bool, token_limit integer, token_hash text NOT NULL, expires_at timestamptz NOT NULL,
+        accepted_at timestamptz, revoked_at timestamptz, created_by uuid NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+      CREATE TABLE company_tasks (id uuid PRIMARY KEY, status text);
+      CREATE TABLE ai_conversations (id uuid PRIMARY KEY);
       CREATE TABLE marketplace_connections (id serial PRIMARY KEY, company_id uuid NOT NULL,
         marketplace text NOT NULL, store_name text NOT NULL, last_sync_at timestamptz);
       CREATE TABLE marketplace_sync_jobs (connection_id integer, kind text, state text, last_error text, next_attempt_at timestamptz);
     `);
     await ensureSupportSchema();
     await ensureSupportSchema();
+    await ensureCollaborationSchema();
+    await ensureCollaborationSchema();
     await pool.query('INSERT INTO companies VALUES($1,$3),($2,$4)', [company, otherCompany, 'Компания клиента', 'Другая компания']);
     for (const [id, token, companyId] of [
       [operator, 'operator-fixture', otherCompany],
@@ -137,6 +148,29 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     await purgeExpiredSupportScreenshots();
     assert.equal((await pool.query('SELECT image FROM support_screenshots WHERE id=$1', [renewed.id])).rows[0].image, null);
     assert.equal((await pool.query('SELECT count(*)::integer AS count FROM support_screenshot_views')).rows[0].count, 2);
+    const invite = randomUUID();
+    await pool.query(`
+      INSERT INTO company_invitations(id,company_id,email,role,sections,store_access,token_hash,expires_at,created_by)
+      VALUES($1,$2,'outsider-fixture@example.invalid','employee','["products"]','["37"]',$3,now()+interval '1 day',$4)
+    `, [invite, company, hashToken('unused-email-link-fixture'), reporter]);
+    const inboxPath = '/workspace/invitation-inbox';
+    const inbox = async (token: string) => await (await request(inboxPath, token)).json() as {
+      received: Array<{ id: string }>; notices: Array<{ id: string; memberId: string }>;
+    };
+    assert.deepEqual((await inbox('operator-fixture')).received, []);
+    assert.equal((await inbox('outsider-fixture')).received[0]?.id, invite);
+    assert.equal((await request(inboxPath + '/' + invite + '/accept', 'operator-fixture', { method: 'POST' })).status, 404);
+    const attempts = await Promise.all([1, 2].map(() => request(inboxPath + '/' + invite + '/accept', 'outsider-fixture', { method: 'POST' })));
+    assert.ok(attempts.every(result => result.status === 200));
+    assert.deepEqual((await pool.query(
+      'SELECT role,sections,store_access FROM company_memberships WHERE user_id=$1 AND company_id=$2',
+      [outsider, company])).rows, [{ role: 'employee', sections: ['products'], store_access: ['37'] }]);
+    assert.deepEqual((await inbox('outsider-fixture')).received, []);
+    assert.equal((await inbox('client-fixture')).notices[0]?.memberId, outsider);
+    assert.equal((await request(inboxPath + '/' + invite + '/seen', 'outsider-fixture', { method: 'POST' })).status, 204);
+    assert.equal((await inbox('client-fixture')).notices[0]?.id, invite);
+    assert.equal((await request(inboxPath + '/' + invite + '/seen', 'client-fixture', { method: 'POST' })).status, 204);
+    assert.deepEqual((await inbox('client-fixture')).notices, []);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);

@@ -61,7 +61,7 @@ export const SUB_NAV: Record<string, readonly Subsection[]> = {
     ['/settings?section=profile', 'Профиль', UsersRound], ['/settings?section=notifications', 'Уведомления', Bell],
     ['/settings/integrations', 'Состояние интеграций', Activity],
   ],
-  '/team': [['/team?section=companies', 'Мои компании', Building2], ['/team?section=members', 'Участники', UsersRound]],
+  '/team': [['/team?section=companies', 'Мои компании', Building2], ['/team?section=members', 'Участники', UsersRound], ['/team?section=invitations', 'Приглашения', UsersRound]],
   '/tasks': [['/tasks?view=active', 'Активные', ListChecks], ['/tasks?view=archive', 'Архив', Archive]],
 };
 

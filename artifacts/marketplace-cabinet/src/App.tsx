@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Switch, useLocation, useSearch } from 'wouter';
 import CollaborationProvider, { useCollaboration } from '@/components/CollaborationProvider';
+import { InvitationLink, InvitationProvider, ReceivedInvitations } from "@/components/InvitationInbox";
 import ChatsPage, { AiProvider, AiPanel, useAiWorkspace } from '@/components/AiWorkspace';
 import { ArrowLeft, BarChart3, ChevronDown, CircleUserRound, LayoutGrid, LifeBuoy, LogOut, Menu, Settings, Store, Wallet, Package, UsersRound, ListTodo, Sparkles, Megaphone, MessagesSquare, Boxes, ShieldCheck, Bell, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -18,6 +19,7 @@ import Quality from '@/pages/Quality';
 import StoreEvents, { IntegrationStatus } from '@/pages/StoreEvents';
 import { UnitPage } from '@/pages/Commerce';
 import StoreCatalog from '@/pages/StoreCatalog';
+import WbPhotoTests from '@/pages/WbPhotoTests';
 import OzonPlacement from '@/pages/OzonPlacement';
 import { SalesAbcXyzPage, SalesProductPage, SalesReportPage } from '@/pages/SalesDetails';
 import ProductDocuments from '@/pages/ProductDocuments';
@@ -89,6 +91,7 @@ function AccountMenu({ onLogout }: { onLogout: () => void }) {
       <ChevronDown size={14} aria-hidden="true" />
     </summary>
     <div className="account-menu-panel">
+      <InvitationLink />
       <Link href={supportLink} className="btn" onClick={() => { if (details.current) details.current.open = false; }}><LifeBuoy size={16} aria-hidden="true" /> Поддержка</Link>
       <button type="button" className="btn" onClick={onLogout}><LogOut size={16} aria-hidden="true" /> Выйти</button>
     </div>
@@ -306,6 +309,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
           {backLink && <Link href={backLink} className="btn btn-outline app-back-link"><ArrowLeft size={16} aria-hidden="true" /> Назад</Link>}
           <div className="account-bar">{workspace && workspace.companies.length > 1 && <select aria-label="Активная компания" value={workspace.activeCompanyId} onChange={(event) => void changeCompany(event.target.value)}>{workspace.companies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select>}{stores.length > 0 && location !== '/' && !location.startsWith('/dashboard/') && location !== '/sales' && location !== '/promotion/funnel' && <select aria-label="Фильтр по магазину" value={activeStoreId} onChange={(event) => { const id = event.target.value; if (id) localStorage.setItem('navigator-active-store-id', id); else localStorage.removeItem('navigator-active-store-id'); setActiveStoreId(id); window.location.reload(); }}><option value="">Все магазины</option>{stores.map((store) => <option key={store.id} value={store.id}>{store.storeName} · {store.marketplace === 'ozon' ? 'Ozon' : 'Wildberries'}</option>)}</select>}<AccountMenu onLogout={onLogout} /></div>
         </div>
+        {location === "/" && <ReceivedInvitations compact />}
         {children}
       </main>
       <AiPanel mobileOpen={activePanel === 'assistant'} onClose={closePanel} />
@@ -331,7 +335,7 @@ export default function App({ onLogout }: { onLogout: () => void }) {
     };
   }, []);
 
-  return <ErrorBoundary><CollaborationProvider><AiProvider><Workspace onLogout={onLogout}><Switch>
+  return <ErrorBoundary><CollaborationProvider><InvitationProvider><AiProvider><Workspace onLogout={onLogout}><Switch>
     <Route path="/"><DashboardPage /></Route>
     <Route path="/dashboard/:storeId">{({ storeId }) => <DashboardPage key={storeId} storeId={storeId} />}</Route>
     <Route path="/sales"><DashboardPage view="sales" /></Route>
@@ -357,6 +361,7 @@ export default function App({ onLogout }: { onLogout: () => void }) {
     <Route path="/marketplace/:id" component={MarketplaceDetailPage} />
     <Route path="/products"><StoreCatalog key="overview" view="overview" /></Route>
     <Route path="/products/catalog"><StoreCatalog key="catalog" /></Route>
+    <Route path="/products/photo-tests" component={WbPhotoTests} />
     <Route path="/inventory" component={Inventory} />
     <Route path="/inventory/supply/:id">{({ id }) => <InventorySupply key={id} id={id} />}</Route>
     <Route path="/finance" component={Finance} />
@@ -382,6 +387,7 @@ export default function App({ onLogout }: { onLogout: () => void }) {
     <Route path="/support/users/:userId">{({ userId }) => <SupportUserPage key={userId} userId={userId} />}</Route>
     <Route path="/chats" component={ChatsPage} />
     <Route path="/invitations/accept" component={TeamPage} />
+    <Route path="/invitations"><ReceivedInvitations /></Route>
     <Route component={NotFoundPage} />
-  </Switch></Workspace></AiProvider></CollaborationProvider></ErrorBoundary>;
+  </Switch></Workspace></AiProvider></InvitationProvider></CollaborationProvider></ErrorBoundary>;
 }
