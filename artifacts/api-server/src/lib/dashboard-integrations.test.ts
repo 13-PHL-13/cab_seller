@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { crc32 } from 'node:zlib';
 import { loadAttention } from './marketplace-attention.ts';
-import { actionProductCommand, campaignCommand, type Action, type ActionProduct, type Campaign } from './marketplace-promotion.ts';
+import { actionProductCommand, campaignCommand, loadOzonSearchTerms, loadWbCampaignBid, type Action, type ActionProduct, type Campaign } from './marketplace-promotion.ts';
 import { assertReplaySafe, syncContext } from './sync-context.ts';
 import { loadInventory, safeInventoryPage } from './marketplace-inventory.ts';
 import { sellerActionCommand } from './ozon-seller-actions.ts';
@@ -55,6 +55,33 @@ test('existing Ozon campaigns can change a single date and their current budget 
   assert.deepEqual(campaignCommand('ozon', { command: 'dates', to: '2026-12-31' }, ozon),
     { path: '/api/client/campaign/102', method: 'PATCH', body: { toDate: '2026-12-31' } });
   assert.equal(campaignCommand('ozon', { command: 'dates', to: '2026-02-31' }, ozon), null);
+});
+
+test('Ozon search preserves summary counts when the store cannot read phrase details', async () => {
+  const requests: string[] = [];
+  const search = await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
+    const path = new URL(url).pathname;
+    requests.push(path);
+    assert.deepEqual(JSON.parse(String(init.body)).skus, ['42']);
+    if (path.endsWith('/details')) return new Response(null, { status: 403 });
+    return Response.json({ items: [{ sku: 42, unique_search_users: 0, unique_view_users: 7 }] });
+  } }, () => loadOzonSearchTerms({ clientId: 'mock', apiKey: 'mock' }, '42', '2026-11-20', '2026-12-01'));
+  assert.deepEqual(requests, ['/v1/analytics/product-queries/details', '/v1/analytics/product-queries']);
+  assert.deepEqual(search.terms, []);
+  assert.deepEqual(search.totals, { buyers: 0, views: 7 });
+  assert.match(search.detail ?? '', /403/);
+});
+
+test('WB returns the recommendation for the requested CPC item in account currency units', async () => {
+  const advice = await syncContext.run({ deferredUntil: [], fetch: async url => {
+    assert.equal(new URL(url).searchParams.get('nmId'), '42');
+    assert.equal(new URL(url).searchParams.get('advertId'), '11');
+    return Response.json({ advertId: 11, nmId: 42, paymentType: 'cpc', levels: [
+      { range1To2: { bidKopecks: 4950 }, range3To10: { bidKopecks: 4000 }, range11To34: { bidKopecks: 0 } },
+      { range11To34: { bidKopecks: 3755 } },
+    ] });
+  } }, () => loadWbCampaignBid({ clientId: 'mock', apiKey: 'mock' }, '11', '42'));
+  assert.deepEqual(advice, { top: 49.5, middle: 40, base: 37.55 });
 });
 
 test('marketplace actions validate thresholds and use the current provider methods', () => {

@@ -1,5 +1,5 @@
 import { SyncDeferred, SyncRejected, mergeSyncStatuses } from '../lib/sync-context';
-import { sharedDataset, sharedPromotion, sharedSnapshot, savedFinanceWindows, datasetStatuses, reserveMarketplaceRequest, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, type SyncStatus } from '../lib/marketplace-sync';
+import { sharedDataset, sharedPromotion, sharedSnapshot, savedFinanceWindows, savedWbCampaignBidRecommendations, datasetStatuses, reserveMarketplaceRequest, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, type SyncStatus } from '../lib/marketplace-sync';
 import { getOzonFinanceReport, getOzonMarketplaceBuyoutCsv, ozonBuyoutReportUrl } from "../lib/marketplace-finance-ozon";
 import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
 import {
@@ -585,6 +585,7 @@ router.get('/marketplace/promotion/campaign-bid', requireCompanyFinance, async (
   }
   const [connection] = await findConnections(companyIdFromRequest(req), 'wildberries', storeId, allowedStoreIds(req)) ?? [];
   if (!connection) { res.status(404).json({ error: 'Магазин недоступен.' }); return; }
+  res.setHeader('Cache-Control', 'private, no-store');
   try {
     const { from, to } = dashboardWindow('current');
     const campaign = (await sharedPromotion(connection, from, to)).campaigns.find(item => item.id === campaignId);
@@ -593,16 +594,14 @@ router.get('/marketplace/promotion/campaign-bid', requireCompanyFinance, async (
       res.status(404).json({ error: 'Товар в кампании с оплатой за клик не найден.' }); return;
     }
     const params = { campaignId, campaignMode: 'bid-recommendation', sku };
-    let result;
-    try { result = await sharedDataset<{ top: number | null; middle: number | null; base: number | null }>(connection, 'campaign-details', params); }
-    catch (error) {
-      if (error instanceof SyncDeferred) { res.json({ pending: true, detail: errorMessage(error) }); return; }
-      throw error;
-    }
-    res.setHeader('Cache-Control', 'private, no-store');
+    const result = await sharedDataset<{ top: number | null; middle: number | null; base: number | null }>(connection, 'campaign-details', params);
     res.json({ ...result, current: product.settings.find(item => item.name === 'Поиск')?.value ?? null });
   } catch (error) {
-    res.status(error instanceof SyncDeferred ? 429 : 502).json({ error: errorMessage(error) });
+    if (error instanceof SyncDeferred) {
+      res.json({ pending: true, nextAttemptAt: new Date(error.retryAt).toISOString(), detail: errorMessage(error) });
+      return;
+    }
+    res.status(502).json({ error: errorMessage(error) });
   }
 });
 
@@ -1075,10 +1074,14 @@ async function visibleCampaignDetails(connection: MarketplaceConnection, campaig
   }
   const catalog = items?.length && (!isOzon || products) ? await placementCatalog(connection).catch(() => []) : [];
   const byId = new Map(catalog.map(item => [isOzon ? item.sku : item.nmId, item]));
+  const recommendations = !isOzon && canSeeFinance && (campaign.payment ?? campaign.type).toLowerCase() === 'cpc'
+    ? await savedWbCampaignBidRecommendations(connection, campaign.id, items?.map(item => item.id) ?? [])
+    : undefined;
   return {
     ...(items ? { items: items.map(item => {
       const listing = byId.get(item.id);
-      return { id: item.id, title: item.title || listing?.name, sellerSku: listing?.sellerSku, settings: canSeeFinance ? item.settings : [] };
+      return { id: item.id, title: item.title || listing?.name, sellerSku: listing?.sellerSku,
+        settings: canSeeFinance ? item.settings : [], bidRecommendation: recommendations?.get(item.id) };
     }) } : {}),
     settings: canSeeFinance ? loaded?.settings ?? [] : [],
     detail, pending, stale: loaded?.sync.stale,

@@ -30,6 +30,7 @@ const datasetTtl = (kind: DatasetKind, params: Params = {}) => {
   if (['finance-balance', 'wb-finance-documents', 'placement', 'buyer-price', 'documents', 'quality', 'ozon-ad-phrases'].includes(kind) ||
     (kind === 'inventory' && ['box', 'pallet', 'return', 'removal-stock', 'removal-supply'].includes(params.inventorySource ?? ''))) return 24 * 3600_000;
   if (kind === 'ozon-seller-actions') return 3600_000;
+  if (kind === 'campaign-details' && params.campaignMode === 'bid-recommendation') return 3600_000;
   if (kind === 'subscription' || kind === 'wb-inbox' || kind === 'wb-chat-events' || kind === 'inventory' || kind === 'supply-detail' || kind === 'attention' || kind === 'notices') return 3600_000;
   if (kind === 'orders' || kind === 'wb-order-feed') return 3 * 3600_000;
   if (kind === 'snapshot') return 2 * 3600_000;
@@ -101,6 +102,23 @@ export async function datasetStatuses(connectionIds: number[]) {
     FROM marketplace_sync_jobs WHERE connection_id=ANY($1::integer[]) AND accessed_at>now()-interval '1 day'
     ORDER BY connection_id,kind,next_attempt_at`,[connectionIds]);
   return rows;
+}
+
+export async function savedWbCampaignBidRecommendations(connection: MarketplaceConnection, campaignId: string, skus: string[]) {
+  const recommendations = new Map<string, { base: number | null; updatedAt: string | null; stale: boolean }>();
+  if (!skus.length) return recommendations;
+  const revision = revisionOf(connection.credentialsCiphertext);
+  const ids = skus.map(sku => jobId(connection, revision, 'campaign-details', { campaignId, campaignMode: 'bid-recommendation', sku }));
+  const { rows } = await pool.query<{ sku: string; result: string; updated_at: Date | null; state: string }>(`
+    SELECT params->>'sku' AS sku,result,updated_at,state FROM marketplace_sync_jobs
+    WHERE connection_id=$1 AND revision=$2 AND id=ANY($3::text[]) AND result IS NOT NULL
+  `, [connection.id, revision, ids]);
+  for (const row of rows) {
+    const { base } = unpackSyncResult<{ base: number | null }>(row.result);
+    recommendations.set(row.sku, { base, updatedAt: row.updated_at?.toISOString() ?? null,
+      stale: row.state !== 'ready' || !row.updated_at || Date.now() - row.updated_at.getTime() > datasetTtl('campaign-details', { campaignMode: 'bid-recommendation' }) });
+  }
+  return recommendations;
 }
 
 async function overlappingSavedDatasets<T>(connection: MarketplaceConnection, kind: 'snapshot' | 'promotion' | 'finance', from: string, to: string) {

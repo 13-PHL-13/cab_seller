@@ -6,6 +6,9 @@
 .campaign-edit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); align-items: start; gap: 10px; }
 .campaign-edit-form { min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 9px; }
 .campaign-edit-form h4 { margin: 0; }
+.wb-bid-advice { display: grid; justify-items: end; gap: 4px; margin-top: 4px; white-space: normal; min-width: 145px; }
+.wb-bid-advice small { color: var(--muted); }
+.wb-bid-advice .wb-bid-below { color: #a03828; }
 .campaign-picker { width: min(640px, calc(100vw - 24px)); max-height: 83dvh; padding: 16px; border: 1px solid var(--border); border-radius: 10px; }
 .campaign-picker::backdrop { background: #10241b66; }
 .campaign-picker ul { list-style: none; padding: 0; max-height: 45dvh; overflow: auto; }
