@@ -8,6 +8,48 @@ import { loadInventory, safeInventoryPage } from './marketplace-inventory.ts';
 import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
+import { campaignOrderHours, campaignScheduleHours } from './wb-campaign-planning.ts';
+import { photoPlan, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
+import type { OrderLine } from './marketplace-orders.ts';
+
+test('WB heatmap uses Moscow hours and excludes cancellations and unrelated cards', () => {
+  const line: OrderLine = { id: '1', orderNumber: '1', date: '2026-12-07', orderedAt: '2026-12-06T22:01:00Z',
+    wbItemId: '901', sku: 'test', name: 'test', source: 'ВБ', units: 1, amount: 250, location: '', status: '',
+    category: 'order', reason: '' };
+  const result = campaignOrderHours([
+    line, { ...line, wbItemId: undefined, orderedAt: '2026-12-07T15:30:00' },
+    { ...line, wbItemId: '902' }, { ...line, category: 'cancelled' }, { ...line, orderedAt: undefined },
+  ], new Set(['901']), new Set(['test']));
+  assert.equal(result.hours[1], 1);
+  assert.equal(result.hours[15], 1);
+  assert.equal(result.hours.reduce((sum, value) => sum + value), 2);
+  assert.equal(result.missingHours, 1);
+  assert.deepEqual(campaignScheduleHours([167, 2, 167]), [2, 167]);
+  assert.deepEqual(campaignScheduleHours([]), []);
+  for (const invalid of [[168], [-1], [1.5], ['8']]) assert.equal(campaignScheduleHours(invalid), undefined);
+});
+
+test('WB photo tests compare complete documented days and skip an outage during a change', () => {
+  const start = '2026-12-03';
+  const now = Date.parse('2026-12-05T00:25:00+03:00');
+  assert.deepEqual(photoPlan(start, now), { target: 'b', sample: { date: '2026-12-04', variant: 'a' } });
+  const before = new Date('2026-12-03T01:00:00+03:00');
+  assert.equal(verifiedPhotoSample(start, now, 'a', before, new Date('2026-12-04T21:00:00+03:00')), null);
+  assert.equal(verifiedPhotoSample(start, now, 'b', before, new Date('2026-12-04T23:00:00+03:00')), null);
+  assert.deepEqual(verifiedPhotoSample(start, now, 'a', before, new Date('2026-12-04T23:00:00+03:00')), { date: '2026-12-04', variant: 'a' });
+  assert.equal(photoPlan(start, Date.parse('2026-12-31T00:01:00+03:00')).target, 'original');
+});
+
+test('WB photo results use matched weekdays and only the selected product and campaign', () => {
+  const make = (date: string, views: number, clicks: number) => ({ advertId: 5, nmId: 10, date, views, clicks });
+  const result = summarizePhotoSamples({ '2026-12-04': 'a', '2026-12-11': 'b', '2026-12-12': 'b' }, [
+    make('2026-12-04', 100, 3), make('2026-12-11', 100, 5), make('2026-12-12', 800, 50),
+    { ...make('2026-12-11', 500, 500), nmId: 11 }, { ...make('2026-12-11', 500, 500), advertId: 6 },
+    make('2026-12-13', 500, 500),
+  ], '10', '5');
+  assert.deepEqual(result, { a: { dates: ['2026-12-04'], views: 100, clicks: 3, ctr: 3 },
+    b: { dates: ['2026-12-11'], views: 100, clicks: 5, ctr: 5 }, higher: 'b' });
+});
 
 test('sends the documented Ozon return filter and preserves a confirmed zero', async () => {
   const groups = await syncContext.run({
