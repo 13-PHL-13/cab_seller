@@ -1,7 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadWbCatalogPrices } from './marketplace-catalog.ts';
-import { syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, syncContext, providerFetch, SyncDeferred, mergeSyncStatuses } from './sync-context.ts';
+import { syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, syncContext, providerFetch, SyncDeferred, mergeSyncStatuses, providerTransportFailure } from './sync-context.ts';
+
+test('transport diagnostics distinguish connection failures without exposing error details', () => {
+  const failure = new TypeError('secret query string', { cause: new AggregateError([
+    Object.assign(new Error('private IP'), { code: 'ECONNRESET' }),
+    Object.assign(new Error('private DNS response'), { code: 'ENOTFOUND' }),
+  ]) });
+  const visible = providerTransportFailure(failure);
+  assert.match(visible, /ECONNRESET/);
+  assert.match(visible, /ENOTFOUND/);
+  assert.doesNotMatch(visible, /secret|private/);
+  assert.match(providerTransportFailure(new DOMException('private URL', 'TimeoutError')), /истекло время/);
+});
 
 test('WB editor can load seller and size prices without a product catalog snapshot', async () => {
   const priceUrl = 'https://discounts-prices-api.wildberries.ru/api/v2/list/goods/filter?limit=1000&offset=0';

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { pool, type MarketplaceConnection } from '@workspace/db';
 import { decryptCredentials } from './marketplace-credentials';
-import { SyncDeferred, SyncRejected, retryAtFromHeaders } from './sync-context';
+import { SyncDeferred, SyncRejected, providerTransportFailure, retryAtFromHeaders } from './sync-context';
 import { inspectOzonRealizationReport, parseOzonTableAmounts } from './ozon-report-table';
 
 export type ReportKind = 'placement' | 'buyer-price';
@@ -88,20 +88,29 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
   const finance = kind !== 'placement' && kind !== 'buyer-price';
   const key = createHash('sha256').update(JSON.stringify([connection.id, connection.credentialsCiphertext, kind, from, to])).digest('hex');
   const credentials = decryptCredentials<{ clientId: string; apiKey: string }>(connection.credentialsCiphertext);
+  const headers = { 'Content-Type': 'application/json', 'Client-Id': credentials.clientId, 'Api-Key': credentials.apiKey };
   const seller = async (path: string, body: object) => {
     const url = new URL(path, 'https://api-seller.ozon.ru');
     if (!origins.has(url.origin)) throw new Error('Недопустимый адрес отчёта.');
     try {
       return await fetch(url, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(25_000),
-        headers: { 'Content-Type': 'application/json', 'Client-Id': credentials.clientId, 'Api-Key': credentials.apiKey },
+        method: 'POST', redirect: kind === 'realization-check' ? 'manual' : 'error', signal: AbortSignal.timeout(25_000),
+        headers,
         body: JSON.stringify(body),
       });
     } catch (error) {
       if (kind !== 'realization-check') throw error;
       const stage = path.endsWith('/list') ? 'запрос списка отчётов'
         : path.endsWith('/create') ? 'запрос формирования отчёта' : 'запрос статуса отчёта';
-      throw new Error(`Ozon не ответил · ${stage}.`);
+      const reason = providerTransportFailure(error);
+      if (stage !== 'запрос списка отчётов') throw new Error(`Ozon · ${stage} · ${reason}.`);
+      const control = await fetch('https://api-seller.ozon.ru/v1/seller/info', {
+        method: 'POST', redirect: 'manual', headers, body: '{}', signal: AbortSignal.timeout(8_000),
+      }).then(response => {
+        void response.body?.cancel().catch(() => undefined);
+        return `HTTP ${response.status}`;
+      }, providerTransportFailure);
+      throw new Error(`Ozon · ${stage} · ${reason}. Обычный метод Seller API · ${control}.`);
     }
   };
   await pool.query(`INSERT INTO marketplace_generated_reports(id,connection_id)
