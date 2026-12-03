@@ -391,8 +391,12 @@ export async function loadOzonSearchTerms(credentials: OzonStoreCredentials, sku
     return record(await response.json());
   };
   let data: Json = {};
+  let detailsRestricted = false;
   try { data = await get(true); }
-  catch (error) { if (!(error instanceof SyncRejected) || error.status !== 403) throw error; }
+  catch (error) {
+    if (!(error instanceof SyncRejected) || error.status !== 403) throw error;
+    detailsRestricted = true;
+  }
   const period = record(data.analytics_period);
   const terms = list(data.queries).flatMap((item): SearchTerm[] => {
     const phrase = text(item.query).trim();
@@ -402,9 +406,16 @@ export async function loadOzonSearchTerms(credentials: OzonStoreCredentials, sku
   const overview = await get(false);
   const overviewPeriod = record(overview.analytics_period);
   const item = list(overview.items).find(row => text(row.sku) === sku);
+  const buyers = number(item?.unique_search_users);
+  const views = number(item?.unique_view_users);
+  const hasTotals = buyers !== null || views !== null;
+  const detail = detailsRestricted
+    ? (hasTotals ? 'Ozon ограничил доступ к текстам запросов (HTTP 403). Показаны сводные показатели по товару.'
+      : 'Ozon ограничил доступ к текстам запросов (HTTP 403). Сводных показателей по товару за этот период тоже нет.')
+    : (hasTotals ? 'Ozon вернул сводные показатели. Тексты запросов за этот период отсутствуют в ответе.'
+      : 'Ozon не вернул показатели поиска по этому товару за выбранный период.');
   return { terms, partial: false, from: text(overviewPeriod.date_from).slice(0, 10) || from, to: text(overviewPeriod.date_to).slice(0, 10) || to,
-    totals: item ? { buyers: number(item.unique_search_users), views: number(item.unique_view_users) } : undefined,
-    detail: 'Ozon не вернул тексты запросов для этого товара за выбранный период.' };
+    totals: hasTotals ? { buyers, views } : undefined, detail };
 }
 
 export function parseOzonAdvertisingPhrases(csv: string): SearchTerm[] {
