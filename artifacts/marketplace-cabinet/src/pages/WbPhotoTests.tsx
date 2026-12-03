@@ -6,10 +6,11 @@ import "./wb-tools.css";
 type Metrics = { dates: string[]; views: number; clicks: number; ctr: number | null };
 type Test = {
   id: string; nm_id: string; sku: string; title: string; campaign_name: string; state: string;
+  marketplace?: "ozon" | "wildberries";
   variant: "a" | "b" | "original" | null; start_day: string; detail: string | null; has_original: boolean;
   report: { a: Metrics; b: Metrics; higher: "a" | "b" | null } | null; samples: Record<string, "a" | "b">;
 };
-type Screen = { tests: Test[]; card: { name: string; sellerSku: string } | null;
+type Screen = { tests: Test[]; card: { name: string; sellerSku: string } | null; marketplace?: "ozon" | "wildberries";
   campaigns: { id: string; name: string }[] | null; editable: boolean; detail?: string };
 type Action = "stop" | "apply" | "restore" | "close";
 const path = "/api/marketplace/wb-photo-tests";
@@ -19,7 +20,6 @@ const actionLabels: Record<Action, string> = { stop: "Остановить и в
   restore: "Вернуть исходное фото", close: "Завершить после ручной проверки" };
 const label = { a: "Фото А", b: "Фото Б", original: "Исходное фото" };
 const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
-const formats = "image/jpeg,image/png,image/webp";
 
 function FilePreview({ file, title }: { file?: File; title: string }) {
   const [src, setSource] = useState("");
@@ -98,14 +98,17 @@ export default function WbPhotoTests() {
 
   const tests = data?.tests.filter(test => !cardMode || test.nm_id === nmId) ?? [];
   const active = tests.some(test => !["done", "report"].includes(test.state));
+  const ozon = data?.marketplace === "ozon";
+  const platform = ozon ? "Ozon" : "ВБ";
+  const formats = ozon ? "image/jpeg,image/png" : "image/jpeg,image/png,image/webp";
   return <div className="section-data-page">
     <header className="page-header"><h1>{cardMode ? "Сравнить два фото" : "Тесты главного фото"}</h1>
       <Link className="btn btn-outline" href={cardMode ? "/products/photo-tests" : "/products/catalog"}>{cardMode ? "Все тесты" : "К каталогу"}</Link>
     </header>
-    {!data && !error && <p role="status">Загружаем тесты ВБ…</p>}
+    {!data && !error && <p role="status">Загружаем тесты…</p>}
     {data?.detail && <p role="status">{data.detail}</p>}
     {cardMode && data?.card && <section className="card">
-      <h2>{data.card.name} · {data.card.sellerSku}</h2>
+      <h2>{data.card.name} · {data.card.sellerSku} · {platform}</h2>
       <p className="card-sub">Варианты чередуются каждые два дня по Москве. Для сравнения берём полные дни с подтверждённым фото и одинаковыми днями недели.</p>
       {active ? <p>У этой карточки уже идёт тест.</p>
         : data.editable && (data.campaigns?.length ? <form className="wb-photo-form" onSubmit={submit}>
@@ -119,18 +122,19 @@ export default function WbPhotoTests() {
             <label>Фото Б <input required type="file" accept={formats} onChange={event => { setB(event.target.files?.[0]); setReady(false); }} />
               <FilePreview file={b} title="Предпросмотр фото Б" /></label>
           </div>
-          <p className="card-sub">JPG, PNG или WebP, от 700 × 900 пикселей, до 10 МБ на файл. Тест длится 28 дней. По завершении вернём исходное фото.</p>
+          <p className="card-sub">{ozon ? "JPG или PNG, до 10 МБ на файл. Для сравнения используем показы и клики из выбранной кампании Ozon."
+            : "JPG, PNG или WebP, от 700 × 900 пикселей, до 10 МБ на файл."} Тест длится 28 дней. По завершении вернём исходное фото.</p>
           <label className="wb-photo-check"><input type="checkbox" checked={ready} onChange={event => setReady(event.target.checked)} />
-            Разрешаю менять первое фото этой карточки ВБ во время теста</label>
+            Разрешаю менять первое фото этой карточки {platform} во время теста</label>
           <button className="btn btn-primary" type="submit" disabled={busy || !ready || !chosen || !a || !b}>Запустить тест</button>
-        </form> : data.campaigns && <p>Добавьте товар в активную кампанию ВБ, чтобы получить показы и клики для сравнения.</p>)}
+        </form> : data.campaigns && <p>Добавьте товар в активную кампанию {platform}{ozon ? " с оплатой за клик" : ""}, чтобы получить показы и клики для сравнения.</p>)}
     </section>}
     {feedback && <p role="status">{feedback}</p>}
     {error && <p role="alert">{error}</p>}
-    {data && !tests.length && !cardMode && <section className="card"><p>Чтобы запустить тест, откройте карточку ВБ в каталоге и нажмите «Сравнить два фото».</p></section>}
+    {data && !tests.length && !cardMode && <section className="card"><p>Чтобы запустить тест, откройте карточку в каталоге и нажмите «Сравнить два фото».</p></section>}
     {tests.map(test => <details className="card wb-photo-test" key={test.id}>
       <summary><strong>{test.title} · {test.sku}</strong><span>{status[test.state] ?? test.state}</span></summary>
-      <p>{test.campaign_name} · Старт {test.start_day}</p>
+      <p>{test.marketplace === "ozon" ? "Ozon" : "ВБ"} · {test.campaign_name} · Старт {test.start_day}</p>
       {test.variant && <p>Последнее подтверждённое фото · {label[test.variant]}</p>}
       {test.detail && <p role="status">{test.detail}</p>}
       <div className="wb-photo-grid">{(["a", "b"] as const).map(variant => <figure key={variant}>
@@ -145,7 +149,7 @@ export default function WbPhotoTests() {
       </figure>)}</div>
       {!test.report && <p className="card-sub">Подтверждённых полных дней · {Object.keys(test.samples).length}</p>}
       {test.report && <p>{test.report.higher ? "Выше CTR за сопоставимые дни · " + label[test.report.higher]
-        : test.report.a.ctr === null ? "ВБ пока не предоставил достаточно сопоставимых показов." : "CTR вариантов совпал."}</p>}
+        : test.report.a.ctr === null ? "Пока недостаточно сопоставимых показов." : "CTR вариантов совпал."}</p>}
       <div className="header-actions">
         {test.has_original && <a className="btn btn-outline" href={path + "/" + test.id + "/image/original"} download>Скачать исходное фото</a>}
         {data?.editable && (["queued", "running", "restoring"].includes(test.state) ? ["stop"]
@@ -157,7 +161,7 @@ export default function WbPhotoTests() {
       </div>
       {confirm?.id === test.id && <div className="wb-photo-confirm" role="group" aria-label="Подтверждение действия">
         <strong>{actionLabels[confirm.action]}?</strong>
-        {confirm.action === "close" && <p>Если нужно, загрузите исходное фото в кабинет продавца ВБ перед завершением теста.</p>}
+        {confirm.action === "close" && <p>Если нужно, загрузите исходное фото в кабинет продавца перед завершением теста.</p>}
         <div className="header-actions">
           <button className="btn btn-primary" type="button" disabled={busy} onClick={() => void act()}>Подтвердить</button>
           <button className="btn btn-outline" type="button" disabled={busy} onClick={() => setConfirm(undefined)}>Отмена</button>

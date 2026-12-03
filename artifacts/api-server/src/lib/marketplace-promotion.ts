@@ -731,7 +731,7 @@ export function campaignCommand(platform: 'ozon' | 'wildberries', value: unknown
     return null;
   }
   const path = root + '/' + id;
-  if (command === 'start' || command === 'pause') return { path: path + (command === 'start' ? '/activate' : '/deactivate'), method: 'POST', body: {} };
+  if (command === 'start' || command === 'pause') return { path: path + (command === 'start' ? '/activate' : '/deactivate'), method: 'POST', body: { campaignId: id } };
   if (command === 'budget' && budget) return { path, method: 'PATCH', body: { [ozonBudgetMode(campaign) === 'daily' ? 'dailyBudget' : 'weeklyBudget']: String(budget) } };
   if (command === 'dates') {
     const dates = [text(input.from), text(input.to)];

@@ -125,7 +125,8 @@ export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
   orders: (connection, params) => {
     if (!params.from || !params.to) throw new Error('Не задан период заказов.');
     if (connection.marketplace !== 'ozon' && connection.marketplace !== 'wildberries') throw new Error('Неизвестная площадка.');
-    return loadMarketplaceOrders(connection.marketplace, decryptCredentials(connection.credentialsCiphertext), params.from, params.to);
+    return loadMarketplaceOrders(connection.marketplace, decryptCredentials(connection.credentialsCiphertext), params.from, params.to,
+      connection.marketplace === 'ozon' && params.sourceVersion === 3);
   },
   subscription:(connection)=>getOzonSubscription(decryptCredentials(connection.credentialsCiphertext)),
   buyouts: async(connection,params)=>{

@@ -8,6 +8,7 @@ import { ensureStoreCatalogSchema } from './lib/store-catalog';
 import { ensureGeneratedReportsSchema } from './lib/ozon-generated-reports';
 import { ensureSupportSchema, purgeExpiredSupportScreenshots } from './lib/support-store';
 import { startWbPhotoTests } from './lib/wb-photo-tests';
+import { startOzonCampaignSchedules } from './lib/ozon-campaign-schedule';
 
 const workerOnly = process.argv.includes('--marketplace-worker');
 const rawPort = process.env["PORT"];
@@ -33,6 +34,7 @@ if (workerOnly || process.env.MARKETPLACE_SYNC_EXTERNAL !== '1') {
   const stopMarketplaceSync = startMarketplaceSync(syncHandlers, workerOnly);
   process.once('SIGTERM', stopMarketplaceSync);
   process.once('SIGTERM', startWbPhotoTests());
+  process.once('SIGTERM', startOzonCampaignSchedules());
 }
 
 if (workerOnly) logger.info('Marketplace background worker started');
