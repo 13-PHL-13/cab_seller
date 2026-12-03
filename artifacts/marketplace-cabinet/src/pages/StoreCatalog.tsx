@@ -235,7 +235,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
       <span>{platformName(location.marketplace)} · {location.name}</span>
       <span>{card.sellerSku} {card.manual && <small>Связь задана вручную</small>}</span>
       {url && <a href={url} target="_blank" rel="noopener noreferrer">Открыть на витрине ↗</a>}
-      {data?.canEdit && !card.archived && location.marketplace === "wildberries" && /^[1-9]\d{0,15}$/.test(card.externalId) &&
+      {data?.canEdit && !card.archived && /^[1-9]\d{0,15}$/.test(card.externalId) &&
         <Link className="btn btn-outline btn-sm" href={"/products/photo-tests?" + new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId })}>Сравнить два фото</Link>}
       {data?.canEdit && <button type="button" className="btn btn-outline btn-sm" onClick={() => { setInteractionError(""); setEdit({ card, type: "link", value: card.productId ?? "" }); }}>
         {card.productId ? "Изменить связь" : "Связать с товаром"}

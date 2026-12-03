@@ -17,8 +17,10 @@ import { financeOverviewDays, type FinanceBalance } from '../lib/finance-overvie
 import { routerBalance } from '../lib/ai-balance';
 import { completedFinanceWindows, dashboardWindow, dashboardStoreData } from '../lib/dashboard-layout';
 import { applyWbOrderFeed, wbOrderFeedWindow, type loadWbOrderFeed, type OrderSource } from '../lib/marketplace-orders';
-import { campaignOrderHours, campaignScheduleHours } from '../lib/wb-campaign-planning';
+import { campaignOrderHours, campaignScheduleHours, ozonPlanningWindow } from '../lib/wb-campaign-planning';
+import { disableOzonSchedule, ozonScheduleStatuses, withOzonScheduleLock } from '../lib/ozon-campaign-schedule';
 import { PHOTO_BYTES, photoHash, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
+import { ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
 import type { loadAttention } from '../lib/marketplace-attention';
 import { isInboxTab, wbReply, type loadInbox, type loadChatEvents } from '../lib/marketplace-inbox';
 import { inventorySources, supplyDetailSources, wbDeliverySources, type InventorySource, type SupplyDetailSource, type loadInventory, type loadSupplyDetail } from '../lib/marketplace-inventory';
@@ -582,17 +584,19 @@ router.get('/marketplace/promotion/campaign-candidates', requireCompanyFinance, 
   }
 });
 
-router.route('/marketplace/promotion/wb-planning/:campaignId')
+router.route('/marketplace/promotion/:planning/:campaignId')
   .all(async (req, res, next) => {
     try {
+      const platform = req.params.planning === 'ozon-planning' ? 'ozon' : req.params.planning === 'wb-planning' ? 'wildberries' : null;
+      if (!platform) { next('route'); return; }
       const storeId = storeIdFromRequest(req);
       const campaignId = String(req.params.campaignId);
-      if (!storeId || !/^[1-9]\d{0,15}$/.test(campaignId)) { res.status(400).json({ error: 'Выберите магазин и кампанию ВБ.' }); return; }
-      const [connection] = await findConnections(companyIdFromRequest(req), 'wildberries', storeId, allowedStoreIds(req)) ?? [];
+      if (!storeId || !/^[1-9]\d{0,19}$/.test(campaignId)) { res.status(400).json({ error: 'Выберите магазин и кампанию.' }); return; }
+      const [connection] = await findConnections(companyIdFromRequest(req), platform, storeId, allowedStoreIds(req)) ?? [];
       if (!connection) { res.sendStatus(404); return; }
       const window = dashboardWindow('current');
       const campaign = (await sharedPromotion(connection, window.from, window.to)).campaigns.find(item => item.id === campaignId);
-      if (!campaign) { res.status(404).json({ error: 'Кампания ВБ недоступна.' }); return; }
+      if (!campaign || (platform === 'ozon' && !isOzonClickCampaign(campaign))) { res.status(404).json({ error: 'Кампания недоступна.' }); return; }
       res.locals.wbPlanning = { connection, campaign };
       res.setHeader('Cache-Control', 'private, no-store');
       next();
@@ -604,101 +608,157 @@ router.route('/marketplace/promotion/wb-planning/:campaignId')
   .get(async (req, res, next) => {
     try {
       const { connection, campaign } = res.locals.wbPlanning as { connection: MarketplaceConnection; campaign: Campaign };
-      const planning = completedFinanceWindows();
-      const { from, to } = planning.current;
-      const { rows: [saved] } = await pool.query<{ hours: number[]; updated_at: Date }>(
-        'SELECT hours,updated_at FROM wb_campaign_schedules WHERE connection_id=$1 AND campaign_id=$2', [connection.id, campaign.id]);
-      const items = new Set(campaign.items?.map(item => item.id) ?? []);
+      const ozon = connection.marketplace === 'ozon';
+      const planning = ozonPlanningWindow();
+      const { from, to } = ozon ? planning : completedFinanceWindows().current;
+      const { rows: [saved] } = await pool.query<{ hours: number[]; updated_at: Date; enabled?: boolean; detail?: string; last_checked_at?: Date }>(
+        ozon ? 'SELECT hours,updated_at,enabled,detail,last_checked_at FROM ozon_campaign_schedules WHERE connection_id=$1 AND campaign_id=$2'
+          : 'SELECT hours,updated_at FROM wb_campaign_schedules WHERE connection_id=$1 AND campaign_id=$2', [connection.id, campaign.id]);
+      const details = ozon ? await visibleCampaignDetails(connection, campaign, false) : null;
+      const items = new Set((ozon ? details?.items : campaign.items)?.map(item => item.id) ?? []);
       const base = { from, to, schedule: saved?.hours ?? null, updatedAt: saved?.updated_at ?? null,
-        editable: req.companyRole === 'owner' || req.companyRole === 'admin', products: items.size };
-      if (!items.size) { res.json({ ...base, detail: 'Товары кампании пока недоступны.' }); return; }
+        editable: photoCanEdit(req), products: items.size,
+        ...(ozon ? { enabled: saved?.enabled ?? false, scheduleDetail: saved?.detail, lastCheckedAt: saved?.last_checked_at,
+          canEnable: ozonScheduleStatuses.includes(campaign.status) } : {}) };
+      if (!items.size) { res.json({ ...base, detail: details?.detail ?? 'Товары кампании пока недоступны.', pending: details?.pending }); return; }
       const catalog = await placementCatalog(connection);
-      const articles = new Set(catalog.filter(item => items.has(item.nmId) && item.sellerSku).map(item => item.sellerSku));
+      const articles = new Set(catalog.filter(item => items.has(ozon ? item.sku : item.nmId) && item.sellerSku).map(item => item.sellerSku));
       try {
-        const result = await sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from, to, sourceVersion: 2 });
-        const source = result.sources.find(row => row.source === 'ВБ' && !row.error);
-        if (!source) { res.json({ ...base, detail: 'ВБ пока не предоставил заказы за этот период.' }); return; }
-        res.json({ ...base, ...campaignOrderHours(source.lines, items, articles), stale: result.sync.stale });
+        const query = ozon ? planning.query : { from, to, sourceVersion: 2 };
+        const result = await sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', query);
+        const names = ozon ? ['Ozon FBO', 'Ozon FBS'] : ['ВБ'];
+        const sources = result.sources.filter(row => names.includes(row.source) && !row.error);
+        if (!sources.length) { res.json({ ...base, detail: 'Площадка пока не предоставила заказы за этот период.' }); return; }
+        const missing = names.filter(name => !sources.some(row => row.source === name));
+        res.json({ ...base, ...campaignOrderHours(sources.flatMap(row => row.lines), items, articles, ozon ? { from, to } : undefined),
+          stale: result.sync.stale, ...(missing.length ? { detail: 'Пока недоступны данные: ' + missing.join(', ') + '.' } : {}) });
       } catch (error) {
         res.json({ ...base, detail: errorMessage(error), pending: error instanceof SyncDeferred });
       }
     } catch (error) { next(error); }
   })
-  .put(async (req, res, next) => {
+  .put(requireSameOrigin, async (req, res, next) => {
     try {
       if (!['owner', 'admin'].includes(req.companyRole ?? '')) { res.sendStatus(403); return; }
       const hours = campaignScheduleHours(req.body?.hours);
       if (!hours) { res.status(400).json({ error: 'Выберите часы от понедельника до воскресенья.' }); return; }
       const { connection, campaign } = res.locals.wbPlanning as { connection: MarketplaceConnection; campaign: Campaign };
+      if (connection.marketplace === 'ozon') {
+        const enabled: unknown = req.body?.enabled;
+        if (typeof enabled !== 'boolean' || (enabled && (!hours.length || !ozonScheduleStatuses.includes(campaign.status)))) {
+          res.status(400).json({ error: 'Для автоуправления выберите часы и кампанию, которую можно переключать.' }); return;
+        }
+        const { rows: [saved] } = await withOzonScheduleLock(connection.id, campaign.id, () =>
+          pool.query<{ hours: number[]; enabled: boolean; updated_at: Date }>(`
+            INSERT INTO ozon_campaign_schedules(connection_id,campaign_id,hours,enabled) VALUES($1,$2,$3,$4)
+            ON CONFLICT(connection_id,campaign_id) DO UPDATE SET hours=EXCLUDED.hours,enabled=EXCLUDED.enabled,updated_at=now(),next_at=now(),detail=NULL
+            RETURNING hours,enabled,updated_at
+          `, [connection.id, campaign.id, hours, enabled]));
+        res.json({ schedule: saved.hours, enabled: saved.enabled, updatedAt: saved.updated_at, scheduleDetail: null });
+        return;
+      }
       const { rows: [saved] } = await pool.query<{ hours: number[]; updated_at: Date }>(`
         INSERT INTO wb_campaign_schedules(connection_id,campaign_id,hours) VALUES($1,$2,$3)
         ON CONFLICT(connection_id,campaign_id) DO UPDATE SET hours=EXCLUDED.hours,updated_at=now()
         RETURNING hours,updated_at
       `, [connection.id, campaign.id, hours]);
       res.json({ schedule: saved.hours, updatedAt: saved.updated_at });
-    } catch (error) { next(error); }
+    } catch (error) {
+      if (error instanceof SyncDeferred) { res.status(409).json({ error: 'Идёт сверка кампании. Повторите сохранение через минуту.' }); return; }
+      next(error);
+    }
   });
 
 const photoForm = multer({ limits: { files: 2, fileSize: PHOTO_BYTES, fields: 3, fieldSize: 256 } })
   .fields([{ name: 'a', maxCount: 1 }, { name: 'b', maxCount: 1 }]);
 const photoTestFields = 'id,connection_id,nm_id,sku,title,campaign_name,state,variant,start_day,created_at,detail,report,samples,' +
-  'original IS NOT NULL AS has_original';
+  "CASE WHEN ozon_sku IS NULL THEN 'wildberries' ELSE 'ozon' END AS marketplace,original IS NOT NULL AS has_original";
 const photoTestId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const photoCanEdit = (req: Express.Request) => req.companyRole === 'owner' || req.companyRole === 'admin';
-const photoCampaigns = (connection: MarketplaceConnection, nmId: string) => {
+async function photoStores(req: import('express').Request, storeId: number | null) {
+  const groups = await Promise.all((['ozon', 'wildberries'] as const).map(platform =>
+    findConnections(companyIdFromRequest(req), platform, storeId, allowedStoreIds(req))));
+  return groups.flatMap(value => value ?? []);
+}
+
+async function photoCampaigns(connection: MarketplaceConnection, productId: string) {
   const { from, to } = dashboardWindow('current');
-  return sharedPromotion(connection, from, to).then(data => data.campaigns
-    .filter(campaign => campaign.status === '9' && campaign.items?.some(item => item.id === nmId))
-    .map(({ id, name }) => ({ id, name })));
-};
+  const { campaigns } = await sharedPromotion(connection, from, to);
+  if (connection.marketplace === 'wildberries') {
+    return campaigns.filter(campaign => campaign.status === '9' && campaign.items?.some(item => item.id === productId))
+      .map(({ id, name }) => ({ id, name }));
+  }
+  const eligible = campaigns.filter(campaign => isOzonClickCampaign(campaign) && campaign.status === 'CAMPAIGN_STATE_RUNNING');
+  const result: { id: string; name: string }[] = [];
+  let pending = false;
+  for (let offset = 0; offset < eligible.length; offset += 10) {
+    const batch = await Promise.all(eligible.slice(offset, offset + 10).map(async campaign => ({
+      campaign, details: await visibleCampaignDetails(connection, campaign, false),
+    })));
+    for (const { campaign, details } of batch) {
+      pending ||= details.pending;
+      if (details.items?.some(item => item.id === productId)) result.push({ id: campaign.id, name: campaign.name });
+    }
+  }
+  if (!result.length && pending) throw new SyncDeferred(Date.now() + 60_000);
+  return result;
+}
 
 router.get('/marketplace/wb-photo-tests', async (req, res) => {
   const nmId = req.query.nmId;
   const storeId = storeIdFromRequest(req);
-  const stores = await findConnections(companyIdFromRequest(req), 'wildberries', storeId, allowedStoreIds(req)) ?? [];
+  const stores = await photoStores(req, storeId);
   const { rows } = await pool.query('SELECT ' + photoTestFields + ' FROM wb_photo_tests ' +
-    'WHERE connection_id=ANY($1::int[]) ORDER BY created_at DESC LIMIT 100', [stores.map(store => store.id)]);
+    'WHERE connection_id=ANY($1::int[]) AND ($2::text IS NULL OR nm_id=$2) ORDER BY created_at DESC LIMIT 100',
+    [stores.map(store => store.id), storeId && validWbPhotoId(nmId) ? nmId : null]);
   const [store] = stores;
+  const ozon = store?.marketplace === 'ozon';
   let card: { name: string; sellerSku: string } | null = null;
   let campaigns: { id: string; name: string }[] | null = null;
   let detail: string | undefined;
   if (storeId && store && validWbPhotoId(nmId)) {
     try {
-      const found = (await placementCatalog(store)).find(item => item.nmId === nmId && !item.archived);
+      const found = (await placementCatalog(store)).find(item => (ozon ? item.productId : item.nmId) === nmId && !item.archived);
       if (found) {
         card = { name: found.name, sellerSku: found.sellerSku };
-        campaigns = await photoCampaigns(store, nmId);
-      } else detail = 'Карточка появится после загрузки каталога ВБ.';
+        if (ozon && !ozonPhotoDeliveryAvailable()) detail = 'Для теста фото Ozon нужен публичный HTTPS-адрес Навигатора.';
+        else if (ozon && !validWbPhotoId(found.sku)) detail = 'Тест будет доступен после загрузки SKU товара Ozon.';
+        else campaigns = await photoCampaigns(store, ozon ? found.sku : nmId);
+      } else detail = 'Карточка появится после загрузки каталога.';
     } catch (error) { detail = errorMessage(error); }
   }
   res.setHeader('Cache-Control', 'private, no-store');
-  res.json({ tests: rows, card, campaigns, detail, editable: photoCanEdit(req) });
+  res.json({ tests: rows, card, campaigns, detail, marketplace: storeId ? store?.marketplace : undefined, editable: photoCanEdit(req) });
 });
 
 router.post('/marketplace/wb-photo-tests', requireSameOrigin, async (req, res, next) => {
   if (!photoCanEdit(req)) { res.status(403).json({ error: 'Создать тест может владелец или администратор.' }); return; }
   const storeId = storeIdFromRequest(req);
-  if (!storeId) { res.status(400).json({ error: 'Выберите магазин ВБ.' }); return; }
-  const [store] = await findConnections(companyIdFromRequest(req), 'wildberries', storeId, allowedStoreIds(req)) ?? [];
+  if (!storeId) { res.status(400).json({ error: 'Выберите магазин.' }); return; }
+  const [store] = await photoStores(req, storeId);
   if (!store) { res.sendStatus(404); return; }
+  const ozon = store.marketplace === 'ozon';
+  if (ozon && !ozonPhotoDeliveryAvailable()) { res.status(409).json({ error: 'Для теста фото Ozon нужен публичный HTTPS-адрес Навигатора.' }); return; }
+  const formats = ozon ? 'JPG или PNG' : 'JPG, PNG или WebP';
   photoForm(req, res, error => {
-    if (error) { res.status(400).json({ error: 'Загрузите ровно два файла JPG, PNG или WebP размером до 10 МБ каждый.' }); return; }
+    if (error) { res.status(400).json({ error: 'Загрузите ровно два файла ' + formats + ' размером до 10 МБ каждый.' }); return; }
     void (async () => {
       const { nmId, campaignId } = req.body ?? {};
       const files = req.files as Record<string, Express.Multer.File[]> | undefined;
       const a = files?.a?.[0]?.buffer, b = files?.b?.[0]?.buffer;
-      if (!validWbPhotoId(nmId) || !validWbPhotoId(campaignId) || !a || !b || !photoType(a) || !photoType(b) || photoHash(a) === photoHash(b)) {
-        res.status(400).json({ error: 'Выберите карточку, кампанию и два разных фото JPG, PNG или WebP.' }); return;
+      if (!validWbPhotoId(nmId) || !validWbPhotoId(campaignId) || !a || !b || !photoType(a) || !photoType(b) ||
+        (ozon && [photoType(a), photoType(b)].includes('image/webp')) || photoHash(a) === photoHash(b)) {
+        res.status(400).json({ error: 'Выберите карточку, кампанию и два разных фото ' + formats + '.' }); return;
       }
       try {
-        const card = (await placementCatalog(store)).find(item => item.nmId === nmId && !item.archived);
-        const campaign = card && (await photoCampaigns(store, nmId)).find(item => item.id === campaignId);
-        if (!card || !campaign) { res.status(409).json({ error: 'Нужна активная кампания с этим товаром ВБ.' }); return; }
+        const card = (await placementCatalog(store)).find(item => (ozon ? item.productId === nmId && validWbPhotoId(item.sku) : item.nmId === nmId) && !item.archived);
+        const campaign = card && (await photoCampaigns(store, ozon ? card.sku : nmId)).find(item => item.id === campaignId);
+        if (!card || !campaign) { res.status(409).json({ error: ozon ? 'Нужна активная кампания Ozon с оплатой за клик, в которую добавлен этот товар.' : 'Нужна активная кампания с этим товаром ВБ.' }); return; }
         const id = randomUUID();
         const result = await pool.query(`
-          INSERT INTO wb_photo_tests(id,connection_id,nm_id,sku,title,campaign_id,campaign_name,start_day,image_a,image_b)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING
-        `, [id, store.id, nmId, card.sellerSku, card.name, campaign.id, campaign.name, photoTestDay(), a, b]);
+          INSERT INTO wb_photo_tests(id,connection_id,nm_id,sku,title,campaign_id,campaign_name,start_day,image_a,image_b,ozon_sku)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING
+        `, [id, store.id, nmId, card.sellerSku, card.name, campaign.id, campaign.name, photoTestDay(), a, b, ozon ? card.sku : null]);
         if (!result.rowCount) { res.status(409).json({ error: 'Для этой карточки уже есть незавершённый тест.' }); return; }
         res.status(201).json({ id });
       } catch (error) {
@@ -713,7 +773,7 @@ router.get('/marketplace/wb-photo-tests/:id/image/:photo', async (req, res) => {
   const id = String(req.params.id), photo = String(req.params.photo);
   const column = photo === 'original' ? 'original' : photo === 'a' ? 'image_a' : photo === 'b' ? 'image_b' : null;
   if (!column || !photoTestId.test(id)) { res.sendStatus(404); return; }
-  const stores = await findConnections(companyIdFromRequest(req), 'wildberries', null, allowedStoreIds(req)) ?? [];
+  const stores = await photoStores(req, null);
   const { rows: [row] } = await pool.query<{ bytes: Buffer | null }>(
     'SELECT ' + column + ' AS bytes FROM wb_photo_tests WHERE id=$1 AND connection_id=ANY($2::int[])', [id, stores.map(store => store.id)]);
   const type = row?.bytes && photoType(row.bytes);
@@ -727,7 +787,7 @@ router.patch('/marketplace/wb-photo-tests/:id', requireSameOrigin, async (req, r
   const id = String(req.params.id);
   const action: unknown = req.body?.action;
   if (!photoTestId.test(id) || !['stop', 'restore', 'apply', 'close'].includes(String(action))) { res.sendStatus(400); return; }
-  const stores = await findConnections(companyIdFromRequest(req), 'wildberries', null, allowedStoreIds(req)) ?? [];
+  const stores = await photoStores(req, null);
   const allowed = stores.map(store => store.id);
   try {
     const result = action === 'stop' ? await pool.query(`
@@ -1358,7 +1418,12 @@ router.post('/marketplace/promotion/campaign-command', requireCompanyFinance, as
     }
     const operation = campaignCommand(platform, body, campaign);
     if (!operation) { res.status(400).json({ error: 'Проверьте параметры. Это действие может быть недоступно для выбранной кампании.' }); return; }
-    const result = await submitCampaignCommand(platform, decryptCredentials(store.credentialsCiphertext), operation, url => reserveMarketplaceRequest(store, url));
+    const submit = () => submitCampaignCommand(platform, decryptCredentials(store.credentialsCiphertext), operation, url => reserveMarketplaceRequest(store, url));
+    const result = platform === 'ozon' && campaign && ['start', 'pause'].includes(String(body.command))
+      ? await withOzonScheduleLock(store.id, campaign.id, async () => {
+        await disableOzonSchedule(store.id, campaign!.id);
+        return submit();
+      }) : await submit();
     await queueCampaignRefresh(store).catch(() => undefined);
     res.json({ ...result, message: result.accepted ? 'Площадка приняла запрос. Настройки обновятся после сверки.'
       : 'Площадка не подтвердила результат. Проверьте состояние кампании перед повторной отправкой.' });

@@ -58,6 +58,21 @@ export async function ensureCollaborationSchema():Promise<void>{
      detail text,
      created_at timestamptz NOT NULL DEFAULT now()
    );
+   ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS ozon_sku text;
+   ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS ozon_stats jsonb NOT NULL DEFAULT '{}';
+   ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS ozon_import_task text;
+   CREATE TABLE IF NOT EXISTS ozon_campaign_schedules (
+     connection_id integer NOT NULL REFERENCES marketplace_connections(id) ON DELETE CASCADE,
+     campaign_id text NOT NULL,
+     hours smallint[] NOT NULL,
+     enabled boolean NOT NULL DEFAULT false,
+     updated_at timestamptz NOT NULL DEFAULT now(),
+     next_at timestamptz NOT NULL DEFAULT now(),
+     last_checked_at timestamptz,
+     detail text,
+     PRIMARY KEY(connection_id,campaign_id)
+   );
+   CREATE INDEX IF NOT EXISTS ozon_campaign_schedule_due_idx ON ozon_campaign_schedules(next_at) WHERE enabled;
    CREATE UNIQUE INDEX IF NOT EXISTS wb_photo_active_idx ON wb_photo_tests (connection_id,nm_id)
      WHERE state IN ('queued','running','review','restoring','applying');
    CREATE INDEX IF NOT EXISTS wb_photo_due_idx ON wb_photo_tests (next_at)

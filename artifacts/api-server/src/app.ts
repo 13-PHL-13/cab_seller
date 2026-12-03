@@ -7,6 +7,7 @@ import router from "./routes";
 import { logger } from "./lib/logger";
 import supportRouter from './routes/support';
 import { recordSupportError } from './lib/support-store';
+import { deliverOzonPhoto } from './lib/wb-photo-tests';
 
 const app: Express = express();
 
@@ -29,6 +30,7 @@ app.use((req, res, next) => {
   next();
 });
 app.use('/api', supportRouter);
+app.get('/api/ozon-photo-delivery/:id/:file', deliverOzonPhoto);
 app.use('/api/tasks', express.json({ limit: '3mb' }));
 app.use('/api/commerce', express.json({ limit: '3mb' }));
 app.use(express.json({ limit: "32kb" }));

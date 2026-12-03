@@ -8,9 +8,10 @@ import { loadInventory, safeInventoryPage } from './marketplace-inventory.ts';
 import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
-import { campaignOrderHours, campaignScheduleHours } from './wb-campaign-planning.ts';
+import { campaignOrderHours, campaignScheduleHours, moscowHourSlot, ozonPlanningWindow, ozonScheduleAction } from './wb-campaign-planning.ts';
 import { photoPlan, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
-import type { OrderLine } from './marketplace-orders.ts';
+import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat } from './ozon-photo-contract.ts';
+import { loadMarketplaceOrders, type OrderLine } from './marketplace-orders.ts';
 
 test('WB heatmap uses Moscow hours and excludes cancellations and unrelated cards', () => {
   const line: OrderLine = { id: '1', orderNumber: '1', date: '2026-12-07', orderedAt: '2026-12-06T22:01:00Z',
@@ -38,6 +39,76 @@ test('WB photo tests compare complete documented days and skip an outage during 
   assert.equal(verifiedPhotoSample(start, now, 'b', before, new Date('2026-12-04T23:00:00+03:00')), null);
   assert.deepEqual(verifiedPhotoSample(start, now, 'a', before, new Date('2026-12-04T23:00:00+03:00')), { date: '2026-12-04', variant: 'a' });
   assert.equal(photoPlan(start, Date.parse('2026-12-31T00:01:00+03:00')).target, 'original');
+});
+
+test('Ozon heatmap aligns FBO and FBS to Moscow and filters by advertising SKU and date', () => {
+  const line: OrderLine = { id: '1', orderNumber: '1', date: '2026-12-07', orderedAt: '2026-12-06T22:01:00Z',
+    ozonSku: '910', sku: 'article', name: 'product', source: 'Ozon FBO', units: 2, amount: null,
+    location: '', status: '', category: 'order', reason: '' };
+  const result = campaignOrderHours([
+    line, { ...line, source: 'Ozon FBS', orderedAt: '2026-12-07T11:00:00+05:00' },
+    { ...line, orderedAt: '2026-12-06T20:00:00Z' }, { ...line, ozonSku: '911' },
+    { ...line, category: 'cancelled' }, { ...line, orderedAt: undefined },
+  ], new Set(['910']), new Set(['article']), { from: '2026-12-07', to: '2026-12-07' });
+  assert.equal(result.hours[1], 2);
+  assert.equal(result.hours[9], 2);
+  assert.equal(result.hours.reduce((sum, value) => sum + value), 4);
+  assert.equal(result.missingHours, 2);
+  assert.deepEqual(ozonPlanningWindow(Date.parse('2026-12-06T22:05:00Z')),
+    { from: '2026-11-07', to: '2026-12-06', query: { from: '2026-11-06', to: '2026-12-07', sourceVersion: 3 } });
+});
+
+test('Ozon loads hourly order sources independently without requesting returns', async () => {
+  const calls: string[] = [];
+  const response = await syncContext.run({
+    deferredUntil: [],
+    fetch: async (url, init) => {
+      calls.push(new URL(url).pathname);
+      const body = JSON.parse(String(init.body));
+      assert.equal(body.sort_dir, 'ASC');
+      assert.equal(Object.hasOwn(body, 'with'), false);
+      if (url.includes('/fbs/')) return new Response(null, { status: 500 });
+      return Response.json({ has_next: false, postings: [{
+        posting_number: '42-1', created_at: '2026-12-03T01:00:00Z', in_process_at: '2026-12-04T13:30:00Z', status: 'delivered',
+        products: [{ offer_id: 'article', sku: 910, quantity: 2 }],
+      }] });
+    },
+  }, () => loadMarketplaceOrders('ozon', { apiKey: 'fixture', clientId: 'fixture' }, '2026-12-03', '2026-12-03', true));
+  assert.deepEqual(calls.sort(), ['/v3/posting/fbo/list', '/v4/posting/fbs/list']);
+  assert.equal(response.sources[0]?.lines[0]?.orderedAt, '2026-12-03T01:00:00Z');
+  assert.equal(response.sources[0]?.lines[0]?.ozonSku, '910');
+  assert.ok(response.sources[1]?.error);
+});
+
+test('Ozon schedule reconciles the current hour and respects restrictions imposed by the marketplace', () => {
+  const active = 'CAMPAIGN_STATE_RUNNING', inactive = 'CAMPAIGN_STATE_INACTIVE';
+  assert.equal(moscowHourSlot(new Date('2026-12-06T20:59:59Z')), 167);
+  const slot = moscowHourSlot(new Date('2026-12-06T21:00:00Z'));
+  assert.equal(slot, 0);
+  assert.equal(ozonScheduleAction(inactive, [0, 1].includes(slot)), 'start');
+  assert.equal(ozonScheduleAction(active, true), null);
+  assert.equal(ozonScheduleAction(active, false), 'pause');
+  assert.equal(ozonScheduleAction(inactive, false), null);
+  for (const status of ['ARCHIVED', 'FINISHED', 'STOPPED', 'MODERATION_IN_PROGRESS']) {
+    assert.equal(ozonScheduleAction('CAMPAIGN_STATE_' + status, true), null);
+  }
+  const campaign: Campaign = { id: '12', type: 'SKU', payment: 'CPC', name: 'Fixture', status: inactive, settings: [] };
+  assert.deepEqual(campaignCommand('ozon', { campaignId: '12', command: 'start' }, campaign),
+    { path: '/api/client/campaign/12/activate', method: 'POST', body: { campaignId: '12' } });
+});
+
+test('Ozon photo replacement sends the offer ID and preserves the ordered gallery and color image', () => {
+  const gallery = ozonPhotoGallery({ images: ['original', 'side', 'package'], primary_image: ['original'], color_image: ['swatch'] });
+  assert.deepEqual(gallery, { primary: 'original', photos: ['side', 'package'], color: 'swatch' });
+  assert.deepEqual(ozonPhotoImport('offer_12', 'https://test.invalid/photo.jpg', gallery!.photos, gallery!.color), {
+    items: [{ offer_id: 'offer_12', primary_image: 'https://test.invalid/photo.jpg', images: ['side', 'package'], color_image: 'swatch' }],
+  });
+  assert.equal(ozonPhotoGallery({ images: ['original'], primary_image: ['first', 'second'] }), null);
+  const row = { sku: '900123', campaignId: '12', date: '2026-12-04', views: '200', clicks: '13' };
+  assert.deepEqual(ozonPhotoStat([row, { ...row, sku: '900222' }], '900123', '12', '2026-12-04'),
+    { nmId: '900123', advertId: '12', date: '2026-12-04', views: 200, clicks: 13 });
+  assert.equal(ozonPhotoStat([row, row], row.sku, row.campaignId, row.date), undefined);
+  assert.equal(ozonPhotoStat([{ ...row, clicks: '0', views: '0' }], row.sku, row.campaignId, row.date), undefined);
 });
 
 test('WB photo results use matched weekdays and only the selected product and campaign', () => {

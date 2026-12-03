@@ -7,6 +7,7 @@ import {metricAccessReason,safeSellerInfo,type OzonSubscription} from './ozon-su
 import { completedFinanceWindows, dashboardWindow } from './dashboard-layout';
 import { SyncDeferred, SyncRejected, syncContext, syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, type SyncContext } from './sync-context';
 import { safeOrderPage } from './marketplace-orders';
+import { ozonPlanningWindow } from './wb-campaign-planning';
 import { applyCatalogSnapshot } from './store-catalog';
 import type { ImportedMarketplaceProduct } from './marketplace-catalog';
 import { safeAttentionPage } from './marketplace-attention';
@@ -806,6 +807,7 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       }
       add('wb-inbox', { inboxTab: 'chats' });
     } else {
+      add('orders', ozonPlanningWindow().query);
       add('placement', ozonPlacementReportParams());
       add('buyer-price', ozonReportWindow());
       add('documents');

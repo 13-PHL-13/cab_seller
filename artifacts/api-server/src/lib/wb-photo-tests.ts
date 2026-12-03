@@ -1,11 +1,16 @@
 import { db, marketplaceConnectionsTable, pool, type MarketplaceConnection } from '@workspace/db';
 import { eq } from 'drizzle-orm';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import type { Request, Response } from 'express';
 import { decryptCredentials } from './marketplace-credentials';
 import { reserveMarketplaceRequest } from './marketplace-sync';
 import { SyncDeferred } from './sync-context';
 import { logger } from './logger';
+import { performanceHeaders } from './marketplace-promotion';
+import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat } from './ozon-photo-contract';
+import type { OzonStoreCredentials } from './ozon-performance';
 
-import { photoHash, photoPlan, photoType, PHOTO_BYTES, summarizePhotoSamples, verifiedPhotoSample, type Photo, type Variant, type FlatStat } from './wb-photo-plan';
+import { photoHash, photoPlan, photoTestDay, photoType, PHOTO_BYTES, summarizePhotoSamples, verifiedPhotoSample, type Photo, type Variant, type FlatStat } from './wb-photo-plan';
 
 type PhotoRow = {
   id: string; connection_id: number; nm_id: string; sku: string; campaign_id: string;
@@ -14,6 +19,9 @@ type PhotoRow = {
   stop_requested: boolean; requested_photo: Photo | null; before_hash: string | null; original_hash: string | null;
   gallery: string | null; original: Buffer | null; image_a: Buffer; image_b: Buffer;
   samples: Record<string, Variant>;
+  ozon_sku: string | null;
+  ozon_stats: Record<string, FlatStat>;
+  ozon_import_task: string | null;
 };
 
 const minute = 60_000;
@@ -22,6 +30,66 @@ const uploadUrl = 'https://content-api.wildberries.ru/content/v3/media/file';
 const statsUrl = 'https://advert-api.wildberries.ru/api/advert/v4/fullstats';
 
 class PhotoTestNeedsReview extends Error {}
+
+function photoSignature(id: string, photo: string, expires: number) {
+  const secret = process.env.SESSION_SECRET;
+  return secret && createHmac('sha256', secret).update(['ozon-photo', id, photo, expires].join(':')).digest('hex');
+}
+
+function ozonPhotoOrigin() {
+  const origin = new URL(process.env.APP_ORIGIN ?? process.env.RENDER_EXTERNAL_URL ?? 'http://localhost');
+  if (origin.protocol !== 'https:' || !process.env.SESSION_SECRET) {
+    throw new PhotoTestNeedsReview('Для загрузки фото Ozon нужен публичный HTTPS-адрес Навигатора.');
+  }
+  return origin.origin;
+}
+
+export function ozonPhotoDeliveryAvailable() {
+  try { return Boolean(ozonPhotoOrigin()); } catch { return false; }
+}
+
+function photoDeliveryUrl(id: string, photo: Photo, type: string) {
+  const suffix = type === 'image/jpeg' ? 'jpg' : 'png';
+  const expires = Date.now() + 12 * 60 * minute;
+  const url = new URL(`/api/ozon-photo-delivery/${id}/${photo}.${suffix}`, ozonPhotoOrigin());
+  url.search = new URLSearchParams({ expires: String(expires), signature: photoSignature(id, photo, expires)! }).toString();
+  return url.toString();
+}
+
+export async function deliverOzonPhoto(req: Request, res: Response) {
+  const id = String(req.params.id), file = String(req.params.file);
+  const match = /^(a|b|original)\.(jpg|png)$/.exec(file);
+  const expires = Number(req.query.expires);
+  const supplied = typeof req.query.signature === 'string' ? req.query.signature : '';
+  if (!match || !/^[a-f0-9-]{36}$/.test(id) || !Number.isSafeInteger(expires) || expires <= Date.now() || !/^[a-f0-9]{64}$/.test(supplied)) {
+    res.sendStatus(404); return;
+  }
+  const expected = photoSignature(id, match[1]!, expires);
+  if (!expected || !timingSafeEqual(Buffer.from(supplied, 'hex'), Buffer.from(expected, 'hex'))) { res.sendStatus(404); return; }
+  const column = match[1] === 'original' ? 'original' : match[1] === 'a' ? 'image_a' : 'image_b';
+  const { rows: [row] } = await pool.query<{ bytes: Buffer | null }>(
+    'SELECT ' + column + ' AS bytes FROM wb_photo_tests WHERE id=$1 AND ozon_sku IS NOT NULL', [id]);
+  const type = row?.bytes && photoType(row.bytes);
+  if (type !== (match[2] === 'jpg' ? 'image/jpeg' : 'image/png')) { res.sendStatus(404); return; }
+  res.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+  res.type(type).send(row.bytes);
+}
+
+async function ozonPhotoPost<T>(connection: MarketplaceConnection, path: string, body: object, performance = false, beforeSend?: () => Promise<void>) {
+  const credentials = decryptCredentials<OzonStoreCredentials>(connection.credentialsCiphertext);
+  const url = (performance ? 'https://api-performance.ozon.ru' : 'https://api-seller.ozon.ru') + path;
+  const headers = performance ? await performanceHeaders(credentials) : { 'Client-Id': credentials.clientId ?? '', 'Api-Key': credentials.apiKey };
+  const onLimit = await reserveMarketplaceRequest(connection, url);
+  await beforeSend?.();
+  const response = await fetch(url, {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(25_000),
+  });
+  if (response.status === 429) throw new SyncDeferred(await onLimit(response.headers), 'provider');
+  if (response.status === 408 || response.status >= 500) throw new Error('API Ozon временно недоступен.');
+  if (!response.ok) throw new PhotoTestNeedsReview('Ozon отклонил запрос фото или статистики (HTTP ' + response.status + '). Проверьте права ключей и карточку.');
+  return await response.json() as T;
+}
 
 async function provider(connection: MarketplaceConnection, url: string, init: RequestInit, beforeSend?: () => Promise<void>) {
   const onLimit = await reserveMarketplaceRequest(connection, url);
@@ -36,14 +104,15 @@ async function provider(connection: MarketplaceConnection, url: string, init: Re
   return response;
 }
 
-async function downloadWbPhoto(link: string) {
+async function downloadPhoto(link: string, ozon = false) {
   const url = new URL(link);
-  if (url.protocol !== 'https:' || url.port || url.username || url.password || !/^basket-\d+\.(?:wbbasket|wb)\.ru$/.test(url.hostname)) {
-    throw new PhotoTestNeedsReview('ВБ вернул неподдерживаемый адрес главного фото.');
+  const allowed = ozon ? /^(?:cdn\d*|ir(?:-\d+)?)\.ozone\.ru$/ : /^basket-\d+\.(?:wbbasket|wb)\.ru$/;
+  if (url.protocol !== 'https:' || url.port || url.username || url.password || !allowed.test(url.hostname)) {
+    throw new PhotoTestNeedsReview('Площадка вернула неподдерживаемый адрес главного фото.');
   }
   url.searchParams.set('navigator_check', String(Date.now()));
   const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(25_000), cache: 'no-store' });
-  if (!response.ok || !response.body) throw new Error('Главное фото с витрины ВБ пока недоступно.');
+  if (!response.ok || !response.body) throw new Error('Главное фото с витрины пока недоступно.');
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -52,18 +121,35 @@ async function downloadWbPhoto(link: string) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.length;
-      if (size > PHOTO_BYTES) throw new PhotoTestNeedsReview('Исходное фото ВБ больше 10 МБ.');
+      if (size > PHOTO_BYTES) throw new PhotoTestNeedsReview('Исходное фото больше 10 МБ.');
       chunks.push(value);
     }
   } finally {
     await reader.cancel().catch(() => undefined);
   }
   const bytes = Buffer.concat(chunks);
-  if (!photoType(bytes)) throw new PhotoTestNeedsReview('Формат исходного фото ВБ не поддерживается.');
+  if (!photoType(bytes)) throw new PhotoTestNeedsReview('Формат исходного фото не поддерживается.');
   return bytes;
 }
 
-async function currentMedia(connection: MarketplaceConnection, job: PhotoRow) {
+type CurrentMedia = { bytes: Buffer; hash: string; gallery: string; photos?: string[]; color?: string };
+
+async function currentMedia(connection: MarketplaceConnection, job: PhotoRow): Promise<CurrentMedia> {
+  if (connection.marketplace === 'ozon') {
+    const payload = await ozonPhotoPost<{ items?: { id: string | number; offer_id: string; images?: string[]; primary_image?: string[]; color_image?: string[] }[] }>(
+      connection, '/v3/product/info/list', { product_id: [job.nm_id] });
+    const card = payload.items?.find(item => String(item.id) === job.nm_id && item.offer_id === job.sku);
+    const gallery = card && ozonPhotoGallery(card);
+    if (!gallery) {
+      throw new PhotoTestNeedsReview('Ozon не подтвердил карточку и состав её галереи.');
+    }
+    const { primary, photos, color } = gallery;
+    const bytes = await downloadPhoto(primary, true);
+    if (!job.original && photoType(bytes) === 'image/webp') {
+      throw new PhotoTestNeedsReview('Исходное фото Ozon должно быть JPG или PNG для автоматического восстановления.');
+    }
+    return { bytes, hash: photoHash(bytes), gallery: photoHash(Buffer.from(JSON.stringify([color ?? '', photos]))), photos, color };
+  }
   const response = await provider(connection, listUrl, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ settings: { cursor: { limit: 100 }, filter: { textSearch: job.nm_id, withPhoto: -1 } } }),
@@ -73,14 +159,22 @@ async function currentMedia(connection: MarketplaceConnection, job: PhotoRow) {
   const card = payload.cards?.find(item => String(item.nmID) === job.nm_id && item.vendorCode === job.sku);
   const link = card?.photos?.[0]?.big;
   if (!link) throw new PhotoTestNeedsReview('ВБ не подтвердил карточку и её исходное фото.');
-  const bytes = await downloadWbPhoto(link);
+  const bytes = await downloadPhoto(link);
   return { bytes, hash: photoHash(bytes), gallery: photoHash(Buffer.from(JSON.stringify([card.video ?? '', card.photos?.slice(1)]))) };
 }
 
-async function sendPhoto(connection: MarketplaceConnection, job: PhotoRow, target: Photo, beforeSend: () => Promise<void>) {
+async function sendPhoto(connection: MarketplaceConnection, job: PhotoRow, target: Photo, current: CurrentMedia, beforeSend: () => Promise<void>): Promise<string | null> {
   const bytes = target === 'original' ? job.original : target === 'a' ? job.image_a : job.image_b;
   const type = bytes && photoType(bytes);
   if (!bytes || !type) throw new PhotoTestNeedsReview('Файл для замены недоступен.');
+  if (connection.marketplace === 'ozon') {
+    if (!current.photos || type === 'image/webp') throw new PhotoTestNeedsReview('Ozon принимает для теста фотографии JPG и PNG.');
+    const primary = photoDeliveryUrl(job.id, target, type);
+    const result = await ozonPhotoPost<{ task_id?: number }>(connection, '/v2/product/pictures/import',
+      ozonPhotoImport(job.sku, primary, current.photos, current.color), false, beforeSend);
+    if (!Number.isSafeInteger(result.task_id) || !result.task_id || result.task_id < 1) throw new Error('Ozon не вернул номер задачи импорта.');
+    return String(result.task_id);
+  }
   const form = new FormData();
   form.append('uploadfile', new Blob([new Uint8Array(bytes)], { type }), 'photo.' + (type === 'image/jpeg' ? 'jpg' : type.slice(6)));
   const response = await provider(connection, uploadUrl, {
@@ -89,12 +183,44 @@ async function sendPhoto(connection: MarketplaceConnection, job: PhotoRow, targe
   const result = await response.json() as { error?: boolean };
   if (result.error === true) throw new PhotoTestNeedsReview('ВБ не принял фото. Проверьте размер и формат файла.');
   if (result.error !== false) throw new Error('ВБ не подтвердил приём фото.');
+  return null;
+}
+
+async function ozonImportFinished(connection: MarketplaceConnection, job: PhotoRow) {
+  if (!job.ozon_import_task) return false;
+  const data = await ozonPhotoPost<{ result?: { items?: { offer_id: string; status: string; errors?: unknown[] }[] } }>(
+    connection, '/v1/product/import/info', { task_id: Number(job.ozon_import_task) });
+  const item = data.result?.items?.find(row => row.offer_id === job.sku);
+  if (item?.status === 'failed' || item?.errors?.length) throw new PhotoTestNeedsReview('Ozon сообщил об ошибке загрузки фото. Проверьте карточку.');
+  return item?.status === 'imported';
+}
+
+async function recordOzonSample(connection: MarketplaceConnection, job: PhotoRow, date: string) {
+  if (job.ozon_stats[date]) return;
+  const data = await ozonPhotoPost<{ rows?: { sku: string; campaignId: string; date: string; views: string; clicks: string }[] }>(
+    connection, '/api/client/statistics/products/sku', { campaignIds: [job.campaign_id], dateFrom: date, dateTo: date }, true);
+  const stat = ozonPhotoStat(data.rows, job.ozon_sku!, job.campaign_id, date);
+  if (!stat) return;
+  await pool.query('UPDATE wb_photo_tests SET ozon_stats=ozon_stats || $2::jsonb WHERE id=$1', [job.id, JSON.stringify({ [date]: stat })]);
 }
 
 async function reportTest(connection: MarketplaceConnection, job: PhotoRow) {
   const dates = Object.keys(job.samples).sort();
   let stats: FlatStat[] = [];
-  if (dates.length) {
+  if (job.ozon_sku) {
+    const yesterday = photoTestDay(Date.now() - 86_400_000);
+    if (job.samples[yesterday] && !job.ozon_stats[yesterday]) {
+      const morning = Date.parse(photoTestDay() + 'T06:00:00+03:00');
+      if (Date.now() < morning) throw new SyncDeferred(morning);
+      await recordOzonSample(connection, job, yesterday).catch(error => {
+        if (error instanceof PhotoTestNeedsReview) logger.warn('Ozon declined photo test statistics');
+        else throw error;
+      });
+      const { rows: [saved] } = await pool.query<{ ozon_stats: Record<string, FlatStat> }>('SELECT ozon_stats FROM wb_photo_tests WHERE id=$1', [job.id]);
+      if (!saved?.ozon_stats[yesterday] && Date.now() < morning + 15 * 60 * minute) throw new SyncDeferred(Date.now() + 60 * minute);
+      stats = Object.values(saved?.ozon_stats ?? {});
+    } else stats = Object.values(job.ozon_stats);
+  } else if (dates.length) {
     const query = new URLSearchParams({ advertIds: job.campaign_id, beginDate: dates[0]!, endDate: dates.at(-1)! });
     const response = await provider(connection, statsUrl + '?' + query, { method: 'GET' });
     if (response.status !== 204) {
@@ -103,12 +229,13 @@ async function reportTest(connection: MarketplaceConnection, job: PhotoRow) {
       stats = reply.rows;
     }
   }
-  const report = summarizePhotoSamples(job.samples, stats, job.nm_id, job.campaign_id);
+  const report = summarizePhotoSamples(job.samples, stats, job.ozon_sku ?? job.nm_id, job.campaign_id);
   await pool.query("UPDATE wb_photo_tests SET state='done',report=$2,detail=NULL WHERE id=$1", [job.id, JSON.stringify(report)]);
 }
 
 async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
   const now = Date.now();
+  const ozon = connection.marketplace === 'ozon';
   if (job.state === 'report') { await reportTest(connection, job); return; }
   if (!job.original && job.stop_requested) {
     await pool.query("UPDATE wb_photo_tests SET state='done',detail='Тест остановлен до замены фото.' WHERE id=$1", [job.id]);
@@ -124,27 +251,34 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
   }
   if (current.gallery !== job.gallery) throw new PhotoTestNeedsReview('Галерея карточки изменилась. Проверьте её перед восстановлением фото.');
   if (job.target) {
-    if (job.attempt_confirmed && current.hash !== job.before_hash) {
+    if (job.attempt_confirmed && current.hash !== job.before_hash && (!ozon || await ozonImportFinished(connection, job))) {
       const finished = job.state === 'applying', restored = job.target === 'original';
       await pool.query(`
-        UPDATE wb_photo_tests SET state=$2,variant=target,target=NULL,attempt_at=NULL,attempt_confirmed=NULL,
+        UPDATE wb_photo_tests SET state=$2,variant=target,target=NULL,attempt_at=NULL,attempt_confirmed=NULL,ozon_import_task=NULL,
           before_hash=$3,stable_since=now(),verified_at=now(),next_at=now()+$4*interval '1 minute',detail=$5 WHERE id=$1
-      `, [job.id, finished ? 'done' : restored ? 'report' : 'running', current.hash, restored && !finished ? 24 * 60 : 20,
+      `, [job.id, finished ? 'done' : restored ? 'report' : 'running', current.hash, restored && !finished && !ozon ? 24 * 60 : 20,
         finished ? job.target === 'original' ? 'Исходное фото возвращено.' : 'Выбранное фото опубликовано.' : null]);
       return;
     }
-    if (job.attempt_at && now - job.attempt_at.getTime() <= 60 * minute) {
+    if (job.attempt_at && now - job.attempt_at.getTime() <= (ozon ? 180 : 60) * minute) {
       await pool.query("UPDATE wb_photo_tests SET next_at=now()+interval '15 minutes' WHERE id=$1", [job.id]);
       return;
     }
-    throw new PhotoTestNeedsReview('ВБ не подтвердил замену фото. Откройте карточку и сверьте её с резервной копией.');
+    throw new PhotoTestNeedsReview('Площадка не подтвердила замену фото. Откройте карточку и сверьте её с резервной копией.');
   }
-  if (current.hash !== job.before_hash) throw new PhotoTestNeedsReview('Главное фото изменилось вне теста. Проверьте карточку ВБ.');
+  if (current.hash !== job.before_hash) throw new PhotoTestNeedsReview('Главное фото изменилось вне теста. Проверьте карточку.');
   const plan = photoPlan(job.start_day, now);
   const target = job.requested_photo ?? (job.stop_requested ? 'original' : plan.target);
   const sample = verifiedPhotoSample(job.start_day, now, job.variant, job.stable_since, job.verified_at);
   if (sample) await pool.query('UPDATE wb_photo_tests SET samples=samples || $2::jsonb WHERE id=$1',
     [job.id, JSON.stringify({ [sample.date]: sample.variant })]);
+  if (ozon) {
+    const yesterday = photoTestDay(now - 86_400_000);
+    if (job.samples[yesterday] && now >= Date.parse(photoTestDay(now) + 'T06:00:00+03:00')) {
+      // A statistics delay must not prevent the next photo or restoration.
+      await recordOzonSample(connection, job, yesterday).catch(() => undefined);
+    }
+  }
   if (target === 'original' && (job.variant === 'original' || current.hash === job.original_hash)) {
     await pool.query("UPDATE wb_photo_tests SET state=$2,variant='original',next_at=now()+interval '1 day' WHERE id=$1",
       [job.id, job.state === 'applying' ? 'done' : 'report']);
@@ -166,14 +300,14 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
     return;
   }
   try {
-    await sendPhoto(connection, job, target, async () => {
+    const task = await sendPhoto(connection, job, target, current, async () => {
       const result = await pool.query(`
-        UPDATE wb_photo_tests SET target=$2,attempt_at=now(),attempt_confirmed=false,detail='Проверяем обновление на ВБ.'
+        UPDATE wb_photo_tests SET target=$2,attempt_at=now(),attempt_confirmed=false,detail='Проверяем обновление на площадке.'
         WHERE id=$1 AND target IS NULL AND (NOT stop_requested OR $2='original' OR state='applying')
       `, [job.id, target]);
       if (!result.rowCount) throw new SyncDeferred(Date.now() + minute);
     });
-    await pool.query("UPDATE wb_photo_tests SET attempt_confirmed=true,next_at=now()+interval '15 minutes' WHERE id=$1", [job.id]);
+    await pool.query("UPDATE wb_photo_tests SET attempt_confirmed=true,ozon_import_task=$2,next_at=now()+interval '15 minutes' WHERE id=$1", [job.id, task ?? null]);
   } catch (error) {
     // An explicit throttle response means the upload was rejected before processing.
     if (error instanceof SyncDeferred) await pool.query(
@@ -203,14 +337,14 @@ export function startWbPhotoTests() {
           const state = error instanceof PhotoTestNeedsReview ? job.state === 'report' ? 'done' : 'review' : job.state;
           const wait = error instanceof SyncDeferred ? new Date(error.retryAt) : new Date(Date.now() + (job.state === 'report' ? 120 : 10) * minute);
           const detail = error instanceof PhotoTestNeedsReview ? error.message : error instanceof SyncDeferred
-            ? 'Ожидаем доступ к API ВБ.' : job.state === 'report' ? 'Статистика ВБ ещё загружается.' : 'Не удалось проверить фото ВБ. Повторим проверку.';
+            ? 'Ожидаем доступ к API площадки.' : job.state === 'report' ? 'Статистика ещё загружается.' : 'Не удалось проверить фото. Повторим проверку.';
           await pool.query('UPDATE wb_photo_tests SET state=$2,next_at=$3,detail=$4 WHERE id=$1', [job.id, state, wait, detail]);
         } finally {
           await pool.query('UPDATE wb_photo_tests SET lease_until=NULL WHERE id=$1', [job.id]);
         }
       }
     } catch {
-      logger.warn('WB photo tests worker failed');
+      logger.warn('Product photo tests worker failed');
     } finally {
       busy = false;
     }

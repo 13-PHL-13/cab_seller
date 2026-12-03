@@ -36,7 +36,7 @@ export function verifiedPhotoSample(start: string, now: number, variant: Photo |
     since.getTime() <= midnight(sample.date) && now - checked.getTime() <= 3 * 60 * minute ? sample : null;
 }
 
-export type FlatStat = { advertId?: number; nmId?: number; date?: string; views?: number; clicks?: number };
+export type FlatStat = { advertId?: number | string; nmId?: number | string; date?: string; views?: number; clicks?: number };
 export function summarizePhotoSamples(samples: Record<string, Variant>, stats: FlatStat[], nmId: string, advertId: string) {
   const byDate = new Map<string, { views: number; clicks: number }>();
   for (const item of stats) {

@@ -434,7 +434,9 @@ function CampaignDetails({ shop, previous, campaign, full, finance, canManage, d
     {!full && finance && <button className="btn btn-outline" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
       {expanded ? "Свернуть ДРР" : "Показать ДРР"}
     </button>}
-    {full ? <>{shop.marketplace === "wildberries" && <WbCampaignPlanning storeId={shop.id} campaignId={campaign.id} />}
+    {full ? <>{(shop.marketplace === "wildberries" ||
+      (shop.marketplace === "ozon" && ["SKU", "CPC"].includes(campaign.type.toUpperCase()) && (!campaign.payment || campaign.payment === "CPC"))) &&
+      <WbCampaignPlanning key={shop.id + ":" + campaign.id} storeId={shop.id} campaignId={campaign.id} ozon={shop.marketplace === "ozon"} />}
       <CampaignSettings shop={shop} campaign={campaign} finance={finance} />
       {canManage && <CampaignEditor shop={shop} campaign={campaign} />}
     </> :
