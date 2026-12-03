@@ -61,3 +61,11 @@ test('Excel export keeps SKU text and never converts a cell to an executable for
  const bytes=xlsxBytes([['001','=HYPERLINK("x")','<unsafe>']]),text=new TextDecoder().decode(bytes);
  assert.equal(new DataView(bytes.buffer).getUint32(0,true),0x04034b50);assert.ok(text.includes('t="inlineStr"'));assert.ok(!text.includes('<f>'));assert.ok(text.includes('&lt;unsafe&gt;'));
 });
+
+test('unit margin remains visible without cost while net profit requires complete cost', () => {
+ const [group] = unitRows({ ...base, costFor: listing => listing.storeId === '1' ? 20 : null });
+ assert.equal(group.total.margin, 260);
+ assert.equal(group.total.missingCost, 1);
+ assert.equal(group.total.profit, null);
+ assert.equal(group.markets[0].total.margin, 60);
+});

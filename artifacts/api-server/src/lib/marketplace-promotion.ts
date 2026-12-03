@@ -19,7 +19,7 @@ export type Campaign = {
 };
 export type CampaignDay = { id: string; date: string; orders: number | null; expense: number | null; orderAmount: number | null; placement?: string; views?: number | null; clicks?: number | null };
 export type SearchTerm = { text: string; views: number | null; clicks: number | null; buyers: number | null; orders: number | null };
-export type Action = { id: string; name: string; type: string; from: string; to: string; eligible: number | null; participating: number | null; voucher?: boolean };
+export type Action = { id: string; name: string; type: string; from: string; to: string; eligible: number | null; participating: number | null; voucher?: boolean; autoAddDates?: string[] };
 export type MarketingData = { campaigns: Campaign[]; days: CampaignDay[]; actions: Action[]; errors: string[]; campaignReportVersion?: number };
 
 export function savedPromotionDays(
@@ -37,6 +37,7 @@ export function savedPromotionDays(
 export type ActionProduct = {
   id: string; inAction: boolean; price: number | null; limit: number | null;
   stock?: number | null; minStock?: number | null; boost?: number | null; minBoost?: number | null; maxBoost?: number | null;
+  addMode?: string; minElastic?: number | null; maxElastic?: number | null;
 };
 
 const record = (value: unknown): Json => value !== null && typeof value === 'object' ? value as Json : {};
@@ -95,6 +96,27 @@ export function ozonCampaignItems(rows: unknown, strategy: string): CampaignItem
 }
 
 export type CampaignDetailsData = { items?: CampaignItem[]; settings?: CampaignSetting[] };
+export async function loadWbCampaignBid(credentials: OzonStoreCredentials, advertId: string, nmId: string) {
+  if (wbId(advertId) === null || wbId(nmId) === null) throw new Error('Некорректный номер кампании или товара.');
+  const query = new URLSearchParams({ advertId, nmId });
+  const response = await providerFetch('https://advert-api.wildberries.ru/api/advert/v0/bids/recommendations?' + query, {
+    headers: { Authorization: credentials.apiKey }, signal: AbortSignal.timeout(25_000), redirect: 'error',
+  });
+  if (!response.ok) throw new SyncRejected(response.status);
+  const payload = record(await response.json());
+  if (text(payload.advertId) !== advertId || text(payload.nmId) !== nmId || payload.paymentType !== 'cpc') {
+    throw new Error('ВБ не вернул рекомендации для этого товара кампании.');
+  }
+  const range = (key: string) => {
+    for (const level of list(payload.levels)) {
+      const bid = number(record(level[key]).bidKopecks);
+      if (bid !== null && bid > 0) return bid / 100;
+    }
+    return null;
+  };
+  return { top: range('range1To2'), middle: range('range3To10'), base: range('range11To34') };
+}
+
 export async function loadCampaignDetails(platform: 'ozon' | 'wildberries', credentials: OzonStoreCredentials, campaignId: string, mode?: string, strategy = ''): Promise<CampaignDetailsData> {
   if (!/^[1-9]\d{0,19}$/.test(campaignId)) throw new Error('Некорректный номер кампании.');
   if (platform === 'wildberries') {
@@ -357,19 +379,32 @@ export async function loadWbSearchTerms(apiKey: string, from: string, to: string
 }
 
 export async function loadOzonSearchTerms(credentials: OzonStoreCredentials, sku: string, from: string, to: string) {
-  const response = await providerFetch('https://api-seller.ozon.ru/v1/analytics/product-queries/details', {
-    method: 'POST', headers: { 'Client-Id': credentials.clientId, 'Api-Key': credentials.apiKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ skus: [sku], date_from: from + 'T00:00:00Z', date_to: to + 'T23:59:59Z',
-      page: 0, page_size: 15, limit_by_sku: 15, sort_by: 'BY_SEARCHES', sort_dir: 'DESCENDING' }),
-  });
-  if (!response.ok) throw new SyncRejected(response.status);
-  const data = record(await response.json());
-  if (!Array.isArray(data.queries)) throw new Error('Ozon: в ответе нет поисковых запросов товара.');
+  const base = 'https://api-seller.ozon.ru/v1/analytics/product-queries';
+  const body = { skus: [sku], date_from: from + 'T00:00:00Z', date_to: to + 'T23:59:59Z',
+    page: 0, page_size: 15, sort_by: 'BY_SEARCHES', sort_dir: 'DESCENDING' };
+  const get = async (details: boolean) => {
+    const response = await providerFetch(base + (details ? '/details' : ''), {
+      method: 'POST', headers: { 'Client-Id': credentials.clientId, 'Api-Key': credentials.apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, ...(details ? { limit_by_sku: 15 } : {}) }),
+    });
+    if (!response.ok) throw new SyncRejected(response.status);
+    return record(await response.json());
+  };
+  let data: Json = {};
+  try { data = await get(true); }
+  catch (error) { if (!(error instanceof SyncRejected) || error.status !== 403) throw error; }
   const period = record(data.analytics_period);
-  return { terms: list(data.queries).flatMap((item): SearchTerm[] => {
+  const terms = list(data.queries).flatMap((item): SearchTerm[] => {
     const phrase = text(item.query).trim();
     return phrase ? [{ text: phrase, buyers: number(item.unique_search_users), orders: number(item.order_count), views: number(item.unique_view_users), clicks: null }] : [];
-  }), partial: false, from: text(period.date_from).slice(0, 10) || from, to: text(period.date_to).slice(0, 10) || to };
+  });
+  if (terms.length) return { terms, partial: false, from: text(period.date_from).slice(0, 10) || from, to: text(period.date_to).slice(0, 10) || to };
+  const overview = await get(false);
+  const overviewPeriod = record(overview.analytics_period);
+  const item = list(overview.items).find(row => text(row.sku) === sku);
+  return { terms, partial: false, from: text(overviewPeriod.date_from).slice(0, 10) || from, to: text(overviewPeriod.date_to).slice(0, 10) || to,
+    totals: item ? { buyers: number(item.unique_search_users), views: number(item.unique_view_users) } : undefined,
+    detail: 'Ozon не вернул тексты запросов для этого товара за выбранный период.' };
 }
 
 export function parseOzonAdvertisingPhrases(csv: string): SearchTerm[] {
@@ -406,7 +441,8 @@ async function ozonActions(credentials: OzonStoreCredentials) {
   return list(data.result).flatMap((item): Action[] => {
     const id = text(item.id);
     return id ? [{ id, name: text(item.title), type: text(item.action_type), from: text(item.date_start), to: text(item.date_end),
-      eligible: number(item.potential_products_count), participating: number(item.participating_products_count), voucher: item.is_voucher_action === true }] : [];
+      eligible: number(item.potential_products_count), participating: number(item.participating_products_count), voucher: item.is_voucher_action === true,
+      autoAddDates: Array.isArray(item.auto_add_dates) ? item.auto_add_dates.map(text).filter(Boolean) : [] }] : [];
   });
 }
 
@@ -454,6 +490,8 @@ async function actionProductsPage(marketplace: 'ozon' | 'wildberries', credentia
         if (id) products.push({
           id, inAction, price: ozonMoney(item.action_price), limit: ozonMoney(item.max_action_price),
           boost: number(item.current_boost), minBoost: number(item.min_boost), maxBoost: number(item.max_boost),
+          addMode: text(item.add_mode),
+          minElastic: ozonMoney(item.price_min_elastic), maxElastic: ozonMoney(item.price_max_elastic),
           stock: number(item.stock), minStock: number(item.min_stock),
         });
       }
@@ -692,7 +730,12 @@ export function campaignCommand(platform: 'ozon' | 'wildberries', value: unknown
       return { path, method: 'PATCH', body: { ...(fromDate ? { fromDate } : {}), ...(toDate ? { toDate } : {}) } };
     }
   }
-  if (productsValid && command === 'add') return { path: path + '/products', method: 'POST', body: { bids: productIds.map(sku => ({ sku })) } };
+  if (productsValid && command === 'add') {
+    const rawTarget = text(input.amount).trim();
+    const targetCir = rawTarget ? Number(rawTarget.replace(',', '.')) : undefined;
+    if (targetCir !== undefined && (campaign.strategy !== 'TARGET_CIR' || !(targetCir >= 10 && targetCir <= 100))) return null;
+    return { path: path + '/products', method: 'POST', body: { bids: productIds.map(sku => ({ sku, ...(targetCir !== undefined ? { targetCir } : {}) })) } };
+  }
   if (productsValid && command === 'remove') return { path: path + '/products/delete', method: 'POST', body: { sku: productIds } };
   if (productsValid && command === 'bid') {
     const value = campaignMoney(input.amount, 1_000_000);

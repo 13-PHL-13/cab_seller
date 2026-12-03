@@ -1,7 +1,7 @@
 import { useEffect, useState, type RefObject } from 'react';
 import {
   Activity, Archive, BarChart3, Ban, Bell, Boxes, Building2, Cable, Calculator, ChartLine,
-  CircleHelp, ClipboardList, FileText, Filter, Layers, ListChecks, MapPin, Megaphone,
+  CircleAlert, CircleHelp, ClipboardList, FileText, Filter, Layers, ListChecks, MapPin, Megaphone,
   MessagesSquare, Package, PackageMinus, ReceiptText, Repeat2, Ruler, Search, ShoppingCart,
   Star, Store, Tag, TicketPercent, Truck, UsersRound, Wallet, Warehouse, type LucideIcon,
 } from 'lucide-react';
@@ -9,11 +9,14 @@ import {
 export type Subsection = readonly [href: string, title: string, icon: LucideIcon];
 export const SUB_NAV: Record<string, readonly Subsection[]> = {
   '/': [
+    ['#sales-attention', 'Требует внимания', CircleAlert],
     ['#orders-chart', 'Заказы', ShoppingCart], ['#orders-breakdown', 'Заказы по площадкам', Layers],
+    ['#bought-chart', 'Выкупы ВБ', Package], ['#funnel-chart', 'Воронка ВБ', Filter],
     ['#finance-summary', 'Сводка по финансам', Wallet], ['#stores-section', 'По магазинам', Store],
   ],
   '/sales': [
     ['#orders-chart', 'Динамика заказов', ChartLine], ['#orders-breakdown', 'Заказы по магазинам', Store],
+    ['#bought-chart', 'Выкупы ВБ', Package],
     ['#sales-top-products', 'Самые продаваемые товары', Star], ['#sales-products', 'Продажи по товарам', Package],
     ['#returns', 'Отмены и возвраты', Repeat2], ['#sales-abc-xyz', 'ABC/XYZ-анализ', BarChart3],
     ['#sales-geography', 'География продаж', MapPin], ['#sales-delivery', 'Доставка и самовывоз', Truck],
@@ -29,30 +32,37 @@ export const SUB_NAV: Record<string, readonly Subsection[]> = {
     ['/inbox/ozon-reviews', 'Отзывы Ozon', Star], ['/inbox/ozon-questions', 'Вопросы Ozon', CircleHelp],
   ],
   '/products': [
+    ['/products/catalog', 'Каталог', Package],
     ['/products/prices', 'Цены', Tag], ['/products/archive', 'Архив и корзина', Archive],
-    ['/products/documents', 'Документы', FileText], ['/products/minimum', 'Минимальные цены', Calculator],
+    ['/products/documents', 'Документы', FileText], ['/products/documents/brands', 'Права на бренд', FileText], ['/products/minimum', 'Минимальные цены', Calculator],
   ],
   '/inventory': [
-    ['#inventory-overview', 'Обзор', Boxes], ['#inventory-stock', 'Остатки', Package],
-    ['#inventory-supplies', 'Поставки', Truck], ['#inventory-warehouses', 'Склады и фулфилмент', Warehouse],
-    ['#inventory-rates', 'Тарифы логистики', ReceiptText], ['#inventory-removal', 'Вывоз и списания', PackageMinus],
+    ['/inventory?section=overview', 'Обзор', Boxes], ['/inventory?section=stock', 'Остатки', Package],
+    ['/inventory?section=supplies', 'Поставки', Truck], ['/inventory?section=warehouses', 'Склады и фулфилмент', Warehouse],
+    ['/inventory?section=rates', 'Тарифы логистики', ReceiptText], ['/inventory?section=removal', 'Вывоз и списания', PackageMinus],
   ],
   '/finance': [
-    ['#finance-overview', 'Обзор и прибыль', ChartLine], ['#finance-accruals', 'Начисления и удержания', ReceiptText],
-    ['#finance-balance', 'Баланс, выплаты и сверка', Wallet], ['#finance-cost', 'Себестоимость и собственные расходы', Tag],
-    ['#finance-unit', 'Юнит-экономика и минимальная цена', Calculator], ['#finance-documents', 'Документы и отчёты', FileText],
+    ['/finance?section=overview', 'Обзор и прибыль', ChartLine], ['/finance?section=accruals', 'Начисления и удержания', ReceiptText],
+    ['/finance?section=balance', 'Баланс, выплаты и сверка', Wallet], ['/finance?section=cost', 'Себестоимость и собственные расходы', Tag],
+    ['/finance?section=unit', 'Юнит-экономика и минимальная цена', Calculator], ['/finance?section=documents', 'Документы и отчёты', FileText],
   ],
   '/quality': [
-    ['/quality?source=rating', 'Рейтинги Ozon', Star], ['/quality?source=index', 'Индекс ошибок Ozon', Activity],
+    ['/quality?source=rating', 'Рейтинги Ozon', Star], ['/quality?source=history', 'История рейтингов Ozon', Activity],
+    ['/quality?source=index', 'Индекс ошибок Ozon', Activity], ['/quality?source=postings', 'Отправления с ошибками', Truck],
     ['/quality?source=measurements', 'Замеры ВБ', Ruler], ['/quality?source=penalties', 'Надбавки ВБ', ReceiptText],
     ['/quality?source=blocked', 'Блокировки ВБ', Ban],
   ],
   '/events': [
     ['/events?tab=notices', 'Важное от площадок', Bell], ['/events?tab=orders', 'Статусы заказов', ListChecks],
   ],
-  '/settings': [['/settings/integrations', 'Состояние интеграций', Cable]],
-  '/team': [['#team-companies', 'Мои компании', Building2], ['#team-members', 'Участники', UsersRound]],
-  '/tasks': [['/tasks', 'Активные', ListChecks], ['/tasks?view=archive', 'Архив', Archive]],
+  '/marketplaces': [['/marketplace/ozon', 'Ozon', Store], ['/marketplace/wb', 'Wildberries', Store]],
+  '/settings': [
+    ['/settings?section=api', 'API-подключения', Cable], ['/settings?section=ai', 'ИИ-помощник', MessagesSquare],
+    ['/settings?section=profile', 'Профиль', UsersRound], ['/settings?section=notifications', 'Уведомления', Bell],
+    ['/settings/integrations', 'Состояние интеграций', Activity],
+  ],
+  '/team': [['/team?section=companies', 'Мои компании', Building2], ['/team?section=members', 'Участники', UsersRound]],
+  '/tasks': [['/tasks?view=active', 'Активные', ListChecks], ['/tasks?view=archive', 'Архив', Archive]],
 };
 
 export const EMPTY_SUB_NAV: readonly Subsection[] = [];
@@ -71,13 +81,16 @@ function activeRoute(items: readonly Subsection[], location: string, search: str
     [...new URLSearchParams(query)].every(([key, value]) => params.get(key) === value));
   const detailSection = location === '/sales/products' ? '#sales-products'
     : location === '/sales/abc-xyz' ? '#sales-abc-xyz'
-    : location.startsWith('/inventory/supply/') ? '#inventory-supplies'
-    : location.startsWith('/inventory/ozon-placement/') ? '#inventory-rates'
-    : location === '/finance/unit' ? '#finance-unit'
-    : location === '/invitations/accept' ? '#team-members'
+    : location.startsWith('/sales/report/') ? ({
+      returns: '#returns', geography: '#sales-geography', delivery: '#sales-delivery', orders: '#all-orders',
+    } as Record<string, string>)[location.split('/').at(-1) ?? '']
+    : location.startsWith('/inventory/supply/') ? '/inventory?section=supplies'
+    : location.startsWith('/inventory/ozon-placement/') ? '/inventory?section=rates'
+    : location === '/finance/unit' ? '/finance?section=unit'
+    : location === '/invitations/accept' ? '/team?section=members'
     : undefined;
   if (items.some(([href]) => href === detailSection)) return detailSection;
-  return explicit?.href ?? routes.find(({ query }) => !query)?.href ?? routes[0]?.href;
+  return explicit?.href ?? routes.find(({ query }) => !query)?.href;
 }
 
 export function useCurrentSubsection(
@@ -96,8 +109,9 @@ export function useCurrentSubsection(
     let reachedHash = false;
     const update = () => {
       frame = 0;
-      const page = document.scrollingElement;
-      const padding = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+      const internalScroll = getComputedStyle(root).overflowY === 'auto';
+      const page = internalScroll ? root : document.scrollingElement;
+      const padding = Number.parseFloat(getComputedStyle(internalScroll ? root : document.documentElement).scrollPaddingTop) || 0;
       const nearEnd = Boolean(page && page.scrollTop > 0 && page.scrollHeight - page.scrollTop - page.clientHeight < 8);
       const blocks = items.flatMap(([href]) => {
         if (!href.startsWith('#')) return [];
@@ -128,6 +142,7 @@ export function useCurrentSubsection(
     };
     const size = new ResizeObserver(schedule);
     size.observe(root);
+    root.addEventListener('scroll', schedule, { passive: true });
     window.addEventListener('scroll', schedule, { passive: true });
     window.addEventListener('hashchange', onHashChange);
     window.addEventListener('resize', schedule);
@@ -135,6 +150,7 @@ export function useCurrentSubsection(
     return () => {
       cancelAnimationFrame(frame);
       size.disconnect();
+      root.removeEventListener('scroll', schedule);
       window.removeEventListener('scroll', schedule);
       window.removeEventListener('hashchange', onHashChange);
       window.removeEventListener('resize', schedule);

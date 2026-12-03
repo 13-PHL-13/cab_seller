@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
-import DashboardChart from '@/components/DashboardChart';
+import DashboardChart, { Change } from '@/components/DashboardChart';
 import { downloadAttachment } from '@/lib/download-attachment';
 import { workspaceRequest } from '@/lib/collaboration-api';
 import { createSellerExpense } from '@/lib/marketplace-api';
-import { calendarDays, change, money, quantity } from '@/lib/dashboard-model';
+import { calendarDays, change, money } from '@/lib/dashboard-model';
 import { formatDate as dateLabel } from '@/lib/format';
-import { bankStatement, financeMetric, financeWeeks, sumAmounts, type AmountKey, type FinanceOverview, type Range } from '@/lib/finance-overview';
+import { alignedFinanceResult, bankStatement, financeMetric, financeWeeks, sumAmounts, type AmountKey, type FinanceOverview, type Range } from '@/lib/finance-overview';
 import './finance.css';
 import './dashboard-prototype.css';
 
@@ -154,12 +154,12 @@ function Waterfall({ revenue, expenses, cost, own, profit }: {
   revenue: number | null; expenses: number | null; cost: number | null; own: number | null; profit: number | null;
 }) {
   const values = [['Выручка', revenue], ['Расходы площадок', expenses === null ? null : -expenses],
-    ['Себестоимость', cost === null ? null : -cost], ['Собственные расходы', own === null ? null : -own], ['Прибыль', profit]] as const;
+    ['Себестоимость', cost === null ? null : -cost], ['Собственные расходы', own === null ? null : -own], ['Результат', profit]] as const;
   let running = 0;
   let confirmed = true;
   const bars = values.map(([label, value], index) => {
     const from = index === values.length - 1 ? 0 : running;
-    confirmed = confirmed && value !== null;
+    confirmed = index === values.length - 1 ? value !== null : index < 2 ? confirmed && value !== null : confirmed;
     const to = value === null ? from : from + value;
     running = to;
     return { label, value, from, to, known: confirmed };
@@ -307,6 +307,8 @@ export default function Finance() {
   const [, navigate] = useLocation();
   const query = new URLSearchParams(useSearch());
   const store = query.get('store') ?? '';
+  const section = sections.find(([id]) => id === 'finance-' + query.get('section'))?.[0];
+  const details = (id: string) => '/finance?' + new URLSearchParams({ platform, ...(store ? { store } : {}), section: id.slice(8) });
   const platform = query.get('platform') ?? 'all';
   const [refresh, setRefresh] = useState(0);
   const [stores, setStores] = useState<Array<{ id: number; marketplace: string; storeName: string }>>([]);
@@ -324,9 +326,10 @@ export default function Finance() {
   const cost = data ? financeMetric(data, 'cost') : null;
   const own = data?.includeOwn ? sumAmounts(data.expenses.filter(expense => expense.date >= data.current.from && expense.date <= data.current.to)
     .map(expense => Number(expense.amount))) : null;
-  const profit = revenue?.completeCurrent && expenses?.completeCurrent && cost?.completeCurrent && own !== null
-    ? sumAmounts([revenue.current!, -expenses.current!, -cost.current!, -own]) : null;
-  const margin = profit !== null && revenue?.current && revenue.current > 0 ? profit / revenue.current * 100 : null;
+  const result = data ? alignedFinanceResult(data, own) : null;
+  const profit = result?.margin ?? null;
+  const margin = result?.profitability ?? null;
+  const estimated = profit !== null && (!result?.complete || result.cost === null || result.ownIncluded === null);
   const weeks = data ? financeWeeks(data) : [];
   const chartRevenue = weeks.some(week => week.revenue !== null) ? sumAmounts(weeks.flatMap(week => week.revenue === null ? [] : [week.revenue])) : null;
   const chartPrevious = weeks.some(week => week.revenue !== null) && weeks.every(week => week.revenue === null || week.previous !== null)
@@ -353,20 +356,23 @@ export default function Finance() {
         </select></label>
       </div>
     </header>
-    <nav className="header-actions" aria-label="Блоки финансов">{sections.map(([id, label]) =>
-      <a className="btn btn-outline" href={'#' + id} key={id}>{label}</a>)}</nav>
     {!report && <p role="status">Загружаем финансовые данные…</p>}
     {report?.error && <p role="alert">{report.error}</p>}
-    <section className="card" id="finance-overview">
+    {(!section || section === 'finance-overview') && <section className="card" id="finance-overview">
       <h2>Обзор и прибыль</h2>
       {data && <>
         <dl className="finance-kpis">
-          <div><dt>Прибыль до налогов</dt><dd>{profit === null ? 'Пока не рассчитана' : money(profit)}</dd></div>
+          <div><dt>{estimated ? "Предварительный результат до налогов" : "Прибыль до налогов"}</dt><dd>{profit === null ? 'Пока не рассчитана' : money(profit)}</dd></div>
           <div><dt>Выручка после возвратов</dt><dd>{money(revenue?.current ?? null)}</dd></div>
           <div><dt>Маржа</dt><dd>{margin === null ? '—' : new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format(margin) + '%'}</dd></div>
         </dl>
         {days.length > 0 && <p className="card-sub">Даты с выручкой · {dateLabel(days[0])} — {dateLabel(days.at(-1)!)} · {days.length} из {calendarDays(data.current.from, data.current.to).length} дн.</p>}
         {revenue?.current !== null && !revenue?.completeCurrent && <p className="card-sub">Выручка показана по имеющимся начислениям.</p>}
+        {profit !== null && result?.cost === null && <p className="finance-cost-warning">
+          Без учета себестоимости товаров. <Link href="/products/minimum">Укажите себестоимость!</Link>
+        </p>}
+        {profit !== null && !result?.complete && <p className="card-sub">Результат рассчитан по датам и магазинам, где есть и выручка, и расходы площадок.</p>}
+        {profit !== null && result?.ownIncluded === null && <p className="card-sub">Собственные расходы компании в этот результат не входят.</p>}
         {profit === null && <p className="card-sub">Для расчёта прибыли нужны подтверждённые начисления, себестоимость на дату продажи и собственные расходы по выбранному охвату.</p>}
         {!data.shops.length && <p className="card-sub">Доступных магазинов нет.</p>}
         <div className="finance-rows">
@@ -377,31 +383,45 @@ export default function Finance() {
               <div><dt>{windowLabel(data.current)}</dt><dd>{money(metric.current)}</dd></div>
               <div><dt>{windowLabel(data.previous)}</dt><dd>{money(metric.previous)}</dd></div>
               <div><dt>{metric.comparison === null ? 'Изменение' : 'Изменение за ' + metric.matchedDays + ' сопоставимых дн.'}</dt>
-                <dd>{signedMoney(metric.comparison)}</dd></div>
+                <dd>{signedMoney(metric.comparison)} {metric.comparison !== null && <Change value={metric.comparisonCurrent}
+                  previous={metric.comparisonPrevious} inverse={key === "expenses" || key === "cost" || key === "returns"} />}</dd></div>
             </dl>;
           })}
         </div>
-        <h3>Из чего сложилась прибыль</h3>
+        {section && <>
+        <h3>{estimated ? "Из чего сложился результат" : "Из чего сложилась прибыль"}</h3>
         <p className="card-sub"><strong>{profit === null ? 'Прибыль пока не рассчитана' : money(profit)}</strong>
           {' · ' + windowLabel(data.current)}
           {days.length > 0 && ' · выручка за ' + days.length + ' из ' + calendarDays(data.current.from, data.current.to).length + ' дн.'}
         </p>
-        <Waterfall revenue={revenue?.current ?? null} expenses={expenses?.current ?? null} cost={cost?.current ?? null} own={own} profit={profit} />
+        <Waterfall revenue={result?.revenue ?? null} expenses={result?.expenses ?? null} cost={result?.cost ?? null} own={result?.ownIncluded ?? null} profit={profit} />
         <h3>Динамика выручки по неделям</h3>
         {chartRevenue !== null && <p className="card-sub">
           <strong>{money(chartRevenue)}</strong> · {windowLabel(data.current)} · {weeks.reduce((sum, week) => sum + week.count, 0)} сопоставимых по магазинам дн.
           {chartPrevious !== null && ' · ' + signedMoney(sumAmounts([chartRevenue, -chartPrevious])) + ' к предыдущему периоду'}
-          {chartChange !== null && ' (' + (chartChange > 0 ? '+' : '') + quantity(chartChange) + '%)'}
+          {chartChange !== null && <> · <Change value={chartRevenue} previous={chartPrevious} /></>}
         </p>}
         <div className="prototype-dashboard"><DashboardChart title="Динамика выручки по неделям" dates={weeks.map(week => week.from)}
           bar unit="money" metricOnly series={[
             { key: 'current', label: 'Выручка', color: '#2f7a6a', values: weeks.map(week => week.revenue) },
             { key: 'previous', label: 'Предыдущий период', color: '#9baaa6', values: weeks.map(week => week.previous), previous: true },
           ]} /></div>
-        <a className="btn btn-card-action" href="#finance-accruals">Открыть расшифровку →</a>
+        </>}
+        <Link className="btn btn-card-action" href={details(section ? 'finance-accruals' : 'finance-overview')}>{section ? 'Открыть расшифровку →' : 'Подробнее →'}</Link>
       </>}
-    </section>
-    <section className="card" id="finance-accruals">
+    </section>}
+    {!section && sections.slice(1).map(([id, title]) => <section className="card" key={id}>
+      <h2>{title}</h2>
+      <p className="card-sub">{{
+        'finance-accruals': expenses?.current == null ? 'Расшифровка по магазинам и датам' : 'Расходы и корректировки площадок · ' + money(expenses.current),
+        'finance-balance': 'Выплаты площадок и сверка с банковской выпиской',
+        'finance-cost': cost?.current == null ? 'Проверка себестоимости и собственных расходов' : 'Себестоимость · ' + money(cost.current),
+        'finance-unit': 'Маржа товаров и минимальная цена',
+        'finance-documents': 'Отчёты и документы ВБ и Ozon',
+      }[id]}</p>
+      <Link className="btn btn-card-action" href={details(id)}>Подробнее →</Link>
+    </section>)}
+    {section === 'finance-accruals' && <section className="card" id="finance-accruals">
       <h2>Начисления и удержания</h2>
       {data?.shops.map(shop => <div className="section-data-action" key={shop.id}>
         <h3>{shopName(shop)}</h3>
@@ -417,12 +437,12 @@ export default function Finance() {
           </details>)}
         </>}
       </div>)}
-    </section>
-    <section className="card" id="finance-balance">
+    </section>}
+    {section === 'finance-balance' && <section className="card" id="finance-balance">
       <h2>Баланс, выплаты и сверка</h2>
       {data && <BalancePanel key={data.shops.map(shop => shop.id).join(',') + ':' + store} shops={data.shops} store={store} />}
-    </section>
-    <section className="card" id="finance-cost">
+    </section>}
+    {section === 'finance-cost' && <section className="card" id="finance-cost">
       <h2>Себестоимость и собственные расходы</h2>
       {data && <>
         <p>Себестоимость по операциям с подтверждённой стоимостью за {windowLabel(data.current)} · <strong>{money(cost?.current ?? null)}</strong></p>
@@ -438,18 +458,18 @@ export default function Finance() {
           <ExpenseForm to={data.current.to} onSave={() => setRefresh(value => value + 1)} />
         </>}
       </>}
-    </section>
-    <section className="card" id="finance-unit">
+    </section>}
+    {section === 'finance-unit' && <section className="card" id="finance-unit">
       <h2>Юнит-экономика и минимальная цена</h2>
       <Link className="btn btn-card-action" href={"/finance/unit" + (query.size ? "?" + query : "")}>Открыть юнит-экономику →</Link>
       <Link className="btn btn-card-action" href="/products/minimum">Рассчитать минимальную цену →</Link>
-    </section>
-    <section className="card" id="finance-documents">
+    </section>}
+    {section === 'finance-documents' && <section className="card" id="finance-documents">
       <h2>Документы и отчёты</h2>
       {platform !== 'ozon' && <WbFinanceDocuments store={store} />}
       {platform !== 'wildberries' && <OzonFinanceDocuments key={store} stores={stores.filter(item => item.marketplace === 'ozon' && (!store || String(item.id) === store))} />}
       <a className="btn btn-card-action" href="https://seller.ozon.ru/">Открыть финансовые документы в Ozon →</a>
       <a className="btn btn-card-action" href="https://seller.wildberries.ru/">Открыть финансовые документы в ВБ →</a>
-    </section>
+    </section>}
   </div>;
 }

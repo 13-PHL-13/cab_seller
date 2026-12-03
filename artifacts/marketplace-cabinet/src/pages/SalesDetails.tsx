@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
-import { Link, useSearch } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { chartNumber, useChartValueLabels } from "@/components/chart-value-labels";
+import SortableTable, { type SortColumn } from "@/components/SortableTable";
 import { workspaceRequest } from "@/lib/collaboration-api";
+import { getMarketplaceStores, type MarketplaceStore } from "@/lib/marketplace-api";
 import { useCollaboration } from "@/components/CollaborationProvider";
 import { calendarDays, change, money, quantity } from "@/lib/dashboard-model";
 import SalesAttention from "./SalesAttention";
@@ -125,7 +127,7 @@ function Bars({ data, label }: {
   const labels = useChartValueLabels(data, row => row.units, chartNumber, 44);
   if (!data.length) return <p className="card-sub">Нет данных за выбранный период.</p>;
   return <div aria-label={label} role="img" style={{ minWidth: 0 }}>
-    <ResponsiveContainer width="100%" height={240} onResize={labels.onResize}>
+    <ResponsiveContainer width="100%" height={184} onResize={labels.onResize}>
     <BarChart data={labels.data} margin={{ top: 20, right: 6, left: 0, bottom: 8 }}>
       <CartesianGrid strokeDasharray="3 3" vertical={false} />
       <XAxis dataKey="name" minTickGap={10} />
@@ -182,7 +184,7 @@ function ShopOrdersBars({ groups, label, ranked = false }: {
       {shopLabel(shop)} · {quantity(units)} шт.
     </li>)}</ul>
     <div role="img" aria-label={description} style={{ minWidth: 0 }}>
-      <ResponsiveContainer width="100%" height={ranked ? 240 : 250} onResize={labels.onResize}>
+      <ResponsiveContainer width="100%" height={190} onResize={labels.onResize}>
         <BarChart data={labels.data} margin={{ top: 20, right: 6, left: 0, bottom: 8 }}>
           <CartesianGrid strokeDasharray="3 3" vertical={false} />
           <XAxis dataKey="name" minTickGap={ranked ? 10 : 14} interval={ranked ? 0 : undefined} tick={ranked ? { fontSize: 11 } : undefined} />
@@ -262,7 +264,7 @@ const orderView = [
   { id: "cancelled", name: "Отмены" }, { id: "refusal", name: "Невыкупы" }, { id: "return", name: "Возвраты" },
 ] as const;
 
-function OrdersTable({ items, finance }: { items: Row[]; finance: boolean }) {
+function OrdersTable({ items, finance, preview }: { items: Row[]; finance: boolean; preview?: boolean }) {
   const [status, setStatus] = useState<(typeof orderView)[number]["id"]>("all");
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(50);
@@ -273,38 +275,49 @@ function OrdersTable({ items, finance }: { items: Row[]; finance: boolean }) {
     : row.category === status) &&
     (row.orderNumber + " " + row.sellerSku + " " + row.name).toLocaleLowerCase("ru").includes(query.trim().toLocaleLowerCase("ru")));
   return <>
-    <div className="header-actions">
+    {!preview && <div className="header-actions">
       <select className="select" aria-label="Статус заказа" value={status} onChange={event => { setStatus(event.target.value as typeof status); setLimit(50); }}>
         {orderView.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
       <input className="input" aria-label="Поиск по заказу или товару" placeholder="Номер заказа, артикул или товар" value={query} onChange={event => { setQuery(event.target.value); setLimit(50); }} />
-    </div>
+    </div>}
     {filtered.length ? <>
-      <div className="table-wrap"><table className="table"><thead><tr><th>Дата</th><th>Магазин</th><th>Номер</th><th>Товар</th><th>Шт.</th>{finance && <th>Сумма заказа</th>}<th>Статус</th></tr></thead><tbody>
-        {filtered.slice(0, limit).map(row => <tr key={row.shop.id + ":" + row.source + ":" + row.id}>
-          <td>{row.date}</td><td>{shopLabel(row.shop)}{row.source.startsWith("Ozon ") ? " · " + row.source.split(" ")[1] : ""}</td><td>{row.orderNumber}</td>
-          <td>{row.name || row.sellerSku}<small className="card-sub"> {row.sellerSku}</small></td><td>{quantity(row.units)}</td>
-          {finance && <td>{money(row.amount)}</td>}<td>{orderStatuses[row.status] ?? (row.status || "Нет статуса")}{row.reason && <p className="card-sub">{row.reason}</p>}</td>
-        </tr>)}
-      </tbody></table></div>
-      {limit < filtered.length && <button className="btn" onClick={() => setLimit(value => value + 50)}>Показать ещё заказы</button>}
+      <SortableTable label="Все заказы" rows={filtered} limit={preview ? 5 : limit}
+        rowKey={row => row.shop.id + ":" + row.source + ":" + row.id} columns={[
+          { key: "date", title: "Дата", value: row => row.date },
+          { key: "shop", title: "Магазин", value: row => shopLabel(row.shop),
+            render: row => shopLabel(row.shop) + (row.source.startsWith("Ozon ") ? " · " + row.source.split(" ")[1] : "") },
+          { key: "number", title: "Номер", value: row => row.orderNumber },
+          { key: "product", title: "Товар", value: row => row.name || row.sellerSku },
+          { key: "sku", title: "Артикул", value: row => row.sellerSku },
+          { key: "units", title: "Шт.", value: row => row.units, numeric: true, render: row => quantity(row.units) },
+          ...(finance ? [{ key: "amount", title: "Сумма заказа", value: (row: Row) => row.amount, numeric: true, render: (row: Row) => money(row.amount) }] : []),
+          { key: "status", title: "Статус", value: row => orderStatuses[row.status] ?? (row.status || "Нет статуса") },
+          { key: "reason", title: "Причина", value: row => row.reason },
+        ]} />
+      {!preview && limit < filtered.length && <button className="btn" onClick={() => setLimit(value => value + 50)}>Показать ещё заказы</button>}
     </> : <p className="card-sub">Нет доступных записей с этим фильтром.</p>}
     <p className="card-sub">Список ВБ по статистике может не включать заказы с неподтверждённой оплатой. Даты отмен Ozon показаны по заказу.</p>
   </>;
 }
 
-function Reasons({ items }: { items: Row[] }) {
-  return <div className="table-wrap"><table className="table"><thead><tr><th>Событие</th><th>Товар</th><th>Единиц</th><th>Основная причина</th></tr></thead><tbody>
-    {(["cancelled", "refusal", "return"] as const).flatMap(category => summaries(items.filter(item => item.category === category)).map(summary => {
+function Reasons({ items, preview }: { items: Row[]; preview?: boolean }) {
+  const rows = (["cancelled", "refusal", "return"] as const).flatMap(category => summaries(items.filter(item => item.category === category)).map(summary => {
       const counts = new Map<string, number>();
       for (const row of summary.rows) if (row.reason) counts.set(row.reason, (counts.get(row.reason) ?? 0) + row.units);
       const ordered = [...counts].sort((left, right) => right[1] - left[1]).slice(0, 5);
       const label = (entry: [string, number]) => entry[0] + " · " + Math.round(entry[1] / summary.units * 100) + "%";
-      return <tr key={category + summary.key}><td>{category === "cancelled" ? "Отмена" : category === "refusal" ? "Невыкуп" : "Возврат"}</td><td>{summary.name}</td><td>{summary.units}</td><td>
-        {ordered.length ? <ReasonList labels={ordered.map(label)} /> : "Площадка не передала причину"}
-      </td></tr>;
-    }))}
-  </tbody></table></div>;
+      return { key: category + summary.key, product: summary.name, units: summary.units, reasons: ordered.map(label),
+        event: category === "cancelled" ? "Отмена" : category === "refusal" ? "Невыкуп" : "Возврат" };
+    }));
+  return <SortableTable label="Причины отмен, невыкупов и возвратов" rows={rows} rowKey={row => row.key} limit={preview ? 5 : undefined}
+    initialSort={{ key: "units", ascending: false }} columns={[
+      { key: "event", title: "Событие", value: row => row.event },
+      { key: "product", title: "Товар", value: row => row.product },
+      { key: "units", title: "Единиц", value: row => row.units, numeric: true },
+      { key: "reason", title: "Основная причина", value: row => row.reasons[0],
+        render: row => row.reasons.length ? <ReasonList labels={row.reasons} /> : "Площадка не передала причину" },
+    ]} />;
 }
 
 function ReasonList({ labels }: { labels: string[] }) {
@@ -315,13 +328,13 @@ function ReasonList({ labels }: { labels: string[] }) {
   </div>;
 }
 
-function Geography({ items, period }: { items: Row[]; period: OrderChartPeriod }) {
+function Geography({ items, period, shops }: { items: Row[]; period: OrderChartPeriod; shops: Shop[] }) {
   const { workspace } = useCollaboration();
   const member = workspace?.members.find(candidate => candidate.userId === workspace.currentUserId);
   const canPlan = workspace?.role === "owner" || workspace?.role === "admin" || member?.sections.includes("inventory");
   const withLocation = items.filter(row => row.location);
-  const shops = [...new Map(withLocation.map(row => [row.shop.id, row.shop])).values()];
   const [expanded, setExpanded] = useState<number[]>([]);
+  const [expandedProducts, setExpandedProducts] = useState<ReadonlySet<string>>(() => new Set());
   const byPlace = (rows: Row[]) => {
     const places = new Map<string, { name: string; units: number; rows: Row[] }>();
     for (const row of rows) {
@@ -336,23 +349,36 @@ function Geography({ items, period }: { items: Row[]; period: OrderChartPeriod }
   return ["ozon", "wildberries"].filter(platform => shops.some(shop => shop.marketplace === platform)).map(platform => {
     const place = platform === "ozon" ? "кластерам доставки" : "регионам доставки";
     const own = withLocation.filter(row => row.shop.marketplace === platform);
-    return <div key={platform} className="sales-region">
-      <h3>{platformLabel(platform)}</h3>
-      <OrderChartSummary rows={own} period={{ ...period, comparableRows: period.comparableRows?.filter(row => row.location && row.shop.marketplace === platform) }} />
-      <Bars label={"Заказано по " + place} data={byPlace(own)} />
-      {shops.filter(shop => shop.marketplace === platform).map(shop => <details key={shop.id}
-        onToggle={event => {
-          const open = event.currentTarget.open;
-          setExpanded(current => open ? [...new Set([...current, shop.id])] : current.filter(id => id !== shop.id));
-        }}>
-        <summary>{shopLabel(shop)}</summary>
-        {expanded.includes(shop.id) && (() => {
+    const platformShops = shops.filter(shop => shop.marketplace === platform);
+    const storeBody = (shop: Shop) => {
           const own = withLocation.filter(row => row.shop.id === shop.id);
+          if (!own.length) return <p className="card-sub">{shop.error || shop.sources.find(source => source.error)?.error ||
+            (items.some(row => row.shop.id === shop.id) ? "Для загруженных заказов площадка не передала регионы доставки." : "Заказов с географией за выбранный период пока нет.")}</p>;
           const groups = byPlace(own);
           const ownPeriod = { ...period, comparableRows: period.comparableRows?.filter(row => row.location && row.shop.id === shop.id) };
           return <>
             <OrderChartSummary rows={own} period={ownPeriod} />
             <Bars label={"Заказано по " + place + " · " + shop.name} data={groups} />
+            <details>
+              <summary>География по артикулам</summary>
+              {summaries(own).map(item => {
+                const key = shop.id + ":" + item.key;
+                const productPeriod = { ...ownPeriod, comparableRows: ownPeriod.comparableRows?.filter(row => productKey(row) === item.key) };
+                return <details key={key} onToggle={event => {
+                  const open = event.currentTarget.open;
+                  setExpandedProducts(current => {
+                    const next = new Set(current);
+                    if (open) next.add(key);
+                    else next.delete(key);
+                    return next;
+                  });
+                }}>
+                  <summary>{item.name} · {item.sku || "Артикул не указан"} · {quantity(item.units)} шт.</summary>
+                  {expandedProducts.has(key) && <><OrderChartSummary rows={item.rows} period={productPeriod} />
+                    <Bars label={"По " + place + " · " + (item.sku || item.name)} data={byPlace(item.rows)} /></>}
+                </details>;
+              })}
+            </details>
             {groups.map(group => <details key={group.name}><summary>{group.name} · {quantity(group.units)} шт.</summary>
               <ProductRows items={summaries(group.rows)} finance={false} period={{
                 ...ownPeriod, comparableRows: ownPeriod.comparableRows?.filter(row => row.location === group.name),
@@ -366,8 +392,18 @@ function Geography({ items, period }: { items: Row[]; period: OrderChartPeriod }
               </div>}
             </details>)}
           </>;
-        })()}
-      </details>)}
+    };
+    if (platformShops.length === 1) return <div key={platform} className="sales-region">
+      <h3>{shopLabel(platformShops[0])}</h3>{storeBody(platformShops[0])}
+    </div>;
+    return <div key={platform} className="sales-region">
+      <h3>{platformLabel(platform)}</h3>
+      {own.length > 0 && <><OrderChartSummary rows={own} period={{ ...period, comparableRows: period.comparableRows?.filter(row => row.location && row.shop.marketplace === platform) }} />
+        <Bars label={"Заказано по " + place} data={byPlace(own)} /></>}
+      {platformShops.map(shop => <details key={shop.id} onToggle={event => {
+        const open = event.currentTarget.open;
+        setExpanded(current => open ? [...new Set([...current, shop.id])] : current.filter(id => id !== shop.id));
+      }}><summary>{shopLabel(shop)}</summary>{expanded.includes(shop.id) && storeBody(shop)}</details>)}
     </div>;
   });
 }
@@ -375,6 +411,38 @@ function Geography({ items, period }: { items: Row[]; period: OrderChartPeriod }
 const periodKey = "navigator-abc-period";
 const noPromptKey = "navigator-abc-hide-period-prompt";
 const periods = [{ days: 91, title: "13 недель" }, { days: 30, title: "30 дней" }, { days: 14, title: "14 дней" }, { days: 7, title: "7 дней" }];
+const pct = (ratio: number | null) => ratio === null ? "—" : ratio.toLocaleString("ru-RU", { style: "percent", maximumFractionDigits: 1 });
+
+function coveredForAbc(shop: Shop) {
+  const sources = shop.sources.filter(source => !["Возвраты Ozon", "Лента ВБ"].includes(source.source));
+  return Boolean(shop.sourceFrom && !shop.error && !shop.sync?.stale && sources.length && sources.every(source => !source.error));
+}
+
+function rankAbcOrders(rows: Row[], from: string, to: string, covered: boolean) {
+  const items = summaries(rows.filter(row => row.date >= from && row.date <= to));
+  const total = items.reduce((sum, item) => sum + item.units, 0);
+  const days = calendarDays(from, to);
+  const fullWeeks = Math.floor(days.length / 7);
+  const weekOf = new Map(days.slice(days.length - fullWeeks * 7).map((day, index) => [day, Math.floor(index / 7)]));
+  let cumulative = 0;
+  return items.map((item, index) => {
+    const lowerShare = total ? cumulative / total : 0;
+    cumulative += item.units;
+    const weeks = Array.from({ length: fullWeeks }, () => 0);
+    for (const row of item.rows) {
+      const week = weekOf.get(row.date);
+      if (week !== undefined) weeks[week] += row.units;
+    }
+    const mean = covered && fullWeeks >= 2 ? weeks.reduce((sum, units) => sum + units, 0) / fullWeeks : null;
+    const variation = mean !== null && mean > 0
+      ? Math.sqrt(weeks.reduce((sum, units) => sum + (units - mean) ** 2, 0) / fullWeeks) / mean : null;
+    return { ...item, position: index + 1, share: covered && total ? item.units / total : null,
+      cumulative: covered && total ? cumulative / total : null, mean, variation,
+      abc: covered && total ? lowerShare < .8 ? "A" : lowerShare < .95 ? "B" : "C" : null,
+      xyz: variation === null ? null : variation <= .1 ? "X" : variation <= .25 ? "Y" : "Z" };
+  });
+}
+
 function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod = "current" }: {
   filters: Filters; full?: boolean; initialDays?: number; initialMode?: string; salesPeriod?: string;
 }) {
@@ -387,49 +455,72 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
   const [defaultPeriod, setDefaultPeriod] = useState(period);
   const [mode, setMode] = useState(initialMode === "ABC" || initialMode === "XYZ" ? initialMode : "ABC/XYZ");
   const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const from = new Date(Date.parse(filters.to) - (period - 1) * 86400_000).toISOString().slice(0, 10);
   const { value, error } = useOrders({ ...filters, from });
-  const available = value?.shops.filter(shop => shop.sources.some(source =>
-    !["Возвраты Ozon", "Лента ВБ"].includes(source.source) && !source.error)) ?? [];
+  const available = value?.shops.filter(coveredForAbc) ?? [];
   const commonFrom = available.reduce((day, shop) => shop.sourceFrom && shop.sourceFrom > day ? shop.sourceFrom : day, from);
-  const canCompare = Boolean(value?.shops.length && value.shops.every(shop => available.includes(shop)
-    && shop.sourceFrom && !shop.error && !shop.sync?.stale
-    && shop.sources.every(source => ["Возвраты Ozon", "Лента ВБ"].includes(source.source) || !source.error)));
-  const items = summaries(resultRows(value).filter(row => row.category === "order" && (!canCompare || row.date >= commonFrom)));
-  const total = items.reduce((acc, item) => acc + item.units, 0);
+  const canCompare = available.length > 0;
+  const orders = resultRows(value).filter(row => row.category === "order");
+  const activeStores = new Set(available.map(shop => shop.id));
+  const rows = canCompare ? orders.filter(row => activeStores.has(row.shop.id)) : orders;
+  const ranked = rankAbcOrders(rows, canCompare ? commonFrom : from, filters.to, canCompare);
   const days = calendarDays(canCompare ? commonFrom : from, filters.to);
-  const fullWeeks = Math.floor(days.length / 7);
-  const weekOf = new Map(days.slice(days.length - fullWeeks * 7).map((day, index) => [day, Math.floor(index / 7)]));
-  let cumulative = 0;
-  const ranked = items.map(item => {
-    const share = total ? cumulative / total : 0;
-    cumulative += item.units;
-    const weeks = Array.from({ length: fullWeeks }, () => 0);
-    for (const row of item.rows) {
-      const week = weekOf.get(row.date);
-      if (week !== undefined) weeks[week] += row.units;
+  const showAbc = mode !== "XYZ" && canCompare;
+  const showMean = mode !== "ABC" && ranked.some(item => item.mean !== null);
+  const showXyz = showMean && ranked.some(item => item.variation !== null);
+  const groups = new Map<number, Row[]>();
+  for (const row of orders) {
+    const shopRows = groups.get(row.shop.id);
+    if (shopRows) shopRows.push(row);
+    else groups.set(row.shop.id, [row]);
+  }
+  const positions = new Map<string, Array<{ shop: Shop; ranking: (typeof ranked)[number] }>>();
+  for (const [id, shopRows] of groups) {
+    const shop = shopRows[0].shop;
+    const covered = activeStores.has(id);
+    for (const ranking of rankAbcOrders(shopRows, covered ? commonFrom : from, filters.to, covered)) {
+      const list = positions.get(ranking.key) ?? [];
+      list.push({ shop, ranking });
+      positions.set(ranking.key, list);
     }
-    const mean = weeks.length ? weeks.reduce((sum, units) => sum + units, 0) / weeks.length : 0;
-    const variation = mean > 0 ? Math.sqrt(weeks.reduce((sum, units) => sum + (units - mean) ** 2, 0) / weeks.length) / mean : null;
-    return { ...item, share: total ? item.units / total : 0, cumulative: total ? cumulative / total : 0,
-      mean: canCompare && fullWeeks >= 2 ? mean : null, variation: canCompare && fullWeeks >= 2 ? variation : null,
-      abc: canCompare ? share < .8 ? "A" : share < .95 ? "B" : "C" : "—",
-      xyz: canCompare && fullWeeks >= 2 && variation !== null ? variation <= .1 ? "X" : variation <= .25 ? "Y" : "Z" : "—" };
-  });
-  const pct = (ratio: number | null) => ratio === null ? "—" : ratio.toLocaleString("ru-RU", { style: "percent", maximumFractionDigits: 1 });
-  const table = (entries: typeof ranked) => <div className="table-wrap abc-full-table" tabIndex={0} role="region" aria-label="Таблица ABC/XYZ"><table className="table">
-    <thead><tr><th scope="col">Товар</th><th scope="col">Артикул</th><th scope="col">Заказано, шт.</th>
-      {value?.finance && <th scope="col">Сумма заказов</th>}
-      {mode !== "XYZ" && <><th scope="col">Доля количества</th><th scope="col">Накопленная доля</th><th scope="col">ABC</th></>}
-      {mode !== "ABC" && <><th scope="col">В среднем за неделю, шт.</th><th scope="col">Колебание спроса</th><th scope="col">XYZ</th></>}</tr></thead>
-    <tbody>{entries.map(item => <tr key={item.key}><td>{item.name}</td><td>{item.sku || "—"}</td><td>{quantity(item.units)}</td>
-      {value?.finance && <td>{money(item.amount)}</td>}
-      {mode !== "XYZ" && <><td>{pct(canCompare ? item.share : null)}</td><td>{pct(canCompare ? item.cumulative : null)}</td><td>{item.abc}</td></>}
-      {mode !== "ABC" && <><td>{item.mean === null ? "—" : item.mean.toLocaleString("ru-RU", { maximumFractionDigits: 1 })}</td><td>{pct(item.variation)}</td><td>{item.xyz}</td></>}
-    </tr>)}</tbody>
-  </table></div>;
+  }
+  const breakdown = (key: string) => <ul className="abc-store-ranks">
+    {(positions.get(key) ?? []).map(({ shop, ranking }) => <li key={shop.id}>
+      <span>{shopLabel(shop)}</span>
+      <strong>{ranking.position}-е место · {quantity(ranking.units)} шт.</strong>
+      {ranking.abc && <span>{[mode !== "XYZ" && ranking.abc, mode !== "ABC" && ranking.xyz].filter(Boolean).join(" · ")}</span>}
+      {!ranking.abc && <small>По загруженным заказам</small>}
+      {full && <Link href={"/sales/abc-xyz?" + new URLSearchParams({ ...filters, store: String(shop.id), platform: shop.marketplace, days: String(period), mode })}>Открыть магазин →</Link>}
+    </li>)}
+  </ul>;
+  const columns: SortColumn<(typeof ranked)[number]>[] = [
+    { key: "position", title: "Место", value: item => item.position, numeric: true },
+    { key: "product", title: "Товар", value: item => item.name, render: item => (value?.shops.length ?? 0) > 1
+      ? <button type="button" className="abc-rank-toggle" aria-expanded={expanded.has(item.key)} onClick={() => setExpanded(current => {
+        const next = new Set(current);
+        if (next.has(item.key)) next.delete(item.key);
+        else next.add(item.key);
+        return next;
+      })}>{item.name}<ChevronDown size={14} aria-hidden="true" /></button>
+      : item.name },
+    { key: "sku", title: "Артикул", value: item => item.sku || null },
+    { key: "units", title: "Заказано, шт.", value: item => item.units, render: item => quantity(item.units), numeric: true },
+  ];
+  if (value?.finance && ranked.some(item => item.amount !== null)) columns.push({ key: "amount", title: "Сумма заказов", value: item => item.amount, render: item => money(item.amount), numeric: true });
+  if (showAbc) columns.push(
+    { key: "share", title: "Доля количества", value: item => item.share, render: item => pct(item.share), numeric: true },
+    { key: "cumulative", title: "Накопленная доля", value: item => item.cumulative, render: item => pct(item.cumulative), numeric: true },
+    { key: "abc", title: "ABC", value: item => item.abc },
+  );
+  if (showMean) columns.push({ key: "mean", title: "В среднем за неделю, шт.", value: item => item.mean, render: item => item.mean === null ? "—" : quantity(item.mean), numeric: true });
+  if (showXyz) columns.push(
+    { key: "variation", title: "Колебание спроса", value: item => item.variation, render: item => pct(item.variation), numeric: true },
+    { key: "xyz", title: "XYZ", value: item => item.xyz },
+  );
   const shortlist = (entries: typeof ranked) => <ul className="abc-shortlist">{entries.map(item => <li key={item.key}>
-    <span>{item.name}{item.sku && <small>{item.sku}</small>}</span>
+    <div>{(value?.shops.length ?? 0) > 1 ? <details><summary>{item.name}</summary>{breakdown(item.key)}</details> : item.name}
+      {item.sku && <small>{item.sku}</small>}</div>
     <span><strong>{quantity(item.units)} шт.</strong>
       <small>{[mode !== "XYZ" && item.abc, mode !== "ABC" && item.xyz].filter(label => label && label !== "—").join(" · ")}</small>
     </span>
@@ -460,13 +551,16 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
       </div>}
       <Coverage data={value} error={error} from={from} />
       {canCompare && <p className="card-sub">Учтено {days.length} дн. · {commonFrom} — {filters.to}</p>}
-      {!canCompare && ranked.length > 0 && <p className="card-sub" role="status">Показан рейтинг по загруженным заказам. Классы появятся после загрузки данных всех выбранных магазинов.</p>}
-      {canCompare && mode !== "ABC" && fullWeeks < 2 && <p className="card-sub">Для XYZ нужны две полные недели.</p>}
+      {canCompare && available.length !== value?.shops.length && <p className="card-sub" role="status">Общий рейтинг включает {available.map(shopLabel).join(", ")}. По остальным магазинам данные уточняются.</p>}
+      {!canCompare && ranked.length > 0 && <p className="card-sub" role="status">Показан рейтинг по загруженным заказам. Классы появятся после подтверждения периода.</p>}
+      {canCompare && mode !== "ABC" && days.length < 14 && <p className="card-sub">Для XYZ нужны две полные недели.</p>}
       {value && !ranked.length && <p className="card-sub">{canCompare ? "Заказов без отмен за учтённый период нет." : "Данные для рейтинга пока недоступны."}</p>}
       {full && ranked.length > 0 && <>
         <p className="card-sub">ABC показывает вклад товара в заказанное количество. XYZ оценивает стабильность заказов по полным неделям.</p>
         <label>Найти товар <input className="select" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название или артикул" /></label>
-        {filtered.length ? table(filtered) : <p>Товары по этому запросу не найдены.</p>}
+        {filtered.length ? <SortableTable label="Таблица ABC/XYZ" rows={filtered} columns={columns} rowKey={item => item.key}
+          initialSort={{ key: "position", ascending: true }} expanded={item => expanded.has(item.key) && breakdown(item.key)} />
+          : <p>Товары по этому запросу не найдены.</p>}
       </>}
       {!full && ranked.length > 0 && <>
         <div className="grid-2-even">
@@ -541,15 +635,60 @@ export function SalesProductPage() {
 
 export function SalesAbcXyzPage() {
   const params = new URLSearchParams(useSearch());
+  const [, navigate] = useLocation();
+  const [stores, setStores] = useState<MarketplaceStore[]>([]);
+  const platform = params.get("platform") ?? "all";
+  const store = params.get("store") ?? "";
+  useEffect(() => {
+    let active = true;
+    void getMarketplaceStores().then(result => { if (active) setStores(result.stores); }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
   const to = params.get("to");
   if (!to || !/^\d{4}-\d{2}-\d{2}$/.test(to) || !Number.isFinite(Date.parse(to)) || new Date(to).toISOString().slice(0, 10) !== to) {
     return <section className="card"><h1>ABC/XYZ-анализ</h1><Link href="/sales#sales-abc-xyz">Выбрать период в продажах →</Link></section>;
   }
-  return <AbcXyz full filters={{ from: to, to, platform: params.get("platform") ?? "all", store: params.get("store") ?? "" }}
-    initialDays={params.has("days") ? Number(params.get("days")) : undefined} initialMode={params.get("mode") ?? undefined} />;
+  function changeScope(key: "platform" | "store", selected: string) {
+    const next = new URLSearchParams(params);
+    next.set(key, selected);
+    if (key === "platform") next.delete("store");
+    navigate("/sales/abc-xyz?" + next);
+  }
+  return <><div className="header-actions abc-scope">
+    <label>Площадка <select className="select" value={platform} onChange={event => changeScope("platform", event.target.value)}>
+      <option value="all">Все площадки</option><option value="ozon">Ozon</option><option value="wildberries">ВБ</option>
+    </select></label>
+    <label>Магазин <select className="select" value={store} onChange={event => changeScope("store", event.target.value)}>
+      <option value="">Все магазины</option>
+      {store && !stores.some(item => String(item.id) === store) && <option value={store}>Выбранный магазин</option>}
+      {stores.filter(item => platform === "all" || item.marketplace === platform).map(item =>
+        <option key={item.id} value={String(item.id)}>{platformLabel(item.marketplace)} · {item.storeName}</option>)}
+    </select></label>
+  </div><AbcXyz full filters={{ from: to, to, platform, store }}
+    initialDays={params.has("days") ? Number(params.get("days")) : undefined} initialMode={params.get("mode") ?? undefined} /></>;
 }
 
-export default function SalesDetails({ period = "current", ...filters }: Filters & { period?: string }) {
+const salesReports = {
+  returns: 'Причины отмен, невыкупов и возвратов',
+  geography: 'География продаж',
+  delivery: 'Доставка и самовывоз',
+  orders: 'Все заказы',
+} as const;
+type SalesReport = keyof typeof salesReports;
+
+export function SalesReportPage({ name }: { name: string }) {
+  const params = new URLSearchParams(useSearch());
+  const from = params.get("from"), to = params.get("to");
+  const validDate = (value: string | null): value is string => value !== null && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+  if (!Object.hasOwn(salesReports, name) || !validDate(from) || !validDate(to) || from > to) {
+    return <section className="card"><h1>Продажи</h1><Link className="btn btn-card-action" href="/sales">Выбрать период и отчёт →</Link></section>;
+  }
+  return <SalesDetails detail={name as SalesReport} from={from} to={to}
+    platform={params.get("platform") ?? "all"} store={params.get("store") ?? ""} period={params.get("period") ?? "current"} />;
+}
+
+export default function SalesDetails({ period = "current", detail, ...filters }: Filters & { period?: string; detail?: SalesReport }) {
   const { value, error } = useOrders(filters);
   const { value: previous } = useOrders(previousOrderRange(filters), Boolean(value));
   const chartPeriod = orderChartPeriod(filters, value, previous);
@@ -557,8 +696,11 @@ export default function SalesDetails({ period = "current", ...filters }: Filters
   const orders = useMemo(() => all.filter(row => row.category === "order"), [all]);
   const products = useMemo(() => summaries(orders), [orders]);
   const leaders = products.slice(0, 5);
+  const reportLink = (name: SalesReport) => '/sales/report/' + name + '?' + new URLSearchParams({ ...filters, period });
   return <div className="sales-details">
+    {detail && <header className="page-header"><h1>{salesReports[detail]}</h1></header>}
     <Coverage data={value} error={error} from={filters.from} />
+    {!detail && <>
     <section className="card" aria-labelledby="sales-top-products">
       <h2 id="sales-top-products">Самые продаваемые товары</h2>
       <p className="card-sub">Заказано за выбранный период, без отмен.</p>
@@ -570,6 +712,7 @@ export default function SalesDetails({ period = "current", ...filters }: Filters
         rows: item.rows,
         title: item.name,
       }))} />}
+      <Link className="btn btn-card-action" href={"/sales/products?" + new URLSearchParams({ ...filters, period })}>Подробнее →</Link>
     </section>
     <section className="card" id="sales-products">
       <h2>Продажи по товарам</h2>
@@ -581,15 +724,26 @@ export default function SalesDetails({ period = "current", ...filters }: Filters
       <Link className="btn btn-card-action" href={"/sales/products?" + new URLSearchParams({ ...filters, period })}>Открыть полную таблицу →</Link>
     </section>
     <SalesAttention platform={filters.platform} store={filters.store} />
-    <section className="card" id="returns"><h2>Причины отмен, невыкупов и возвратов</h2>
-      {all.some(row => row.category !== "order") ? <Reasons items={all} /> : <p className="card-sub">Доступных записей за выбранный период нет.</p>}
-    </section>
-    <AbcXyz filters={filters} salesPeriod={period} />
-    <section className="card" id="sales-geography"><h2>География продаж</h2><Geography items={orders} period={chartPeriod} /></section>
-    <section className="card" id="sales-delivery"><h2>Доставка и самовывоз</h2>
-      {filters.platform === "ozon" ? <p className="card-sub">Забор отправлений курьером Ozon доступен в разделе «Склады и фулфилмент».</p>
+    </>}
+    {(!detail || detail === "returns") && <section className="card" id="returns">{!detail && <h2>{salesReports.returns}</h2>}
+      <p className="card-sub">{filters.from} — {filters.to} · {calendarDays(filters.from, filters.to).length} дн.</p>
+      {all.some(row => row.category !== "order") ? <Reasons items={all} preview={!detail} /> : <p className="card-sub">Доступных записей за выбранный период нет.</p>}
+      {!detail && <Link className="btn btn-card-action" href={reportLink("returns")}>Подробнее →</Link>}
+    </section>}
+    {!detail && <AbcXyz filters={filters} salesPeriod={period} />}
+    {(!detail || detail === "geography") && <section className="card" id="sales-geography">
+      {!detail && <h2>{salesReports.geography}</h2>}
+      <Geography items={orders} period={chartPeriod} shops={value?.shops ?? []} />
+      {!detail && <Link className="btn btn-card-action" href={reportLink("geography")}>Подробнее →</Link>}
+    </section>}
+    {(!detail || detail === "delivery") && <section className="card" id="sales-delivery">{!detail && <h2>{salesReports.delivery}</h2>}
+      {!detail ? <p className="card-sub">Доставка покупателям и самовывоз по данным магазинов</p> : filters.platform === "ozon" ? <p className="card-sub">Забор отправлений курьером Ozon доступен в разделе «Склады и фулфилмент».</p>
         : <SellerDeliveryReports store={filters.store} />}
-    </section>
-    <section className="card" id="all-orders"><h2>Все заказы</h2><OrdersTable items={all} finance={Boolean(value?.finance)} /></section>
+      {!detail && <Link className="btn btn-card-action" href={reportLink("delivery")}>Подробнее →</Link>}
+    </section>}
+    {(!detail || detail === "orders") && <section className="card" id="all-orders">{!detail && <h2>{salesReports.orders}</h2>}
+      <OrdersTable items={all} finance={Boolean(value?.finance)} preview={!detail} />
+      {!detail && <Link className="btn btn-card-action" href={reportLink("orders")}>Подробнее →</Link>}
+    </section>}
   </div>;
 }

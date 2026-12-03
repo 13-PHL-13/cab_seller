@@ -3,7 +3,51 @@ import assert from 'node:assert/strict';
 import { completeSum,change,calendarDays,metricCoverage,metricSum,sameMetricCohort,chartCoverage,dailyMetricSum,sameDailyMetricCohort } from '../src/lib/dashboard-model.ts';
 import {completedFinanceWindows,financePeriodAmounts,financeComparisonBaseline} from '../src/lib/finance-comparison.ts';
 import { coveredChartDates, dashboardDatePrefix, limitDashboardWindow, platformPeriodMetric } from '../src/lib/dashboard-model.ts';
-import { financeMetric, shopExpenseComparison } from '../src/lib/finance-overview.ts';
+import { alignedFinanceResult, financeMarginForRange, financeMetric, shopExpenseComparison } from '../src/lib/finance-overview.ts';
+import { accumulateExpenseBars } from '../src/lib/store-finance-model.ts';
+
+test('finance margin pairs revenue and expenses and discloses omitted costs', () => {
+  const first = { date: '2026-11-01', revenue: 100, expenses: 70, cost: null };
+  const second = { date: '2026-11-02', revenue: null, expenses: 200, cost: 50 };
+  const data = { current: { from: first.date, to: second.date }, shops: [{ current: { days: [first, second] } }] };
+  assert.equal(alignedFinanceResult(data, 10).margin, 30);
+  assert.equal(alignedFinanceResult(data, 10).cost, null);
+  assert.equal(alignedFinanceResult(data, 10).ownIncluded, null);
+  first.cost = 20;
+  second.revenue = 240;
+  assert.equal(alignedFinanceResult(data, 10).margin, -10);
+});
+
+test('orders margin uses covered dates and only the selected stores', () => {
+  const data = {
+    current: { from: '2026-11-01', to: '2026-11-03' },
+    previous: { from: '2026-10-29', to: '2026-10-31' },
+    shops: [{
+      id: 1, current: { days: [
+        { date: '2026-11-02', revenue: 100, expenses: 120, cost: null },
+        { date: '2026-11-03', revenue: 30, expenses: null, cost: null },
+      ] }, previous: { days: [{ date: '2026-10-31', revenue: 80, expenses: 20, cost: null }] },
+    }, {
+      id: 2, current: { days: [{ date: '2026-11-02', revenue: 1000, expenses: 0, cost: 0 }] },
+      previous: { days: [] },
+    }],
+  };
+  const current = financeMarginForRange(data, [1], { from: '2026-11-02', to: '2026-11-04' }, 'current');
+  assert.equal(current.margin, -20);
+  assert.equal(current.days, 1);
+  assert.equal(current.cost, null);
+  assert.equal(current.complete, false);
+  const previous = financeMarginForRange(data, [1], { from: '2026-10-31', to: '2026-10-31' }, 'previous');
+  assert.equal(previous.margin, 60);
+  assert.equal(previous.complete, true);
+  assert.equal(financeMarginForRange(data, [1], { from: '2026-11-04', to: '2026-11-04' }, 'current'), null);
+});
+
+test('expense bridge connects known expense categories and preserves gaps', () => {
+  const { bars, total } = accumulateExpenseBars([100, null, 12.75]);
+  assert.deepEqual(bars.map(bar => [bar.value, bar.from, bar.to]), [[100, 0, 100], [null, 100, 100], [12.75, 100, 112.75]]);
+  assert.equal(total, 112.75);
+});
 
 test('known zero on days without sales does not stand in for missing product costs', () => {
   const day = (date, cost) => ({ date, cost });

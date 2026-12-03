@@ -1,3 +1,4 @@
+import SortableTable from '@/components/SortableTable';
 import { useEffect, useState, type FormEvent } from 'react';
 import { workspaceRequest } from '@/lib/collaboration-api';
 import { downloadAttachment } from '@/lib/download-attachment';
@@ -60,14 +61,18 @@ function ProductList({ path, action }: { path: string; action: Action }) {
     {!state && <p role="status">Загружаем товары акции…</p>}
     {(state?.error || data?.error) && <p role="status">{state?.error || data?.error}</p>}
     {data?.products?.length === 0 && <p>Товаров в этом списке нет.</p>}
-    {!!data?.products?.length && <div className="table-wrap"><table className="data-table">
-      <thead><tr><th scope="col">Товар</th><th scope="col">Артикул</th>
-        {data.products.some(product => product.price !== undefined) && <><th scope="col">Базовая цена</th><th scope="col">Цена по акции</th></>}</tr></thead>
-      <tbody>{data.products.map((product, index) => <tr key={String(product.id ?? product.article) + ':' + index}>
-        <td>{product.title || '—'}</td><td>{product.article || '—'}</td>
-        {product.price !== undefined && <><td>{price(product.price, product.currency)}</td><td>{price(product.actionPrice, product.currency)}</td></>}
-      </tr>)}</tbody>
-    </table></div>}
+    {!!data?.products?.length && <SortableTable label="Товары акции продавца Ozon" rows={data.products}
+      rowKey={product => String(product.id ?? product.article) + ':' + data.products!.indexOf(product)}
+      columns={[
+        { key: 'title', title: 'Товар', value: product => product.title },
+        { key: 'article', title: 'Артикул', value: product => product.article },
+        ...(data.products.some(product => product.price !== undefined) ? [
+          { key: 'price', title: 'Базовая цена', value: (product: Product) => product.price, numeric: true,
+            render: (product: Product) => price(product.price, product.currency) },
+          { key: 'actionPrice', title: 'Цена по акции', value: (product: Product) => product.actionPrice, numeric: true,
+            render: (product: Product) => price(product.actionPrice, product.currency) },
+        ] : []),
+      ]} />}
     <div className="toolbar">
       {cursors.length > 1 && <button type="button" className="btn btn-outline" onClick={() => setCursors(cursors.slice(0, -1))}>Предыдущие товары</button>}
       {data?.next && !cursors.includes(data.next) && <button type="button" className="btn btn-outline"

@@ -78,6 +78,31 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     assert.deepEqual(result.totals, { total: 3, registered: 3, confirmed: 3 });
     assert.equal(result.users[0].id, reporter);
     assert.equal(result.users[0].passwordHash, undefined);
+    assert.equal((await request('/activity', undefined, { method: 'POST' })).status, 401);
+    assert.equal((await request('/activity', 'client-fixture', { method: 'POST', headers: { Origin: 'https://foreign.invalid' } })).status, 403);
+    assert.equal((await request('/users/activity', 'client-fixture')).status, 403);
+    const beforeActivity = await (await request('/users/activity?period=7', 'operator-fixture')).json() as { startedOn: string | null };
+    assert.equal(beforeActivity.startedOn, null);
+    const beats = await Promise.all([
+      request('/activity', 'client-fixture', { method: 'POST' }),
+      request('/activity', 'client-fixture', { method: 'POST' }),
+      request('/activity', 'outsider-fixture', { method: 'POST' }),
+    ]);
+    assert.ok(beats.every(beat => beat.status === 204));
+    await pool.query(`
+      INSERT INTO support_user_activity_days(activity_day, user_id, last_seen_at)
+      SELECT activity_day-7, user_id, last_seen_at-interval '7 days'
+      FROM support_user_activity_days WHERE user_id=$1`, [reporter]);
+    const activity = await (await request('/users/activity?period=7', 'operator-fixture')).json() as {
+      online: number; today: string; startedOn: string; currentTotal: number; previousTotal: number;
+      days: Array<{ date: string; active: number }>;
+    };
+    assert.equal(activity.online, 2);
+    assert.equal(activity.currentTotal, 2);
+    assert.equal(activity.previousTotal, 1);
+    assert.deepEqual(activity.days, [
+      { date: activity.startedOn, active: 1 }, { date: activity.today, active: 2 },
+    ]);
     const upload = (consent: boolean) => request('/screenshots', 'client-fixture', { method: 'POST', body: JSON.stringify({ section: 'Продажи', description: 'Ошибка в графике', screenshot: png, consent }) });
     assert.equal((await upload(false)).status, 400);
     const sent = await upload(true);

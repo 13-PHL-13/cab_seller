@@ -260,18 +260,20 @@ export default function Inbox({ tab, ozon }: { tab?: Tab; ozon?: OzonTab }) {
         </select>
       </label>}
     </div>
-    <nav className="header-actions inbox-nav" aria-label="Отзывы и чаты">
-      {(tab || ozon) && <Link className="btn btn-outline" href={'/inbox' + (store ? '?' + new URLSearchParams({ store }) : '')}>К обзору</Link>}
-      {(Object.keys(tabs) as Tab[]).map(key => <Link className={'btn ' + (tab === key ? 'btn-primary' : 'btn-outline')}
-        aria-current={tab === key ? 'page' : undefined} key={key} href={url(key, store)}>{tabs[key]}</Link>)}
-      {(Object.keys(ozonEntries) as OzonTab[]).map(key => <Link className={'btn ' + (ozon === key ? 'btn-primary' : 'btn-outline')}
-        aria-current={ozon === key ? 'page' : undefined} key={key}
-        href={'/inbox/ozon-' + key + (store ? '?' + new URLSearchParams({ store }) : '')}>{ozonEntries[key].title}</Link>)}
-    </nav>
     {ozon ? <section className="card">
-      <h2>Доступ на базовом тарифе</h2>
+      <h2>Базовый тариф магазина на площадке Ozon</h2>
       <p>{ozonEntries[ozon].access}</p>
       <a className="btn btn-card-action" href="https://seller.ozon.ru/" target="_blank" rel="noreferrer">Открыть Ozon Seller <ExternalLink size={16} aria-hidden="true" /></a>
-    </section> : tab ? <InboxList key={tab + store} tab={tab} store={store} /> : <Overview store={store} />}
+    </section> : tab ? <InboxList key={tab + store} tab={tab} store={store} /> : <>
+      <section><h2>ВБ</h2><Overview store={store} /></section>
+      <section><h2>Ozon</h2>
+        {(Object.keys(ozonEntries) as OzonTab[]).map(key => <article className="card" key={key}>
+          <h3>{ozonEntries[key].title}</h3>
+          <p className="card-sub">Базовый тариф магазина на площадке Ozon</p>
+          <p>{ozonEntries[key].access}</p>
+          <Link className="btn btn-card-action" href={'/inbox/ozon-' + key}>Подробнее →</Link>
+        </article>)}
+      </section>
+    </>}
   </div>;
 }

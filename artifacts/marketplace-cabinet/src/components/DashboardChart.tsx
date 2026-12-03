@@ -90,7 +90,7 @@ export default function DashboardChart({
   }, []);
   const compact = width < 520;
   const W = width,
-    H = height ?? (bar ? 166 : 150),
+    H = height ?? (bar ? 146 : 138),
     left = compact ? 42 : 62,
     right = compact ? 12 : 18,
     top = bar ? 25 : 16,
@@ -98,7 +98,7 @@ export default function DashboardChart({
     step = Math.max(1, W - left - right) / Math.max(1, dates.length),
     x = (i: number) => left + (i + 0.5) * step;
   const lastDate = dates.length - 1;
-  const dateSpacing = Math.max(1, Math.ceil((categoryLabels ? 64 : compact ? 37 : 0) / step));
+  const dateSpacing = Math.max(1, Math.ceil((categoryLabels ? 64 : 37) / step));
   const all = series
       .flatMap((s) => s.values)
       .filter((v): v is number => v !== null && Number.isFinite(v)),

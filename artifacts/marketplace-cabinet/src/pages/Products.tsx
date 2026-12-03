@@ -1,3 +1,4 @@
+import SortableTable from "@/components/SortableTable";
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 import { useLocation } from "wouter";
 import UpdateMarketplaceCards from "./UpdateMarketplaceCards";
@@ -421,7 +422,7 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
     {creating || selected || editing ? (
       <div className="card">
         <div className="card-head">
-          <div><button className="btn btn-outline btn-sm" onClick={() => { if (productId || newProduct) navigate("/products"); else { setSelected(null); setEditing(null); setCreating(false); setHistoryOpen(false); } }}><ArrowLeft size={14}/> К каталогу</button><h2 className="card-title" style={{marginTop:12}}>{editing ? "Редактирование карточки" : selected ? selected.productName : "Новый товар"}</h2></div>
+          <div><button className="btn btn-outline btn-sm" onClick={() => { if (productId || newProduct) navigate("/products/catalog"); else { setSelected(null); setEditing(null); setCreating(false); setHistoryOpen(false); } }}><ArrowLeft size={14}/> К каталогу</button><h2 className="card-title" style={{marginTop:12}}>{editing ? "Редактирование карточки" : selected ? selected.productName : "Новый товар"}</h2></div>
           {selected && !editing && <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button className="btn btn-outline btn-sm" onClick={() => void showHistory(selected)}><Clock3 size={14}/> История себестоимости</button><button className="btn btn-outline btn-sm" onClick={() => startEdit(selected)}><Pencil size={14}/> Изменить</button><button className="btn btn-danger btn-sm" onClick={() => void remove(selected)}><Trash2 size={14}/> Удалить</button></div>}
         </div>
         {historyOpen && <div style={{padding:12,background:"var(--bg)",borderRadius:10,marginBottom:16}}><strong>История себестоимости</strong>{history.map(item => <div key={item.id} style={{display:"flex",justifyContent:"space-between",padding:"7px 0"}}><span>{new Date(item.effectiveAt).toLocaleString("ru-RU")}</span><b>{money(item.unitCost)}</b></div>)}{!history.length && <p>История пока пуста.</p>}</div>}
@@ -607,14 +608,42 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
         <div className="card-head" style={{gap:12,flexWrap:"wrap"}}><div><h2 className="card-title">Минимальные цены</h2><p className="card-sub">Финансовая основа — последние 30 завершённых дней, включая вчера, и себестоимость из каталога.</p></div><div style={{display:"flex",gap:8,alignItems:"end",marginLeft:"auto",flexWrap:"wrap"}}><label className="field" style={{margin:0}}>Целевая маржа, %<input className="input" type="number" min="0" max="60" step="1" value={minPriceMargin} onChange={(e) => setMinPriceMargin(e.target.value)} style={{width:130}} /></label><button className="btn btn-outline" onClick={() => void calculateMinPrices()} disabled={minPriceBusy}>{minPriceBusy ? "Считаем…" : minPriceReport ? "Пересчитать" : "Рассчитать"}</button></div></div>
         {!minPriceReport ? <p className="card-sub">Расчёт появится после загрузки отчётов. Для нулевой маржи показываем ориентир безубыточности.</p> : <>
           <p className="card-sub">Период: {new Date(`${minPriceReport.from}T00:00:00`).toLocaleDateString("ru-RU")}–{new Date(`${minPriceReport.to}T00:00:00`).toLocaleDateString("ru-RU")}. Расчёт: себестоимость ÷ (выплата / выручка − целевая маржа). Коэффициент выплаты за этот период используется для расчётного ориентира.</p>
-          <div style={{overflowX:"auto"}}><table className="table"><thead><tr><th>Товар</th><th>Артикул</th><th>Себестоимость</th><th>Площадка</th><th>Выплата / выручка</th><th>Минимальная цена</th><th>Текущая цена</th></tr></thead><tbody>{minPriceReport.rows.flatMap((row) => row.marketplaces.map((item) => <tr key={`${row.productId}-${item.marketplace}`}><td>{row.productName}</td><td>{row.sellerSku}</td><td>{money(row.unitCost)}</td><td>{item.marketplace === "ozon" ? "Ozon" : "Wildberries"}</td><td>{item.payoutRate === null ? "—" : `${(item.payoutRate * 100).toFixed(1)}%`}</td><td>{item.minimumPrice === null ? <span title={item.error ?? "Нет данных"}>{item.error ?? "Нет данных"}</span> : <b>{money(item.minimumPrice)}</b>}</td><td>{money(row.salePrice)}</td></tr>))}</tbody></table></div>
+          <SortableTable label="Расчёт минимальных цен"
+            rows={minPriceReport.rows.flatMap(product => product.marketplaces.map(item => ({ product, item })))}
+            rowKey={({ product, item }) => product.productId + ':' + item.marketplace}
+            columns={[
+              { key: 'name', title: 'Товар', value: ({ product }) => product.productName },
+              { key: 'sku', title: 'Артикул', value: ({ product }) => product.sellerSku },
+              { key: 'cost', title: 'Себестоимость', value: ({ product }) => Number(product.unitCost), numeric: true,
+                render: ({ product }) => money(product.unitCost) },
+              { key: 'market', title: 'Площадка', value: ({ item }) => item.marketplace === "ozon" ? "Ozon" : "ВБ" },
+              { key: 'rate', title: 'Выплата / выручка', value: ({ item }) => item.payoutRate, numeric: true,
+                render: ({ item }) => item.payoutRate === null ? "—" : (item.payoutRate * 100).toFixed(1) + '%' },
+              { key: 'minimum', title: 'Минимальная цена', value: ({ item }) => item.minimumPrice, numeric: true,
+                render: ({ item }) => item.minimumPrice === null ? item.error ?? "Нет данных" : <b>{money(item.minimumPrice)}</b> },
+              { key: 'price', title: 'Текущая цена', value: ({ product }) => Number(product.salePrice), numeric: true,
+                render: ({ product }) => money(product.salePrice) },
+            ]} />
         </>}
       </div>
       <div className="card"><div className="card-head" style={{gap:12,flexWrap:"wrap"}}><h2 className="card-title">Каталог товаров</h2><div style={{display:"flex",gap:8,flexWrap:"wrap",marginLeft:"auto"}}><button className="btn btn-outline btn-sm" onClick={() => void importProducts("ozon")} disabled={Boolean(importing)}><Download size={15}/>{importing === "ozon" ? "Импортируем…" : "Импорт Ozon"}</button><button className="btn btn-outline btn-sm" onClick={() => void importProducts("wildberries")} disabled={Boolean(importing)}><Download size={15}/>{importing === "wildberries" ? "Импортируем…" : "Импорт Wildberries"}</button><button className="btn btn-primary btn-sm" onClick={startNew}><Plus size={16}/> Добавить товар</button></div></div>
         {loading ? <div className="empty-state">Загружаем каталог…</div> : !visible.length ? <div className="empty-state"><PackagePlus size={32}/><p>Товаров пока нет. Добавьте первую карточку.</p><button className="btn btn-primary" onClick={startNew}>Добавить товар</button></div> :
-        <div style={{overflowX:"auto"}}><table className="table"><thead><tr><th>Товар</th><th>Артикул</th><th>Площадки</th><th>Цена</th><th>Себестоимость</th><th>Статус</th><th></th></tr></thead><tbody>{visible.map(product=><tr key={product.id}>
-          <td><button className="link" style={{border:0,background:"none",cursor:"pointer",textAlign:"left"}} onClick={()=>{setSelected(product);setHistoryOpen(false);}}>{product.productName}</button></td><td>{product.sellerSku}</td><td>{(product.marketplaces ?? []).map(item => item.marketplace === "ozon" ? "Ozon" : "WB").join(" + ") || (product.marketplace === "both" ? "Ozon + WB" : product.marketplace === "ozon" ? "Ozon" : "Wildberries")}</td><td>{money(product.salePrice ?? 0)}</td><td><b>{money(product.unitCost)}</b></td><td><span className="badge badge-gray">{product.marketplaces?.some(item => item.publicationStatus === "submitted") ? "Отправлен" : product.marketplaces?.some(item => item.publicationStatus === "published") ? "В каталоге" : "Черновик"}</span></td><td><button className="btn btn-outline btn-sm" title="Редактировать" onClick={()=>startEdit(product)}><Pencil size={14}/></button></td>
-        </tr>)}</tbody></table></div>}
+        <SortableTable label="Каталог товаров" rows={visible} rowKey={product => product.id}
+          columns={[
+            { key: 'name', title: 'Товар', value: product => product.productName,
+              render: product => <button className="link" type="button" onClick={() => { setSelected(product); setHistoryOpen(false); }}>{product.productName}</button> },
+            { key: 'sku', title: 'Артикул', value: product => product.sellerSku },
+            { key: 'markets', title: 'Площадки', value: product => (product.marketplaces ?? []).map(item => item.marketplace === "ozon" ? "Ozon" : "ВБ").join(" + ")
+              || (product.marketplace === "both" ? "Ozon + ВБ" : product.marketplace === "ozon" ? "Ozon" : "ВБ") },
+            { key: 'price', title: 'Цена', value: product => product.salePrice == null ? null : Number(product.salePrice), numeric: true,
+              render: product => money(product.salePrice ?? 0) },
+            { key: 'cost', title: 'Себестоимость', value: product => Number(product.unitCost), numeric: true,
+              render: product => <b>{money(product.unitCost)}</b> },
+            { key: 'status', title: 'Статус', value: product => product.marketplaces?.some(item => item.publicationStatus === "submitted")
+              ? "Отправлен" : product.marketplaces?.some(item => item.publicationStatus === "published") ? "В каталоге" : "Черновик" },
+            { key: 'actions', title: 'Действия', value: () => null, sortable: false,
+              render: product => <button className="btn btn-outline btn-sm" title="Редактировать" onClick={() => startEdit(product)}><Pencil size={14}/></button> },
+          ]} />}
       </div>
     </>}
     {selected && !editing && storeCatalog?.canEdit && <section className="card section-data-page">

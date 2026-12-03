@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useSearch } from "wouter";
-import { ArrowUp, ChevronDown, ClipboardPen, Sparkles } from "lucide-react";
+import { ArrowUp, ChevronDown, CircleAlert, ClipboardPen, Sparkles } from "lucide-react";
 import {
   getMarketplaceStores,
   type MarketplaceStore,
@@ -19,7 +19,7 @@ import { getDashboardWindow } from "@/lib/dashboard-api";
 import SalesDetails from "./SalesDetails";
 import SalesAttention from "./SalesAttention";
 import {completedFinanceWindows,financeComparisonBaseline} from '@/lib/finance-comparison';
-import {financeMetric,shopExpenseComparison,sumAmounts,type FinanceOverview} from '@/lib/finance-overview';
+import {alignedFinanceResult,financeMarginForRange,financeMetric,shopExpenseComparison,sumAmounts,type FinanceOverview} from '@/lib/finance-overview';
 import {
   completeSum,
   change,
@@ -48,7 +48,7 @@ import DashboardChart, {
   Change,
   type ChartSeries,
 } from "@/components/DashboardChart";
-import { storeFinanceBars } from "@/lib/store-finance-model";
+import { accumulateExpenseBars, storeFinanceBars } from "@/lib/store-finance-model";
 import "./dashboard-prototype.css";
 const platformName = (platform: string) =>
   platform === "ozon" ? "Ozon" : "ВБ";
@@ -195,9 +195,11 @@ function Summary({
   previous,
   current,
   kind,
+  finance,
   partial=false,
 }: {
   stores: MarketplaceStore[];
+  finance?: FinanceOverview;
   window: DashboardWindow;
   previous?: DashboardWindow;
   current?: DashboardWindow;
@@ -218,15 +220,18 @@ function Summary({
       : [],
     partial,
   );
+  const ids = stores.map(store => store.id);
+  const result = financeMarginForRange(finance, ids, window, "current");
+  const prior = previous ? financeMarginForRange(finance, ids, previous, "previous") : null;
+  const marginToday = today ? financeMarginForRange(finance, ids, { from: today, to: today }, "current") : null;
   return (
     <div className="commerce-summary">
       {[
         [kind, kind === "orders" ? "Заказано" : "Выкуплено"],
         [kind === "orders" ? "orderAmount" : "boughtAmount", "Сумма"],
-        ["margin", "Маржа"],
       ].map(([key, label]) => {
         const metric = key as DashboardMetric,
-          amount = key.includes("Amount") || key === "margin",
+          amount = key.includes("Amount"),
           formatter = amount ? money : quantity;
         const period = platformPeriodMetric(stores, window, metric, partial);
         return (
@@ -259,6 +264,20 @@ function Summary({
           </div>
         );
       })}
+      {finance && <div className="commerce-metric">
+        <span className="metric-caption">Маржа</span>
+        <div className="metric-periods">
+          <div>
+            <span>{result?.days ?? 0} дн.</span>
+            <span><strong>{money(result?.margin ?? null)}</strong>{" "}
+              {result?.complete && prior?.complete && result.days === prior.days && (result.cost === null) === (prior.cost === null) &&
+                <Change value={result.margin} previous={prior.margin} />}
+            </span>
+          </div>
+          <div><span>Сегодня</span><strong>{money(marginToday?.margin ?? null)}</strong></div>
+        </div>
+        {result?.margin != null && result.cost === null && <small className="cost-warning">Без учёта себестоимости товаров</small>}
+      </div>}
     </div>
   );
 }
@@ -275,6 +294,7 @@ function Block({
   marketplace,
   headerUnits,
   headerSummary,
+  headerLinks,
 }: {
   id: string;
   title: string;
@@ -288,6 +308,7 @@ function Block({
   marketplace?: string;
   headerUnits?: ReactNode;
   headerSummary?: ReactNode;
+  headerLinks?: ReactNode;
 }) {
   const ref = useRef<HTMLElement>(null),
     { createTask, canCreate, workspace } = useCollaboration(),
@@ -371,6 +392,7 @@ function Block({
             <h2>{title}</h2>
           )}
           {headerUnits}
+          {headerLinks}
         </div>
         {headerSummary && <div className="orders-metrics">{headerSummary}</div>}
         <div className="task-heading-actions">
@@ -606,6 +628,10 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
   const extra = financeOverview?.includeOwn ? sumAmounts(financeOverview.expenses
     .filter(item => item.date >= financeCurrent.from && item.date <= financeCurrent.to)
     .map(item => Number(item.amount))) : null;
+  const marginFor = (own: MarketplaceStore[]) => financeOverview
+    ? alignedFinanceResult({ ...financeOverview, shops: financeOverview.shops.filter(shop => own.some(store => store.id === shop.id)) })
+    : null;
+  const totalMargin = marginFor(selected);
   const finances = useMemo(
     () =>
       Object.fromEntries(
@@ -615,6 +641,10 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
           if (shop && financeOverview) {
             const data = { ...financeOverview, shops: [shop] };
             for (const key of ["revenue", "expenses", "cost"] as const) result[key] = financeMetric(data, key).current;
+            const balance = alignedFinanceResult(data);
+            result.margin = balance.margin;
+            result.profitability = balance.profitability;
+            if (s.marketplace === "wildberries") result.ads = shopExpenseComparison(financeOverview, shop).rows.find(row => row.key === "ads")?.amount ?? null;
           }
           if (s.marketplace === "ozon") result.ads = ozonReports[s.id]?.expenseBreakdown?.ads ?? null;
           return [s.id, result];
@@ -631,16 +661,27 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
         const metric=financeMetric(data,key);
         if(metric.current!==null && metric.comparison!==null) result[key]=sumAmounts([metric.current,-metric.comparison]);
       }
+      if (store.marketplace === "wildberries") result.ads = shopExpenseComparison(financeOverview, shop).rows.find(row => row.key === "ads")?.previous ?? null;
+    }
+    const currentReport = ozonReports[store.id];
+    const pastReport = previousOzonReports[store.id];
+    if (store.marketplace === "ozon" && currentReport?.from === financeCurrent.from && currentReport.to === financeCurrent.to &&
+      pastReport?.from === financePrevious.from && pastReport.to === financePrevious.to &&
+      currentReport.expenseBreakdown?.complete && pastReport.expenseBreakdown?.complete) {
+      result.ads = pastReport.expenseBreakdown.ads;
     }
     return [store.id,result];
   })) as Record<number,Finance>;
   const financeBaseline=(own:MarketplaceStore[],key:FinanceKey)=>financeComparisonBaseline(own,finances,previousFinances,key);
   const financeComparisonTitle=`Сравнение с ${dateLabel(financePrevious.from)} — ${dateLabel(financePrevious.to)} по тем же магазинам и соответствующим дням.`;
+  const financePeriodTitle = `${dateLabel(financeCurrent.from)} — ${dateLabel(financeCurrent.to)} · 30 дн.`;
   const totals = Object.fromEntries(
     metricLabels.map(([key]) => [
       key,
       key === "extra"
         ? extra
+        : key === "margin" || key === "profitability"
+          ? totalMargin?.[key] ?? null
         : completeSum(selected.map((s) => finances[s.id]?.[key]).filter(v=>typeof v==='number' && Number.isFinite(v))),
     ]),
   ) as Finance;
@@ -658,6 +699,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
     );
   }, [windows, period, platform, store, financeOverview, ozonReports, extra, canFinance, heading]);
   useEffect(() => {
+    const scrollArea = root.current?.closest("main");
     const update = () => {
       const button = anchor.current?.querySelector("button");
       if (button && !anchor.current?.classList.contains("is-fixed")) {
@@ -670,7 +712,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
           button.offsetHeight + "px",
         );
       }
-      setTopVisible(window.scrollY > 300);
+      setTopVisible(Math.max(window.scrollY, scrollArea?.scrollTop ?? 0) > 300);
       setFixed((anchor.current?.getBoundingClientRect().top ?? 0) < 12);
       setControlRight(
         Math.max(
@@ -680,12 +722,14 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
         ),
       );
     };
+    scrollArea?.addEventListener("scroll", update, { passive: true });
     window.addEventListener("scroll", update, { passive: true });
     window.addEventListener("resize", update);
     const observer = new ResizeObserver(update);
     if (root.current) observer.observe(root.current);
     update();
     return () => {
+      scrollArea?.removeEventListener("scroll", update);
       window.removeEventListener("scroll", update);
       window.removeEventListener("resize", update);
       observer.disconnect();
@@ -1082,25 +1126,6 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
         </div>}
         {!loading && !selected.length && errors.map(error => <p key={error} role="status">{error}</p>)}
       </header>
-      {view !== "funnel" && !loading && <nav className="dashboard-shortcuts header-actions" aria-label={view === "sales" ? "Блоки продаж" : "Блоки дашборда"}>
-        {view === "dashboard" && selected.length > 0 && <a className="btn btn-outline" href="#sales-attention">Требует внимания</a>}
-        <a className="btn btn-outline" href="#orders-chart">{view === "sales" ? "Динамика заказов" : "Заказы"}</a>
-        <a className="btn btn-outline" href="#orders-breakdown">Заказы по {view === "sales" ? "магазинам" : "площадкам"}</a>
-        {wbStores.length > 0 && <a className="btn btn-outline" href="#bought-chart">Выкупы ВБ</a>}
-        {view === "sales" ? <>
-          <a className="btn btn-outline" href="#sales-top-products">Самые продаваемые товары</a>
-          <a className="btn btn-outline" href="#sales-products">Продажи по товарам</a>
-          <a className="btn btn-outline" href="#returns">Отмены и возвраты</a>
-          <a className="btn btn-outline" href="#sales-abc-xyz">ABC/XYZ-анализ</a>
-          <a className="btn btn-outline" href="#sales-geography">География продаж</a>
-          <a className="btn btn-outline" href="#sales-delivery">Доставка и самовывоз</a>
-          <a className="btn btn-outline" href="#all-orders">Все заказы</a>
-        </> : <>
-          {wbStores.length > 0 && <a className="btn btn-outline" href="#funnel-chart">Воронка ВБ</a>}
-          {canFinance && <><a className="btn btn-outline" href="#finance-summary">Сводка по финансам</a>
-            <a className="btn btn-outline" href="#stores-section">По магазинам</a></>}
-        </>}
-      </nav>}
       {storeId && storesLoaded && !selected.length && <div className="acc-empty" role="status">Магазин недоступен.</div>}
       {!storeId && !loading && !stores.length && (
         <div className="acc-empty">
@@ -1137,6 +1162,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                 previous={orderPeriods.chartPrevious}
                 current={windows.current}
                 kind={kind}
+                finance={financeOverview}
                 partial
               />
             }
@@ -1168,6 +1194,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                 {breakdown.map(({ p, own, label, key }) => {
                   const id = kind + "-" + key,
                     open = !collapsed.has(id);
+                  const ownPeriods = chartPeriods(own, [kind]);
                   return (
                     <Block
                       key={key}
@@ -1178,10 +1205,15 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                         label
                       }
                       stores={own}
-                      period={datesLabel(chosen)}
+                      period={datesLabel(ownPeriods.chartWindow)}
                       sourceData={contextData(own)}
                       marketplace={p}
                       headerUnits={unitControls(id)}
+                      headerLinks={view === "dashboard" && !storeId && <div className="dashboard-store-links">{own.map(item => (
+                        <Link key={item.id} href={storeHref(item, id)}>Дашборд магазина «{item.storeName}»</Link>
+                      ))}</div>}
+                      headerSummary={open && <Summary stores={own} partial window={ownPeriods.chartWindow}
+                        previous={ownPeriods.chartPrevious} current={windows.current} kind={kind} finance={financeOverview} />}
                       toggle={
                         <Toggle
                           open={open}
@@ -1194,19 +1226,6 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                         />
                       }
                     >
-                      {view === "dashboard" && !storeId && <div className="dashboard-store-links">{own.map(item => (
-                        <Link key={item.id} href={storeHref(item, id)}>Дашборд магазина «{item.storeName}»</Link>
-                      ))}</div>}
-                      <div className="platform-commerce">
-                        <Summary
-                          stores={own}
-                          partial
-                          window={chosen}
-                          previous={previous}
-                          current={windows.current}
-                          kind={kind}
-                        />
-                      </div>
                       {open && (
                         <>
                           <div className="comparison-legend">
@@ -1221,7 +1240,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                               Предыдущий период
                             </span>
                           </div>
-                          {chart(kind, own, id, false)}
+                          {chart(kind, own, id, false, ownPeriods)}
                         </>
                       )}
                     </Block>
@@ -1239,7 +1258,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
         period={datesLabel(buyoutPeriods.chartWindow)}
         sourceData={contextData(wbStores)}
         headerUnits={unitControls("bought-total")}
-        headerSummary={<Summary stores={wbStores} partial window={buyoutPeriods.chartWindow} previous={buyoutPeriods.chartPrevious} current={windows.current} kind="bought" />}
+        headerSummary={<Summary stores={wbStores} partial window={buyoutPeriods.chartWindow} previous={buyoutPeriods.chartPrevious} current={windows.current} kind="bought" finance={financeOverview} />}
       >
         {chart("bought", wbStores, "bought-total", false, buyoutPeriods)}
         <p className="card-sub">* Ozon на стандартном тарифе не передаёт ежедневные выкупы для этого графика.</p>
@@ -1337,25 +1356,28 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                       )}
                     />
                   </div>
+                  {key === "cost" && totalMargin?.cost == null && <CostWarning />}
+                  {(key === "margin" || key === "profitability") && totalMargin?.margin != null && totalMargin.cost === null &&
+                    <p className="cost-warning">Без учёта себестоимости товаров</p>}
                   {key === "extra" && <p className="card-sub">Расходы, внесённые в сервис. Начисления Ozon за услуги FBO показаны в карточке магазина.</p>}
                   {financeOpen.has(key) && (
                     <div className="finance-breakdown">
-                      {platforms.map((p) => (
+                      {platforms.map((p) => {
+                        const own = selected.filter(store => store.marketplace === p);
+                        const balance = key === "margin" || key === "profitability" ? marginFor(own) : null;
+                        const value = key === "margin" || key === "profitability" ? balance?.[key] ?? null :
+                          completeSum(own.map(store => finances[store.id]?.[key]).filter(value => typeof value === "number" && Number.isFinite(value)));
+                        return (
                         <div className="finance-row" key={p}>
                           <Market platform={p} />
                           <div className="finance-market-values">
-                            <FinanceValue
-                              value={completeSum(
-                                selected
-                                  .filter((s) => s.marketplace === p)
-                                  .map((s) => finances[s.id]?.[key]).filter(v=>typeof v==='number' && Number.isFinite(v)),
-                              )}
-                              percent={key === "profitability"}
-                            />
-                            <Change value={completeSum(selected.filter(store=>store.marketplace===p).map(store=>finances[store.id]?.[key]).filter(value=>typeof value==='number'&&Number.isFinite(value)))} previous={financeBaseline(selected.filter(store=>store.marketplace===p),key)} inverse={['expenses','cost','ads','extra'].includes(key)} title={financeComparisonTitle} />
+                            <FinanceValue value={value} percent={key === "profitability"} />
+                            <Change value={value} previous={financeBaseline(own,key)} inverse={['expenses','cost','ads','extra'].includes(key)} title={financeComparisonTitle} />
+                            {balance?.margin != null && balance.cost === null && <p className="cost-warning">Без учёта себестоимости товаров</p>}
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                   {key !== 'extra' && selected.some(s=>finances[s.id]?.[key]===null || finances[s.id]?.[key]===undefined) && <p className="dashboard-coverage">Итог без данных: {selected.filter(s=>finances[s.id]?.[key]==null).map(s=>`${platformName(s.marketplace)} · ${s.storeName}`).join(', ')}.</p>}
@@ -1382,8 +1404,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                   isOzon = s.marketplace === "ozon",
                   ozonBreakdown = ozonReports[s.id]?.expenseBreakdown,
                   comparison = shopExpenseComparison(financeOverview, shopFinance),
-                  costKnown = shopFinance != null && financeOverview != null &&
-                    financeMetric({ ...financeOverview, shops: [shopFinance] }, "cost").completeCurrent;
+                  storeMargin = marginFor([s]);
                 return (
                   <article className="store" key={s.id}>
                     <div className="store-title">
@@ -1404,16 +1425,19 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                         sourceData={isOzon ? { ...finance, expenses: ozonBreakdown?.expenses ?? null, ads: ozonBreakdown?.ads ?? null, extra: null, fbo: ozonBreakdown?.fbo ?? null } : finance}
                         small
                       >
+                        <p className="card-sub finance-period-label">{financePeriodTitle}</p>
                         <p className="store-revenue">
                           Выручка: <FinanceValue value={finance.revenue} />
                           <Change value={finance.revenue} previous={financeBaseline([s],'revenue')} title={financeComparisonTitle} />
                         </p>
                         <StoreBalanceSummary result={comparison} />
-                        <Waterfall finance={{ ...finance, cost: costKnown ? finance.cost : null }} name={s.storeName} isOzon={isOzon} breakdown={ozonBreakdown} />
+                        <Waterfall finance={{ ...finance, cost: storeMargin?.cost ?? null }} name={s.storeName} isOzon={isOzon} breakdown={ozonBreakdown} />
+                        {storeMargin?.cost == null && <CostWarning />}
                         <div className="profitability">
                           <span>Рентабельность</span>
                           {finance.profitability === null ? <strong>Не рассчитана</strong> : <FinanceValue value={finance.profitability} percent />}
                         </div>
+                        {finance.margin !== null && storeMargin?.cost == null && <p className="cost-warning">Без учёта себестоимости товаров</p>}
                       </Block>
                       <Block
                         id={"store-" + s.id + "-expenses"}
@@ -1426,6 +1450,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                         }}
                         small
                       >
+                        <p className="card-sub finance-period-label">{financePeriodTitle}</p>
                         {isOzon ? (
                           <OzonExpenseDetails
                             breakdown={ozonBreakdown}
@@ -1463,6 +1488,7 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
                             </div>
                           );
                         })}
+                        {!comparison.rows.some(row => row.key === "ads") && <p className="store-finance-note">Рекламные списания отдельной строкой в отчёте ВБ не найдены.</p>}
                         </>}
                       </Block>
                     </div>
@@ -1480,7 +1506,9 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
           aria-label="Вернуться в начало страницы"
           onClick={() => {
             root.current?.focus({ preventScroll: true });
-            window.scrollTo({
+            const scrollArea = root.current?.closest("main");
+            const target = scrollArea && getComputedStyle(scrollArea).overflowY === "auto" ? scrollArea : window;
+            target.scrollTo({
               top: 0,
               behavior: window.matchMedia("(prefers-reduced-motion: reduce)")
                 .matches
@@ -1495,6 +1523,10 @@ export default function DashboardPage({ storeId, view = "dashboard" }: {
     </div>
   );
 }
+function CostWarning() {
+  return <p className="cost-warning"><CircleAlert size={15} aria-hidden="true" /> Укажите себестоимость товара.</p>;
+}
+
 function OzonExpenseDetails({ breakdown, previous, from, to, comparisonTitle }: {
   breakdown?: OzonExpenseBreakdown;
   previous?: OzonFinanceReport;
@@ -1503,20 +1535,35 @@ function OzonExpenseDetails({ breakdown, previous, from, to, comparisonTitle }: 
   comparisonTitle: string;
 }) {
   if (!breakdown) return <p className="store-finance-note">Расшифровка начислений Ozon пока недоступна.</p>;
-  const amount = breakdown.expenses;
+  const spending = [breakdown.expenses, breakdown.ads, breakdown.fbo];
+  const amount = spending.some(value => value !== null) ? sumAmounts(spending.filter((value): value is number => value !== null)) : null;
   const priorDays = calendarDays(from, to).map(date =>
     previous?.dailyDashboard?.find(day => day.date === date)?.expenseBreakdown);
-  const previousExpense = completeSum(priorDays.map(day => day?.complete ? day.expenses : null));
+  const previousExpense = completeSum(priorDays.map(day => day?.complete ? completeSum([day.expenses, day.ads, day.fbo]) : null));
+  const articles = [
+    ...breakdown.articles,
+    ...(breakdown.ads === null ? [] : [{ key: "ads", label: "Реклама", amount: breakdown.ads, details: [] }]),
+    ...(breakdown.fbo === null ? [] : [{ key: "fbo", label: "Услуги FBO", amount: breakdown.fbo, details: [] }]),
+  ];
   return <>
     <div className="expenses-total">
       <FinanceValue value={amount} />
       {breakdown.complete && change(amount, previousExpense) !== null && <Change value={amount} previous={previousExpense} inverse title={comparisonTitle} />}
       {!breakdown.complete && amount !== null && <small>По подтверждённым начислениям</small>}
     </div>
-    {breakdown.articles.map(article => {
+    {articles.map(article => {
       const prior = completeSum(priorDays.map(day =>
-        !day?.complete ? null : day.articles.find(entry => entry.key === article.key)?.amount ?? 0));
+        !day?.complete ? null : article.key === "ads" ? day.ads : article.key === "fbo" ? day.fbo :
+          day.articles.find(entry => entry.key === article.key)?.amount ?? 0));
       const share = amount !== null && amount > 0 ? article.amount / amount * 100 : null;
+      if (!article.details.length) return <div className="expense-item" key={article.key}>
+        <div className="expense-line"><span>{article.label}</span><span className="expense-amount">
+          <FinanceValue value={article.amount} />
+          {breakdown.complete && change(article.amount, prior) !== null && <Change value={article.amount} previous={prior} inverse title={comparisonTitle} />}
+          {share !== null && <small>Доля расходов {quantity(share)}%</small>}
+        </span></div>
+        {share !== null && share > 0 && <div className="expense-progress"><span style={{ width: Math.min(100, share) + "%", background: platformColor("ozon") }} /></div>}
+      </div>;
       return <details className="expense-item ozon-expense-article" key={article.key}>
         <summary className="ozon-expense-summary">
           <span className="expense-line">
@@ -1564,37 +1611,46 @@ function StoreBalanceSummary({ result }: { result: ReturnType<typeof shopExpense
 function Waterfall({ finance, name, isOzon, breakdown }: {
   finance: Finance; name: string; isOzon: boolean; breakdown?: OzonExpenseBreakdown;
 }) {
-  const rows: [string, number | null][] = [
-    ["Выручка", finance.revenue], ["Себестоимость", finance.cost],
-    ["Расходы", isOzon ? breakdown?.expenses ?? null : finance.expenses],
-    ["Реклама", isOzon ? breakdown?.ads ?? null : finance.ads],
-    [isOzon ? "Услуги FBO" : "Доп. расходы", isOzon ? breakdown?.fbo ?? null : finance.extra],
-    ["Маржа", finance.margin],
+  const wbSplit = !isOzon && finance.expenses !== null && finance.ads !== null;
+  const { bars: expenses, total } = accumulateExpenseBars(isOzon
+    ? [breakdown?.expenses ?? null, breakdown?.ads ?? null, breakdown?.fbo ?? null]
+    : wbSplit ? [sumAmounts([finance.expenses!, -finance.ads!]), finance.ads] : [finance.expenses]);
+  const showExpenseTotal = isOzon || wbSplit;
+  const otherExpenseLabel = showExpenseTotal ? ["Прочие", "расходы"] : ["Расходы", "площадки"];
+  const totals = storeFinanceBars([finance.revenue, finance.cost, total, finance.margin]);
+  const rows = [
+    { label: ["Выручка"], ...totals[0], tone: "revenue" },
+    { label: ["Себестои-", "мость"], ...totals[1], tone: "cost" },
+    ...expenses.map((bar, index) => ({
+      label: [otherExpenseLabel, ["Реклама"], ["Услуги FBO"]][index],
+      ...bar, tone: "expense",
+    })),
+    ...(showExpenseTotal ? [{ label: ["Расходы", isOzon ? "по статьям" : "итого"], ...totals[2], tone: "total" }] : []),
+    { label: ["Маржа"], ...totals[3], tone: "margin" },
   ];
-  const bars = storeFinanceBars(rows.map(([, value]) => value));
-  const low = Math.min(0, ...bars.map(bar => bar.to));
-  const high = Math.max(0, ...bars.map(bar => bar.to));
+  const low = Math.min(0, ...rows.map(bar => Math.min(bar.from, bar.to)));
+  const high = Math.max(0, ...rows.map(bar => Math.max(bar.from, bar.to)));
   const span = high - low || 1;
-  const largest = Math.max(1, Math.abs(low), high);
-  const y = (value: number) => 190 - (value - low) / span * 150;
-  const incomplete = bars.some(bar => bar.value === null);
+  const y = (value: number) => 163 - (value - low) / span * 122;
+  const step = 560 / rows.length;
+  const barWidth = Math.min(50, step * 0.64);
+  const fill = (tone: string, value: number | null) => tone === "revenue" ? "#2f7a6a" :
+    tone === "margin" ? (value !== null && value < 0 ? "#ad4141" : "#83af99") :
+    tone === "total" ? "#ae6843" : tone === "expense" ? "#e3b598" : "#c4d9cd";
   return <>
-    <p className="store-finance-note">{incomplete
-      ? isOzon && breakdown && !breakdown.complete
-        ? "Расшифровка начислений неполная. Показаны подтверждённые суммы."
-        : "Расчёт прибыли не завершён. Показаны только известные суммы."
-      : "Показаны отдельные финансовые показатели."}</p>
+    {isOzon && breakdown && !breakdown.complete && <p className="store-finance-note">Расшифровка начислений неполная. Итог по статьям включает подтверждённые суммы.</p>}
     <div className="store-finance-chart">
       <ul className="store-finance-mobile-bars" aria-label={"Финансовые показатели магазина " + name}>
-        {rows.map(([label, value], index) => <li key={label}>
-          <div><span>{label}</span><strong>{money(value)}</strong></div>
+        {rows.map(({ label, from, to, value, tone }) => <li key={tone + label.join(" ")}>
+          <div><span>{tone === "cost" ? "Себестоимость" : label.join(" ")}</span><strong>{money(value)}</strong></div>
           <div className="store-finance-mobile-track" aria-hidden="true">
-            {value !== null && <span className={index === 0 ? "is-revenue" : ""} style={{ width: Math.abs(value) / largest * 100 + "%" }} />}
+            {value !== null && <span style={{ marginInlineStart: (Math.min(from, to) - low) / span * 100 + "%",
+              width: Math.abs(to - from) / span * 100 + "%", background: fill(tone, value) }} />}
           </div>
         </li>)}
       </ul>
-      <svg className="waterfall" viewBox="0 0 640 245" role="img" aria-label={"Финансовые показатели магазина " + name}>
-        <title>Известные суммы показаны отдельными столбцами. Прочерк — данные не загружены.</title>
+      <svg className="waterfall" viewBox="0 0 640 210" role="img" aria-label={"Финансовые показатели магазина " + name}>
+        <title>Статьи расходов складываются в итог. Прочерк означает, что сумма неизвестна.</title>
         {(high === low ? [0] : [0, 1, 2]).map(index => {
           const tick = low + span * index / 2;
           return <g key={index}>
@@ -1602,14 +1658,17 @@ function Waterfall({ finance, name, isOzon, breakdown }: {
             <text x={66} y={y(tick) + 4} textAnchor="end" className="waterfall-axis">{quantity(tick)}</text>
           </g>;
         })}
-        {rows.map(([label], index) => {
-          const bar = bars[index], x = [118, 215, 308, 401, 494, 587][index];
-          const lines = label === "Себестоимость" ? ["Себесто-", "имость"] : label === "Доп. расходы" ? ["Доп.", "расходы"] : [label];
-          return <g key={label}>
-            <title>{label}: {bar.value === null ? "данные не загружены" : money(bar.value)}</title>
-            {bar.value !== null && <rect x={x - 24} y={Math.min(y(0), y(bar.to))} width={48} height={Math.abs(y(0) - y(bar.to))} rx={4} fill={index === 0 ? "#2f7a6a" : index === 5 ? "#83af99" : "#c4d9cd"} />}
-            <text x={x} y={bar.value === null ? y(0) - 8 : bar.to < 0 ? y(bar.to) + 15 : y(bar.to) - 8} textAnchor="middle" className="waterfall-value">{bar.value === null ? "—" : money(bar.value)}</text>
-            {lines.map((line, row) => <text key={line} x={x} y={214 + row * 14} textAnchor="middle" className="waterfall-label">{line}</text>)}
+        {rows.map((bar, index) => {
+          const x = 72 + step * (index + 0.5);
+          const next = rows[index + 1];
+          const yTop = Math.min(y(bar.from), y(bar.to));
+          return <g key={bar.label.join(" ")}>
+            <title>{bar.tone === "cost" ? "Себестоимость" : bar.label.join(" ")}: {bar.value === null ? "сумма неизвестна" : money(bar.value)}</title>
+            {bar.tone === "expense" && bar.value !== null && next?.value != null && ["expense", "total"].includes(next.tone) &&
+              <line x1={x + barWidth / 2} x2={x + step - barWidth / 2} y1={y(bar.to)} y2={y(bar.to)} stroke="#ad8269" strokeDasharray="3 3" />}
+            {bar.value !== null && <rect x={x - barWidth / 2} y={yTop} width={barWidth} height={Math.abs(y(bar.from) - y(bar.to))} rx={3} fill={fill(bar.tone, bar.value)} />}
+            <text x={x} y={bar.value === null ? y(bar.from) - 8 : yTop - 8} textAnchor="middle" className="waterfall-value">{bar.value === null ? "—" : money(bar.value)}</text>
+            {bar.label.map((line, row) => <text key={line} x={x} y={186 + row * 13} textAnchor="middle" className="waterfall-label">{line}</text>)}
           </g>;
         })}
       </svg>

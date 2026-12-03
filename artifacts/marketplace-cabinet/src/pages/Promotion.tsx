@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import DashboardChart from "@/components/DashboardChart";
+import SortableTable, { type SortColumn } from "@/components/SortableTable";
 import { OzonSellerActions } from "./OzonSellerActions";
 import CampaignEditor, { type CampaignAction } from "./CampaignEditor";
 import { workspaceRequest } from "@/lib/collaboration-api";
@@ -17,18 +18,22 @@ type Campaign = {
   details?: { itemKind: 'products' | 'objects'; items?: { id: string; title?: string; sellerSku?: string; settings: Setting[] }[];
     settings: Setting[]; detail?: string; pending: boolean; stale?: boolean };
 };
-type Action = { id: string; name: string; type: string; from: string; to: string; eligible: number | null; participating: number | null };
+type Action = { id: string; name: string; type: string; from: string; to: string; eligible: number | null; participating: number | null; autoAddDates?: string[]; placementEligible?: boolean };
 type ActionDetail = {
   products: ActionProduct[];
   voucher?: boolean;
+  otherActionsComplete?: boolean;
+  otherActionsWaiting?: boolean;
   errors: { inAction?: boolean; detail: string }[];
   nextAttemptAt?: string;
-  sync?: { stale: boolean };
+  sync?: { stale: boolean; state?: string };
 };
 type ActionProduct = {
   id: string; name: string | null; sku: string | null; inAction: boolean; price: number | null; limit: number | null; minimum: string | null;
   placementAmount?: number | null; boost?: number | null; minBoost?: number | null; maxBoost?: number | null;
   stock?: number | null; minStock?: number | null; commands?: Array<"price" | "add" | "remove">;
+  addMode?: string; minElastic?: number | null; maxElastic?: number | null;
+  otherActions?: Array<{ id: string; name: string }>;
 };
 type Shop = { id: number; name: string; marketplace: string; campaigns: Campaign[]; days: Day[]; actions: Action[]; errors: string[]; sync?: { state: string }; placementNote?: string | null;
   storeOrders?: { date: string; orders: number | null }[] };
@@ -42,6 +47,7 @@ type SearchReport = {
   from?: string;
   to?: string;
   detail?: string;
+  totals?: { buyers: number | null; views: number | null };
   pending?: boolean;
   sync?: { stale: boolean };
 };
@@ -70,10 +76,11 @@ const states: Record<string, string> = {
 };
 const isActiveOzonCampaign = ({ status }: Campaign) => status === "CAMPAIGN_STATE_RUNNING";
 const isPastOzonCampaign = ({ status }: Campaign) => status === "CAMPAIGN_STATE_ARCHIVED" || status === "CAMPAIGN_STATE_FINISHED";
-const isOzonReferralCampaign = ({ name }: Campaign) => /^REF_(VK|BLOGGER)(?![A-ZА-Я0-9])/i.test(name.trim());
+const isOzonReferralCampaign = ({ name }: Campaign) => /^REF_(VK|BLOGGER)(?:$|[\s_.\d-])/i.test(name.trim());
+const isOzonUntitledCampaign = ({ name }: Campaign) => /^(?:кампания\s+)?\d+$/iu.test(name.trim());
 const ozonCampaignOrder = (campaign: Campaign) => isActiveOzonCampaign(campaign) ? 0 : isPastOzonCampaign(campaign) ? 2 : 1;
 
-function series(rows: Day[], metric: "orders" | "expense" | "drr" | "views", dates: string[]) {
+function series(rows: Day[], metric: "orders" | "orderAmount" | "expense" | "drr" | "views", dates: string[]) {
   const byDay = new Map<string, Day[]>();
   for (const row of rows) {
     const found = byDay.get(row.date) ?? [];
@@ -89,7 +96,7 @@ function series(rows: Day[], metric: "orders" | "expense" | "drr" | "views", dat
   });
 }
 
-function overviewSeries(shops: Shop[], previous: Map<number, Shop>, dates: string[], previousDates: string[], metric: "orders" | "expense") {
+function overviewSeries(shops: Shop[], previous: Map<number, Shop>, dates: string[], previousDates: string[], metric: "orders" | "orderAmount" | "expense") {
   const stores = shops.map(shop => ({
     current: series(shop.days, metric, dates),
     previous: series(previous.get(shop.id)?.days ?? [], metric, previousDates),
@@ -113,18 +120,19 @@ function orderBase(shop: Shop, dates: string[]) {
 
 const shortDate = (value: string) => value.slice(8) + "." + value.slice(5, 7);
 
-function MetricDelta({ value, suffix = "%" }: { value: number; suffix?: string }) {
-  const direction = value > 0 ? "positive" : value < 0 ? "negative" : "neutral";
+function MetricDelta({ value, suffix = "%", inverse = false }: { value: number; suffix?: string; inverse?: boolean }) {
+  const direction = value === 0 ? "neutral" : (value > 0) !== inverse ? "positive" : "negative";
   return <strong className={"promotion-delta " + direction}>{value > 0 ? "+" : ""}{quantity(value)}{suffix}</strong>;
 }
 
-function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, ratioTotals, storeOrders, orderScope = "магазина", expenseShare }: {
+function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, ratioTotals, storeOrders, orderScope = "магазина", expenseShare, inverse = false }: {
   title: string; dates: string[]; data: Array<number | null>; previous?: Array<number | null>;
   categoryLabels?: string[]; unit?: "money" | "percent";
   toggle?: { open: boolean; change: () => void };
   ratioTotals?: { current: number | null; previous: number | null; days: number };
   storeOrders?: Array<number | null>;
   orderScope?: string;
+  inverse?: boolean;
   expenseShare?: { total: Array<number | null>; previousTotal: Array<number | null> };
 }) {
   const comparison = previous?.some(value => value !== null) ? previous : undefined;
@@ -162,7 +170,7 @@ function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, rat
       </button>}
     </div>
     {visible && total !== null && <p className="card-sub">
-      <strong>{format(total)}</strong>{delta !== null && <> <MetricDelta value={delta} suffix={unit === "percent" ? " п. п." : "%"} /></>}
+      <strong>{format(total)}</strong>{delta !== null && <> <MetricDelta value={delta} suffix={unit === "percent" ? " п. п." : "%"} inverse={inverse} /></>}
       {!categoryLabels && dates[0] && last && <> · {shortDate(dates[0])} — {shortDate(last)} · {ratioTotals?.days ?? known.length} из {dates.length} дн.
         {delta !== null && " · изменение к предыдущему периоду"}
       </>}
@@ -172,7 +180,7 @@ function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, rat
       : "Доля от заказов " + orderScope + " пока недоступна для этих данных."}</p>}
     {visible && expenseShare && <p className="card-sub">{campaignSpend === null ? "Доля расходов магазина пока недоступна."
       : <>Доля от всех расходов на рекламу магазина · <strong>{quantity(campaignSpend)}%</strong>
-        {shareChange !== null && <> <MetricDelta value={shareChange} /> к предыдущему периоду</>}
+        {shareChange !== null && <> <MetricDelta value={shareChange} inverse /> к предыдущему периоду</>}
         {" · "}{expenseDays.length} из {dates.length} дн.</>}</p>}
     {visible && <div className="prototype-dashboard">
       {comparison && <div className="comparison-legend">
@@ -185,6 +193,28 @@ function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, rat
       /> : <p className="card-sub">Нет доступных данных.</p>}
     </div>}
   </section>;
+}
+
+function AdOrdersChart({ counts, amounts, finance, storeOrders, orderScope, toggle }: {
+  counts: { dates: string[]; current: Array<number | null>; comparison?: Array<number | null> };
+  amounts?: { dates: string[]; current: Array<number | null>; comparison?: Array<number | null> };
+  finance: boolean;
+  storeOrders?: Array<number | null>;
+  orderScope?: string;
+  toggle?: { open: boolean; change: () => void };
+}) {
+  const [unit, setUnit] = useState<"count" | "money">("count");
+  const showingMoney = finance && amounts && unit === "money";
+  const data = showingMoney ? amounts : counts;
+  return <>
+    {finance && amounts && <div className="chart-units" aria-label="Единица заказов из рекламы">
+      <button type="button" className={"btn btn-sm " + (!showingMoney ? "btn-primary" : "btn-outline")} aria-pressed={!showingMoney} onClick={() => setUnit("count")}>Штуки</button>
+      <button type="button" className={"btn btn-sm " + (showingMoney ? "btn-primary" : "btn-outline")} aria-pressed={Boolean(showingMoney)} onClick={() => setUnit("money")}>Сумма, ₽</button>
+    </div>}
+    <Chart title={showingMoney ? "Сумма заказов из рекламы" : "Заказы из рекламы"} dates={data.dates}
+      data={data.current} previous={data.comparison} unit={showingMoney ? "money" : undefined} toggle={toggle}
+      storeOrders={showingMoney ? undefined : storeOrders} orderScope={orderScope} />
+  </>;
 }
 
 function CampaignSettings({ campaign, finance }: { campaign: Campaign; finance: boolean }) {
@@ -202,14 +232,15 @@ function CampaignSettings({ campaign, finance }: { campaign: Campaign; finance: 
     {details?.stale && <p className="card-sub" role="status">Показаны сохранённые настройки. Идёт обновление.</p>}
     {campaign.type === "SEARCH_PROMO" && details?.itemKind === "objects" && <p className="card-sub">Ozon передаёт ставки за заказ в отчёте по товарам магазина. В этой карточке доступны объекты кампании.</p>}
     {details?.items?.length === 0 && <p className="card-sub">{isProducts ? "Площадка не вернула товары для этой кампании." : "Площадка не вернула объекты этой кампании."}</p>}
-    {details?.items && details.items.length > 0 && <div className="table-wrap"><table className="table">
-      <thead><tr><th scope="col">{isProducts ? "Товар" : "Объект"}</th><th scope="col">ID на площадке</th>{showBids && <th scope="col">Ставки и параметры</th>}</tr></thead>
-      <tbody>{details.items.map(item => <tr key={item.id}>
-        <td>{item.title || item.sellerSku || item.id}{item.title && item.sellerSku && <small className="card-sub"> · {item.sellerSku}</small>}</td>
-        <td>{item.id}</td>
-        {showBids && <td>{item.settings.length > 0 ? item.settings.map(setting => <div key={setting.name}>{setting.name} · <strong>{setting.value}</strong></div>) : "Нет данных"}</td>}
-      </tr>)}</tbody>
-    </table></div>}
+    {!!details?.items?.length && <SortableTable label={isProducts ? "Товары кампании" : "Объекты кампании"}
+      rows={details.items} rowKey={item => item.id} columns={[
+        { key: "title", title: isProducts ? "Товар" : "Объект", value: item => item.title || item.sellerSku || item.id },
+        { key: "sku", title: "Артикул", value: item => item.sellerSku },
+        { key: "id", title: "ID на площадке", value: item => item.id },
+        ...(showBids ? [{ key: "parameters", title: "Ставки и параметры", sortable: false, value: () => null,
+          render: (item: (typeof details.items)[number]) => item.settings.length
+            ? item.settings.map(setting => <div key={setting.name}>{setting.name} · <strong>{setting.value}</strong></div>) : "Нет данных" }] : []),
+      ]} />}
   </section>;
 }
 
@@ -246,6 +277,15 @@ function ShopSearchTerms({ shop, period }: { shop: Shop; period: "current" | "pr
     const timer = window.setInterval(() => void refresh(), 30_000);
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [shop.id, period, sku]);
+  const terms = report?.terms ?? [];
+  const columns: SortColumn<NonNullable<SearchReport["terms"]>[number]>[] = [
+    { key: "text", title: isOzon ? "Запрос" : "Кластер", value: row => row.text },
+  ];
+  const metrics = isOzon ? [["buyers", "Искали товар"], ["views", "Увидели товар"], ["orders", "Заказы"]] as const
+    : [["views", "Показы"], ["clicks", "Клики"], ["orders", "Заказы"]] as const;
+  for (const [key, title] of metrics) if (terms.some(row => row[key] !== null)) {
+    columns.push({ key, title, numeric: true, value: row => row[key], render: row => quantity(row[key]) });
+  }
   return <section>
     <h3>{isOzon ? "Поисковые запросы по товару" : "Поисковые кластеры рекламы ВБ"}</h3>
     {isOzon && Boolean(report?.products.length) && <select className="select" aria-label="Товар для поисковых запросов"
@@ -261,15 +301,13 @@ function ShopSearchTerms({ shop, period }: { shop: Shop; period: "current" | "pr
     {!error && !report?.detail && !report?.terms && <p className="card-sub" role="status">Загружаем поисковые запросы…</p>}
     {report?.from && report.to && <p className="card-sub">{report.from} — {report.to}</p>}
     {(report?.partial || report?.sync?.stale) && <p className="card-sub">Показана доступная часть отчёта. Загрузка продолжается.</p>}
-    {report?.terms?.length === 0 && <p className="card-sub">За этот период площадка не вернула поисковых запросов.</p>}
-    {Boolean(report?.terms?.length) && <div className="table-wrap"><table>
-      <thead><tr><th scope="col">{isOzon ? "Запрос" : "Кластер"}</th><th scope="col">{isOzon ? "Искали товар" : "Показы"}</th>
-        {isOzon && <th scope="col">Увидели товар</th>}
-        {!isOzon && <th scope="col">Клики</th>}<th scope="col">Заказы</th></tr></thead>
-      <tbody>{report?.terms?.map(({ text, buyers, views, clicks, orders }, index) => <tr key={index + ":" + text}>
-        <td>{text}</td><td>{quantity(isOzon ? buyers : views)}</td>{isOzon ? <td>{quantity(views)}</td> : <td>{quantity(clicks)}</td>}<td>{quantity(orders)}</td>
-      </tr>)}</tbody>
-    </table></div>}
+    {report?.totals && <p className="card-sub">
+      {report.totals.buyers !== null && <>Искали товар · <strong>{quantity(report.totals.buyers)}</strong></>}
+      {report.totals.views !== null && <> · Увидели товар · <strong>{quantity(report.totals.views)}</strong></>}
+    </p>}
+    {report?.terms?.length === 0 && !report.detail && <p className="card-sub">За этот период площадка не вернула поисковых запросов.</p>}
+    {terms.length > 0 && <SortableTable label={isOzon ? "Поисковые запросы товара Ozon" : "Поисковые кластеры ВБ"}
+      rows={terms} columns={columns} rowKey={row => row.text} initialSort={{ key: isOzon ? "buyers" : "views", ascending: false }} />}
     {report?.terms && <SearchTermChart terms={report.terms} field={isOzon ? "buyers" : "clicks"}
       title={isOzon ? "Фразы по числу покупателей, искавших товар" : "Кластеры рекламы ВБ по кликам"} />}
   </section>;
@@ -309,20 +347,24 @@ function AdPhrasesOzon({ shop, period }: { shop: Shop; period: "current" | "prev
   }, [shop.id, period, campaignId]);
   return <section className="section-data-action">
     <h3>Поисковые фразы рекламы Ozon</h3>
-    {campaigns.length ? <label>Кампания в поиске <select className="select" value={campaignId} onChange={event => setCampaignId(event.target.value)}>
+    {campaigns.length ? <><p className="card-sub">Отчёт по рекламным запросам доступен через Performance API для CPC-кампаний с размещением в верхних позициях поиска.</p>
+    <label>Кампания в поиске <select className="select" value={campaignId} onChange={event => setCampaignId(event.target.value)}>
       <option value="">Выбрать кампанию</option>
       {campaigns.map(campaign => <option key={campaign.id} value={campaign.id}>{campaign.name}</option>)}
-    </select></label> : <p className="card-sub">Для отчёта нужна CPC-кампания с размещением в поиске.</p>}
+    </select></label></> : <p className="card-sub">Для текста рекламных запросов нужна CPC-кампания с размещением в верхних позициях поиска.</p>}
     {campaignId && !report && <p role="status">Готовим данные кампании…</p>}
     {campaignId && report?.detail && <p role="status">{report.detail}</p>}
     {campaignId && report?.terms?.length === 0 && <p>За выбранный период площадка не вернула поисковых фраз.</p>}
     {campaignId && report?.terms && <>
       <p className="card-sub">{report.from} — {report.to}</p>
       <SearchTermChart terms={report.terms} field="clicks" title="Рекламные фразы по кликам" />
-      {report.terms.length > 0 && <div className="table-wrap"><table className="data-table">
-        <thead><tr><th>Фраза</th><th>Показы</th><th>Клики</th><th>Заказы</th></tr></thead>
-        <tbody>{report.terms.map(term => <tr key={term.text}><td>{term.text}</td><td>{quantity(term.views)}</td><td>{quantity(term.clicks)}</td><td>{quantity(term.orders)}</td></tr>)}</tbody>
-      </table></div>}
+      {report.terms.length > 0 && <SortableTable label="Поисковые фразы рекламы Ozon" rows={report.terms}
+        rowKey={term => term.text} initialSort={{ key: "clicks", ascending: false }} columns={[
+          { key: "term", title: "Фраза", value: term => term.text },
+          { key: "views", title: "Показы", value: term => term.views, numeric: true, render: term => quantity(term.views) },
+          { key: "clicks", title: "Клики", value: term => term.clicks, numeric: true, render: term => quantity(term.clicks) },
+          { key: "orders", title: "Заказы", value: term => term.orders, numeric: true, render: term => quantity(term.orders) },
+        ]} />}
     </>}
   </section>;
 }
@@ -353,11 +395,14 @@ function CampaignDetails({ shop, previous, campaign, full, finance, canManage, d
       const visible = !hidden.includes(metric.id);
       const currentRatio = metric.id === "drr" ? ratio(days, dates) : undefined;
       const previousRatio = currentRatio ? ratio(previousDays, previousDates) : undefined;
+      const toggle = { open: visible, change: () => setHidden(current => visible ? [...current, metric.id] : current.filter(id => id !== metric.id)) };
       return <div className="section-data-graph" key={metric.id}>
-        <Chart title={metric.title} dates={dates} data={series(days, metric.id, dates)}
+        {metric.id === "orders" ? <AdOrdersChart finance={finance} toggle={toggle} storeOrders={orderBase(shop, dates)}
+          counts={{ dates, current: series(days, "orders", dates), comparison: series(previousDays, "orders", previousDates) }}
+          amounts={{ dates, current: series(days, "orderAmount", dates), comparison: series(previousDays, "orderAmount", previousDates) }} />
+          : <Chart title={metric.title} dates={dates} data={series(days, metric.id, dates)}
           previous={series(previousDays, metric.id, previousDates)} unit={metric.unit}
-          storeOrders={metric.id === "orders" ? orderBase(shop, dates) : undefined}
-          expenseShare={metric.id === "expense" ? {
+          inverse expenseShare={metric.id === "expense" ? {
             total: series(shop.days, "expense", dates),
             previousTotal: series(previous?.days ?? [], "expense", previousDates),
           } : undefined}
@@ -366,7 +411,7 @@ function CampaignDetails({ shop, previous, campaign, full, finance, canManage, d
             previous: previousRatio && previousRatio.keys === currentRatio.keys && previousRatio.sum > 0 ? previousRatio.expense / previousRatio.sum * 100 : null,
             days: currentRatio.days,
           } : undefined}
-          toggle={{ open: visible, change: () => setHidden(current => visible ? [...current, metric.id] : current.filter(id => id !== metric.id)) }} />
+          toggle={toggle} />}
       </div>;
     })}
     {!full && finance && <button className="btn btn-outline" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
@@ -417,9 +462,10 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
     </section>);
   };
   if (!shop.campaigns.length) return <p>Нет доступных кампаний.</p>;
-  const userCampaigns = shop.campaigns.filter(campaign => !isOzonReferralCampaign(campaign))
+  const userCampaigns = shop.campaigns.filter(campaign => !isOzonReferralCampaign(campaign) && !isOzonUntitledCampaign(campaign))
     .sort((first, second) => ozonCampaignOrder(first) - ozonCampaignOrder(second));
   const referralCampaigns = shop.campaigns.filter(isOzonReferralCampaign);
+  const untitledCampaigns = shop.campaigns.filter(campaign => !isOzonReferralCampaign(campaign) && isOzonUntitledCampaign(campaign));
 
   return <>
     <button className="btn btn-outline section-data-collapse" aria-expanded={!allCollapsed}
@@ -432,20 +478,24 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
       {referralCampaigns.length > 0 && <CampaignDisclosure title="Кампании Ozon · REF_VK и REF_Blogger" count={referralCampaigns.length}>
         {referralCampaigns.map(renderCampaign)}
       </CampaignDisclosure>}
+      {untitledCampaigns.length > 0 && <CampaignDisclosure title="Кампании Ozon без названия" count={untitledCampaigns.length}>
+        {untitledCampaigns.map(renderCampaign)}
+      </CampaignDisclosure>}
     </> : renderTypes(shop.campaigns)}
   </>;
 }
 
 const actionProductLabels = { price: "Изменить цену", add: "Добавить в акцию", remove: "Убрать из акции" };
 
-function ActionProductEditor({ product, voucher, wb, url, onSaved }: {
-  product: ActionProduct; voucher?: boolean; wb: boolean; url: string; onSaved: () => void;
+function ActionProductEditor({ product, voucher, wb, url, onSaved, initialCommand }: {
+  product: ActionProduct; voucher?: boolean; wb: boolean; url: string; onSaved: () => void; initialCommand?: keyof typeof actionProductLabels;
 }) {
-  const [command, setCommand] = useState<keyof typeof actionProductLabels>();
+  const [command, setCommand] = useState(initialCommand);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ message: string; error: boolean }>();
   if (!command) return <div className="row-actions">
-    {product.commands?.map(key => <button type="button" className="btn btn-sm btn-outline" key={key} onClick={() => setCommand(key)}>{actionProductLabels[key]}</button>)}
+    {product.commands?.filter(key => initialCommand ? key === initialCommand : key !== "add")
+      .map(key => <button type="button" className="btn btn-sm btn-outline" key={key} onClick={() => setCommand(key)}>{actionProductLabels[key]}</button>)}
   </div>;
   const needsPrice = !wb && (command !== "remove" || !voucher);
   const needsStock = voucher && command !== "remove";
@@ -496,6 +546,9 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
   const [details, setDetails] = useState<ActionDetail>();
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
+  const picker = useRef<HTMLDialogElement>(null);
+  const [candidate, setCandidate] = useState("");
+  const [query, setQuery] = useState("");
   const shopId = shop.id;
   const wb = shop.marketplace === "wildberries";
   const basePath = `/api/marketplace/promotion/actions/${actionId}`;
@@ -508,7 +561,7 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
         if (!active) return;
         setDetails(result);
         setError("");
-        if (result.nextAttemptAt || result.sync?.stale) timer = window.setTimeout(refresh, 45_000);
+        if (result.nextAttemptAt || result.otherActionsWaiting || (result.sync?.stale && result.sync.state !== 'blocked')) timer = window.setTimeout(refresh, 45_000);
       })
       .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "Товары акции недоступны."); });
     refresh();
@@ -517,37 +570,69 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
   if (error) return <p role="alert">{error}</p>;
   if (!details || details.nextAttemptAt) return <p role="status">Товары акции загружаются в фоне.</p>;
   const products = [...details.products].sort((a, b) => (b.placementAmount ?? 0) - (a.placementAmount ?? 0));
-  const canManage = products.some(product => product.commands?.length);
+  const canManage = products.some(product => product.commands?.some(command => command !== "add"));
+  const candidates = products.filter(product => !product.inAction && product.commands?.includes("add"));
+  const currentCandidate = candidates.find(product => product.id === candidate);
+  const commandUrl = basePath + "/command?" + new URLSearchParams({ storeId: String(shop.id) });
   const showBoost = !wb && products.some(product => product.boost != null || product.minBoost != null || product.maxBoost != null);
   return <>
     {details.sync?.stale && <p role="status" className="card-sub">Показан сохранённый список. Действия появятся после обновления.</p>}
     {wb && products.length > 0 && <p className="card-sub">Календарь ВБ принимает добавление товаров по условиям акции. Цену продавца можно менять в разделе «Цены».</p>}
     {details.errors.map(item => <p className="card-sub" key={String(item.inAction)}>{item.inAction === undefined ? "" : item.inAction ? "Участвуют · " : "Можно добавить · "}{item.detail}</p>)}
+    {candidates.length > 0 && <button className="btn btn-card-action" type="button" onClick={() => {
+      setQuery(""); setCandidate(""); picker.current?.showModal();
+    }}>Добавить товары</button>}
+    <dialog ref={picker} className="campaign-picker" aria-label="Добавить товары в акцию">
+      <h3>Товары, подходящие для акции</h3>
+      <input type="search" className="input" aria-label="Поиск товара для акции" placeholder="Название или артикул" value={query} onChange={event => setQuery(event.target.value)} />
+      <ul>{candidates.filter(product => [product.name, product.sku, product.id].join(" ").toLowerCase().includes(query.trim().toLowerCase())).map(product =>
+        <li key={product.id}><label><input type="radio" name="actionCandidate" checked={candidate === product.id} onChange={() => setCandidate(product.id)} />
+          {product.name ?? "Товар " + product.id}{product.sku && " · " + product.sku}
+          {product.placementAmount != null && " · Платное размещение FBO"}
+        </label></li>)}</ul>
+      {currentCandidate && <ActionProductEditor key={currentCandidate.id} product={currentCandidate} wb={wb} voucher={details.voucher}
+        initialCommand="add" url={commandUrl} onSaved={() => { picker.current?.close(); setRefreshKey(key => key + 1); }} />}
+      <button className="btn btn-outline" type="button" onClick={() => picker.current?.close()}>Закрыть</button>
+    </dialog>
     {details.products.length === 0 && details.errors.length === 0 && <p>В этой акции нет товаров магазина.</p>}
-    {details.products.length > 0 && <div className="table-wrap"><table className="data-table">
-      <thead><tr><th>Товар</th><th>Участие</th>{finance && <><th>{wb ? "Цена по акции" : "Предельная цена Ozon"}</th><th>Порог акции</th><th>Наш минимум</th></>}
-        {showBoost && <th>Бустинг Ozon</th>}{canManage && <th>Действия</th>}</tr></thead>
-      <tbody>{products.map(product => {
-        const minimum = Number(product.minimum);
-        const effective = product.inAction ? product.price : product.limit;
-        const below = minimum > 0 && effective !== null && effective > 0 && effective < minimum;
-        return <tr key={product.id + ":" + String(product.inAction)}>
-          <td>{product.name ?? "Товар " + product.id}{product.sku && <p className="card-sub">{product.sku}</p>}
-            {product.placementAmount != null && <p className="dashboard-coverage">Платное размещение FBO · {money(product.placementAmount)}</p>}</td>
-          <td>{product.inAction ? "Участвует" : "Можно добавить"}</td>
-          {finance && <>
-            <td>{product.price && product.price > 0 ? money(product.price) : "Нет данных"}</td>
-            <td>{product.limit && product.limit > 0 ? money(product.limit) : "Нет данных"}</td>
-            <td>{minimum > 0 ? money(minimum) : "Не задана"}{below && <p className="dashboard-coverage">{product.inAction ? "Товар в акции ниже минимальной цены" : "Порог акции ниже минимальной цены"}</p>}</td>
-          </>}
-          {showBoost && <td>{product.boost == null ? "—" : quantity(product.boost) + "%"}
+    {!!products.length && <SortableTable label="Товары акции" rows={products}
+      rowKey={product => product.id + ":" + String(product.inAction)} columns={[
+        { key: "product", title: "Товар", value: product => product.name ?? "Товар " + product.id,
+          render: product => <>{product.name ?? "Товар " + product.id}
+            {product.placementAmount != null && <p className="dashboard-coverage">Платное размещение FBO · {money(product.placementAmount)}</p>}</> },
+        { key: "sku", title: "Артикул", value: product => product.sku },
+        { key: "participation", title: "Участие", value: product => product.inAction ? "Участвует" : "Можно добавить",
+          render: product => <>{product.inAction ? "Участвует" : "Можно добавить"}
+            {/AUTO/i.test(product.addMode ?? "") && <p className="card-sub">{product.inAction ? "Автодобавлен" : "Автодобавление"}</p>}</> },
+        { key: "otherActions", title: "Другие акции", value: product => product.otherActions?.map(action => action.name).join(", "),
+          render: product => product.otherActions?.length ? <ul className="action-product-links">{product.otherActions.map(action => <li key={action.id}>
+            <Link href={promotionLink("/promotion/actions/" + shop.id + "/" + action.id, period === "previous" ? "previous" : "current")}>{action.name}</Link>
+          </li>)}</ul> : details.otherActionsComplete ? "Нет участия" : details.otherActionsWaiting ? "Участие уточняется" : "Данные неполные" },
+        ...(finance ? [
+          { key: "price", title: wb ? "Цена по акции" : "Предельная цена Ozon", value: (product: ActionProduct) => product.price, numeric: true,
+            render: (product: ActionProduct) => money(product.price && product.price > 0 ? product.price : null) },
+          { key: "limit", title: "Порог акции", value: (product: ActionProduct) => product.limit, numeric: true,
+            render: (product: ActionProduct) => money(product.limit && product.limit > 0 ? product.limit : null) },
+          { key: "minimum", title: "Наш минимум", value: (product: ActionProduct) => Number(product.minimum) || null, numeric: true,
+            render: (product: ActionProduct) => {
+              const minimum = Number(product.minimum);
+              const effective = product.inAction ? product.price : product.limit;
+              return <>{minimum > 0 ? money(minimum) : "Не задана"}
+                {minimum > 0 && effective != null && effective > 0 && effective < minimum && <p className="dashboard-coverage">
+                  {product.inAction ? "Товар в акции ниже минимальной цены" : "Порог акции ниже минимальной цены"}
+                </p>}</>;
+            } },
+        ] : []),
+        ...(showBoost ? [{ key: "boost", title: "Бустинг Ozon", value: (product: ActionProduct) => product.boost, numeric: true,
+          render: (product: ActionProduct) => <>{product.boost == null ? "—" : quantity(product.boost) + "%"}
             {product.minBoost != null && product.maxBoost != null && <small className="card-sub"> · {quantity(product.minBoost)}–{quantity(product.maxBoost)}%</small>}
-          </td>}
-          {canManage && <td><ActionProductEditor product={product} wb={wb} voucher={details.voucher}
-            url={basePath + "/command?" + new URLSearchParams({ storeId: String(shop.id) })} onSaved={() => setRefreshKey(key => key + 1)} /></td>}
-        </tr>;
-      })}</tbody>
-    </table></div>}
+            {finance && product.minElastic != null && product.maxElastic != null &&
+              <p className="card-sub">Цены для бустинга {money(product.minElastic)} — {money(product.maxElastic)}</p>}
+          </> }] : []),
+        ...(canManage ? [{ key: "actions", title: "Действия", sortable: false, value: () => null,
+          render: (product: ActionProduct) => <ActionProductEditor product={product} wb={wb} voucher={details.voucher}
+            url={commandUrl} onSaved={() => setRefreshKey(key => key + 1)} /> }] : []),
+      ]} />}
   </>;
 }
 
@@ -556,6 +641,7 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
   const [comparison, setComparison] = useState<Marketing>();
   const [error, setError] = useState("");
   const [openActions, setOpenActions] = useState<Set<string>>(() => new Set(storeId && actionId ? [storeId + ":" + actionId] : []));
+  const [actionFilter, setActionFilter] = useState("all");
   const [location, navigate] = useLocation();
   const searchParams = new URLSearchParams(useSearch());
   const period = searchParams.get("period") === "previous" ? "previous" : "current";
@@ -565,7 +651,7 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     const controller = new AbortController();
     const { signal } = controller;
     setData(undefined); setError(""); setComparison(undefined);
-    const query = new URLSearchParams({ period, ...(storeId ? { storeId } : {}), ...(campaignId ? { campaignId } : {}), ...(placement ? { placement: "1" } : {}) });
+    const query = new URLSearchParams({ period, ...(storeId ? { storeId } : {}), ...(campaignId ? { campaignId } : {}), ...(placement ? { placement: "1" } : view === "actions" && storeId ? { placement: "mark" } : {}) });
     const previousQuery = new URLSearchParams({ period: "previous", ...(storeId ? { storeId } : {}) });
     const refresh = () => {
       void workspaceRequest<Marketing>("/api/marketplace/promotion?" + query, { signal })
@@ -578,7 +664,7 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     refresh();
     const timer = window.setInterval(refresh, 30_000);
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [storeId, campaignId, period, placement, compare]);
+  }, [storeId, campaignId, period, placement, compare, view]);
   const title = view === "overview" ? "Продвижение и акции" : SECTIONS.find(item => item[0] === view)?.[1];
   const shops = data?.shops ?? [];
   const dates = data ? calendarDays(data.from, data.to) : [];
@@ -587,6 +673,8 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
   const previousDates = previous ? calendarDays(previous.from, previous.to) : [];
   const previousShops = new Map(previous?.shops.map(shop => [shop.id, shop]));
   const overviewOrders = view === "overview" ? overviewSeries(shops, previousShops, dates, previousDates, "orders") : undefined;
+  const overviewAdAmounts = view === "overview" && data?.canSeeFinance
+    ? overviewSeries(shops, previousShops, dates, previousDates, "orderAmount") : undefined;
   const overviewExpenses = view === "overview" && data?.canSeeFinance
     ? overviewSeries(shops, previousShops, dates, previousDates, "expense") : undefined;
   const impressions = (shop: Shop) => <ShopImpressions shop={shop} previous={previousShops.get(shop.id)} dates={dates} previousDates={previousDates} />;
@@ -603,13 +691,6 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
         <option value="current">Текущие две недели</option><option value="previous">Предыдущие две недели</option>
       </select>
     </header>
-    <nav className="header-actions" aria-label="Продвижение и акции">
-      {view !== "overview" && storeId && <Link className="btn btn-outline" href={promotionLink("/promotion", period)}>К обзору</Link>}
-      {SECTIONS.map(([id, label]) => view === "overview" && data
-        ? <a className="btn btn-outline" key={id} href={"#promotion-" + id}>{label}</a>
-        : <Link className={"btn " + (id === view ? "btn-primary" : "btn-outline")} key={id} href={promotionLink(`/promotion/${id}`, period)}>{label}</Link>)}
-      <Link className="btn btn-outline" href={promotionLink("/promotion/funnel", period)}>Воронка ВБ</Link>
-    </nav>
     {error && <p className="info-banner" role="alert">{error}</p>}
     {!data && !error && <p role="status">Загружаем данные продвижения…</p>}
     {data && shops.length === 0 && <p className="info-banner">Нет доступных магазинов.</p>}
@@ -622,13 +703,13 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
       return <article className="card" id={"promotion-" + id} key={id}><h2>{label}</h2>
         {id === "search" ? shops.map(shop => <div key={shop.id}><p className="card-sub">{shopLabel(shop)}</p>{impressions(shop)}</div>)
           : id === "campaigns" && overviewOrders ? <>
-            {overviewOrders.dates.length < dates.length && <p className="card-sub">Показаны данные за {overviewOrders.dates[0].slice(5).split("-").reverse().join(".")} — {overviewOrders.dates.at(-1)?.slice(5).split("-").reverse().join(".")}. Последние дни ещё загружаются.</p>}
+            {overviewOrders.dates.length > 0 && overviewOrders.dates.length < dates.length && <p className="card-sub">Показаны данные за {overviewOrders.dates[0].slice(5).split("-").reverse().join(".")} — {overviewOrders.dates.at(-1)?.slice(5).split("-").reverse().join(".")}. Последние дни ещё загружаются.</p>}
             {overviewOrders.partial && <p className="card-sub">Данные по доступным магазинам и датам.</p>}
-            <Chart title={graphTitle} dates={overviewOrders.dates} data={overviewOrders.current} previous={overviewOrders.comparison}
+            <AdOrdersChart counts={overviewOrders} amounts={overviewAdAmounts} finance={Boolean(data?.canSeeFinance)}
               storeOrders={overviewOrders.base} orderScope={shops.length > 1 ? "выбранных магазинов" : "магазина"} />
             {overviewExpenses && <>
               {overviewExpenses.partial && <p className="card-sub">Расходы по доступным магазинам и датам.</p>}
-              <Chart title="Расходы на рекламу" unit="money" dates={overviewExpenses.dates}
+              <Chart title="Расходы на рекламу" unit="money" inverse dates={overviewExpenses.dates}
                 data={overviewExpenses.current} previous={overviewExpenses.comparison} />
             </>}
           </>
@@ -637,12 +718,17 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
         <Link className="btn btn-card-action" aria-label={`Подробнее о разделе «${label}»`}
           href={promotionLink(`/promotion/${id}`, period)}>Подробнее →</Link></article>;
     })}
+    {view === "overview" && <article className="card">
+      <h2>Воронка ВБ</h2><p className="card-sub">Переходы в карточки, добавления в корзину, заказы и выкупы</p>
+      <Link className="btn btn-card-action" href={promotionLink("/promotion/funnel", period)}>Подробнее →</Link>
+    </article>}
     {view === "campaigns" && !campaignId && shops.map(shop => <article className="card" key={shop.id}>
       <div className="card-head"><h2>{shopLabel(shop)}</h2></div>
       {data?.canManageCampaigns && <CampaignEditor shop={shop} onCreated={id => navigate(`/promotion/campaigns/${shop.id}/${id}`)} />}
-      <Chart title="Заказы из рекламы" dates={dates} data={series(shop.days, "orders", dates)}
-        previous={series(previousShops.get(shop.id)?.days ?? [], "orders", previousDates)} storeOrders={orderBase(shop, dates)} />
-      {data?.canSeeFinance && <Chart title="Расходы на рекламу" unit="money" dates={dates} data={series(shop.days, "expense", dates)}
+      <AdOrdersChart finance={Boolean(data?.canSeeFinance)} storeOrders={orderBase(shop, dates)}
+        counts={{ dates, current: series(shop.days, "orders", dates), comparison: series(previousShops.get(shop.id)?.days ?? [], "orders", previousDates) }}
+        amounts={{ dates, current: series(shop.days, "orderAmount", dates), comparison: series(previousShops.get(shop.id)?.days ?? [], "orderAmount", previousDates) }} />
+      {data?.canSeeFinance && <Chart title="Расходы на рекламу" unit="money" inverse dates={dates} data={series(shop.days, "expense", dates)}
         previous={series(previousShops.get(shop.id)?.days ?? [], "expense", previousDates)} />}
       {!storeId && <Link className="btn btn-card-action" aria-label={`Подробнее о продвижении магазина «${shop.name}»`}
         href={promotionLink(`/promotion/campaigns/${shop.id}`, period)}>Подробнее →</Link>}
@@ -656,6 +742,17 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
       <div className="card-head"><h2>{shopLabel(shop)}</h2>
         {!storeId && <Link href={promotionLink(`/promotion/actions/${shop.id}`, period)}>Акции магазина →</Link>}
       </div>
+      {shop.marketplace === "wildberries" && <div className="section-data-action">
+        <p className="card-sub">В кабинете ВБ выберите «Товары и цены → Календарь акций».</p>
+        <a className="btn btn-card-action" href="https://seller.wildberries.ru/promo-calendar" target="_blank" rel="noreferrer">Открыть календарь акций ВБ →</a>
+      </div>}
+      {shop.marketplace === "ozon" && <p className="card-sub">Цель для 10% бустинга на завтра доступна в виджете «Акции от Ozon».
+        <a href="https://seller.ozon.ru/app/highlights/list" target="_blank" rel="noreferrer"> Открыть «Акции от Ozon» →</a>
+      </p>}
+      {!actionId && shop.actions.length > 0 && <label>Участие <select className="select" value={actionFilter} onChange={event => setActionFilter(event.target.value)}>
+        <option value="all">Все акции</option><option value="participating">Участвуем</option>
+        <option value="eligible">Можно добавить товары</option><option value="auto">Есть даты автодобавления</option>
+      </select></label>}
       {placement && <div className="header-actions">
         <Link href={`/inventory/ozon-placement/${shop.id}`}>К стоимости размещения →</Link>
         <Link href={promotionLink(`/promotion/actions/${shop.id}`, period)}>Все акции магазина</Link>
@@ -663,23 +760,27 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
       {shop.marketplace === "ozon" && !placement && !actionId && <OzonSellerActions storeId={shop.id} />}
       {shop.placementNote && <p role="status">{shop.placementNote}</p>}
       {!shop.actions.length && !shop.placementNote && <p>{placement ? "Нет акций, в которые можно добавить товары с платным размещением." : "Нет доступных акций."}</p>}
-      {shop.actions.filter(action => !actionId || actionId === action.id).map(action => <details className="section-data-action" key={action.id} open={openActions.has(shop.id + ":" + action.id)} onToggle={event => {
+      {shop.actions.filter(action => actionId ? actionId === action.id : actionFilter === "participating" ? (action.participating ?? 0) > 0
+        : actionFilter === "eligible" ? (action.eligible ?? 0) > 0 : actionFilter === "auto" ? Boolean(action.autoAddDates?.length || action.type === "auto") : true)
+        .map(action => <details className="section-data-action" key={action.id} open={openActions.has(shop.id + ":" + action.id)} onToggle={event => {
         const key = shop.id + ":" + action.id;
         const open = event.currentTarget.open;
         setOpenActions(current => { const next = new Set(current); if (open) next.add(key); else next.delete(key); return next; });
       }}>
-        <summary>{action.name}</summary>
+        <summary>{action.name}{(action.participating ?? 0) > 0 && <span className="card-sub"> · Участвуем</span>}</summary>
+        {(action.placementEligible || placement && shop.marketplace === "ozon") && <p className="dashboard-coverage">Можно добавить товар с платным размещением</p>}
         <p>{action.from.slice(0, 10)} — {action.to.slice(0, 10)}</p>
         {action.participating !== null && <p>В акции · {quantity(action.participating)} товаров</p>}
         {action.eligible !== null && <p>Можно добавить · {quantity(action.eligible)} товаров</p>}
+        {Boolean(action.autoAddDates?.length) && <p>Даты автодобавления · {action.autoAddDates?.map(date => date.slice(0, 10)).join(", ")}</p>}
         <p className="card-sub">Дневные заказы и расходы по этой акции пока недоступны.</p>
         {openActions.has(shop.id + ":" + action.id) && <ActionProducts key={period} shop={shop} actionId={action.id} period={period} finance={Boolean(data?.canSeeFinance)} />}
       </details>)}
     </article>)}
     {view === "search" && data && shops.map(shop => <article className="card" key={shop.id}>
       <h2>{shopLabel(shop)}</h2>
-      <ShopSearchTerms key={period + ":" + shop.id} shop={shop} period={period} />
       {shop.marketplace === "ozon" && <AdPhrasesOzon shop={shop} period={period} />}
+      <ShopSearchTerms key={period + ":" + shop.id} shop={shop} period={period} />
       <details className="section-data-action"><summary>Статистика рекламных показов</summary>{impressions(shop)}</details>
     </article>)}
   </div>;

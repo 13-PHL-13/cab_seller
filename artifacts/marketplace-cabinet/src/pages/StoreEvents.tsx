@@ -1,3 +1,4 @@
+import SortableTable from '@/components/SortableTable';
 import { useEffect, useState } from 'react';
 import { Link, useSearch } from 'wouter';
 import { workspaceRequest } from '@/lib/collaboration-api';
@@ -45,7 +46,7 @@ function useStoreReport<T>(path: string, shouldRetry?: (value: T) => boolean) {
 
 const pending = (result: { shops: Shop[] }) => result.shops.some(shop => shop.waiting || (shop.sync?.stale && shop.sync.state !== 'blocked'));
 
-function NoticeList({ path, label }: { path: string; label: string }) {
+function NoticeList({ path, label, details }: { path: string; label: string; details?: string }) {
   const result = useStoreReport<{ shops: Shop[] }>(path, pending);
   return <section className="card" aria-label={label}>
     <h2>{label}</h2>
@@ -57,24 +58,28 @@ function NoticeList({ path, label }: { path: string; label: string }) {
       {shop.error && <p role="status">{shop.error}</p>}
       {shop.sync?.updatedAt && <p className="card-sub">Последняя загрузка {readDate(shop.sync.updatedAt)}</p>}
       {shop.notices?.length === 0 && !shop.error && <p>За этот период сообщений нет.</p>}
-      {shop.notices?.map(notice => <details key={notice.id}>
+      {details ? <ul>{shop.notices?.slice(0, 3).map(notice => <li key={notice.id}>{notice.title} · {readDate(notice.date)}</li>)}</ul>
+        : shop.notices?.map(notice => <details key={notice.id}>
         <summary>{notice.title} · {readDate(notice.date)}</summary>
         <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{notice.body}</p>
       </details>)}
     </section>)}
+    {details && <Link className="btn btn-card-action" href={details}>Подробнее →</Link>}
   </section>;
 }
 
+const eventReports = [
+  { tab: 'notices', path: '/api/marketplace/notices', label: 'Важное от площадок' },
+  { tab: 'orders', path: '/api/marketplace/notices/orders', label: 'Статусы заказов' },
+];
+
 export default function StoreEvents() {
-  const tab = new URLSearchParams(useSearch()).get('tab') === 'orders' ? 'orders' : 'notices';
+  const tab = new URLSearchParams(useSearch()).get('tab');
+  const selected = eventReports.find(report => report.tab === tab);
   return <>
-    <div className="page-header"><h1>События магазинов</h1></div>
-    <div className="tabs" aria-label="События магазинов">
-      <Link className={'btn ' + (tab === 'notices' ? 'btn-primary' : 'btn-outline')} href="/events" aria-current={tab === 'notices' ? 'page' : undefined}>Важное от площадок</Link>
-      <Link className={'btn ' + (tab === 'orders' ? 'btn-primary' : 'btn-outline')} href="/events?tab=orders" aria-current={tab === 'orders' ? 'page' : undefined}>Статусы заказов</Link>
-    </div>
-    {tab === 'orders' ? <NoticeList path="/api/marketplace/notices/orders" label="Последние статусы заказов"
-    /> : <NoticeList path="/api/marketplace/notices" label="Важное от площадок" />}
+    <div className="page-header"><h1>{selected?.label ?? 'События магазинов'}</h1></div>
+    {(selected ? [selected] : eventReports).map(report => <NoticeList key={report.tab} path={report.path} label={report.label}
+      details={selected ? undefined : '/events?tab=' + report.tab} />)}
   </>;
 }
 
@@ -89,17 +94,19 @@ export function IntegrationStatus() {
       {!result && <p role="status">Получаем состояние загрузок…</p>}
       {result?.error && <p role="status">{result.error}</p>}
       {result?.value?.datasets.length === 0 && <p>За последние сутки загрузок не было.</p>}
-      {!!result?.value?.datasets.length && <div style={{ overflowX: 'auto' }}>
-        <table><thead><tr><th scope="col">Магазин</th><th scope="col">Данные</th><th scope="col">Состояние</th><th scope="col">Последняя загрузка</th><th scope="col">Следующая попытка</th></tr></thead>
-          <tbody>{result.value.datasets.map((item, index) => <tr key={item.storeId + ':' + item.kind + ':' + index}>
-            <td>{nameOf(item.marketplace)} · {item.storeName}</td><td>{datasetName[item.kind] ?? item.kind}</td>
-            <td>{item.state === 'ready' && item.error ? 'Часть данных недоступна' : stage[item.state] ?? 'Состояние неизвестно'}
+      {!!result?.value?.datasets.length && <SortableTable label="Загрузки за последние сутки" rows={result.value.datasets}
+        rowKey={item => item.storeId + ':' + item.kind + ':' + result.value!.datasets.indexOf(item)}
+        columns={[
+          { key: 'shop', title: 'Магазин', value: item => nameOf(item.marketplace) + ' · ' + item.storeName },
+          { key: 'data', title: 'Данные', value: item => datasetName[item.kind] ?? item.kind },
+          { key: 'state', title: 'Состояние', value: item => stage[item.state],
+            render: item => <>{item.state === 'ready' && item.error ? 'Часть данных недоступна' : stage[item.state] ?? 'Состояние неизвестно'}
               {item.error && <small className="integration-detail">{item.error}</small>}
-              {item.state !== 'ready' && item.hasSavedResult && <small className="integration-detail">Предыдущие данные сохранены</small>}</td><td>{readDate(item.sourceUpdatedAt)}</td>
-            <td>{item.state === 'ready' || item.state === 'blocked' ? '—' : readDate(item.nextAttemptAt)}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>}
+              {item.state !== 'ready' && item.hasSavedResult && <small className="integration-detail">Предыдущие данные сохранены</small>}</> },
+          { key: 'loaded', title: 'Последняя загрузка', value: item => item.sourceUpdatedAt, render: item => readDate(item.sourceUpdatedAt) },
+          { key: 'retry', title: 'Следующая попытка', value: item => item.state === 'ready' || item.state === 'blocked' ? null : item.nextAttemptAt,
+            render: item => item.state === 'ready' || item.state === 'blocked' ? '—' : readDate(item.nextAttemptAt) },
+        ]} />}
     </section>
     <NoticeList path="/api/marketplace/integrations/notices" label="Изменения API ВБ и Ozon" />
   </>;

@@ -84,6 +84,7 @@ export function syncPolicy(url: string): { group: string; interval: number; ttl:
     }
     if (hostname === 'advert-api.wildberries.ru' && pathname === '/api/advert/v3/adverts') return { group: 'wb:ads-list', interval: 60 * 60_000, ttl: 6 * 3600_000 };
     if (hostname === 'advert-api.wildberries.ru' && pathname === '/api/advert/v2/budget') return { group: 'wb:ads-budget', interval: 15 * 60_000, ttl: 3600_000 };
+    if (hostname === 'advert-api.wildberries.ru' && pathname === '/api/advert/v0/bids/recommendations') return { group: 'wb:ads-recommended-bid', interval: 3 * 60_000, ttl: 3600_000 };
     if (hostname === 'dp-calendar-api.wildberries.ru') return { group: 'wb:calendar', interval: 60 * 60_000, ttl: 6 * 3600_000 };
     if (pathname.includes('/sales-reports/')) return { group: 'wb:finance', interval: 12 * 3600_000, ttl: 12 * 3600_000 };
     if (pathname === '/api/v1/account/balance') return { group: 'wb:balance', interval: 24 * 3600_000, ttl: 24 * 3600_000 };
@@ -155,6 +156,7 @@ export function assertReplaySafe(url: string, method: string): void {
     'POST https://api-seller.ozon.ru/v1/removal/from-stock/list',
     'POST https://api-seller.ozon.ru/v1/removal/from-supply/list',
     'GET https://advert-api.wildberries.ru/api/advert/v3/adverts',
+    'GET https://advert-api.wildberries.ru/api/advert/v0/bids/recommendations',
     'POST https://advert-api.wildberries.ru/api/advert/v2/budget',
     'GET https://advert-api.wildberries.ru/api/advert/v4/fullstats',
     'POST https://advert-api.wildberries.ru/adv/v1/normquery/stats',
@@ -167,6 +169,7 @@ export function assertReplaySafe(url: string, method: string): void {
     'GET https://discounts-prices-api.wildberries.ru/api/v2/list/goods/filter',
     'POST https://api-seller.ozon.ru/v1/analytics/data',
     'POST https://api-seller.ozon.ru/v1/analytics/product-queries/details',
+    'POST https://api-seller.ozon.ru/v1/analytics/product-queries',
     'POST https://api-seller.ozon.ru/v1/seller/info',
     'POST https://api-seller.ozon.ru/v1/finance/accrual/by-day',
     'POST https://api-seller.ozon.ru/v1/finance/cash-flow-statement/list',

@@ -1,3 +1,4 @@
+import SortableTable from '@/components/SortableTable';
 import { useEffect, useState } from 'react';
 import { useSearch } from 'wouter';
 import { workspaceRequest } from '@/lib/collaboration-api';
@@ -87,12 +88,11 @@ export default function InventorySupply({ id }: { id: string }) {
       {source === 'summary' && !!rows?.length && <dl className="form-grid">
         {columns.map(([key, label]) => <div key={key}><dt className="card-sub">{label}</dt><dd>{isoDate(rows[0]?.[key])}</dd></div>)}
       </dl>}
-      {source !== 'summary' && !!rows?.length && <div className="table-wrap"><table className="data-table">
-        <thead><tr>{columns.map(([key, label]) => <th scope="col" key={key}>{label}</th>)}</tr></thead>
-        <tbody>{rows.slice(0, limit).map((row, index) => <tr key={index}>
-          {columns.map(([key]) => <td key={key}>{row[key] ?? '—'}</td>)}
-        </tr>)}</tbody>
-      </table></div>}
+      {source !== 'summary' && !!rows?.length && <SortableTable<Row> key={source} label={reports[source].title}
+        rows={rows} rowKey={row => rows.indexOf(row)} limit={limit} columns={columns.map(([key, title]) => ({
+          key, title, value: row => row[key], numeric: rows.some(row => typeof row[key] === 'number'),
+          render: row => isoDate(row[key]) ?? '—',
+        }))} />}
       {!!rows && rows.length > limit && <button type="button" className="btn btn-card-action" onClick={() => setLimit(current => current + 30)}>Показать ещё</button>}
       {data?.more && <p className="card-sub">Показана доступная часть состава поставки.</p>}
     </section>

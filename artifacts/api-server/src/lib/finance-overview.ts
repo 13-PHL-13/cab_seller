@@ -56,7 +56,8 @@ function wbArticles(day: WbFinanceDay): FinanceArticle[] {
     ['commission', 'Разница между выручкой и суммой к перечислению', day.commissionAndDifferences],
     ['delivery', 'Доставка', day.logistics], ['storage', 'Хранение', day.storage],
     ['acceptance', 'Приёмка', day.acceptance], ['penalties', 'Штрафы', day.penalties],
-    ['deductions', 'Удержания', day.deductions], ['adjustments', 'Корректировки начислений', -day.adjustments],
+    ['deductions', 'Удержания', day.deductions - (day.advertising ?? 0)],
+    ['ads', 'Реклама', day.advertising ?? null], ['adjustments', 'Корректировки начислений', -day.adjustments],
   ];
   return values.flatMap(([key, title, amount]) => amount != null && amount !== 0 ? [{ key, title, amount: round(amount) }] : []);
 }

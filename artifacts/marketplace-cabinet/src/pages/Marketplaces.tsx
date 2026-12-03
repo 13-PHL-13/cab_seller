@@ -36,7 +36,7 @@ export default function MarketplacesPage() {
         <div><h1>Маркетплейсы</h1><div className="subtitle">Состояние подключений и реальные показатели за 30 дней</div></div>
         <div className="header-actions">
           <button className="btn btn-outline btn-sm" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} /> Обновить</button>
-          <Link href="/settings" className="btn btn-outline"><Plug size={15} /> Настроить API</Link>
+          <Link href="/settings?section=api" className="btn btn-outline"><Plug size={15} /> Настроить API</Link>
         </div>
       </div>
       {error ? <div className="info-banner" role="alert">{error}</div> : null}
@@ -59,7 +59,7 @@ export default function MarketplacesPage() {
               <div className="mp-stat"><div className="l">Заказы</div><div className="v">{formatNumber(funnel?.orders ?? 0)}</div></div>
               <div className="mp-stat"><div className="l">Выкуплено, шт.</div><div className="v">{formatNumber(funnel?.purchases ?? 0)}</div></div>
             </div>
-            <Link href="/settings" className="btn btn-outline" style={{ alignSelf: "flex-start" }}>{connected ? "Управлять подключением" : "Подключить по API"}</Link>
+            <Link href={"/marketplace/" + (id === "ozon" ? "ozon" : "wb")} className="btn btn-card-action">Подробнее →</Link>
           </div>;
         })}
       </div>

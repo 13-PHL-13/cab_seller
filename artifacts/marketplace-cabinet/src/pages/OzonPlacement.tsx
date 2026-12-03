@@ -1,3 +1,4 @@
+import SortableTable from '@/components/SortableTable';
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
@@ -84,11 +85,13 @@ export default function OzonPlacement({ storeId }: { storeId: string }) {
         <label>Поиск <input className="input" type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Название, артикул или SKU" /></label>
       </div>
       {report.from && report.to && <h2>{date(report.from)} — {date(report.to)} · {money(total)}</h2>}
-      {rows.length ? <div className="table-wrap"><table className="table">
-        <thead><tr><th>Товар</th><th>Артикул продавца</th><th>SKU Ozon</th><th>Стоимость размещения</th></tr></thead>
-        <tbody>{rows.map(row => <tr key={row.sku || row.sellerSku}><td>{row.name || "Название недоступно"}</td>
-          <td>{row.sellerSku || "—"}</td><td>{row.sku || "—"}</td><td>{money(row.amount)}</td></tr>)}</tbody>
-      </table></div> : <p>{search ? "Товары по поиску не найдены." : "В отчёте за этот период нет товаров с положительными начислениями за размещение."}</p>}
+      {rows.length ? <SortableTable label="Стоимость размещения по товарам" rows={rows}
+        rowKey={row => row.sku || row.sellerSku} initialSort={{ key: "amount", ascending: false }} columns={[
+          { key: "name", title: "Товар", value: row => row.name, render: row => row.name || "Название недоступно" },
+          { key: "article", title: "Артикул продавца", value: row => row.sellerSku, render: row => row.sellerSku || "—" },
+          { key: "sku", title: "SKU Ozon", value: row => row.sku, render: row => row.sku || "—" },
+          { key: "amount", title: "Стоимость размещения", value: row => row.amount, numeric: true, render: row => money(row.amount) },
+        ]} /> : <p>{search ? "Товары по поиску не найдены." : "В отчёте за этот период нет товаров с положительными начислениями за размещение."}</p>}
     </section>}
     <section className="card">
       <h2>Исходные отчёты Ozon за 30 завершённых дней</h2>
