@@ -475,7 +475,7 @@ export async function sharedDataset<T>(connection: MarketplaceConnection, kind: 
   // Validate the derived shape as well as params so those old results cannot
   // stay 'ready' until the next 12-hour finance refresh.
   const shape=result as Record<string,unknown>;
-  const outdated=connection.marketplace==='ozon'&&kind==='finance'&&shape.dashboardVersion!==9
+  const outdated=connection.marketplace==='ozon'&&kind==='finance'&&shape.dashboardVersion!==10
     || connection.marketplace==='wildberries'&&kind==='finance'&&shape.dashboardVersion!==3
     || kind==='promotion'&&shape.campaignReportVersion!==3
     ||connection.marketplace==='wildberries'&&kind==='snapshot'&&shape.funnel&&!shape.wbDailyFunnel;
@@ -798,6 +798,8 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       add('finance', { ...finance.previous, sourceVersion: 2 });
       add('wb-order-feed', current);
       add('wb-finance-documents', finance.current);
+      add('campaign-details', { campaignMode: 'billing' });
+      add('inventory', { inventorySource: 'wb-pvz-returns', to: current.to });
       add('search-terms', { ...current, sourceVersion: 2 });
       add('search-terms', { ...previous, sourceVersion: 2 });
       for (const inventorySource of ['box', 'pallet', 'return'] as const) add('inventory', { inventorySource, to: current.to });
@@ -812,7 +814,7 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       add('buyer-price', ozonReportWindow());
       add('documents');
       add('ozon-seller-actions', { page: 0 });
-      for (const inventorySource of ['ozon-logistics', 'ozon-pickup-planning', 'ozon-pickup-history'] as const) add('inventory', { inventorySource });
+      for (const inventorySource of ['ozon-logistics', 'ozon-pickup-planning', 'ozon-pickup-history', 'ozon-pvz-returns'] as const) add('inventory', { inventorySource });
       for (const inventorySource of ['removal-stock', 'removal-supply'] as const) add('inventory', { inventorySource, ...finance.current });
     }
     await Promise.allSettled([

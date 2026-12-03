@@ -24,7 +24,7 @@ export const SUB_NAV: Record<string, readonly Subsection[]> = {
   ],
   '/promotion': [
     ['/promotion/campaigns', 'Продвижение', Megaphone], ['/promotion/actions', 'Акции', TicketPercent],
-    ['/promotion/search', 'Поисковые запросы', Search], ['/promotion/funnel', 'Воронка ВБ', Filter],
+    ['/promotion/search', 'Поисковые запросы', Search],
   ],
   '/inbox': [
     ['/inbox/feedbacks', 'Отзывы ВБ', Star], ['/inbox/questions', 'Вопросы ВБ', CircleHelp],
@@ -32,6 +32,7 @@ export const SUB_NAV: Record<string, readonly Subsection[]> = {
     ['/inbox/ozon-reviews', 'Отзывы Ozon', Star], ['/inbox/ozon-questions', 'Вопросы Ozon', CircleHelp],
   ],
   '/products': [
+    ['/products/photo-tests', 'A/B-тест главного фото', ChartLine],
     ['/products/catalog', 'Каталог', Package],
     ['/products/prices', 'Цены', Tag], ['/products/archive', 'Архив и корзина', Archive],
     ['/products/documents', 'Документы', FileText], ['/products/documents/brands', 'Права на бренд', FileText], ['/products/minimum', 'Минимальные цены', Calculator],
@@ -39,7 +40,10 @@ export const SUB_NAV: Record<string, readonly Subsection[]> = {
   '/inventory': [
     ['/inventory?section=overview', 'Обзор', Boxes], ['/inventory?section=stock', 'Остатки', Package],
     ['/inventory?section=supplies', 'Поставки', Truck], ['/inventory?section=warehouses', 'Склады и фулфилмент', Warehouse],
-    ['/inventory?section=rates', 'Тарифы логистики', ReceiptText], ['/inventory?section=removal', 'Вывоз и списания', PackageMinus],
+    ['/inventory?section=rates', 'Тарифы логистики', ReceiptText],
+    ['/inventory?section=placement', 'Стоимость размещения Ozon', ReceiptText],
+    ['/inventory?section=pickup-returns', 'Возвраты к получению', Repeat2],
+    ['/inventory?section=removal', 'Вывоз и списания', PackageMinus],
   ],
   '/finance': [
     ['/finance?section=overview', 'Обзор и прибыль', ChartLine], ['/finance?section=accruals', 'Начисления и удержания', ReceiptText],
@@ -85,7 +89,7 @@ function activeRoute(items: readonly Subsection[], location: string, search: str
       returns: '#returns', geography: '#sales-geography', delivery: '#sales-delivery', orders: '#all-orders',
     } as Record<string, string>)[location.split('/').at(-1) ?? '']
     : location.startsWith('/inventory/supply/') ? '/inventory?section=supplies'
-    : location.startsWith('/inventory/ozon-placement/') ? '/inventory?section=rates'
+    : location.startsWith('/inventory/ozon-placement/') ? '/inventory?section=placement'
     : location === '/finance/unit' ? '/finance?section=unit'
     : location === '/invitations/accept' ? '/team?section=members'
     : undefined;

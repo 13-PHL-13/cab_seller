@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { aggregateWildberriesFinance, wbFinanceDays } from "./marketplace-finance.ts";
-import { historicalWbCosts } from "./finance-overview.ts";
+import { financeOverviewDays, historicalProductCosts } from "./finance-overview.ts";
 
 test("aggregates finance report amounts from numeric and string fields", () => {
   const result = aggregateWildberriesFinance([
@@ -75,14 +75,33 @@ test("projects WB Finance API fields, subtracts returns and uses cost on the ori
     { productId: "1", unitCost: "200.00", effectiveAt: new Date("2026-10-19T10:00:00Z") },
     { productId: "1", unitCost: "500.00", effectiveAt: new Date("2026-10-21T10:00:00Z") },
   ];
-  assert.deepEqual(historicalWbCosts(day, links, history), { cost: 200, missingCost: [] });
-  assert.equal(historicalWbCosts(day, links, history.slice(1)).cost, null);
+  assert.deepEqual(historicalProductCosts(day, links, history), { cost: 200, missingCost: [] });
+  assert.equal(historicalProductCosts(day, links, history.slice(1)).cost, null);
   assert.equal(wbFinanceDays([{ ...rows[0], forPay: undefined }], "2026-11-01", "2026-11-02")?.[0].expenses, null);
   assert.equal(wbFinanceDays([{ ...rows[0], rrDate: undefined }], "2026-11-01", "2026-11-02"), undefined);
 });
 
 
 import { aggregateOzonAccruals,ozonDashboardFinance,ozonDailyDashboard,ozonExpenseBreakdown } from "./marketplace-finance-ozon.ts";
+
+test('Ozon uses the posted SKU and quantity for an accrual-date cost estimate, with gaps for refunds', () => {
+  const date = '2026-12-01';
+  const money = (amount: number) => ({ amount, currency: 'RUB' });
+  const posting = (sale: number, quantity?: number) => ({
+    date, accrued_category: 'POSTING', total_amount: money(sale),
+    posting: { products: [{ sku: 42, quantity, commission: { sale_amount: money(sale), commission: money(0) } }] },
+  });
+  const links = [{ id: 'product', sku: 'offer', externalId: '42' }];
+  const history = [{ productId: 'product', unitCost: '199.50', effectiveAt: new Date('2026-11-28T00:00:00Z') }];
+  const overview = (rows: ReturnType<typeof posting>[]) => financeOverviewDays({
+    marketplace: 'ozon', currency: 'RUB', from: date, to: date, totals: aggregateOzonAccruals(rows),
+    dailyDashboard: ozonDailyDashboard(rows, date, date), soldItems: [], productSalesError: null, productSalesMetric: null,
+  }, links, history)[0]!;
+  assert.equal(overview([posting(800, 2)]).estimatedCost, 399);
+  assert.equal(overview([posting(800, 2)]).cost, null);
+  assert.equal(overview([posting(800)]).estimatedCost, undefined);
+  assert.equal(overview([posting(800, 2), posting(-400, 1)]).estimatedCost, undefined);
+});
 
 test("Ozon separates promotion and FBO, reconciles delivery services and retains ordinary charges", () => {
   const labels = ["Логистика", "Обратная логистика", "Доставка до места выдачи силами Ozon",
@@ -113,6 +132,7 @@ test("Ozon separates promotion and FBO, reconciles delivery services and retains
   assert.equal(view.expenses, 74453);
   assert.equal(view.ads, 68183);
   assert.equal(view.fbo, 14775);
+  assert.deepEqual(view.fboDetails?.map(item => item.amount), [14775]);
   assert.equal((view.expenses ?? 0) + (view.ads ?? 0) + (view.fbo ?? 0), ozonDashboardFinance(rows).expenses);
   assert.deepEqual(view.articles.find(article => article.key === "delivery")?.details.map(item => item.amount), [6754, 1350, 100]);
   assert.equal(view.articles.find(article => article.key === "partner")?.amount, 2122);

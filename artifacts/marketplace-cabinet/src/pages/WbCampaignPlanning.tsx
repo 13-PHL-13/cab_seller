@@ -39,6 +39,16 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
   const max = Math.max(1, ...counts ?? []);
   const selected = draft ?? plan?.schedule ?? [];
   const enabled = autoDraft ?? plan?.enabled ?? false;
+  const selectedSet = new Set(selected);
+  const toggleSlots = (slots: number[]) => {
+    const next = new Set(selectedSet);
+    const remove = slots.every(slot => next.has(slot));
+    for (const slot of slots) {
+      if (remove) next.delete(slot);
+      else next.add(slot);
+    }
+    setDraft([...next]);
+  };
 
   async function save() {
     setBusy(true);
@@ -69,15 +79,15 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
       {(cell, day, hour) => {
         const count = counts[cell] ?? 0;
         return <span key={cell} className="wb-heat-cell" title={`${day} ${timeLabel(hour)} · ${count} шт.`}
-          style={{ backgroundColor: count ? `rgba(39, 130, 107, ${0.15 + 0.50 * count / max})` : "#f1f6f3" }}>{count || "·"}</span>;
+          style={{ backgroundColor: count ? `rgba(25, 161, 105, ${0.40 + 0.48 * count / max})` : "#f1f6f3" }}>{count || "·"}</span>;
       }}
     </HeatGrid>}
     {!!plan?.missingHours && <p className="card-sub">Без указанного часа заказа · {plan.missingHours} шт.</p>}
     {plan && Object.hasOwn(plan, "schedule") && <>
       <h3>Расписание показов</h3>
-      <p className="card-sub">{ozon
+      <p className="card-sub">{ozon && plan.canEnable
         ? "Московское время. Кампания запускается в выбранные часы и приостанавливается в остальные. После перезапуска сервис сверяет текущий час. Ручной запуск или пауза в Навигаторе выключает автоуправление."
-        : "Московское время · Расписание сохранится как план. Автоматическое переключение кампании отключено."}</p>
+        : "Московское время · Для этой кампании расписание сохраняется как план."}</p>
       {ozon && <>
         <p className="card-sub" role="status">{plan.enabled ? "Автоуправление включено" : "Автоуправление выключено"}{plan.scheduleDetail ? " · " + plan.scheduleDetail : ""}</p>
         {plan.lastCheckedAt && <p className="card-sub">Последняя сверка · {moscowDateTime.format(new Date(plan.lastCheckedAt))} МСК</p>}
@@ -88,11 +98,14 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
         <button type="button" className="btn btn-outline" onClick={() => setDraft(everyHour)}>Все часы</button>
         <button type="button" className="btn btn-outline" onClick={() => setDraft([])}>Очистить</button>
       </div>}
-      <HeatGrid label={ozon ? "Дни и часы работы кампании Ozon" : "Дни и часы работы кампании ВБ"}>
+      <HeatGrid label={ozon ? "Дни и часы работы кампании Ozon" : "Дни и часы работы кампании ВБ"}
+        onGroupToggle={plan.editable && !busy ? toggleSlots : undefined} selected={selectedSet}>
         {(cell, day, hour) => <button type="button" className="wb-heat-cell" key={cell}
-          aria-label={day + " " + timeLabel(hour)} aria-pressed={selected.includes(cell)} disabled={busy || !plan.editable}
-          onClick={() => setDraft(selected.includes(cell) ? selected.filter(value => value !== cell) : [...selected, cell])}>
-          {selected.includes(cell) ? "✓" : "·"}
+          aria-label={day + " " + timeLabel(hour)} aria-pressed={selectedSet.has(cell)} disabled={busy || !plan.editable}
+          title={counts ? `${day} ${timeLabel(hour)} · заказано ${counts[cell] ?? 0} шт.` : undefined}
+          style={!selectedSet.has(cell) && counts?.[cell] ? { backgroundColor: `rgba(25, 161, 105, ${0.12 + 0.24 * counts[cell]! / max})` } : undefined}
+          onClick={() => toggleSlots([cell])}>
+          {selectedSet.has(cell) ? "✓" : counts?.[cell] || "·"}
         </button>}
       </HeatGrid>
       <div className="header-actions">
@@ -106,12 +119,19 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
   </section>;
 }
 
-function HeatGrid({ label, children }: { label: string; children: (cell: number, day: string, hour: number) => React.ReactNode }) {
+function HeatGrid({ label, children, onGroupToggle, selected }: {
+  label: string; children: (cell: number, day: string, hour: number) => React.ReactNode;
+  onGroupToggle?: (slots: number[]) => void; selected?: ReadonlySet<number>;
+}) {
+  const group = (key: string | number, title: string, slots: number[]) => onGroupToggle
+    ? <button key={key} type="button" className="wb-heat-heading wb-heat-group" title={title} aria-label={title}
+        aria-pressed={slots.every(slot => selected?.has(slot))} onClick={() => onGroupToggle(slots)}>{key}</button>
+    : <strong key={key} className="wb-heat-heading">{key}</strong>;
   return <div className="wb-heat-scroll" role="region" aria-label={label} tabIndex={0}>
     <div className="wb-heat-grid">
-      <span aria-hidden="true" />{hours.map(hour => <span className="wb-heat-heading" key={hour}>{hour}</span>)}
+      <span aria-hidden="true" />{hours.map(hour => group(hour, `Все дни в ${timeLabel(hour)}`, days.map((_, day) => day * 24 + hour)))}
       {days.flatMap((day, index) => [
-        <strong key={day} className="wb-heat-heading">{day}</strong>,
+        group(day, `Все часы · ${day}`, hours.map(hour => index * 24 + hour)),
         ...hours.map(hour => children(index * 24 + hour, day, hour)),
       ])}
     </div>

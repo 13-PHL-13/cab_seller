@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { pool, type MarketplaceConnection } from '@workspace/db';
 import { decryptCredentials } from './marketplace-credentials';
 import { SyncDeferred, SyncRejected, retryAtFromHeaders } from './sync-context';
-import { parseOzonTableAmounts } from './ozon-report-table';
+import { inspectOzonRealizationReport, parseOzonTableAmounts } from './ozon-report-table';
 
 export type ReportKind = 'placement' | 'buyer-price';
 const DAY = 86400000;
@@ -16,6 +16,7 @@ const reportDefinitions = {
   compensation: { create: '/v1/finance/compensation', type: 'compensation_report' },
   decompensation: { create: '/v1/finance/decompensation', type: 'decompensation_report' },
   'legal-sales': { create: '/v1/finance/document-b2b-sales', type: 'document_b2b_sales' },
+  'realization-check': { create: '/v1/report/finance/realization/number/posting/create', type: null },
 } as const;
 type ReportDefinition = keyof typeof reportDefinitions;
 export const ozonFinanceDocumentTypes = ['mutual-settlement', 'compensation', 'decompensation', 'legal-sales'] as const;
@@ -74,7 +75,8 @@ export async function downloadReport(file: string) {
 
 // A successful report creation is a provider-side operation. Keep its code
 // across sleep and resume polling; never put the create call in the replay cache.
-async function prepareOzonReport(connection: MarketplaceConnection, kind: ReportDefinition, from: string, to: string, body: object) {
+async function prepareOzonReport(connection: MarketplaceConnection, kind: ReportDefinition, from: string, to: string,
+  body: object | ((seller: (path: string, payload: object) => Promise<Response>) => Promise<object>)) {
   const definition = reportDefinitions[kind];
   const finance = kind !== 'placement' && kind !== 'buyer-price';
   const key = createHash('sha256').update(JSON.stringify([connection.id, connection.credentialsCiphertext, kind, from, to])).digest('hex');
@@ -90,7 +92,7 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
   };
   await pool.query(`INSERT INTO marketplace_generated_reports(id,connection_id)
     VALUES($1,$2) ON CONFLICT DO NOTHING`, [key, connection.id]);
-  if (kind === 'mutual-settlement' || kind === 'legal-sales') {
+  if (kind === 'mutual-settlement' || kind === 'legal-sales' || kind === 'realization-check') {
     // Ozon keeps the generated document for three days.
     await pool.query(`UPDATE marketplace_generated_reports SET code=NULL,requested_at=NULL,retry_at=now()
       WHERE id=$1 AND requested_at<now()-interval '3 days'`, [key]);
@@ -102,6 +104,7 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
   if (!code) {
     const retryAt = found.rows[0]?.retry_at.getTime() ?? 0;
     if (retryAt > Date.now()) throw new SyncDeferred(retryAt, 'budget', 'Ozon: ждём разрешённое время запроса отчёта.');
+    const request = typeof body === 'function' ? await body(seller) : body;
     const claim = await pool.query(`UPDATE marketplace_generated_reports SET requested_at=now()
       WHERE id=$1 AND code IS NULL AND requested_at IS NULL AND retry_at<=now() RETURNING id`, [key]);
     if (!claim.rowCount) {
@@ -110,7 +113,7 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
       }
       throw new Error('Ozon: подтверждение создания отчёта отсутствует. Номер отчёта уточняется при следующем обновлении периода.');
     }
-    const response = await seller(definition.create, body);
+    const response = await seller(definition.create, request);
     if (response.status === 429) {
       const retry = retryAtFromHeaders(response.headers, Date.now(), 60 * 60_000);
       await pool.query('UPDATE marketplace_generated_reports SET requested_at=NULL,retry_at=$2 WHERE id=$1', [key, new Date(retry)]);
@@ -134,7 +137,7 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
     throw new SyncDeferred(Date.now() + 60_000, 'budget', 'Ozon готовит отчёт.');
   }
   if (report?.status !== 'success' || typeof report.file !== 'string' ||
-      (report.report_type && String(report.report_type).toLowerCase() !== definition.type)) {
+      (definition.type && report.report_type && String(report.report_type).toLowerCase() !== definition.type)) {
     throw new Error('Ozon: площадка не сформировала нужный отчёт.');
   }
   return report.file;
@@ -154,6 +157,27 @@ export async function loadOzonGeneratedReport(connection: MarketplaceConnection,
 export async function loadOzonFinanceDocument(connection: MarketplaceConnection, document: FinanceDocument, month: string) {
   const file = await prepareOzonReport(connection, document, month, month, { date: month, language: 'RU' });
   return downloadReport(file);
+}
+
+export async function checkOzonRealizationReport(connection: MarketplaceConnection, month: string) {
+  const from = month + '-01';
+  const first = new Date(from + 'T00:00:00Z');
+  const to = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).toISOString().slice(0, 10);
+  const file = await prepareOzonReport(connection, 'realization-check', from, to, async seller => {
+    const response = await seller('/v1/report/finance/realization/list', { from, to });
+    if (response.status === 429) throw new SyncDeferred(retryAtFromHeaders(response.headers, Date.now(), 60_000), 'provider', 'Ozon ограничил запрос списка отчётов.');
+    if (!response.ok) throw new SyncRejected(response.status);
+    const result = await response.json() as { reports?: { from: string; to: string; number: string }[] } | null;
+    if (!Array.isArray(result?.reports)) throw new Error('Ozon: формат списка отчётов не распознан.');
+    const entry = result.reports.filter(row => row && typeof row.number === 'string' && row.number.trim() &&
+      typeof row.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.from) &&
+      typeof row.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.to) && row.from >= from && row.to <= to && row.from <= row.to)
+      .sort((a, b) => b.to.localeCompare(a.to) || a.from.localeCompare(b.from))[0];
+    if (!entry) throw new Error('Ozon ещё не сформировал отчёт за выбранный месяц.');
+    return { number: entry.number };
+  });
+  const bytes = await downloadReport(file);
+  return { month, format: bytes.subarray(0, 2).toString() === 'PK' ? 'XLSX' : 'CSV', fields: inspectOzonRealizationReport(bytes) };
 }
 
 export async function loadOzonPlacementFile(connection: MarketplaceConnection, bySupplies: boolean, window: { from: string; to: string }) {

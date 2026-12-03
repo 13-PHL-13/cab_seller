@@ -197,6 +197,7 @@ export function getWildberriesFinanceReport(
 
 type OzonExpenseItem = { label: string; amount: number };
 export type OzonExpenseBreakdown = {
+  fboDetails?: { label: string; amount: number }[];
   complete: boolean;
   expenses: number | null;
   ads: number | null;

@@ -6,6 +6,20 @@
 .campaign-edit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); align-items: start; gap: 10px; }
 .campaign-edit-form { min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 9px; }
 .campaign-edit-form h4 { margin: 0; }
+.campaign-management { display: grid; align-items: start; gap: .7rem; max-width: 48rem; }
+.campaign-management > label { display: grid; gap: .35rem; }
+.campaign-management .campaign-edit-form { grid-template-columns: minmax(0, 1fr); }
+.campaign-product-options { display: grid; gap: .35rem; max-height: 16rem; overflow: auto; min-width: 0; }
+.campaign-product-options > label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: .5rem; padding: .35rem; overflow-wrap: anywhere; }
+.campaign-product-options small { display: block; }
+.campaign-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .7rem; }
+.campaign-settings-grid > div { background: #eff7f2; border: 1px solid #dceae1; padding: .65rem; border-radius: .5rem; overflow-wrap: anywhere; }
+.campaign-settings-grid dt { font-size: .85rem; color: #4f6a5d; }
+.campaign-settings-grid dd { font-weight: 650; margin: 0; }
+.abc-matrix { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .45rem; margin-block: .65rem; }
+.abc-matrix > * { display: grid; gap: .15rem; padding: .55rem; text-align: start; border: 1px solid #d5e6dc; border-radius: .5rem; background: #f0f6f2; color: #204a3b; }
+.abc-matrix button[aria-pressed="true"] { border-color: #16654f; background: #d1ecde; outline: 1px solid #16654f; }
+.abc-matrix > * > span { font-size: .81rem; overflow-wrap: anywhere; }
 .wb-bid-advice { display: grid; justify-items: end; gap: 4px; margin-top: 4px; white-space: normal; min-width: 145px; }
 .wb-bid-advice small { color: var(--muted); }
 .wb-bid-advice .wb-bid-below { color: #a03828; }

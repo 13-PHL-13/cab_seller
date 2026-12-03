@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearch } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
+import { getStoreCatalog, type StoreCatalog } from "@/lib/cogs-api";
 import "./wb-tools.css";
 
 type Metrics = { dates: string[]; views: number; clicks: number; ctr: number | null };
@@ -20,6 +21,52 @@ const actionLabels: Record<Action, string> = { stop: "Остановить и в
   restore: "Вернуть исходное фото", close: "Завершить после ручной проверки" };
 const label = { a: "Фото А", b: "Фото Б", original: "Исходное фото" };
 const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+
+function PhotoTestPicker() {
+  const [catalog, setCatalog] = useState<StoreCatalog>();
+  const [query, setQuery] = useState("");
+  const [store, setStore] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    void getStoreCatalog(controller.signal, false, true).then(setCatalog).catch(reason => {
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Не удалось открыть список товаров.");
+    });
+    return () => controller.abort();
+  }, []);
+  const needle = query.trim().toLocaleLowerCase("ru");
+  const products = (catalog?.cards ?? []).filter(card => !card.archived && /^[1-9]\d{0,15}$/.test(card.externalId) &&
+    (!store || String(card.storeId) === store) &&
+    (!needle || [card.cardName, card.productName ?? "", card.sellerSku, card.externalId].some(word => word.toLocaleLowerCase("ru").includes(needle))));
+  return <section className="card">
+    <h2>Выберите товар для теста</h2>
+    <p className="card-sub">Товар должен быть в наличии, а активная рекламная кампания должна показывать его покупателям. Сервис сравнивает кликабельность двух фото.</p>
+    {error ? <p role="alert">{error}</p> : !catalog ? <p role="status">Загружаем товары…</p> : <>
+      <div className="header-actions">
+        <label>Товар <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название, артикул или SKU" /></label>
+        <label>Магазин <select value={store} onChange={event => setStore(event.target.value)}>
+          <option value="">Все магазины</option>
+          {catalog.shops.map(shop => <option key={shop.id} value={shop.id}>{shop.marketplace === "ozon" ? "Ozon" : "ВБ"} · {shop.name}</option>)}
+        </select></label>
+      </div>
+      {!products.length && <p>Товары по этим фильтрам не найдены.</p>}
+      <ul className="photo-picker-list">
+        {products.slice(0, 20).map(card => {
+          const shop = catalog.shops.find(item => item.id === card.storeId);
+          return <li key={card.storeId + ":" + card.externalId}>
+            <div><strong>{card.productName ?? card.cardName}</strong>
+              <small>{card.sellerSku} · {shop?.marketplace === "ozon" ? "Ozon" : "ВБ"} · {shop?.name}
+                {card.availableStock != null && !card.stockPartial && " · доступно " + card.availableStock + " шт."}</small></div>
+            {card.availableStock === 0 && !card.stockPartial ? <span className="card-sub">Товара нет в наличии</span>
+              : <Link className="btn btn-outline" href={"/products/photo-tests?" +
+                new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId })}>Выбрать</Link>}
+          </li>;
+        })}
+      </ul>
+      {products.length > 20 && <p className="card-sub">Уточните поиск, чтобы увидеть остальные товары.</p>}
+    </>}
+  </section>;
+}
 
 function FilePreview({ file, title }: { file?: File; title: string }) {
   const [src, setSource] = useState("");
@@ -103,14 +150,16 @@ export default function WbPhotoTests() {
   const platform = ozon ? "Ozon" : "ВБ";
   const formats = ozon ? "image/jpeg,image/png" : "image/jpeg,image/png,image/webp";
   return <div className="section-data-page">
-    <header className="page-header"><h1>{cardMode ? "Сравнить два фото" : "Тесты главного фото"}</h1>
+    <header className="page-header"><h1>{cardMode ? "Сравнить два фото" : "A/B-тест главного фото"}</h1>
       <Link className="btn btn-outline" href={cardMode ? "/products/photo-tests" : "/products/catalog"}>{cardMode ? "Все тесты" : "К каталогу"}</Link>
     </header>
     {!data && !error && <p role="status">Загружаем тесты…</p>}
     {data?.detail && <p role="status">{data.detail}</p>}
+    {!cardMode && data?.editable && <PhotoTestPicker />}
     {cardMode && data?.card && <section className="card">
       <h2>{data.card.name} · {data.card.sellerSku} · {platform}</h2>
       <p className="card-sub">Варианты чередуются каждые два дня по Москве. Для сравнения берём полные дни с подтверждённым фото и одинаковыми днями недели.</p>
+      <p className="card-sub">До запуска проверьте, что товар в наличии и участвует в показах выбранной кампании.</p>
       {active ? <p>У этой карточки уже идёт тест.</p>
         : data.editable && (data.campaigns?.length ? <form className="wb-photo-form" onSubmit={submit}>
           <label>Рекламная кампания <select required value={chosen} onChange={event => setChosen(event.target.value)}>
@@ -132,7 +181,7 @@ export default function WbPhotoTests() {
     </section>}
     {feedback && <p role="status">{feedback}</p>}
     {error && <p role="alert">{error}</p>}
-    {data && !tests.length && !cardMode && <section className="card"><p>Чтобы запустить тест, откройте карточку в каталоге и нажмите «Сравнить два фото».</p></section>}
+    {data && !tests.length && !cardMode && <section className="card"><h2>История тестов</h2><p>Созданных тестов пока нет.</p></section>}
     {tests.map(test => <details className="card wb-photo-test" key={test.id}>
       <summary><strong>{test.title} · {test.sku}</strong><span>{status[test.state] ?? test.state}</span></summary>
       <p>{test.marketplace === "ozon" ? "Ozon" : "ВБ"} · {test.campaign_name} · Старт {test.start_day}</p>

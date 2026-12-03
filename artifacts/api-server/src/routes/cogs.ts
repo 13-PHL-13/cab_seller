@@ -743,14 +743,34 @@ router.get("/cogs/store-catalog", async (req, res): Promise<void> => {
   const products = await db.select({ id: cogsProductsTable.id, name: cogsProductsTable.productName, sku: cogsProductsTable.sellerSku })
     .from(cogsProductsTable).where(eq(cogsProductsTable.companyId, company)).orderBy(cogsProductsTable.productName);
   const linkedIds = new Set(cards.map(card => card.productId));
+  const stocks = new Map<number, { byArticle: Map<string, number>; partial: boolean; marketplace: string }>();
+  if (req.query.stock === "1") await Promise.all(connections.map(async connection => {
+    const reports = await Promise.allSettled((["platform-stock", "seller-stock"] as const).map(inventorySource =>
+      sharedDataset<{ rows: { article?: string; available?: number | null }[]; more?: boolean }>(
+        connection, "inventory", { inventorySource, sourceVersion: inventorySource === "platform-stock" ? 4 : 2 })));
+    const byArticle = new Map<string, number>();
+    for (const report of reports) {
+      if (report.status !== "fulfilled") continue;
+      for (const row of report.value.rows) {
+        if (!row.article || typeof row.available !== "number" || !Number.isFinite(row.available)) continue;
+        byArticle.set(row.article, (byArticle.get(row.article) ?? 0) + row.available);
+      }
+    }
+    stocks.set(connection.id, { byArticle, marketplace: connection.marketplace, partial: reports.some(report =>
+      report.status !== "fulfilled" || report.value.more || report.value.sync.stale ||
+      report.value.rows.some(row => !row.article || typeof row.available !== "number" || !Number.isFinite(row.available))) });
+  }));
   res.setHeader("Cache-Control", "private, no-store");
   res.json({ shops, cards: cards.map(card => {
     // Pricing inputs are returned only by the finance-gated price endpoint.
     if (typeof card.marketplaceData === "string") card.marketplaceData = publicMarketplaceData(card.marketplaceData);
     const prices = ozonPrices.get(card.storeId)?.get(card.sellerSku);
     const buyer = buyerPrices.get(card.storeId);
+    const stock = stocks.get(card.storeId);
+    const stockKey = stock?.marketplace === "ozon" ? card.sellerSku : card.externalId;
     const out = { ...card, buyerPrice: buyer?.bySku.get(card.ozonSku) ?? buyer?.bySeller.get(card.sellerSku) ?? null,
-      buyerPriceAt: buyer?.updatedAt ?? null };
+      buyerPriceAt: buyer?.updatedAt ?? null,
+      ...(stock ? { availableStock: stock.byArticle.get(stockKey) ?? (stock.partial || !stockKey ? null : 0), stockPartial: stock.partial } : {}) };
     if (!prices) return out;
     const normalize = (title: string) => title.trim().toLocaleLowerCase("ru");
     const compare = new Set(prices.activePromotions.map(normalize));

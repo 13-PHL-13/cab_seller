@@ -153,6 +153,8 @@ export interface StoreCatalogCard {
   productSku: string | null;
   manual: boolean;
   archived: boolean;
+  availableStock?: number | null;
+  stockPartial?: boolean;
   image: string | null;
   marketplaceData: string;
   sellerPrice: string | null;
@@ -174,8 +176,9 @@ export interface StoreCatalog {
   buyerStatus?: { storeId: number; detail: string }[];
 }
 
-export function getStoreCatalog(signal?: AbortSignal, withBuyerPrices = false): Promise<StoreCatalog> {
-  return request("/api/cogs/store-catalog" + (withBuyerPrices ? "?prices=1" : ""), { signal }, false);
+export function getStoreCatalog(signal?: AbortSignal, withBuyerPrices = false, withStock = false): Promise<StoreCatalog> {
+  const filters = new URLSearchParams({ ...(withBuyerPrices ? { prices: "1" } : {}), ...(withStock ? { stock: "1" } : {}) });
+  return request("/api/cogs/store-catalog" + (filters.size ? "?" + filters : ""), { signal }, false);
 }
 
 type CardTarget = { storeId: number; sellerSku: string };

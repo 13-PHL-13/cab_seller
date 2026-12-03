@@ -4,14 +4,60 @@ import { crc32 } from 'node:zlib';
 import { loadAttention } from './marketplace-attention.ts';
 import { actionProductCommand, campaignCommand, loadOzonSearchTerms, loadWbCampaignBid, type Action, type ActionProduct, type Campaign } from './marketplace-promotion.ts';
 import { assertReplaySafe, syncContext } from './sync-context.ts';
-import { loadInventory, safeInventoryPage } from './marketplace-inventory.ts';
+import { loadInventory, loadOzonPickupBarcode, safeInventoryPage } from './marketplace-inventory.ts';
 import { sellerActionCommand } from './ozon-seller-actions.ts';
-import { parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
+import { inspectOzonRealizationReport, parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
 import { campaignOrderHours, campaignScheduleHours, moscowHourSlot, ozonPlanningWindow, ozonScheduleAction } from './wb-campaign-planning.ts';
 import { photoCatalogCard, photoPlan, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
 import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat } from './ozon-photo-contract.ts';
 import { loadMarketplaceOrders, type OrderLine } from './marketplace-orders.ts';
+
+test('Ozon realization diagnostics expose column presence without any report values', () => {
+  const csv = Buffer.from('Номер отправления;Артикул;Количество;Дата реализации;Дата возврата;Вид операции\n' +
+    'private-order;private-product;1;2026-11-25;2026-11-28;Возврат');
+  assert.deepEqual(inspectOzonRealizationReport(csv), {
+    posting: true, product: true, quantity: true, saleDate: true, returnDate: true, operation: true,
+  });
+});
+
+test('pickup returns use collection status and keep label codes out of saved rows', async () => {
+  const ozon = { returns: [{ id: '1', product: { offer_id: 'SKU', name: 'Товар', quantity: 1 },
+    target_place: { name: 'ПВЗ', address: 'Улица 1' }, storage: { arrived_moment: '2026-12-01T00:00:00Z' },
+    logistic: { barcode: 'private-label' } }], has_next: true };
+  const wb = { count: 3, report: [
+    { srid: 'ready', nmId: 42, dstOfficeAddress: 'Улица 2', readyToReturnDt: '2026-12-01', completedDt: null, returnStatus: 'Готов к выдаче', kiz: 'private-code' },
+    { srid: 'received', nmId: 43, dstOfficeAddress: 'Улица 2', readyToReturnDt: '2026-12-01', completedDt: '2026-12-02', returnStatus: 'Готов к выдаче' },
+    { srid: 'in-transit', nmId: 44, dstOfficeAddress: 'Улица 2', readyToReturnDt: '2026-12-01', returnStatus: 'В пути в ПВЗ' },
+  ] };
+  await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
+    const path = new URL(url).pathname;
+    assertReplaySafe(url, init.method ?? 'GET');
+    if (path === '/v1/returns/list') assert.equal(JSON.parse(String(init.body)).filter.visual_status_name, 'ArrivedAtReturnPlace');
+    else assert.equal(new URL(url).searchParams.get('status'), 'active');
+    const page = safeInventoryPage(path, path === '/v1/returns/list' ? ozon : wb);
+    assert.doesNotMatch(JSON.stringify(page), /private-/);
+    return Response.json(page);
+  } }, async () => {
+    const ozonResult = await loadInventory('ozon', { clientId: 'client', apiKey: 'test' }, 'ozon-pvz-returns', '', '');
+    assert.equal(ozonResult.rows[0]?.destination, 'ПВЗ · Улица 1');
+    assert.equal(ozonResult.more, true);
+    const wbResult = await loadInventory('wildberries', { apiKey: 'test' }, 'wb-pvz-returns', '', '2026-12-03');
+    assert.deepEqual(wbResult.rows.map(row => row.id), ['ready']);
+  });
+});
+
+test('pickup barcode accepts Ozon PNG and JSON envelope', async () => {
+  const fixture = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jENcAAAAASUVORK5CYII=', 'base64');
+  for (const response of [new Response(fixture), Response.json({ file_content: fixture.toString('base64') })]) {
+    await syncContext.run({ deferredUntil: [], fetch: async url => {
+      assert.equal(new URL(url).pathname, '/v1/return/giveout/get-png');
+      return response;
+    } }, async () => {
+      assert.equal(await loadOzonPickupBarcode({ clientId: 'client', apiKey: 'test' }, async () => 0), fixture.toString('base64'));
+    });
+  }
+});
 
 test('WB heatmap uses Moscow hours and excludes cancellations and unrelated cards', () => {
   const line: OrderLine = { id: '1', orderNumber: '1', date: '2026-12-07', orderedAt: '2026-12-06T22:01:00Z',
