@@ -1,10 +1,10 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import MarketplaceActivity, { type MarketplaceActivityEvent } from "./MarketplaceActivity";
 import "./wb-tools.css";
 
 type Plan = { from?: string; to?: string; schedule?: number[] | null; hours?: number[]; updatedAt?: string | null;
-  enabled?: boolean; earlyMinutes?: number; earlyStart?: boolean; canEnable?: boolean; history?: MarketplaceActivityEvent[]; scheduleDetail?: string | null; lastCheckedAt?: string;
+  enabled?: boolean; earlyMinutes?: number; earlyStart?: boolean; canEnable?: boolean; history?: MarketplaceActivityEvent[]; scheduleDetail?: string | null; lastCheckedAt?: string; nextCheckAt?: string;
   stale?: boolean; pending?: boolean; detail?: string; missingHours?: number; editable?: boolean; products?: number };
 const days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const hours = Array.from({ length: 24 }, (_, index) => index);
@@ -20,7 +20,6 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
   const [draft, setDraft] = useState<number[]>();
   const [autoDraft, setAutoDraft] = useState<boolean>();
   const [earlyDraft, setEarlyDraft] = useState<number>();
-  const earlyStartDescription = useId();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
@@ -70,7 +69,8 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
       setDraft(undefined);
       setAutoDraft(undefined);
       setEarlyDraft(undefined);
-      setFeedback("Расписание сохранено.");
+      setFeedback(result.enabled ? "Расписание сохранено. Показы по времени включены." :
+        "Расписание сохранено. Автоуправление выключено.");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не удалось сохранить расписание.");
     } finally { setBusy(false); }
@@ -84,7 +84,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
     {!plan && !error && <p role="status">Загружаем заказы…</p>}
     {plan?.detail && <p role="status">{plan.detail}</p>}
     {plan?.stale && <p className="card-sub">Показана последняя доступная выгрузка.</p>}
-    {counts && <HeatGrid label="Все заказы товаров кампании по часам">
+    {counts && <HeatGrid label="Все заказы товаров кампании по часам" counts={counts}>
       {(cell, day, hour) => {
         const count = counts[cell] ?? 0;
         return <span key={cell} className="wb-heat-cell" data-has-orders={count > 0 || undefined} title={`${day} ${timeLabel(hour)} · ${count} шт.`}
@@ -97,26 +97,33 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
       <p className="card-sub">{plan.canEnable
         ? "Московское время. Сервис запускает и приостанавливает кампанию по расписанию. Ручной запуск или пауза в Навигаторе выключает автоуправление."
         : "Московское время · Для этой кампании расписание сейчас доступно как план."}</p>
-      <p className="card-sub" role="status">{plan.enabled ? "Автоуправление включено" : "Автоуправление выключено"}{plan.scheduleDetail ? " · " + plan.scheduleDetail : ""}</p>
+      <div className="campaign-schedule-status" data-enabled={Boolean(plan.enabled)}>
+        <strong>{plan.enabled ? "Показы по времени включены" : "Автоуправление выключено"}</strong>
+        {plan.scheduleDetail && <span>{plan.scheduleDetail}</span>}
+        {plan.updatedAt && <small>Расписание сохранено · {moscowDateTime.format(new Date(plan.updatedAt))} МСК</small>}
+      </div>
       {plan.lastCheckedAt && <p className="card-sub">Последняя сверка · {moscowDateTime.format(new Date(plan.lastCheckedAt))} МСК</p>}
+      {plan.enabled && plan.nextCheckAt && <p className="card-sub">Следующая проверка · {moscowDateTime.format(new Date(plan.nextCheckAt))} МСК</p>}
       {plan.editable && <label className="wb-photo-check"><input type="checkbox" checked={enabled}
         disabled={busy || (!plan.canEnable && !enabled)} onChange={event => setAutoDraft(event.target.checked)} /> Автоматически запускать и приостанавливать кампанию</label>}
-      {(plan.canEnable || earlyMinutes > 0) && <label className="wb-photo-check campaign-start-option">
-        <span>Время запуска</span>
-        <select value={earlyMinutes} aria-describedby={earlyStartDescription} disabled={busy || !plan.editable || !plan.canEnable}
-          onChange={event => setEarlyDraft(Number(event.target.value))}>
-          {startChoices.map(choice => <option key={choice.minutes} value={choice.minutes}>{choice.label}</option>)}
-        </select>
-        <span className="campaign-start-tooltip" id={earlyStartDescription} role="tooltip">
-          Для интервала 08:00–09:00 запуск запланирован на {exampleStart} МСК, пауза — на 09:00. Обе команды зависят от доступности API площадки.
-        </span>
-      </label>}
+      {(plan.canEnable || earlyMinutes > 0) && <div className="campaign-start-option">
+        <label className="wb-photo-check"><span>Время запуска</span>
+          <select value={earlyMinutes} disabled={busy || !plan.editable || !plan.canEnable}
+            onChange={event => setEarlyDraft(Number(event.target.value))}>
+            {startChoices.map(choice => <option key={choice.minutes} value={choice.minutes}>{choice.label}</option>)}
+          </select>
+        </label>
+        <details className="campaign-start-help">
+          <summary>Как работает ранний запуск</summary>
+          <p>Для интервала 08:00–09:00 запуск запланирован на {exampleStart} МСК, пауза — на 09:00. Время ответа зависит от площадки.</p>
+        </details>
+      </div>}
       {plan.editable && <div className="header-actions">
         <button type="button" className="btn btn-outline" onClick={() => setDraft(everyHour)}>Все часы</button>
         <button type="button" className="btn btn-outline" onClick={() => setDraft([])}>Очистить</button>
       </div>}
       <HeatGrid label={ozon ? "Дни и часы работы кампании Ozon" : "Дни и часы работы кампании ВБ"}
-        onGroupToggle={plan.editable && !busy ? toggleSlots : undefined} selected={selectedSet}>
+        onGroupToggle={plan.editable && !busy ? toggleSlots : undefined} selected={selectedSet} counts={counts}>
         {(cell, day, hour) => {
           const count = counts?.[cell] ?? 0;
           const isSelected = selectedSet.has(cell);
@@ -129,6 +136,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
           </button>;
         }}
       </HeatGrid>
+      {feedback && <p className="campaign-schedule-feedback" role="status">{feedback}</p>}
       <div className="header-actions">
         {plan.editable && <button type="button" className="btn btn-primary" onClick={() => void save()}
           disabled={(!draft && autoDraft === undefined && earlyDraft === undefined) || busy || (enabled && (!selected.length || !plan.canEnable))}>Сохранить расписание</button>}
@@ -139,14 +147,13 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
       </div>
     </>}
     {plan?.history && <MarketplaceActivity events={plan.history} />}
-    {feedback && <p role="status">{feedback}</p>}
     {error && <p role="alert">{error}</p>}
   </section>;
 }
 
-function HeatGrid({ label, children, onGroupToggle, selected }: {
+function HeatGrid({ label, children, onGroupToggle, selected, counts }: {
   label: string; children: (cell: number, day: string, hour: number) => React.ReactNode;
-  onGroupToggle?: (slots: number[]) => void; selected?: ReadonlySet<number>;
+  onGroupToggle?: (slots: number[]) => void; selected?: ReadonlySet<number>; counts?: number[];
 }) {
   const group = (key: string | number, title: string, slots: number[]) => onGroupToggle
     ? <button key={key} type="button" className="wb-heat-heading wb-heat-group" title={title} aria-label={title}
@@ -159,6 +166,14 @@ function HeatGrid({ label, children, onGroupToggle, selected }: {
         group(day, `Все часы · ${day}`, hours.map(hour => index * 24 + hour)),
         ...hours.map(hour => children(index * 24 + hour, day, hour)),
       ])}
+      {counts && <>
+        <strong className="wb-heat-total" title="Сумма заказов по всем дням для каждого часа">Итого</strong>
+        {hours.map(hour => {
+          const total = days.reduce((sum, _, day) => sum + (counts[day * 24 + hour] ?? 0), 0);
+          return <span key={"total-" + hour} className="wb-heat-total"
+            title={timeLabel(hour) + " · всего " + total + " шт."}>{total}</span>;
+        })}
+      </>}
     </div>
   </div>;
 }

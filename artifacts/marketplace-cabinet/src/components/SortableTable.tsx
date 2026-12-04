@@ -21,11 +21,12 @@ function compare(a: SortValue, b: SortValue, ascending: boolean) {
   return ascending ? delta : -delta;
 }
 
-export default function SortableTable<Row>({ label, rows, columns, rowKey, initialSort, expanded, limit }: {
+export default function SortableTable<Row>({ label, rows, columns, rowKey, rowClassName, initialSort, expanded, limit }: {
   label: string;
   rows: readonly Row[];
   columns: readonly SortColumn<Row>[];
   rowKey: (row: Row) => string | number;
+  rowClassName?: (row: Row) => string | undefined;
   initialSort?: Sort;
   expanded?: (row: Row) => ReactNode;
   limit?: number;
@@ -50,7 +51,7 @@ export default function SortableTable<Row>({ label, rows, columns, rowKey, initi
       <tbody>{(limit === undefined ? ordered : ordered.slice(0, limit)).map(row => {
         const detail = expanded?.(row);
         return <Fragment key={rowKey(row)}>
-          <tr>{columns.map(item => <td key={item.key} className={item.numeric ? "sortable-numeric" : undefined}>
+          <tr className={rowClassName?.(row)}>{columns.map(item => <td key={item.key} className={item.numeric ? "sortable-numeric" : undefined}>
             {item.render ? item.render(row) : item.value(row) ?? "—"}
           </td>)}</tr>
           {detail && <tr className="sortable-detail"><td colSpan={columns.length}>{detail}</td></tr>}

@@ -41,6 +41,14 @@ export async function observeCampaignActivity(connectionId: number, platform: st
   `, [connectionId, JSON.stringify(states)]);
 }
 
+export async function latestCampaignStates(connectionId: number, campaignId?: string) {
+  const { rows } = await pool.query<{ campaign_id: string; state: string; seen_at: Date }>(`
+    SELECT campaign_id,state,seen_at FROM marketplace_campaign_activity_state
+    WHERE connection_id=$1 AND ($2::text IS NULL OR campaign_id=$2)
+  `, [connectionId, campaignId ?? null]);
+  return new Map(rows.map(row => [row.campaign_id, { state: row.state, at: row.seen_at }]));
+}
+
 export async function campaignActivity(connectionId: number, campaignId: string) {
   const { rows } = await pool.query(`
     SELECT kind,value,occurred_at AS "at",source,accepted

@@ -63,6 +63,17 @@ export function campaignActivityState(platform: string, status: string): string 
   return Object.hasOwn(states, status) ? states[status] : undefined;
 }
 
+export function latestCampaignStatus(platform: 'ozon' | 'wildberries', current: string, currentAt: string | undefined,
+  observation?: { state: string; at: Date }) {
+  if (!observation || observation.at.getTime() <= (Date.parse(currentAt ?? '') || 0) ||
+      campaignActivityState(platform, current) === observation.state) return current;
+  const states: Record<string, string> = platform === 'wildberries'
+    ? { ready: '4', running: '9', paused: '11', ended: '7' }
+    : { running: 'CAMPAIGN_STATE_RUNNING', paused: 'CAMPAIGN_STATE_INACTIVE',
+      budget: 'CAMPAIGN_STATE_STOPPED', ended: 'CAMPAIGN_STATE_FINISHED' };
+  return Object.hasOwn(states, observation.state) ? states[observation.state]! : current;
+}
+
 export function campaignScheduleAction(platform: 'ozon' | 'wildberries', status: string, scheduled: boolean) {
   const state = campaignActivityState(platform, status);
   if (state === 'running') return scheduled ? null : 'pause';

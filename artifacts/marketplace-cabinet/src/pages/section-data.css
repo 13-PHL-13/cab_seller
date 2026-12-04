@@ -37,6 +37,9 @@
 .section-data-graph { min-width:0; }
 .section-data-collapse { justify-self:end; position:sticky; top:.5rem; z-index:3; background:var(--card, white); }
 .campaign-overview { display:grid; gap:.65rem; }
+.campaign-statuses { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:6px 10px; }
+.campaign-schedule-badge { display:inline-flex; border-radius:999px; padding:3px 8px; background:#e1f4e9; color:#185b46; font-weight:650; font-size:.8rem; }
+.sortable-table tbody tr.campaign-item-out-of-stock > td { background:#edf0ef; color:#52615a; }
 .promotion-metric-total { margin:0; font-variant-numeric:tabular-nums; }
 .campaign-inline-field { margin-top:.4rem; }
 .campaign-inline-field > summary { cursor:pointer; color:#21634e; }

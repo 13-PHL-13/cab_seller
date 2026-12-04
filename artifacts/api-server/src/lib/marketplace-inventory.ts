@@ -20,7 +20,7 @@ const wbRates = 'https://common-api.wildberries.ru/api/v1/tariffs/';
 const wbWarehouses = 'https://marketplace-api.wildberries.ru/api/v3/warehouses';
 export const ozonDeliverySources = ['ozon-logistics', 'ozon-pickup-planning', 'ozon-pickup-history'] as const;
 export const wbDeliverySources = ['wb-pickup', 'wb-dbs', 'wb-dbw'] as const;
-export const inventorySources = ['platform-stock', 'seller-stock', 'supplies', 'warehouses', 'box', 'pallet', 'return', 'removal-stock', 'removal-supply', 'ozon-pvz-returns', 'wb-pvz-returns', ...ozonDeliverySources, ...wbDeliverySources] as const;
+export const inventorySources = ['platform-stock', 'seller-stock', 'supplies', 'warehouses', 'box', 'pallet', 'return', 'removal-stock', 'removal-supply', 'ozon-pvz-returns', 'wb-pvz-returns', 'ozon-campaign-stock', ...ozonDeliverySources, ...wbDeliverySources] as const;
 export type InventorySource = typeof inventorySources[number];
 export const supplyDetailSources = ['summary', 'items', 'packages', 'discrepancies'] as const;
 export type SupplyDetailSource = typeof supplyDetailSources[number];
@@ -102,7 +102,10 @@ async function wbInventory(source: InventorySource, keys: Keys, day: string): Pr
   if (source === 'wb-pvz-returns') {
     const { from, to } = wbPickupReturnWindow(day);
     const query = new URLSearchParams({ dateFrom: from, dateTo: to, status: 'active', limit: '1000', offset: '0' });
-    const page = record(await request('https://seller-analytics-api.wildberries.ru/api/analytics/v1/item-returns?' + query, keys));
+    const response = await request('https://seller-analytics-api.wildberries.ru/api/analytics/v1/item-returns?' + query, keys);
+    if (response === null) return { rows: [] };
+    const page = record(response);
+    if (!Array.isArray(page.report)) throw new Error('ВБ: в ответе отсутствует отчёт о возвратах.');
     const rows = list(page.report);
     return { rows: rows.filter(item => str(item.returnStatus).trim().toLocaleLowerCase('ru-RU') === 'готов к выдаче' &&
       !item.completedDt && (!item.expiredDt || str(item.expiredDt).slice(0, 10) >= to)).map(item => ({
@@ -185,6 +188,35 @@ async function ozonInventory(source: InventorySource, keys: Keys, from: string, 
       if (!Number.isSafeInteger(nextId) || nextId <= 0 || cursors.has(nextId)) break;
       cursors.add(nextId);
       lastId = nextId;
+    }
+    return { rows: [...rows.values()], more: true };
+  }
+  if (source === 'ozon-campaign-stock') {
+    const rows = new Map<string, Row>();
+    const seen = new Set<string>();
+    let cursor = '';
+    for (let pageNumber = 0; pageNumber < 5; pageNumber++) {
+      const page = record(await request(ozon + '/v4/product/info/stocks', keys, {
+        limit: 1000, filter: { visibility: 'ALL' }, ...(cursor ? { cursor } : {}),
+      }));
+      const items = list(page.items);
+      for (const item of items) {
+        const article = str(item.offer_id);
+        if (!article) continue;
+        const fbo = list(item.stocks).filter(stock => str(stock.type).toLowerCase() === 'fbo');
+        const available = fbo.map(stock => {
+          const present = num(stock.present), reserved = num(stock.reserved);
+          return present === null || reserved === null ? null : Math.max(0, present - reserved);
+        });
+        rows.set(article, { article,
+          available: available.some(value => value === null) ? null : available.reduce<number>((sum, value) => sum + (value ?? 0), 0) });
+      }
+      cursor = str(page.cursor);
+      if (!cursor || items.length === 0 || (typeof page.total_items === 'number' && rows.size >= page.total_items)) {
+        return { rows: [...rows.values()], more: typeof page.total_items === 'number' && rows.size < page.total_items };
+      }
+      if (seen.has(cursor)) break;
+      seen.add(cursor);
     }
     return { rows: [...rows.values()], more: true };
   }

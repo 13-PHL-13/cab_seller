@@ -17,9 +17,9 @@ import { financeOverviewDays, type FinanceBalance } from '../lib/finance-overvie
 import { routerBalance } from '../lib/ai-balance';
 import { completedFinanceWindows, dashboardWindow, dashboardStoreData } from '../lib/dashboard-layout';
 import { applyWbOrderFeed, wbOrderFeedWindow, type loadWbOrderFeed, type OrderSource } from '../lib/marketplace-orders';
-import { campaignEarlyMinutes, campaignOrderHours, campaignScheduleHours, ozonPlanningWindow, type CampaignEarlyMinutes } from '../lib/wb-campaign-planning';
+import { campaignEarlyMinutes, campaignOrderHours, campaignScheduleHours, latestCampaignStatus, ozonPlanningWindow, type CampaignEarlyMinutes } from '../lib/wb-campaign-planning';
 import { campaignEarlyMinutesSql, campaignScheduleTable, canScheduleCampaign, disableCampaignSchedule, withCampaignScheduleLock, type SchedulePlatform } from '../lib/campaign-schedule';
-import { campaignActivity, isCampaignTimeCommand, observeCampaignActivity, recordCampaignCommand } from '../lib/campaign-activity';
+import { campaignActivity, isCampaignTimeCommand, latestCampaignStates, observeCampaignActivity, recordCampaignCommand } from '../lib/campaign-activity';
 import { PHOTO_BYTES, photoCatalogCard, photoHash, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
 import { ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
 import type { loadAttention } from '../lib/marketplace-attention';
@@ -641,8 +641,8 @@ router.route('/marketplace/promotion/:planning/:campaignId')
       const planning = ozonPlanningWindow();
       const { from, to } = ozon ? planning : completedFinanceWindows().current;
       const platform = ozon ? 'ozon' : 'wildberries';
-      const { rows: [saved] } = await pool.query<{ hours: number[]; updated_at: Date; enabled: boolean; early_minutes: CampaignEarlyMinutes; detail: string | null; last_checked_at: Date | null }>(`
-        SELECT hours,updated_at,enabled,${campaignEarlyMinutesSql(platform)} AS early_minutes,detail,last_checked_at
+      const { rows: [saved] } = await pool.query<{ hours: number[]; updated_at: Date; enabled: boolean; early_minutes: CampaignEarlyMinutes; detail: string | null; last_checked_at: Date | null; next_at: Date }>(`
+        SELECT hours,updated_at,enabled,${campaignEarlyMinutesSql(platform)} AS early_minutes,detail,last_checked_at,next_at
         FROM ${campaignScheduleTable(platform)} WHERE connection_id=$1 AND campaign_id=$2
       `, [connection.id, campaign.id]);
       const history = await campaignActivity(connection.id, campaign.id);
@@ -652,7 +652,7 @@ router.route('/marketplace/promotion/:planning/:campaignId')
       const base = { from, to, schedule: saved?.hours ?? null, updatedAt: saved?.updated_at ?? null,
         editable: photoCanEdit(req), products: items.size, history,
         enabled: saved?.enabled ?? false, earlyMinutes: saved?.early_minutes ?? 0, earlyStart: Boolean(saved?.early_minutes),
-        scheduleDetail: saved?.detail, lastCheckedAt: saved?.last_checked_at, canEnable: canScheduleCampaign(platform, campaign) };
+        scheduleDetail: saved?.detail, lastCheckedAt: saved?.last_checked_at, nextCheckAt: saved?.next_at, canEnable: canScheduleCampaign(platform, campaign) };
       if (!items.size) { res.json({ ...base, detail: details?.detail ?? 'Площадка пока не передала товары, которые можно сопоставить с заказами.', pending: details?.pending }); return; }
       const articles = new Set(catalog.filter(item => items.has(ozon ? item.sku : item.nmId) && item.sellerSku).map(item => item.sellerSku));
       try {
@@ -1462,7 +1462,7 @@ router.post('/marketplace/inbox/reply', async (req, res): Promise<void> => {
   }
 });
 
-async function visibleCampaignDetails(connection: MarketplaceConnection, campaign: Campaign, canSeeFinance: boolean) {
+async function visibleCampaignDetails(connection: MarketplaceConnection, campaign: Campaign, canSeeFinance: boolean, includeStock = false) {
   const isOzon = connection.marketplace === 'ozon';
   const products = isOzon && isOzonClickCampaign(campaign);
   let loaded: (CampaignDetailsData & { sync: SyncStatus }) | undefined;
@@ -1484,8 +1484,22 @@ async function visibleCampaignDetails(connection: MarketplaceConnection, campaig
     detail = 'Товары и ставки появятся после обновления списка кампаний ВБ.';
     pending = true;
   }
-  const catalog = items?.length && (!isOzon || products) ? await placementCatalog(connection).catch(() => []) : [];
+  const hasProducts = Boolean(items?.length && (!isOzon || products));
+  const [catalog, stock] = await Promise.all([
+    hasProducts ? placementCatalog(connection).catch(() => []) : [],
+    hasProducts && includeStock ? sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(
+      connection, 'inventory', isOzon ? { inventorySource: 'ozon-campaign-stock' } : { inventorySource: 'platform-stock', sourceVersion: 4 }).catch(() => undefined) : undefined,
+  ]);
   const byId = new Map(catalog.map(item => [isOzon ? item.sku : item.nmId, item]));
+  const totals = new Map<string, number>();
+  const partialItems = new Set<string>();
+  for (const row of stock?.rows ?? []) {
+    const key = String(row.article ?? '');
+    if (!key) continue;
+    if (typeof row.available === 'number' && row.available >= 0) {
+      totals.set(key, (totals.get(key) ?? 0) + row.available);
+    } else partialItems.add(key);
+  }
   const wbCpc = !isOzon && canSeeFinance && (campaign.payment ?? campaign.type).toLowerCase() === 'cpc';
   const [paid, billing, dailyLimit] = await Promise.all([
     isOzon && canSeeFinance && catalog.length
@@ -1503,9 +1517,14 @@ async function visibleCampaignDetails(connection: MarketplaceConnection, campaig
   return {
     ...(items ? { items: items.map(item => {
       const listing = byId.get(item.id);
+      const stockKey = isOzon ? listing?.sellerSku ?? '' : item.id;
       return { id: item.id, title: item.title || listing?.name, sellerSku: listing?.sellerSku,
         settings: canSeeFinance ? item.settings : [], bidRecommendation: recommendations?.get(item.id),
-        placementCost: listing ? paid?.get(listing.productId) : undefined };
+        placementCost: listing ? paid?.get(listing.productId) : undefined,
+        ...(includeStock && hasProducts ? {
+          availableStock: totals.get(stockKey) ?? (!isOzon && stock && !stock.more && !partialItems.has(stockKey) && listing ? 0 : null),
+          stockIncomplete: Boolean(stock?.more) || partialItems.has(stockKey), stockStale: Boolean(stock?.sync.stale),
+        } : {}) };
     }) } : {}),
     settings: canSeeFinance ? [...(loaded?.settings ?? []), ...(billing?.settings ?? []), ...(dailyLimit?.settings ?? [])] : [],
     detail, pending, stale: loaded?.sync.stale || billing?.sync.stale || dailyLimit?.sync.stale,
@@ -1536,24 +1555,31 @@ router.get('/marketplace/promotion', async (req, res): Promise<void> => {
     const shop = { id: connection.id, marketplace: connection.marketplace, name: connection.storeName };
     try {
       const end = connection.marketplace === 'ozon' ? [window.to, new Date().toISOString().slice(0, 10)].sort()[0] : window.to;
-      const [data, snapshot] = await Promise.all([
+      const platform: SchedulePlatform = connection.marketplace === 'ozon' ? 'ozon' : 'wildberries';
+      const [data, snapshot, schedules, observedStates] = await Promise.all([
         sharedPromotion(connection, window.from, window.to),
         sharedSnapshot(connection, window.from, end).catch(() => undefined),
+        storeId ? pool.query<{ campaign_id: string }>(
+          `SELECT campaign_id FROM ${campaignScheduleTable(platform)} WHERE connection_id=$1 AND enabled`, [connection.id]) : undefined,
+        storeId ? latestCampaignStates(connection.id) : undefined,
       ]);
+      const scheduledIds = new Set(schedules?.rows.map(row => row.campaign_id));
       const visible = {
         ...shop, ...data,
         storeOrders: snapshot && dashboardStoreData(snapshot, connection.marketplace as 'ozon' | 'wildberries').daily.map(({ date, orders }) => ({ date, orders })),
-        campaigns: await Promise.all(data.campaigns.map(async campaign => {
-          const base = { id: campaign.id, name: campaign.name, type: campaign.type, status: campaign.status, settings: campaign.settings, strategy: campaign.strategy, payment: campaign.payment, searchPlacement: campaign.searchPlacement };
+        campaigns: await Promise.all(data.campaigns.map(async listed => {
+          const status = latestCampaignStatus(platform, listed.status, listed.observedAt, observedStates?.get(listed.id));
+          const campaign = { ...listed, status };
+          const base = { id: campaign.id, name: campaign.name, type: campaign.type, status, settings: campaign.settings,
+            strategy: campaign.strategy, payment: campaign.payment, searchPlacement: campaign.searchPlacement, scheduleEnabled: scheduledIds.has(campaign.id) };
           if (campaign.id !== campaignId) return base;
-          const platform = connection.marketplace as 'ozon' | 'wildberries';
           return { ...base, settings: [...campaign.settings, ...(canSeeFinance ? campaign.financeSettings ?? [] : [])],
             ...(canManageCampaigns ? {
               commands: campaignActions(platform, campaign),
               placements: campaign.placements,
               budgetMode: platform === 'ozon' ? ozonBudgetMode(campaign) : undefined,
             } : {}),
-            details: await visibleCampaignDetails(connection, campaign, canSeeFinance) };
+            details: await visibleCampaignDetails(connection, campaign, canSeeFinance, true) };
         })),
         days: data.days.map(day => canSeeFinance ? day : { ...day, expense: null, orderAmount: null }),
       };
@@ -1606,6 +1632,9 @@ router.post('/marketplace/promotion/campaign-command', requireCompanyFinance, as
       const { from, to } = dashboardWindow('current');
       campaign = (await sharedPromotion(store, from, to)).campaigns.find(item => item.id === body.campaignId);
       if (!campaign) { res.status(409).json({ error: 'Кампания пока недоступна. Дождитесь загрузки списка кампаний.' }); return; }
+      const observed = (await latestCampaignStates(store.id, campaign.id)).get(campaign.id);
+      const status = latestCampaignStatus(platform, campaign.status, campaign.observedAt, observed);
+      if (status !== campaign.status && observed) campaign = { ...campaign, status, observedAt: observed.at.toISOString() };
     }
     const operation = campaignCommand(platform, body, campaign);
     if (!operation) { res.status(400).json({ error: 'Проверьте параметры. Это действие может быть недоступно для выбранной кампании.' }); return; }
