@@ -51,6 +51,21 @@ async function lockSchedule<T>(platform: SchedulePlatform, connectionId: number,
   }
 }
 
+export async function saveCampaignSchedule(platform: SchedulePlatform, connectionId: number, campaignId: string,
+  hours: number[], enabled: boolean, earlyMinutes: CampaignEarlyMinutes) {
+  const table = campaignScheduleTable(platform);
+  const ozon = platform === 'ozon';
+  const { rows: [saved] } = await pool.query<{ hours: number[]; enabled: boolean; early_start_minutes: CampaignEarlyMinutes; updated_at: Date }>(`
+    INSERT INTO ${table}(connection_id,campaign_id,hours,enabled,early_start_minutes${ozon ? ',early_start' : ''})
+    VALUES($1,$2,$3,$4,$5::smallint${ozon ? ',$5::smallint > 0' : ''})
+    ON CONFLICT(connection_id,campaign_id) DO UPDATE SET hours=EXCLUDED.hours,enabled=EXCLUDED.enabled,
+      early_start_minutes=EXCLUDED.early_start_minutes,updated_at=now(),next_at=now(),detail=NULL
+      ${ozon ? ',early_start=EXCLUDED.early_start' : ''}
+    RETURNING hours,enabled,early_start_minutes,updated_at
+  `, [connectionId, campaignId, hours, enabled, earlyMinutes]);
+  return saved!;
+}
+
 export async function disableCampaignSchedule(platform: SchedulePlatform, connectionId: number, campaignId: string) {
   await pool.query(`UPDATE ${campaignScheduleTable(platform)} SET enabled=false,updated_at=now(),
     detail='Автоуправление выключено ручной командой.' WHERE connection_id=$1 AND campaign_id=$2 AND enabled`, [connectionId, campaignId]);
