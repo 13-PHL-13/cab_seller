@@ -139,7 +139,8 @@
   .prototype-dashboard .store-finance-mobile-bars{display:grid;gap:10px;list-style:none;margin:12px 0;padding:0}
   .prototype-dashboard .store-finance-mobile-bars li>div:first-child{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:4px}
   .prototype-dashboard .store-finance-mobile-bars strong{color:var(--ink);white-space:nowrap;font-variant-numeric:tabular-nums}
-  .prototype-dashboard .store-finance-mobile-track{height:5px;background:#eaf1ed;border-radius:4px}
+  .prototype-dashboard .store-finance-mobile-track{height:9px;background:#eaf1ed;border-radius:4px}
+  .prototype-dashboard .store-finance-mobile-track.is-total{height:2px;margin-block:4px}
   .prototype-dashboard .store-finance-mobile-track span{display:block;height:100%;background:#85aa98;border-radius:4px}
   .prototype-dashboard .store-finance-mobile-track .is-revenue{background:#2f7a6a}
 }

@@ -4,6 +4,7 @@ import { Link } from 'wouter';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import DashboardChart, { Change } from '@/components/DashboardChart';
 import { type SupportShare, type SupportView, supportRequest, formatSupportDate } from '../lib/support-api';
+import { sectionNames } from '../lib/support-engagement';
 import './support.css';
 
 type SupportUser = { id: string; email: string; status: string; createdAt: string; verifiedAt: string | null; lastLoginAt: string | null };
@@ -91,6 +92,89 @@ function SupportActivity({ period }: { period: number }) {
   </section>;
 }
 
+type Engagement = {
+  today: string; startedOn: string | null; total: number; previous: number; users: number; activeDays: number;
+  sections: Array<{ section: string; seconds: number; previous: number; users: number }>;
+  days: Array<{ date: string; seconds: number }>;
+};
+
+const periodOptions = [{ value: '7', label: '7 дней' }, { value: '30', label: '30 дней' }, { value: '90', label: '90 дней' }];
+const hourFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
+function duration(seconds: number) {
+  if (seconds < 60) return counts.format(Math.round(seconds)) + ' с';
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? counts.format(minutes) + ' мин' :
+    counts.format(Math.floor(minutes / 60)) + ' ч' + (minutes % 60 ? ' ' + minutes % 60 + ' мин' : '');
+}
+
+function SupportEngagement({ period, userId }: { period: string; userId?: string }) {
+  const [data, setData] = useState<Engagement>();
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams({ period, ...(userId ? { user: userId } : {}) });
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      void supportRequest<Engagement>('/users/engagement?' + params, { signal: controller.signal })
+        .then(value => { if (!controller.signal.aborted) { setData(value); setError(false); } })
+        .catch(() => { if (!controller.signal.aborted) setError(true); });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 60_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [period, userId]);
+
+  const length = Number(period);
+  const dates = data ? Array.from({ length }, (_, index) => offsetDay(data.today, index + 1 - length)) : [];
+  const comparable = !!(data?.startedOn && dates.length && data.startedOn < offsetDay(dates[0], -length));
+  const byDate = new Map(data?.days.map(day => [day.date, day.seconds]));
+  const secondsOn = (date: string) => data?.startedOn && date >= data.startedOn ? byDate.get(date) ?? 0 : null;
+  const minutesOn = (date: string) => {
+    const seconds = secondsOn(date);
+    return seconds === null ? null : seconds === 0 ? 0 : Math.max(1, Math.round(seconds / 60));
+  };
+  return <section className="card support-card support-activity">
+    <h2>{userId ? 'Время пользователя в кабинете' : 'Время в кабинете по разделам'}</h2>
+    <p className="support-muted">Считаем время в активной вкладке до минуты без действий. Время Екатеринбурга.</p>
+    {error && <p role="status" className="support-muted">Не удалось обновить время в кабинете.</p>}
+    {!data && !error && <p role="status">Загружаем время в кабинете…</p>}
+    {data && (!data.startedOn || !data.total) && <p className="support-muted">За этот период время ещё не зафиксировано.</p>}
+    {data?.startedOn && <p className="support-muted">Сбор с {formatSupportDate(data.startedOn + 'T12:00:00+05:00').split(',')[0]}.</p>}
+    {data && data.total > 0 && <>
+      <div className="support-engagement-totals">
+        <p><small>Активное время · {period} дн.</small><strong>{duration(data.total)}</strong>
+          {comparable && data.previous > 0 && <Change value={data.total} previous={data.previous} />}</p>
+        {userId ? <p><small>Дни с активностью</small><strong>{counts.format(data.activeDays)}</strong></p> : <>
+          <p><small>Аккаунты с учтённым временем</small><strong>{counts.format(data.users)}</strong></p>
+          <p><small>В среднем на аккаунт</small><strong>{duration(data.total / data.users)}</strong></p>
+        </>}
+      </div>
+      <div className="prototype-dashboard"><DashboardChart title="Активное время по дням, мин" dates={dates} metricOnly bar
+        series={[
+          { key: 'minutes', label: 'Активное время, мин', color: '#227c70', values: dates.map(minutesOn) },
+          ...(comparable ? [{ key: 'previous', label: 'Предыдущий период, мин', color: '#92a49f', previous: true,
+            values: dates.map(date => minutesOn(offsetDay(date, -length))) }] : []),
+        ]} /></div>
+      <SortableTable label="Активное время по разделам" rows={data.sections.filter(row => row.seconds > 0 || (comparable && row.previous > 0))}
+        rowKey={row => row.section} columns={[
+          { key: 'name', title: 'Раздел', value: row => sectionNames[row.section] ?? row.section },
+          { key: 'time', title: 'Активное время', value: row => row.seconds, numeric: true, render: row => duration(row.seconds) },
+          { key: 'share', title: 'Доля времени', value: row => row.seconds, numeric: true,
+            render: row => hourFormat.format(row.seconds * 100 / data.total) + '%' },
+          ...(!userId ? [{ key: 'users', title: 'Пользователи', value: (row: Engagement['sections'][number]) => row.users, numeric: true,
+            render: (row: Engagement['sections'][number]) => counts.format(row.users) }] : []),
+          ...(comparable ? [{ key: 'prior', title: 'Прошлый период и изменение', value: (row: Engagement['sections'][number]) => row.seconds - row.previous, numeric: true,
+            render: (row: Engagement['sections'][number]) => <>{duration(row.previous)} {row.previous > 0 && <Change value={row.seconds} previous={row.previous} />}</> }] : []),
+        ]} />
+    </>}
+  </section>;
+}
+
 export function SupportViews({ views }: { views: SupportView[] }) {
   if (views.length === 0) return <p className="support-muted">Снимки пока не открывали.</p>;
   return <ul className="support-history">
@@ -127,6 +211,9 @@ export function SupportRegistry() {
 
   return <div className="support-page">
     <header className="support-heading"><h1>Пользователи</h1><Link href="/support" className="btn">К поддержке</Link></header>
+    <label className="support-engagement-period">Период сводки <select className="input" value={period} onChange={event => setPeriod(event.target.value)}>
+      {periodOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+    </select></label>
     {error && <p role="alert" className="support-error">{error}</p>}
     <div className="support-stats">
       <section className="card support-card"><h2>Всего аккаунтов</h2><strong>{data ? counts.format(data.totals.total) : '—'}</strong></section>
@@ -134,15 +221,13 @@ export function SupportRegistry() {
       <section className="card support-card"><h2>Из них подтвердили почту</h2><strong>{data ? counts.format(data.totals.confirmed) : '—'}</strong></section>
     </div>
     <SupportActivity key={period} period={Number(period)} />
+    <SupportEngagement key={period} period={period} />
     <section className="card support-card">
       <div className="support-filters">
         <form onSubmit={find}><label>Поиск по email<input className="input" type="search" maxLength={254} value={search} onChange={event => setSearch(event.target.value)} /></label>
           <button className="btn">Найти</button>
           {query && <button className="btn" type="button" onClick={() => { setSearch(''); setQuery(''); setPage(0); }}>Сбросить</button>}
         </form>
-        <label>Период сводки<select className="input" value={period} onChange={event => setPeriod(event.target.value)}>
-          <option value="7">7 дней</option><option value="30">30 дней</option><option value="90">90 дней</option>
-        </select></label>
       </div>
       {!data && !error && <p role="status" className="support-muted">Загружаем пользователей…</p>}
       {data && <>
@@ -166,6 +251,7 @@ export function SupportRegistry() {
 
 export function SupportUserPage({ userId }: { userId: string }) {
   const [data, setData] = useState<UserDiagnosis | null>(null);
+  const [period, setPeriod] = useState('30');
   const [image, setImage] = useState<{ blob: Blob; screenshot: ActiveScreenshot } | null>(null);
   const [visibleImage, setVisibleImage] = useState<string | null>(null);
   const [loadingImage, setLoadingImage] = useState(false);
@@ -225,6 +311,10 @@ export function SupportUserPage({ userId }: { userId: string }) {
             </li>)}</ul>}
         </section>
       </div>
+      <label className="support-engagement-period">Период активности <select className="input" value={period} onChange={event => setPeriod(event.target.value)}>
+        {periodOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select></label>
+      <SupportEngagement key={period} period={period} userId={userId} />
       <section className="card support-card"><h2>Подключения магазинов</h2>
         {data.connections.length === 0 ? <p className="support-muted">Доступных магазинов нет.</p> :
           <SortableTable label="Подключения магазинов" rows={data.connections} rowKey={item => item.id}

@@ -124,6 +124,7 @@ export function makeRuntime(
     ]),
   );
   let financeRequest = 0;
+  let financeTimer: number | undefined;
   return {
     scopedKey: (k) => k,
     readScoped: (k) =>
@@ -148,8 +149,13 @@ export function makeRuntime(
     }),
     dispose: () => {
       disposed = true;
+      window.clearTimeout(financeTimer);
     },
-    loadFinance: async (period) => {
+    loadFinance: (period) => loadFinance(period),
+  };
+
+  async function loadFinance(period?: { from: string; to: string }, retries = 20): Promise<void> {
+      window.clearTimeout(financeTimer);
       const requestId = ++financeRequest;
       try {
         const response = await request<{
@@ -157,7 +163,8 @@ export function makeRuntime(
           to: string;
           sources: Record<
             string,
-            { revenue?: number; payout?: number; error?: string } | null
+            { revenue: number | null; payout: number | null; payoutRate: number | null;
+              coveredStoreDays: number; totalStoreDays: number; pending: boolean; error?: string } | null
           >;
         }>("/api/cogs/min-prices" + (period ? "?" + new URLSearchParams(period) : ""));
         if (requestId !== financeRequest || disposed) return;
@@ -166,14 +173,9 @@ export function makeRuntime(
           ["ozon", "ozon"],
         ]) {
           const s = response.sources[target];
-          const ready =
-            !!s &&
-            !s.error &&
-            typeof s.revenue === "number" &&
-            s.revenue > 0 &&
-            typeof s.payout === "number" &&
-            s.payout > 0 &&
-            s.payout <= s.revenue;
+          const ready = s?.payoutRate != null;
+          const partial = s && s.coveredStoreDays > 0 && s.coveredStoreDays < s.totalStoreDays;
+          const coverage = partial ? "Данные по магазинам и дням периода · " + s.coveredStoreDays + " из " + s.totalStoreDays + "." : "";
           finance[m] = {
             ...finance[m],
             period: response.from + "/" + response.to,
@@ -181,20 +183,20 @@ export function makeRuntime(
             to: response.to,
             periodLabel: `${formatDate(response.from)} — ${formatDate(response.to)}`,
             ready,
-            payouts: ready ? s!.payout : null,
-            revenue: ready ? s!.revenue : null,
-            message:
-              s?.error ??
-              (ready
-                ? "Выплаты и выручка загружены."
-                : "За этот период нет данных для расчёта цены."),
+            payouts: s?.payout ?? null,
+            revenue: s?.revenue ?? null,
+            message: [s?.error ?? (ready ? "Расчёт по начислениям после расходов площадки." :
+              "За этот период нет данных для расчёта цены."), coverage,
+              partial && ready ? "Цена рассчитана по доступной части периода." : "",
+              s?.pending && ready ? "Выгрузка обновляется." : ""].filter(Boolean).join(" "),
           };
         }
-        if (!disposed)
-          document.dispatchEvent(new CustomEvent("dashboard-finance-updated"));
+        document.dispatchEvent(new CustomEvent("dashboard-finance-updated"));
+        if (retries > 0 && Object.values(response.sources).some(source => source?.pending)) {
+          financeTimer = window.setTimeout(() => void loadFinance(period, retries - 1), 60_000);
+        }
       } catch (e) {
         if (!disposed && requestId === financeRequest) notify((e as Error).message, true);
       }
-    },
-  };
+  }
 }

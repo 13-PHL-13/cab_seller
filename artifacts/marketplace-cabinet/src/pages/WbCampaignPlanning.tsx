@@ -78,8 +78,8 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
     {counts && <HeatGrid label="Все заказы товаров кампании по часам">
       {(cell, day, hour) => {
         const count = counts[cell] ?? 0;
-        return <span key={cell} className="wb-heat-cell" title={`${day} ${timeLabel(hour)} · ${count} шт.`}
-          style={{ backgroundColor: count ? `rgba(25, 161, 105, ${0.40 + 0.48 * count / max})` : "#f1f6f3" }}>{count || "·"}</span>;
+        return <span key={cell} className="wb-heat-cell" data-has-orders={count > 0 || undefined} title={`${day} ${timeLabel(hour)} · ${count} шт.`}
+          style={{ backgroundColor: count ? `rgba(25, 161, 105, ${0.40 + 0.48 * count / max})` : "#f1f6f3" }}>{count || null}</span>;
       }}
     </HeatGrid>}
     {!!plan?.missingHours && <p className="card-sub">Без указанного часа заказа · {plan.missingHours} шт.</p>}
@@ -100,14 +100,17 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
       </div>}
       <HeatGrid label={ozon ? "Дни и часы работы кампании Ozon" : "Дни и часы работы кампании ВБ"}
         onGroupToggle={plan.editable && !busy ? toggleSlots : undefined} selected={selectedSet}>
-        {(cell, day, hour) => <button type="button" className="wb-heat-cell" key={cell}
-          aria-label={day + " " + timeLabel(hour) + (counts ? ", заказано " + (counts[cell] ?? 0) + " шт." : "")}
-          aria-pressed={selectedSet.has(cell)} disabled={busy || !plan.editable}
-          title={counts ? `${day} ${timeLabel(hour)} · заказано ${counts[cell] ?? 0} шт.` : undefined}
-          style={!selectedSet.has(cell) && counts?.[cell] ? { backgroundColor: `rgba(25, 161, 105, ${0.12 + 0.24 * counts[cell]! / max})` } : undefined}
-          onClick={() => toggleSlots([cell])}>
-          {counts ? counts[cell] ?? 0 : selectedSet.has(cell) ? "✓" : "·"}
-        </button>}
+        {(cell, day, hour) => {
+          const count = counts?.[cell] ?? 0;
+          const isSelected = selectedSet.has(cell);
+          const label = day + " " + timeLabel(hour) + (counts ? ", заказано " + count + " шт." : "");
+          return <button type="button" className="wb-heat-cell" key={cell} data-has-orders={count > 0 || undefined}
+            aria-label={label} aria-pressed={isSelected} disabled={busy || !plan.editable} title={label}
+            style={!isSelected && count ? { backgroundColor: `rgba(25, 161, 105, ${0.25 + 0.27 * count / max})` } : undefined}
+            onClick={() => toggleSlots([cell])}>
+            {count || (!counts && isSelected ? "✓" : null)}
+          </button>;
+        }}
       </HeatGrid>
       <div className="header-actions">
         {plan.editable && <button type="button" className="btn btn-primary" onClick={() => void save()}

@@ -1,0 +1,78 @@
+import { useEffect } from 'react';
+import { supportRequest } from './support-api';
+
+export const sectionNames: Record<string, string> = {
+  dashboard: 'Дашборд', sales: 'Продажи', 'abc-xyz': 'ABC/XYZ-анализ',
+  promotion: 'Продвижение и акции', campaigns: 'Рекламные кампании', actions: 'Акции', search: 'Поисковые запросы',
+  inbox: 'Отзывы и чаты', 'wb-auto-replies': 'Автоответы ВБ', products: 'Товары', catalog: 'Каталог',
+  prices: 'Цены', minimum: 'Себестоимость и минимальные цены', barcodes: 'Штрихкоды',
+  'photo-tests': 'Тест главного фото', inventory: 'Запасы и поставки', finance: 'Финансы', unit: 'Юнит-экономика',
+  quality: 'Качество и штрафы', events: 'События магазинов', settings: 'Подключения API', team: 'Компания и команда',
+  tasks: 'Поручения', support: 'Поддержка', chats: 'Чаты с ИИ', marketplaces: 'Маркетплейсы', invitations: 'Приглашения',
+};
+
+const subsections: Record<string, readonly string[]> = {
+  sales: ['abc-xyz'], promotion: ['campaigns', 'actions', 'search'], inbox: ['wb-auto-replies'],
+  products: ['catalog', 'prices', 'minimum', 'barcodes', 'photo-tests'], finance: ['unit'],
+};
+
+export function sectionForEngagement(path: string) {
+  const [, root, detail] = path.split(/[/?#]/);
+  if (!root) return 'dashboard';
+  if (root === 'marketplace') return 'marketplaces';
+  if (subsections[root]?.includes(detail)) return detail;
+  return Object.hasOwn(sectionNames, root) ? root : null;
+}
+
+const idleAfter = 60;
+const clock = () => Math.floor((performance.timeOrigin + performance.now()) / 1000);
+const isForeground = () => document.visibilityState === 'visible' && document.hasFocus();
+
+export function useSupportEngagement(path: string) {
+  const section = sectionForEngagement(path);
+  useEffect(() => {
+    if (!section) return;
+    let lastAction = clock();
+    let start: number | null = isForeground() ? lastAction : null;
+    const flush = () => {
+      if (start === null) return;
+      const end = Math.min(clock(), lastAction + idleAfter);
+      if (end <= start) return;
+      const from = Math.max(start, end - 30);
+      start = end;
+      void supportRequest('/engagement', { method: 'POST', keepalive: true,
+        body: JSON.stringify({ section, from, to: end }) }).catch(() => undefined);
+    };
+    const pause = () => { flush(); start = null; };
+    const interact = () => {
+      if (!isForeground()) return;
+      const now = clock();
+      if (now >= lastAction + idleAfter) pause();
+      lastAction = now;
+      start ??= now;
+    };
+    const onVisibility = () => { if (isForeground()) interact(); else pause(); };
+    const tick = () => {
+      if (!isForeground() || clock() >= lastAction + idleAfter) pause();
+      else flush();
+    };
+    const actions = ['pointerdown', 'keydown', 'scroll'] as const;
+    for (const event of actions) document.addEventListener(event, interact, { passive: true, capture: true });
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', interact);
+    window.addEventListener('blur', pause);
+    window.addEventListener('pagehide', pause);
+    window.addEventListener('pageshow', interact);
+    const timer = window.setInterval(tick, 20_000);
+    return () => {
+      pause();
+      window.clearInterval(timer);
+      for (const event of actions) document.removeEventListener(event, interact, true);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', interact);
+      window.removeEventListener('blur', pause);
+      window.removeEventListener('pagehide', pause);
+      window.removeEventListener('pageshow', interact);
+    };
+  }, [section]);
+}

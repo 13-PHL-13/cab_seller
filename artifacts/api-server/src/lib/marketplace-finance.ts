@@ -136,6 +136,20 @@ export function wbFinanceDays(input: unknown[], from: string, to: string): WbFin
   }));
 }
 
+export function matchedFinanceAmounts(days: ReadonlyArray<{ revenue: number | null; expenses: number | null }>) {
+  let revenueCents = 0;
+  let payoutCents = 0;
+  let coveredDays = 0;
+  for (const day of days) {
+    if (day.revenue == null || day.expenses == null || !Number.isFinite(day.revenue) || !Number.isFinite(day.expenses)) continue;
+    const revenue = Math.round(day.revenue * 100);
+    revenueCents += revenue;
+    payoutCents += revenue - Math.round(day.expenses * 100);
+    coveredDays++;
+  }
+  return { revenueCents, payoutCents, coveredDays };
+}
+
 export function aggregateWildberriesFinance(rows: unknown[]): WildberriesFinanceTotals {
   const totals: WildberriesFinanceTotals = {
     retailAmount: 0,

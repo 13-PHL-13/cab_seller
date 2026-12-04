@@ -107,6 +107,13 @@ export async function loadWbCatalogPrices(credentials: Record<string, string>, i
   }
 }
 
+export function ozonCatalogImages(item: Record<string, unknown>): string[] {
+  const primary = Array.isArray(item.primary_image) ? item.primary_image : [item.primary_image];
+  const urls = [...primary, ...array(item.images)]
+    .filter((image): image is string => typeof image === "string" && /^https?:\/\//i.test(image));
+  return [...new Set(urls)].slice(0, 5);
+}
+
 export async function loadProductsForImport(marketplace: "ozon" | "wildberries", credentials: Record<string, string>): Promise<ImportedMarketplaceProduct[]> {
   const result: ImportedMarketplaceProduct[] = [];
   if (marketplace === "ozon") {
@@ -128,9 +135,7 @@ export async function loadProductsForImport(marketplace: "ozon" | "wildberries",
         const sku = String(item["offer_id"] ?? "").trim();
         if (!sku) continue;
         const catalogSku = String(array(item["barcodes"])[0] ?? sku).trim().slice(0, 120) || sku;
-        const images = [...array(item["images"]), item["primary_image"]]
-          .filter((image): image is string => typeof image === "string" && /^https?:\/\//i.test(image))
-          .slice(0, 5);
+        const images = ozonCatalogImages(item);
         const price = String(record(item["price"])["price"] ?? item["price"] ?? "0").replace(/[^\d.]/g, "");
         result.push({ catalogSku, marketplaceSku: sku, externalProductId: String(item["sku"] ?? item["id"] ?? item["product_id"] ?? ""), productName: String(item["name"] ?? sku), brand: String(item["brand"] ?? ""), description: String(item["description"] ?? ""), images, price: /^\d{1,12}(?:\.\d{1,2})?$/.test(price) && (!item["currency_code"] || item["currency_code"] === "RUB") ? Number(price).toFixed(2) : "0.00", archived: item["is_archived"] === true || item["is_autoarchived"] === true, marketplaceData: JSON.stringify({ offerId: sku, ozonSku: item["sku"] ?? "", productId: item["id"] ?? item["product_id"] ?? "", barcode: catalogSku !== sku ? catalogSku : "", barcodes: array(item["barcodes"]).filter((value) => typeof value === "string" && value.trim()), attributes: item["attributes"] ?? [] }) });
       }

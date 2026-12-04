@@ -237,7 +237,7 @@ const ozonEntries = {
   questions: { title: 'Вопросы Ozon', access: 'Для загрузки вопросов Ozon через API нужна подписка с доступом к этому методу, например Premium Plus.' },
 } as const;
 
-export default function Inbox({ tab, ozon }: { tab?: Tab; ozon?: OzonTab }) {
+export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTab; replies?: boolean }) {
   const [, navigate] = useLocation();
   const search = new URLSearchParams(useSearch());
   const store = search.get('store') ?? '';
@@ -252,8 +252,8 @@ export default function Inbox({ tab, ozon }: { tab?: Tab; ozon?: OzonTab }) {
   }, [ozon]);
   return <div className="inbox-page">
     <div className="page-header">
-      <h1>{ozon ? ozonEntries[ozon].title : tab ? tabs[tab] : 'Отзывы и чаты'}</h1>
-      {!ozon && <label className="form-field"><span>Магазин ВБ</span>
+      <h1>{replies ? 'Автоответы ВБ на 5 звёзд' : ozon ? ozonEntries[ozon].title : tab ? tabs[tab] : 'Отзывы и чаты'}</h1>
+      {!ozon && !replies && <label className="form-field"><span>Магазин ВБ</span>
         <select value={store} onChange={event => navigate(tab ? url(tab, event.target.value)
           : '/inbox' + (event.target.value ? '?' + new URLSearchParams({ store: event.target.value }) : ''))}>
           <option value="">Все магазины ВБ</option>
@@ -262,13 +262,15 @@ export default function Inbox({ tab, ozon }: { tab?: Tab; ozon?: OzonTab }) {
         </select>
       </label>}
     </div>
-    {tab === 'feedbacks' && <WbReviewReplies stores={available} />}
-    {ozon ? <section className="card">
+    {tab === 'feedbacks' && <Link className="btn btn-card-action" href="/inbox/wb-auto-replies">Настроить автоответы ВБ на 5 звёзд →</Link>}
+    {replies ? <WbReviewReplies stores={available} /> : ozon ? <section className="card">
       <h2>Базовый тариф магазина на площадке Ozon</h2>
       <p>{ozonEntries[ozon].access}</p>
       <a className="btn btn-card-action" href="https://seller.ozon.ru/" target="_blank" rel="noreferrer">Открыть Ozon Seller <ExternalLink size={16} aria-hidden="true" /></a>
     </section> : tab ? <InboxList key={tab + store} tab={tab} store={store} /> : <>
-      <section><h2>ВБ</h2><Overview store={store} /></section>
+      <section><h2>ВБ</h2><Overview store={store} />
+        <Link className="btn btn-card-action" href="/inbox/wb-auto-replies">Автоответы ВБ на 5 звёзд →</Link>
+      </section>
       <section><h2>Ozon</h2>
         {(Object.keys(ozonEntries) as OzonTab[]).map(key => <article className="card" key={key}>
           <h3>{ozonEntries[key].title}</h3>

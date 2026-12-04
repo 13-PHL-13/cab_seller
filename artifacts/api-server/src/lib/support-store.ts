@@ -37,6 +37,21 @@ export async function ensureSupportSchema(): Promise<void> {
       );
       CREATE INDEX IF NOT EXISTS support_user_activity_last_seen_idx
         ON support_user_activity_days(last_seen_at);
+      CREATE TABLE IF NOT EXISTS support_engagement_windows (
+        activity_day date NOT NULL,
+        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        covered int4multirange NOT NULL DEFAULT '{}'::int4multirange,
+        PRIMARY KEY (activity_day, user_id)
+      );
+      CREATE TABLE IF NOT EXISTS support_engagement_sections (
+        activity_day date NOT NULL,
+        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        section text NOT NULL,
+        seconds integer NOT NULL CHECK (seconds BETWEEN 1 AND 86400),
+        PRIMARY KEY (activity_day, user_id, section)
+      );
+      CREATE INDEX IF NOT EXISTS support_engagement_sections_user_idx
+        ON support_engagement_sections(user_id, activity_day);
     `);
     await client.query('COMMIT');
   } catch (error) {
@@ -94,6 +109,80 @@ export async function loadSupportActivity(period: number) {
       coalesce((SELECT json_agg(daily ORDER BY date) FROM daily), '[]'::json) AS days
     FROM limits CROSS JOIN totals`, [period, supportActivityTimezone]);
   return result.rows[0];
+}
+
+export const engagementSections = [
+  'dashboard', 'sales', 'abc-xyz', 'promotion', 'campaigns', 'actions', 'search', 'inbox',
+  'wb-auto-replies', 'products', 'catalog', 'prices', 'minimum', 'barcodes', 'photo-tests',
+  'inventory', 'finance', 'unit', 'quality', 'events', 'settings', 'team', 'tasks',
+  'support', 'chats', 'marketplaces', 'invitations',
+] as const;
+
+export async function recordSupportEngagement(userId: string, section: string, from: number, to: number) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: windows } = await client.query<{ day: string; start: number; end: number }>(`
+      WITH sample AS (
+        SELECT to_timestamp($1) AT TIME ZONE $3 AS first, to_timestamp($2) AT TIME ZONE $3 AS last
+      )
+      SELECT day::date::text AS day,
+        extract(epoch FROM greatest(first, day) - day)::int AS start,
+        extract(epoch FROM least(last, day + interval '1 day') - day)::int AS end
+      FROM sample CROSS JOIN LATERAL generate_series(date_trunc('day', first), date_trunc('day', last), interval '1 day') days(day)
+      WHERE last > day ORDER BY day`, [from, to, supportActivityTimezone]);
+    for (const window of windows) {
+      await client.query(`
+        INSERT INTO support_engagement_windows(activity_day, user_id) VALUES($1,$2)
+        ON CONFLICT DO NOTHING`, [window.day, userId]);
+      const { rows: [previous] } = await client.query<{ covered: string }>(`
+        SELECT covered::text FROM support_engagement_windows WHERE activity_day=$1 AND user_id=$2 FOR UPDATE`, [window.day, userId]);
+      const { rows: [added] } = await client.query<{ seconds: number }>(`
+        SELECT coalesce(sum(upper(part) - lower(part)),0)::int AS seconds
+        FROM unnest(int4multirange(int4range($1,$2)) - $3::int4multirange) parts(part)`, [window.start, window.end, previous!.covered]);
+      if (!added?.seconds) continue;
+      await client.query(`
+        UPDATE support_engagement_windows SET covered=covered + int4multirange(int4range($3,$4))
+        WHERE activity_day=$1 AND user_id=$2`, [window.day, userId, window.start, window.end]);
+      await client.query(`
+        INSERT INTO support_engagement_sections(activity_day,user_id,section,seconds) VALUES($1,$2,$3,$4)
+        ON CONFLICT(activity_day,user_id,section) DO UPDATE SET seconds=support_engagement_sections.seconds+EXCLUDED.seconds`,
+      [window.day, userId, section, added.seconds]);
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
+}
+
+export async function loadSupportEngagement(period: number, userId?: string) {
+  const { rows: [data] } = await pool.query(`
+    WITH limits AS (
+      SELECT (now() AT TIME ZONE $2)::date AS today,
+        (SELECT min(activity_day) FROM support_engagement_sections) AS started
+    ), observations AS (
+      SELECT s.*, s.activity_day > today - $1::int AS current_period
+      FROM support_engagement_sections s, limits
+      WHERE s.activity_day > today - 2*$1::int AND s.activity_day <= today
+        AND ($3::uuid IS NULL OR s.user_id=$3::uuid)
+    ), sections AS (
+      SELECT section, coalesce(sum(seconds) FILTER (WHERE current_period),0)::float8 AS seconds,
+        coalesce(sum(seconds) FILTER (WHERE NOT current_period),0)::float8 AS previous,
+        count(DISTINCT user_id) FILTER (WHERE current_period)::int AS users
+      FROM observations GROUP BY section
+    ), days AS (
+      SELECT activity_day::text AS date, sum(seconds)::float8 AS seconds FROM observations GROUP BY activity_day
+    )
+    SELECT today::text, started::text AS "startedOn",
+      coalesce(sum(seconds) FILTER (WHERE current_period),0)::float8 AS total,
+      coalesce(sum(seconds) FILTER (WHERE NOT current_period),0)::float8 AS previous,
+      count(DISTINCT user_id) FILTER (WHERE current_period)::int AS users,
+      count(DISTINCT activity_day) FILTER (WHERE current_period)::int AS "activeDays",
+      coalesce((SELECT json_agg(sections ORDER BY seconds DESC, section) FROM sections),'[]'::json) AS sections,
+      coalesce((SELECT json_agg(days ORDER BY date) FROM days),'[]'::json) AS days
+    FROM limits LEFT JOIN observations ON true GROUP BY today, started`, [period, supportActivityTimezone, userId ?? null]);
+  return data;
 }
 
 export function recordSupportError(req: Request, status: number): Promise<unknown> | undefined {

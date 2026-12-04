@@ -3,7 +3,7 @@ import { pool } from '@workspace/db';
 import { json, Router, type IRouter, type Request } from 'express';
 import { requireUser } from '../middlewares/requireUser';
 import { isSupportId, isSupportOperator, readSupportScreenshot, SUPPORT_SCREENSHOT_HOURS } from '../lib/support-policy';
-import { loadSupportActivity, recordSupportActivity } from '../lib/support-store';
+import { engagementSections, loadSupportActivity, loadSupportEngagement, recordSupportActivity, recordSupportEngagement } from '../lib/support-store';
 import { requireSameOrigin } from './auth';
 
 const router: IRouter = Router();
@@ -29,6 +29,19 @@ router.get('/support', async (req, res) => {
 
 router.post('/support/activity', requireSameOrigin, async (req, res) => {
   await recordSupportActivity(req.userId!);
+  res.sendStatus(204);
+});
+
+router.post('/support/engagement', requireSameOrigin, json({ limit: '1kb' }), async (req, res) => {
+  const { section, from, to } = req.body ?? {};
+  const now = Math.floor(Date.now() / 1000);
+  if (!engagementSections.some(key => key === section) || !Number.isSafeInteger(from) || !Number.isSafeInteger(to) ||
+      to - from < 1 || to - from > 35 || from < now - 300 || to > now + 5) {
+    res.sendStatus(400);
+    return;
+  }
+  const end = Math.min(now, to);
+  if (end > from) await recordSupportEngagement(req.userId!, section, from, end);
   res.sendStatus(204);
 });
 
@@ -75,6 +88,12 @@ function registryPeriod(value: unknown) {
 
 router.get('/support/users/activity', async (req, res) => {
   res.json(await loadSupportActivity(registryPeriod(req.query.period)));
+});
+
+router.get('/support/users/engagement', async (req, res) => {
+  const user = req.query.user;
+  if (user !== undefined && !isSupportId(user)) { res.sendStatus(404); return; }
+  res.json(await loadSupportEngagement(registryPeriod(req.query.period), typeof user === 'string' ? user : undefined));
 });
 
 router.get('/support/users', async (req, res) => {

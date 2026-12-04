@@ -36,8 +36,9 @@ export default function WbReviewReplies({ stores }: { stores: { id: number; stor
     } catch (reason) { setError((reason as Error).message); }
     finally { setBusy(false); }
   }
-  return <details className="card" id="wb-review-auto-replies">
-    <summary><strong>Автоответы на 5 звёзд</strong> · {settings?.enabledAt ? "Включены" : settings ? "Выключены" : "Статус уточняется"}</summary>
+  return <section className="card" id="wb-review-auto-replies" aria-label="Настройки автоответов">
+    <h2>{settings?.enabledAt ? "Автоответы включены" : settings?.editable ? "Автоответы выключены" : error || settings ? "Статус недоступен" : "Проверяем статус…"}</h2>
+    <p className="card-sub">Для отправки нужен API-токен ВБ «Вопросы и отзывы» с правами чтения и записи.</p>
     <p className="card-sub">Для нового отзыва без ответа проверяем шаблон товара, затем магазина, затем общий. При скрытом имени подставим «Дорогой клиент».</p>
     {error && <p role="alert">{error}</p>}
     {message && <p role="status">{message}</p>}
@@ -62,5 +63,5 @@ export default function WbReviewReplies({ stores }: { stores: { id: number; stor
         <button type="submit" className="btn btn-primary" disabled={busy}>Сохранить настройки</button>
       </div>
     </form> : settings && <p className="card-sub">Настройки доступны владельцу и администратору.</p>}
-  </details>;
+  </section>;
 }

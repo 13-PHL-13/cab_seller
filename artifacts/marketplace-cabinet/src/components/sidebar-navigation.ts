@@ -28,13 +28,13 @@ export const SUB_NAV: Record<string, readonly Subsection[]> = {
   ],
   '/inbox': [
     ['/inbox/feedbacks', 'Отзывы ВБ', Star], ['/inbox/questions', 'Вопросы ВБ', CircleHelp],
-    ['/inbox/chats', 'Чаты ВБ', MessagesSquare],
+    ['/inbox/chats', 'Чаты ВБ', MessagesSquare], ['/inbox/wb-auto-replies', 'Автоответы ВБ на 5 звёзд', Star],
     ['/inbox/ozon-reviews', 'Отзывы Ozon', Star], ['/inbox/ozon-questions', 'Вопросы Ozon', CircleHelp],
   ],
   '/products': [
     ['/products/photo-tests', 'A/B-тест главного фото', ChartLine],
     ['/products/catalog', 'Каталог', Package],
-    ['/products/barcodes', 'Генератор штрихкодов ВБ и Ozon', Tag],
+    ['/products/barcodes', 'Штрихкоды товаров', Tag],
     ['/products/prices', 'Цены', Tag], ['/products/minimum', 'Себестоимость и минимальные цены', Calculator],
     ['/products/archive', 'Архив и корзина', Archive],
     ['/products/documents', 'Документы', FileText], ['/products/documents/brands', 'Права на бренд', FileText],
