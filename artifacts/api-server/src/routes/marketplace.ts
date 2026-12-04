@@ -728,17 +728,25 @@ async function photoStores(req: import('express').Request, storeId: number | nul
 }
 
 async function photoStock(connection: MarketplaceConnection) {
+  const ozon = connection.marketplace === 'ozon';
+  const platformStock = sharedPlatformStock(connection);
   const [report, sale] = await Promise.all([
-    sharedPlatformStock(connection),
-    connection.marketplace === 'ozon' ? sharedPlatformStock(connection, true).catch(() => undefined) : undefined,
+    ozon ? platformStock.catch(() => undefined) : platformStock,
+    ozon ? sharedPlatformStock(connection, true).catch(() => undefined) : undefined,
   ]);
   const inSale = sale && !sale.more && !sale.sync.stale ? platformStockAmounts(sale, connection.marketplace) : undefined;
-  return { amounts: platformStockAmounts(report, connection.marketplace), confirmed: !report.more && !report.sync.stale,
-    saleChecked: connection.marketplace !== 'ozon' || Boolean(inSale), inSale };
+  return { amounts: report ? platformStockAmounts(report, connection.marketplace) : new Map<string, number | null>(),
+    confirmed: Boolean(report && !report.more && !report.sync.stale), saleChecked: !ozon || Boolean(inSale), inSale };
 }
 
-function photoQuantity(stock: Awaited<ReturnType<typeof photoStock>>, listing: { campaignItemId: string | null; card: { sellerSku: string } }, ozon: boolean) {
-  return stock.amounts.get('sku:' + listing.campaignItemId) ?? (ozon ? stock.amounts.get('offer:' + listing.card.sellerSku) : null) ?? null;
+function photoAvailability(stock: Awaited<ReturnType<typeof photoStock>>, listing: { campaignItemId: string | null; card: { sellerSku: string } }, ozon: boolean) {
+  const offer = 'offer:' + listing.card.sellerSku;
+  const saleQuantity = ozon ? stock.inSale?.get(offer) : undefined;
+  return {
+    quantity: saleQuantity ?? stock.amounts.get('sku:' + listing.campaignItemId) ?? (ozon ? stock.amounts.get(offer) : null) ?? null,
+    confirmed: typeof saleQuantity === 'number' || stock.confirmed,
+    sale: !ozon || (stock.saleChecked ? Boolean(stock.inSale?.has(offer)) : null),
+  };
 }
 
 router.get('/marketplace/wb-photo-tests', async (req, res) => {
@@ -774,9 +782,7 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
         else if (!listing.campaignItemId) detail = 'Тест будет доступен после загрузки SKU товара Ozon.';
         else {
           const stock = await photoStock(store);
-          card.quantity = photoQuantity(stock, listing, ozon);
-          card.confirmed = stock.confirmed;
-          card.sale = !ozon || (stock.saleChecked ? Boolean(stock.inSale?.has('offer:' + listing.card.sellerSku)) : null);
+          Object.assign(card, photoAvailability(stock, listing, ozon));
         }
       } else detail = listing?.card.archived ? 'Для нового теста сначала восстановите карточку из архива.' : 'Карточка появится после загрузки каталога.';
     } catch (error) { detail = errorMessage(error); }
@@ -834,12 +840,12 @@ router.post('/marketplace/wb-photo-tests', requireSameOrigin, async (req, res, n
         const { card, productId, campaignItemId } = listing;
         if (!campaignItemId) { res.status(409).json({ error: 'Площадка пока не передала SKU товара.' }); return; }
         const stock = await photoStock(store);
-        const quantity = photoQuantity(stock, listing, ozon);
-        if (!stock.confirmed || quantity === null || quantity <= 0) {
-          res.status(409).json({ error: quantity === 0 && stock.confirmed ? 'Товара нет на складах площадки.' : 'Дождитесь подтверждения остатка на складах площадки.' }); return;
+        const { quantity, confirmed, sale } = photoAvailability(stock, listing, ozon);
+        if (!confirmed || quantity === null || quantity <= 0) {
+          res.status(409).json({ error: quantity === 0 && confirmed ? 'Товара нет на складах площадки.' : 'Дождитесь подтверждения остатка на складах площадки.' }); return;
         }
-        if (ozon && (!stock.saleChecked || !stock.inSale?.has('offer:' + card.sellerSku))) {
-          res.status(409).json({ error: stock.saleChecked ? 'Карточка Ozon сейчас вне продажи.' : 'Ozon ещё проверяет статус товара.' }); return;
+        if (!sale) {
+          res.status(409).json({ error: sale === false ? 'Карточка Ozon сейчас вне продажи.' : 'Ozon ещё проверяет статус товара.' }); return;
         }
         const id = randomUUID();
         const result = await pool.query(`
