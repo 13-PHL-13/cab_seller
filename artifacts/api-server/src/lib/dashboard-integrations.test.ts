@@ -12,7 +12,7 @@ import { campaignActivityState, campaignEarlyMinutes, campaignOrderHours, campai
 import { photoCatalogCard, photoPlan, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
 import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat } from './ozon-photo-contract.ts';
 import { loadMarketplaceOrders, orderUnitsByDay, type OrderLine } from './marketplace-orders.ts';
-import { applyOzonTodayPostings } from './marketplace-data.ts';
+import { applyOzonPostings } from './marketplace-data.ts';
 
 test('confirmed postings fill a delayed Ozon chart without adding cancelled or duplicate lines', () => {
   const date = '2026-12-04';
@@ -22,12 +22,20 @@ test('confirmed postings fill a delayed Ozon chart without adding cancelled or d
     { source: 'Ozon FBS', lines: [], error: 'waiting' }], 'ozon', date, date);
   const point = { date, orders: 0, revenue: 0, units: 0, views: 0, cartAdds: 0, missing: { orders: false, revenue: false } };
   assert.equal(data.complete, false);
-  assert.equal(applyOzonTodayPostings(point, undefined, false, true, true), false);
+  const partial = { dayOpen: true, complete: false, analyticPresent: true, analyticStale: true };
+  assert.equal(applyOzonPostings(point, undefined, partial), false);
   assert.equal(point.missing.orders, true);
-  assert.equal(applyOzonTodayPostings(point, data.totals.get(date), false, true, true), true);
+  assert.equal(applyOzonPostings(point, data.totals.get(date), partial), true);
   assert.deepEqual([point.orders, point.revenue], [3, 450]);
-  assert.equal(applyOzonTodayPostings(point, { units: 2, amount: 350 }, true, true, false), false);
+  assert.equal(applyOzonPostings(point, { units: 2, amount: 350 }, { ...partial, complete: true, analyticStale: false }), false);
   assert.equal(point.orders, 3);
+
+  const previousDay = { ...point, orders: 0, revenue: 0, missing: { orders: false, revenue: false } };
+  const closed = { ...partial, dayOpen: false };
+  assert.equal(applyOzonPostings(previousDay, undefined, closed), false);
+  assert.equal(previousDay.missing.orders, false);
+  assert.equal(applyOzonPostings(previousDay, data.totals.get(date), closed), true);
+  assert.deepEqual([previousDay.orders, previousDay.revenue], [3, 450]);
 });
 
 test('non-ad photo tests pair weekdays and retain completely covered zero-order days', () => {
