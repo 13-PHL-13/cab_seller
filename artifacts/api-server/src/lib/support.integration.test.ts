@@ -19,7 +19,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   const { default: workspaceRouter } = await import('../routes/workspace.ts');
   const { ensureCollaborationSchema } = await import('./collaboration-schema.ts');
   const { campaignActivity, observeCampaignActivity, recordCampaignCommand } = await import('./campaign-activity.ts');
-  const { runDueCampaignSchedules } = await import('./campaign-schedule.ts');
+  const { runDueCampaignSchedules, saveCampaignSchedule } = await import('./campaign-schedule.ts');
   const { moscowHourSlot } = await import('./wb-campaign-planning.ts');
   const { encryptCredentials } = await import('./marketplace-credentials.ts');
   const host = express();
@@ -262,6 +262,24 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     assert.equal((await patch('client-fixture', { companyId: company, requestId: declinedId, decision: 'declined', resolution: 'Доступ пока не требуется.' })).status, 204);
     assert.equal((await requestsFor('outsider-fixture')).find(item => item.id === declinedId)?.status, 'declined');
     assert.equal((await currentAccess()).canSeeFinance, false);
+
+    await t.test('Ozon schedule persists the lead time and updates a saved plan', async () => {
+      const read = async () => (await pool.query(`
+        SELECT hours,enabled,early_start,early_start_minutes,detail,next_at<=now() AS due
+        FROM ozon_campaign_schedules WHERE connection_id=$1 AND campaign_id='501'
+      `, [store.id])).rows[0];
+
+      for (const lead of [15, 30, 45, 0] as const) {
+        const saved = await saveCampaignSchedule('ozon', store.id, '501', [8, 9, 10], true, lead);
+        assert.deepEqual(saved.hours, [8, 9, 10]);
+        assert.equal(saved.early_start_minutes, lead);
+        assert.deepEqual(await read(), {
+          hours: [8, 9, 10], enabled: true, early_start: lead > 0, early_start_minutes: lead, detail: null, due: true,
+        });
+      }
+      await saveCampaignSchedule('ozon', store.id, '501', [8], false, 0);
+      assert.deepEqual(await read(), { hours: [8], enabled: false, early_start: false, early_start_minutes: 0, detail: null, due: true });
+    });
 
     await t.test('WB scheduler starts and pauses campaigns under shared request limits', async scheduleTest => {
       await pool.query('ALTER TABLE marketplace_sync_jobs ADD COLUMN revision text, ADD COLUMN generation timestamptz');

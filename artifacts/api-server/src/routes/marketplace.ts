@@ -18,7 +18,7 @@ import { routerBalance } from '../lib/ai-balance';
 import { completedFinanceWindows, dashboardWindow, dashboardStoreData } from '../lib/dashboard-layout';
 import { applyWbOrderFeed, wbOrderFeedWindow, type loadWbOrderFeed, type OrderSource } from '../lib/marketplace-orders';
 import { campaignEarlyMinutes, campaignOrderHours, campaignScheduleHours, latestCampaignStatus, ozonPlanningWindow, type CampaignEarlyMinutes } from '../lib/wb-campaign-planning';
-import { campaignEarlyMinutesSql, campaignScheduleTable, canScheduleCampaign, disableCampaignSchedule, withCampaignScheduleLock, type SchedulePlatform } from '../lib/campaign-schedule';
+import { campaignEarlyMinutesSql, campaignScheduleTable, canScheduleCampaign, disableCampaignSchedule, saveCampaignSchedule, withCampaignScheduleLock, type SchedulePlatform } from '../lib/campaign-schedule';
 import { campaignActivity, isCampaignTimeCommand, latestCampaignStates, observeCampaignActivity, recordCampaignCommand } from '../lib/campaign-activity';
 import { PHOTO_BYTES, photoCatalogCard, photoHash, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
 import { ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
@@ -698,17 +698,9 @@ router.route('/marketplace/promotion/:planning/:campaignId')
           res.status(400).json({ error: 'Для автоуправления выберите часы и кампанию, которую можно переключать.' }); return;
         }
         const nextMinutes = earlyMinutes ?? previous?.early_minutes ?? 0;
-        const ozon = platform === 'ozon';
-        const { rows: [saved] } = await pool.query<{ hours: number[]; enabled: boolean; early_start_minutes: CampaignEarlyMinutes; updated_at: Date }>(`
-          INSERT INTO ${table}(connection_id,campaign_id,hours,enabled,early_start_minutes${ozon ? ',early_start' : ''})
-          VALUES($1,$2,$3,$4,$5${ozon ? ',$5>0' : ''})
-          ON CONFLICT(connection_id,campaign_id) DO UPDATE SET hours=EXCLUDED.hours,enabled=EXCLUDED.enabled,
-            early_start_minutes=EXCLUDED.early_start_minutes,updated_at=now(),next_at=now(),detail=NULL
-            ${ozon ? ',early_start=EXCLUDED.early_start' : ''}
-          RETURNING hours,enabled,early_start_minutes,updated_at
-        `, [...args, hours, nextEnabled, nextMinutes]);
-        res.json({ schedule: saved!.hours, enabled: saved!.enabled, earlyMinutes: saved!.early_start_minutes,
-          earlyStart: Boolean(saved!.early_start_minutes), updatedAt: saved!.updated_at, scheduleDetail: null });
+        const saved = await saveCampaignSchedule(platform, connection.id, campaign.id, hours, nextEnabled, nextMinutes);
+        res.json({ schedule: saved.hours, enabled: saved.enabled, earlyMinutes: saved.early_start_minutes,
+          earlyStart: Boolean(saved.early_start_minutes), updatedAt: saved.updated_at, scheduleDetail: null });
       });
     } catch (error) {
       if (error instanceof SyncDeferred) { res.status(409).json({ error: 'Идёт сверка кампании. Повторите сохранение через минуту.' }); return; }
