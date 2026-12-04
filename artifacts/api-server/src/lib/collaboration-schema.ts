@@ -17,6 +17,18 @@ export async function ensureCollaborationSchema():Promise<void>{
      END IF;
    END $$;
    ALTER TABLE company_invitations ADD COLUMN IF NOT EXISTS email_sent_at timestamptz;
+   CREATE TABLE IF NOT EXISTS company_access_requests (
+     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+     membership_id uuid NOT NULL REFERENCES company_memberships(id) ON DELETE CASCADE,
+     reason text NOT NULL,
+     status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','declined')),
+     resolution text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     resolved_at timestamptz
+   );
+   CREATE INDEX IF NOT EXISTS company_access_requests_membership_idx ON company_access_requests (membership_id, created_at DESC);
+   CREATE UNIQUE INDEX IF NOT EXISTS company_access_requests_pending_idx ON company_access_requests (membership_id)
+     WHERE status = 'pending';
    CREATE INDEX IF NOT EXISTS company_invitations_inbox_idx ON company_invitations (email,expires_at);
    CREATE INDEX IF NOT EXISTS company_invitations_notices_idx ON company_invitations (created_by,accepted_at)
      WHERE accepted_at IS NOT NULL AND notified_at IS NULL;

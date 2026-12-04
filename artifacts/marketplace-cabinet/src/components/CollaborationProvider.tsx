@@ -14,7 +14,17 @@ export default function CollaborationProvider({children}:{children:ReactNode}){
   const member=ws.members.find(m=>m.userId===ws.currentUserId),allowed=ws.role==='owner'||ws.role==='admin'||member?.sections.includes('tasks');
   if(allowed){const result=await request<{tasks:Task[]}>('/api/tasks');setTasks(result.tasks);}else setTasks([]);
  },[]);
- useEffect(()=>{void refresh().catch(e=>setError(e.message));},[refresh]);
+ useEffect(() => {
+  let active = true;
+  function refreshVisible() {
+   if (document.hidden) return;
+   void refresh().then(() => { if (active) setError(''); }).catch(reason => { if (active) setError(reason.message); });
+  }
+  refreshVisible();
+  window.addEventListener('focus', refreshVisible);
+  const timer = window.setInterval(refreshVisible, 45_000);
+  return () => { active = false; window.removeEventListener('focus', refreshVisible); window.clearInterval(timer); };
+ }, [refresh]);
  const member=workspace?.members.find(m=>m.userId===workspace.currentUserId);
  const canCreate=!!workspace&&(workspace.role==='owner'||workspace.role==='admin'||!!member?.canIssueTasks);
  return <Context.Provider value={{workspace,tasks,error,refresh,openTask:setActive,createTask:(source)=>{setContext(source??null);setCreating(true);},canCreate}}>{children}<TaskDialogs context={context} task={tasks.find(t=>t.id===active)} creating={creating} close={()=>{setActive(null);setCreating(false);}} saved={async(id)=>{await refresh();setCreating(false);setActive(id);}} /></Context.Provider>;

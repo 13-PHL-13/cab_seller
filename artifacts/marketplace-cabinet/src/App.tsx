@@ -30,9 +30,9 @@ import TeamPage from '@/pages/Team';
 import TasksPage from '@/pages/Tasks';
 import SupportPage from '@/pages/Support';
 import { SupportRegistry, SupportUserPage } from '@/pages/SupportRegistry';
-import { getWorkspace, switchCompany } from '@/lib/workspace-api';
+import { switchCompany } from '@/lib/workspace-api';
 import { getMarketplaceStores } from '@/lib/marketplace-api';
-import type { Workspace } from '@/lib/workspace-api';
+
 import { ErrorBoundary } from '@/components/error-boundary';
 import { parentPage } from '@/lib/parent-page';
 import { supportRequest } from '@/lib/support-api';
@@ -92,6 +92,7 @@ function AccountMenu({ onLogout }: { onLogout: () => void }) {
       <ChevronDown size={14} aria-hidden="true" />
     </summary>
     <div className="account-menu-panel">
+      <Link href="/team?section=access" className="btn" onClick={() => { if (details.current) details.current.open = false; }}>Мой доступ</Link>
       <InvitationLink />
       <Link href={supportLink} className="btn" onClick={() => { if (details.current) details.current.open = false; }}><LifeBuoy size={16} aria-hidden="true" /> Поддержка</Link>
       <button type="button" className="btn" onClick={onLogout}><LogOut size={16} aria-hidden="true" /> Выйти</button>
@@ -121,7 +122,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   const sidebar = useRef<HTMLElement>(null);
   const main = useRef<HTMLElement>(null);
   const assistantButton = useRef<HTMLButtonElement>(null);
-  const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const workspace = collaboration.workspace;
   const [stores, setStores] = useState<Array<{ id: number; marketplace: string; storeName: string }>>([]);
   const [activeStoreId, setActiveStoreId] = useState(() => localStorage.getItem('navigator-active-store-id') ?? '');
   useEffect(() => {
@@ -180,7 +181,6 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
     requestAnimationFrame(() => opener.current?.focus({ preventScroll: true }));
   }
   useEffect(() => {
-    void getWorkspace().then(setWorkspace).catch(() => undefined);
     void getMarketplaceStores().then((result) => {
       setStores(result.stores);
       const selected = localStorage.getItem('navigator-active-store-id') ?? '';
@@ -214,8 +214,10 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   const canSeeFinance = elevated || Boolean(currentMember?.canSeeFinance);
   const subsections = useMemo(() => {
     const entries = branch?.href ? SUB_NAV[branch.href] : undefined;
-    return entries?.filter(([href]) => canSeeFinance || !['#finance-summary', '#stores-section'].includes(href)) ?? EMPTY_SUB_NAV;
-  }, [branch?.href, canSeeFinance]);
+    return entries?.filter(([href]) =>
+      (elevated || href !== '/team?section=invitations') &&
+      (canSeeFinance || !['#finance-summary', '#stores-section'].includes(href))) ?? EMPTY_SUB_NAV;
+  }, [branch?.href, canSeeFinance, elevated]);
   const currentSubsection = useCurrentSubsection(subsections, location, search, main);
   useEffect(() => {
     const panel = sidebar.current;
@@ -229,7 +231,8 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
     else if (bottom > panelBounds.bottom) panel.scrollTop += bottom - panelBounds.bottom + 4;
   }, [currentSubsection, mobile, open]);
   const renderNav = (items: NavItem[]) => items
-    .filter(({ sections }) => !sections || !workspace || elevated || sections.some(section => currentMember?.sections.includes(section)))
+    .filter(({ href, sections }) => !workspace || elevated || ((href !== '/finance' || canSeeFinance) &&
+      (!sections || sections.some(section => currentMember?.sections.includes(section)))))
     .map(({ href, aliases, label, icon: Icon }) => {
       const active = [href, ...(aliases ?? [])].some(path => path && isSidebarPath(location, path));
       const content = <><Icon size={17} aria-hidden="true" /><span className="sidebar-label">{label}</span>{href === '/tasks' && <span className="task-count">{receivedCount}</span>}</>;

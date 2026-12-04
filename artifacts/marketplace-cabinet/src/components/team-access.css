@@ -1,0 +1,73 @@
+.team-page { display: grid; gap: 16px; }
+.team-access-overview { min-width: 0; }
+.team-access-overview-head { display: flex; align-items: flex-start; gap: 10px; padding-bottom: 10px; }
+.team-access-overview-head p { margin: 3px 0 0; color: var(--text-muted, #4b625a); font-size: .88rem; }
+.team-access-role-icon { display: grid; place-items: center; flex: 0 0 38px; height: 38px; border-radius: 10px; color: #176755; background: #e2f1eb; }
+.team-access-facts { margin: 0; display: grid; gap: 0; }
+.team-access-facts div { padding: 9px 0; border-top: 1px solid var(--border, #dbe7e1); min-width: 0; }
+.team-access-facts dt { margin: 0 0 3px; font-weight: 650; font-size: .88rem; }
+.team-access-facts dd { margin: 0; font-size: .88rem; line-height: 1.5; overflow-wrap: anywhere; }
+.team-access-diff { margin: 0 0 14px; }
+.team-access-dialog {
+  box-sizing: border-box;
+  inline-size: min(1020px, calc(100vw - 32px));
+  max-block-size: min(900px, calc(100dvh - 32px));
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  color: var(--foreground, #122e26);
+  background: var(--card, white);
+  border: 1px solid var(--border, #dbe7e1);
+  border-radius: 18px;
+  box-shadow: 0 32px 80px #0e2e2840;
+}
+.team-access-dialog::backdrop { background: #12292380; }
+.team-access-form { display: flex; flex-direction: column; max-block-size: inherit; }
+.team-access-form > header, .team-access-form > footer { padding: 14px 22px; display: flex; gap: 10px; align-items: start; }
+.team-access-form > header { justify-content: space-between; border-bottom: 1px solid var(--border, #dbe7e1); }
+.team-access-form > header p { margin: 0 0 4px; overflow-wrap: anywhere; }
+.team-access-form > header h2 { margin: 0; font-size: clamp(1.25rem, 3vw, 1.6rem); }
+.team-access-form > footer { justify-content: flex-end; flex-wrap: wrap; border-top: 1px solid var(--border, #dbe7e1); }
+.team-access-form .btn { min-height: 42px; }
+.team-access-close { flex: 0 0 42px; padding-inline: 0; justify-content: center; }
+.team-access-dialog-body { overflow-y: auto; overflow-x: hidden; padding: 18px 22px; min-block-size: 0; overscroll-behavior: contain; }
+.team-access-config { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(250px, 1fr); gap: 18px; align-items: start; }
+.team-access-controls, .team-access-section-options, .team-access-role-options, .team-access-stores { display: grid; gap: 8px; min-width: 0; }
+.team-access-controls { gap: 16px; }
+.team-access-section-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.team-access-controls fieldset { display: grid; gap: 8px; min-width: 0; border: 0; padding: 0; margin: 0; }
+.team-access-controls legend { padding: 0; margin-block-end: 6px; font-weight: 700; }
+.team-access-choice { display: flex; gap: 9px; align-items: flex-start; min-height: 42px; padding: 8px 10px; border: 1px solid var(--border, #dbe7e1); border-radius: 9px; cursor: pointer; }
+.team-access-choice:has(:checked) { background: #f1f8f4; border-color: #9ac8b7; }
+.team-access-choice:has(:disabled) { cursor: default; background: #f7f8f7; }
+.team-access-choice input { flex: 0 0 16px; inline-size: 16px; block-size: 16px; margin: 3px 0 0; accent-color: #176755; }
+.team-access-choice strong, .team-access-choice small { display: block; }
+.team-access-choice small { color: var(--text-muted, #4b625a); font-size: .8rem; line-height: 1.4; }
+.team-access-choice span { min-width: 0; overflow-wrap: anywhere; }
+.team-access-email { display: grid; gap: 6px; min-width: 0; margin-block: 6px; font-weight: 650; }
+.team-access-email :is(input, textarea) { font-weight: 400; width: 100%; }
+.team-access-preview { position: sticky; top: 0; background: #f5faf7; padding: 12px; border: 1px solid var(--border, #dbe7e1); border-radius: 12px; }
+.team-access-preview h3 { margin: 0 0 10px; font-size: 1rem; }
+.team-access-hint { display: flex; align-items: start; gap: 7px; margin: 8px 0 0; font-size: .84rem; color: #62501e; }
+.team-access-hint svg { flex-shrink: 0; margin-top: 2px; }
+.team-access-request-note { margin: 0 0 14px; padding: 10px 12px; background: #eef7f2; border-radius: 10px; overflow-wrap: anywhere; }
+.team-access-request-note p { margin: 5px 0 0; white-space: pre-wrap; }
+.team-access-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr)); gap: 12px; }
+.team-access-person, .team-access-request { padding: 12px; border: 1px solid var(--border, #dbe7e1); border-radius: 12px; min-width: 0; }
+.team-access-person h3, .team-access-request h3 { margin: 0 0 5px; font-size: 1rem; overflow-wrap: anywhere; }
+.team-access-person p, .team-access-request p { margin: 4px 0; overflow-wrap: anywhere; }
+.team-access-request p { white-space: pre-wrap; }
+.team-access-person .header-actions, .team-access-request .header-actions { margin-top: 10px; }
+.team-access-state { font-size: .85rem; font-weight: 650; color: #305747; }
+.team-access-history { margin-block-start: 12px; }
+.team-access-history > div { margin-top: 10px; }
+@media (max-width: 740px) {
+  .team-access-config { grid-template-columns: minmax(0, 1fr); }
+  .team-access-preview { position: static; }
+}
+@media (max-width: 470px) {
+  .team-access-dialog { inline-size: calc(100vw - 12px); max-block-size: calc(100dvh - 12px); border-radius: 12px; }
+  .team-access-form > header, .team-access-form > footer, .team-access-dialog-body { padding-inline: 12px; }
+  .team-access-section-options { grid-template-columns: minmax(0, 1fr); }
+  .team-access-form > footer .btn { flex: 1 1 auto; }
+}

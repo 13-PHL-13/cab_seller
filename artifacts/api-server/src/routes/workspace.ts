@@ -1,23 +1,30 @@
-import { and, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { Router, type IRouter } from "express";
 import {
   db, companiesTable, companyInvitationsTable, companyMembershipsTable,
-  sessionsTable, usersTable,
+  marketplaceConnectionsTable, pool, sessionsTable, usersTable,
 } from "@workspace/db";
 import { createOpaqueToken, hashToken, normalizeEmail } from "../lib/auth";
 import { sendCompanyInvitationEmail } from "../lib/mailer";
 import { requireUser } from "../middlewares/requireUser";
 import { requireSameOrigin } from "./auth";
+import { accessRevision, accessValues, canChangeAccess, isAccessManager } from "../lib/workspace-access";
 
 const router: IRouter = Router();
 router.use("/workspace", requireUser);
-const SECTION_IDS = new Set(["dashboard", "marketplaces", "funnel", "analytics", "finance", "products", "tasks", "settings", "inbox", "inventory", "quality", "events"]);
+
 const INVITATION_TTL = 7 * 24 * 60 * 60_000;
 const invitationId = (id: string) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
 
 function userId(req: import("express").Request): string { return req.userId!; }
 function companyId(req: import("express").Request): string { return req.companyId!; }
-function isAdmin(req: import("express").Request): boolean { return req.companyRole === "owner" || req.companyRole === "admin"; }
+function isAdmin(req: import("express").Request): boolean { return isAccessManager(req.companyRole); }
+
+function companyStores(id: string) {
+  return db.select({ id: marketplaceConnectionsTable.id, storeName: marketplaceConnectionsTable.storeName,
+    marketplace: marketplaceConnectionsTable.marketplace }).from(marketplaceConnectionsTable)
+    .where(eq(marketplaceConnectionsTable.companyId, id)).orderBy(marketplaceConnectionsTable.storeName, marketplaceConnectionsTable.id);
+}
 
 router.get("/workspace", async (req, res, next) => {
   try {
@@ -25,7 +32,7 @@ router.get("/workspace", async (req, res, next) => {
       .from(companyMembershipsTable).innerJoin(companiesTable, eq(companiesTable.id, companyMembershipsTable.companyId))
       .where(eq(companyMembershipsTable.userId, userId(req))).orderBy(companiesTable.createdAt);
     const members = await db.select({
-      userId: companyMembershipsTable.userId, email: usersTable.email, role: companyMembershipsTable.role,
+      id: companyMembershipsTable.id, userId: companyMembershipsTable.userId, email: usersTable.email, role: companyMembershipsTable.role,
       sections: companyMembershipsTable.sections, storeAccess: companyMembershipsTable.storeAccess,
       canSeeFinance: companyMembershipsTable.canSeeFinance, canEditCogs: companyMembershipsTable.canEditCogs,
       canApprovePrices: companyMembershipsTable.canApprovePrices, canIssueTasks: companyMembershipsTable.canIssueTasks,
@@ -35,15 +42,108 @@ router.get("/workspace", async (req, res, next) => {
     const invitations = isAdmin(req) ? await db.select({
       id: companyInvitationsTable.id, email: companyInvitationsTable.email, role: companyInvitationsTable.role,
       sections: companyInvitationsTable.sections, storeAccess: companyInvitationsTable.storeAccess,
+      canSeeFinance: companyInvitationsTable.canSeeFinance, canEditCogs: companyInvitationsTable.canEditCogs,
+      canApprovePrices: companyInvitationsTable.canApprovePrices, canIssueTasks: companyInvitationsTable.canIssueTasks,
       expiresAt: companyInvitationsTable.expiresAt, createdAt: companyInvitationsTable.createdAt,
       acceptedAt: companyInvitationsTable.acceptedAt, revokedAt: companyInvitationsTable.revokedAt, emailSentAt: companyInvitationsTable.emailSentAt,
     }).from(companyInvitationsTable).where(and(
       eq(companyInvitationsTable.companyId, companyId(req)),
     )).orderBy(desc(companyInvitationsTable.createdAt)).limit(100) : [];
+    const actor = req.companyPermissions!;
+    const stores = (await companyStores(companyId(req))).filter(store => actor.storeAccess === "all" || actor.storeAccess.includes(String(store.id)));
+    res.setHeader("Cache-Control", "private, no-store");
     res.json({
       companies: rows.map(({ company, role }) => ({ id: company.id, name: company.name, role })),
-      activeCompanyId: companyId(req), currentUserId: userId(req), role: req.companyRole, members, invitations,
+      activeCompanyId: companyId(req), currentUserId: userId(req), role: req.companyRole, stores, invitations,
+      members: members.map(member => {
+        const { id, ...view } = member;
+        const canEditAccess = canChangeAccess(actor, member);
+        return { ...view, canEditAccess, accessRevision: canEditAccess ? accessRevision({ id, ...view }) : undefined };
+      }),
     });
+  } catch (error) { next(error); }
+});
+
+
+router.get("/workspace/access-requests", async (req, res, next) => {
+  try {
+    const manager = isAdmin(req);
+    const { rows } = await pool.query(
+      `SELECT r.id, m.user_id AS "userId", u.email, r.reason, r.status, r.resolution,
+          r.created_at AS "createdAt", r.resolved_at AS "resolvedAt"
+       FROM company_access_requests r JOIN company_memberships m ON m.id=r.membership_id
+       JOIN users u ON u.id=m.user_id
+       WHERE m.company_id=$1 AND (m.user_id=$3 OR ($2 AND
+         ($6 OR m.role IN ('lead','employee')) AND
+         ($4::boolean OR (jsonb_typeof(m.store_access)='array' AND m.store_access <@ $5::jsonb))))
+       ORDER BY (r.status='pending') DESC, r.created_at DESC LIMIT 100`,
+      [companyId(req), manager, userId(req), req.companyPermissions!.storeAccess === "all", JSON.stringify(req.companyPermissions!.storeAccess), req.companyRole === "owner"],
+    );
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ requests: rows });
+  } catch (error) { next(error); }
+});
+
+router.post("/workspace/access-requests", requireSameOrigin, async (req, res, next) => {
+  try {
+    if (req.body?.companyId !== companyId(req)) { res.status(409).json({ error: "Активная компания изменилась. Обновите страницу." }); return; }
+    const reason = typeof req.body.reason === "string" ? req.body.reason.trim().replaceAll("\0", "") : "";
+    if (reason.length < 5 || reason.length > 1000) {
+      res.status(400).json({ error: "Опишите нужный доступ и зачем он нужен. От 5 до 1000 символов." }); return;
+    }
+    const { rows } = await pool.query(
+      `INSERT INTO company_access_requests(membership_id, reason)
+       SELECT id, $3 FROM company_memberships WHERE company_id=$1 AND user_id=$2 AND role IN ('admin','lead','employee')
+       ON CONFLICT DO NOTHING RETURNING id`,
+      [companyId(req), userId(req), reason],
+    );
+    if (!rows.length) { res.status(409).json({ error: "Запрос уже ожидает рассмотрения или ваша роль изменилась. Обновите страницу." }); return; }
+    res.status(201).json({ id: rows[0].id });
+  } catch (error) { next(error); }
+});
+
+router.patch("/workspace/members/:userId/access", requireSameOrigin, async (req, res, next) => {
+  try {
+    if (!isAdmin(req)) { res.status(403).json({ error: "Изменять доступ могут владелец и администратор." }); return; }
+    if (req.body?.companyId !== companyId(req)) { res.status(409).json({ error: "Активная компания изменилась. Обновите страницу." }); return; }
+    const targetId = String(req.params.userId);
+    const raw = req.body;
+    const requestId = raw.requestId;
+    const decline = raw.decision === "declined";
+    if ((raw.decision !== undefined && !decline) || !invitationId(targetId) || (requestId !== undefined && (typeof requestId !== "string" || !invitationId(requestId))) ||
+        (decline && !requestId) || (!decline && !["employee", "lead", "admin"].includes(raw.role)) ||
+        (raw.resolution !== undefined && (typeof raw.resolution !== "string" || raw.resolution.length > 500))) {
+      res.status(400).json({ error: "Проверьте выбранного участника, роль и параметры запроса." }); return;
+    }
+    const result = await db.transaction(async tx => {
+      const locked = await tx.select().from(companyMembershipsTable)
+        .where(and(eq(companyMembershipsTable.companyId, companyId(req)), inArray(companyMembershipsTable.userId, [userId(req), targetId])))
+        .orderBy(companyMembershipsTable.userId).for("update");
+      const actor = locked.find(member => member.userId === userId(req));
+      const target = locked.find(member => member.userId === targetId);
+      if (!actor || !target || !canChangeAccess(actor, target) || (!decline && raw.role === "admin" && actor.role !== "owner")) {
+        return { status: 403, error: "У вас нет права менять доступ этого участника." };
+      }
+      if (!decline && raw.revision !== accessRevision(target)) {
+        return { status: 409, error: "Доступ уже изменился. Откройте свежие настройки и повторите." };
+      }
+      const currentStores = await tx.select({ id: marketplaceConnectionsTable.id }).from(marketplaceConnectionsTable)
+        .where(eq(marketplaceConnectionsTable.companyId, companyId(req)));
+      const values = decline ? null : accessValues(raw.permissions, actor, currentStores.map(store => String(store.id)), target);
+      if (!decline && !values) return { status: 400, error: "Проверьте магазины и дополнительные права, которые можете выдать." };
+      if (requestId) {
+        const decision = decline ? "declined" : "approved";
+        const resolved = await tx.execute(sql`
+          UPDATE company_access_requests SET status=${decision}, resolution=${raw.resolution?.trim() || null}, resolved_at=now()
+          WHERE id=${requestId} AND membership_id=${target.id} AND status='pending' RETURNING id
+        `);
+        if (!resolved.rows.length) return { status: 409, error: "Запрос уже рассмотрен. Обновите список." };
+      }
+      if (values) await tx.update(companyMembershipsTable).set({ ...values, role: raw.role }).where(eq(companyMembershipsTable.id, target.id));
+      return { status: 204 };
+    });
+    if (result.error) res.status(result.status).json({ error: result.error });
+    else res.sendStatus(204);
   } catch (error) { next(error); }
 });
 
@@ -121,9 +221,10 @@ router.post("/workspace/invitations", requireSameOrigin, async (req, res, next) 
         .where(and(eq(companyMembershipsTable.companyId, companyId(req)), eq(companyMembershipsTable.userId, existingUser.id))).limit(1);
       if (existingMembership) { res.status(409).json({ error: "Этот пользователь уже состоит в компании." }); return; }
     }
-    const permissions = req.body?.permissions && typeof req.body.permissions === "object" ? req.body.permissions as Record<string, unknown> : {};
-    const requestedSections = Array.isArray(permissions.sections) ? permissions.sections.filter((v): v is string => typeof v === "string" && SECTION_IDS.has(v)) : ["dashboard", "marketplaces", "funnel", "analytics", "products"];
-    const can = (key: string, ownerDefault = false) => req.companyRole === "owner" ? (typeof permissions[key] === "boolean" ? permissions[key] : ownerDefault) : Boolean(req.companyPermissions?.[key as keyof typeof req.companyPermissions] && permissions[key]);
+    if (req.body?.companyId !== undefined && req.body.companyId !== companyId(req)) {
+      res.status(409).json({ error: "Активная компания изменилась. Обновите страницу." }); return;
+    }
+    const permissions = req.body?.permissions;
     const token = createOpaqueToken();
     const expiresAt = new Date(Date.now() + INVITATION_TTL);
     const [company] = await db.select().from(companiesTable).where(eq(companiesTable.id, companyId(req))).limit(1);
@@ -137,16 +238,22 @@ router.post("/workspace/invitations", requireSameOrigin, async (req, res, next) 
         .where(and(eq(companyInvitationsTable.companyId, companyId(req)), eq(companyInvitationsTable.email, email),
           isNull(companyInvitationsTable.acceptedAt), isNull(companyInvitationsTable.revokedAt), gt(companyInvitationsTable.expiresAt, new Date()))).limit(1);
       if (pending) return null;
+      const [actor] = await tx.select().from(companyMembershipsTable).where(and(eq(companyMembershipsTable.companyId, companyId(req)),
+        eq(companyMembershipsTable.userId, userId(req)))).for("update");
+      if (!actor || !isAccessManager(actor.role) || (role === "admin" && actor.role !== "owner")) return "forbidden" as const;
+      const stores = await tx.select({ id: marketplaceConnectionsTable.id }).from(marketplaceConnectionsTable)
+        .where(eq(marketplaceConnectionsTable.companyId, companyId(req)));
+      const values = accessValues(permissions, actor, stores.map(store => String(store.id)));
+      if (!values) return "invalid_access" as const;
       const [created] = await tx.insert(companyInvitationsTable).values({
-      companyId: companyId(req), email, role, sections: requestedSections,
-      storeAccess: Array.isArray(permissions.storeAccess) ? permissions.storeAccess.filter((v): v is string => typeof v === "string") : "all",
-      canSeeFinance: can("canSeeFinance"), canEditCogs: can("canEditCogs"),
-      canApprovePrices: can("canApprovePrices"), canIssueTasks: can("canIssueTasks"),
+      companyId: companyId(req), email, role, ...values,
       tokenLimit: typeof permissions.tokenLimit === "number" && Number.isInteger(permissions.tokenLimit) && permissions.tokenLimit >= 0 ? permissions.tokenLimit : null,
       tokenHash: hashToken(token), expiresAt, createdBy: userId(req),
       }).returning({ id: companyInvitationsTable.id });
       return created;
     });
+    if (invitation === "forbidden") { res.status(403).json({ error: "У вас нет права выдать этот доступ." }); return; }
+    if (invitation === "invalid_access") { res.status(400).json({ error: "Проверьте магазины и дополнительные права, которые можете выдать." }); return; }
     if (invitation === "member") { res.status(409).json({ error: "Этот человек уже в команде. Его доступ можно посмотреть в списке участников." }); return; }
     if (!invitation) { res.status(409).json({ error: "Действующее приглашение уже есть. Его можно отправить повторно." }); return; }
     const link = `${(process.env.APP_ORIGIN ?? "").replace(/\/$/, "")}/invitations/accept?token=${encodeURIComponent(token)}`;
@@ -172,7 +279,30 @@ router.get("/workspace/invitations/:token", async (req, res) => {
   if (!invitation || normalizeEmail(invitation.invitation.email) !== normalizeEmail(req.userEmail ?? "")) {
     res.status(404).json({ error: "Приглашение недействительно, истекло или отправлено на другой email." }); return;
   }
-  res.json({ companyName: invitation.companyName, email: invitation.invitation.email, role: invitation.invitation.role });
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json(await invitationAccess(invitation));
+});
+
+async function invitationAccess({ invitation, companyName }: {
+  invitation: typeof companyInvitationsTable.$inferSelect; companyName: string;
+}) {
+  const { companyId, email, role, sections, storeAccess, canSeeFinance, canEditCogs, canApprovePrices, canIssueTasks } = invitation;
+  const stores = storeAccess === "all" ? [] : (await companyStores(companyId)).filter(store => storeAccess.includes(String(store.id)));
+  return { companyName, email, role, sections, storeAccess, stores, canSeeFinance, canEditCogs, canApprovePrices, canIssueTasks };
+}
+
+router.get("/workspace/invitation-inbox/:id/access", async (req, res, next) => {
+  try {
+    const id = String(req.params.id);
+    if (!invitationId(id)) { res.sendStatus(404); return; }
+    const [invitation] = await db.select({ invitation: companyInvitationsTable, companyName: companiesTable.name })
+      .from(companyInvitationsTable).innerJoin(companiesTable, eq(companiesTable.id, companyInvitationsTable.companyId))
+      .where(and(eq(companyInvitationsTable.id, id), eq(companyInvitationsTable.email, normalizeEmail(req.userEmail ?? "")),
+        gt(companyInvitationsTable.expiresAt, new Date()), isNull(companyInvitationsTable.acceptedAt), isNull(companyInvitationsTable.revokedAt)));
+    if (!invitation) { res.status(404).json({ error: "Приглашение больше недоступно." }); return; }
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json(await invitationAccess(invitation));
+  } catch (error) { next(error); }
 });
 
 async function acceptWorkspaceInvitation(req: import("express").Request, res: import("express").Response,
@@ -264,15 +394,23 @@ router.delete("/workspace/invitations/:id", async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-router.delete("/workspace/members/:userId", async (req, res, next) => {
+router.delete("/workspace/members/:userId", requireSameOrigin, async (req, res, next) => {
   try {
     if (!isAdmin(req)) { res.status(403).json({ error: "Недостаточно прав." }); return; }
-    if (req.params.userId === userId(req)) { res.status(400).json({ error: "Нельзя удалить себя из активной компании." }); return; }
-    const [target] = await db.select({ role: companyMembershipsTable.role }).from(companyMembershipsTable).where(and(
-      eq(companyMembershipsTable.companyId, companyId(req)), eq(companyMembershipsTable.userId, req.params.userId),
-    )).limit(1);
-    if (!target || target.role === "owner" || (target.role === "admin" && req.companyRole !== "owner")) { res.status(404).json({ error: "Участник не найден или недостаточно прав." }); return; }
-    await db.delete(companyMembershipsTable).where(and(eq(companyMembershipsTable.companyId, companyId(req)), eq(companyMembershipsTable.userId, req.params.userId)));
+    const targetId = String(req.params.userId);
+    if (targetId === userId(req)) { res.status(400).json({ error: "Нельзя удалить себя из активной компании." }); return; }
+    if (!invitationId(targetId)) { res.sendStatus(404); return; }
+    const removed = await db.transaction(async tx => {
+      const people = await tx.select().from(companyMembershipsTable)
+        .where(and(eq(companyMembershipsTable.companyId, companyId(req)), inArray(companyMembershipsTable.userId, [userId(req), targetId])))
+        .orderBy(companyMembershipsTable.userId).for("update");
+      const actor = people.find(person => person.userId === userId(req));
+      const target = people.find(person => person.userId === targetId);
+      if (!actor || !target || !canChangeAccess(actor, target)) return false;
+      await tx.delete(companyMembershipsTable).where(eq(companyMembershipsTable.id, target.id));
+      return true;
+    });
+    if (!removed) { res.status(403).json({ error: "У вас нет права удалить этого участника." }); return; }
     res.sendStatus(204);
   } catch (error) { next(error); }
 });
