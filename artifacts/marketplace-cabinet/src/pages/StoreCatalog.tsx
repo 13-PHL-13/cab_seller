@@ -249,6 +249,8 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
       <span>{card.sellerSku} {card.manual && <small>Связь задана вручную</small>}</span>
       {withStock && <span>Доступно {card.availableStock == null ? "—" : card.availableStock + " шт."}{card.stockPartial && card.availableStock != null && " · по доступным складам"}</span>}
       {url && <a href={url} target="_blank" rel="noopener noreferrer">Открыть на витрине ↗</a>}
+      {!card.archived && <Link className="btn btn-outline btn-sm" href={"/products/barcodes?" +
+        new URLSearchParams({ store: String(card.storeId), sku: card.sellerSku })}>Штрихкоды и этикетки</Link>}
       {data?.canEdit && !card.archived && /^[1-9]\d{0,15}$/.test(card.externalId) &&
         <Link className="btn btn-outline btn-sm" href={"/products/photo-tests?" + new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId })}>Сравнить два фото</Link>}
       {data?.canEdit && <button type="button" className="btn btn-outline btn-sm" onClick={() => { setInteractionError(""); setEdit({ card, type: "link", value: card.productId ?? "" }); }}>
@@ -264,14 +266,15 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
     const branches = [
       { title: "A/B-тест главного фото", path: "/products/photo-tests", detail: "Выберите товар и сравните два варианта по кликам и показам" },
       { title: "Каталог", path: "/products/catalog", detail: data ? groups.size + " товаров с карточками в магазинах" : "Карточки товаров и связи с каталогом" },
+      { title: "Генератор штрихкодов ВБ и Ozon", path: "/products/barcodes", detail: "Загрузка, выгрузка и печать этикеток" },
       ...(data?.canSeeFinance ? [{ title: "Цены", path: "/products/prices", detail: visible.filter(card => Number(card.sellerPrice) > 0).length + " карточек с ценой продавца" }] : []),
+      ...(data?.canSeeFinance ? [{ title: "Себестоимость и минимальные цены", path: "/products/minimum", detail: data.products.length + " товаров во внутреннем каталоге" }] : []),
       { title: "Архив и корзина", path: "/products/archive", detail: data ? data.cards.filter(card => card.archived).length + " скрытых карточек" : "Архив Ozon и корзина ВБ" },
       { title: "Документы", path: "/products/documents", detail: "Сертификаты и декларации на товары" },
       { title: "Права на бренд", path: "/products/documents/brands", detail: "Требования Ozon к подтверждению прав на бренды из каталога" },
-      ...(data?.canSeeFinance ? [{ title: "Себестоимость и минимальные цены", path: "/products/minimum", detail: data.products.length + " товаров во внутреннем каталоге" }] : []),
     ];
     return <div className="section-data-page">
-      <header className="page-header"><h1>Товары</h1></header>
+      <header className="page-header"><h1>Товары и цены</h1></header>
       {loadingError && <p role="alert">{loadingError}</p>}
       {branches.map(branch => <section className="card" key={branch.path}>
         <h2>{branch.title}</h2><p className="card-sub">{branch.detail}</p>

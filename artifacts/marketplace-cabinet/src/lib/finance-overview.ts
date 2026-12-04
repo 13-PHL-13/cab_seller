@@ -5,6 +5,8 @@ type Article = { key: string; title: string; amount: number };
 export type FinanceDay = {
   date: string; sales: number | null; returns: number | null; revenue: number | null; expenses: number | null; cost: number | null;
   estimatedCost?: number;
+  partialCost?: number;
+  referenceCost?: boolean;
   articles: Article[]; missingCost: { sku: string; date: string; quantity: number }[];
 };
 export type FinancePeriod = { days: FinanceDay[]; detail?: string; waiting?: boolean; sync?: { stale: boolean; state: string; updatedAt?: string } };
@@ -27,8 +29,15 @@ export function alignedFinanceResult(data: FinanceOverview, own: number | null =
   const complete = matched.length > 0 && matched.length === dates.size * data.shops.length;
   const cost = matched.length && matched.every(day => day.cost !== null) ? sumAmounts(matched.map(day => day.cost!)) : null;
   const ownIncluded = complete ? own : null;
-  const margin = revenue === null || expenses === null ? null : sumAmounts([revenue, -expenses, -(cost ?? 0), -(ownIncluded ?? 0)]);
-  return { revenue, expenses, cost, complete, ownIncluded, margin, days: new Set(matched.map(day => day.date)).size,
+  const available = matched.flatMap(day => {
+    const value = day.cost ?? day.partialCost ?? day.estimatedCost;
+    return value == null ? [] : [value];
+  });
+  const knownCost = available.length && (cost !== null || available.some(value => value !== 0) ||
+    matched.some(day => day.partialCost !== undefined)) ? sumAmounts(available) : null;
+  const margin = revenue === null || expenses === null ? null : sumAmounts([revenue, -expenses, -(knownCost ?? 0), -(ownIncluded ?? 0)]);
+  const missingCosts = new Set(matched.flatMap(day => day.missingCost?.map(item => item.sku) ?? []).filter(Boolean)).size;
+  return { revenue, expenses, cost, knownCost, missingCosts, complete, ownIncluded, margin, days: new Set(matched.map(day => day.date)).size,
     profitability: margin !== null && revenue !== null && revenue > 0 ? margin / revenue * 100 : null };
 }
 

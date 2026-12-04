@@ -1,0 +1,14 @@
+.label-tools { display: grid; gap: 1rem; }
+.label-entry {
+  border: 1px solid #cbded2;
+  border-radius: 12px;
+  display: grid;
+  gap: .75rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+  padding: .8rem;
+  margin-bottom: .75rem;
+}
+.label-entry label { display: grid; gap: .3rem; min-width: 0; }
+.label-entry input, .label-entry select { min-width: 0; width: 100%; }
+.label-file { display: grid; gap: .5rem; padding: 1rem; border: 1px dashed #527968; border-radius: 12px; }
+.label-file.is-dragging { outline: 2px solid #28715c; background: #edf6f1; }

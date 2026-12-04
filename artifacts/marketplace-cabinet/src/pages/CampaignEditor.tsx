@@ -98,9 +98,19 @@ function CampaignManagement(props: EditorProps & { commands: CampaignAction[]; i
   </section>;
 }
 
-function CampaignForm({ shop, campaign, onCreated, command }: EditorProps & { command: CampaignAction | "create" }) {
+export function InlineCampaignField(props: EditorProps & { command: CampaignAction; defaults?: { amount?: string; from?: string; to?: string; placement?: string; product?: string } }) {
+  return <details className="campaign-inline-field"><summary>{actions[props.command]}</summary>
+    <CampaignForm {...props} inline />
+  </details>;
+}
+
+function CampaignForm({ shop, campaign, onCreated, command, defaults, inline }: EditorProps & {
+  command: CampaignAction | "create";
+  defaults?: { amount?: string; from?: string; to?: string; placement?: string; product?: string };
+  inline?: boolean;
+}) {
   const wb = shop.marketplace === "wildberries";
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string[]>(defaults?.product ? [defaults.product] : []);
   const [zone, setZone] = useState("search-and-category");
   const [limitEnabled, setLimitEnabled] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -145,7 +155,7 @@ function CampaignForm({ shop, campaign, onCreated, command }: EditorProps & { co
   }
 
   return <form className="form-grid campaign-edit-form" onSubmit={submit}>
-      {campaign && <h4>{actionLabel}</h4>}
+      {campaign && !inline && <h4>{actionLabel}</h4>}
       {(command === "create" || command === "rename") && <label>Название <input name="title" maxLength={100} defaultValue={campaign?.name} required /></label>}
       {command === "create" && wb && <label>Оплата <select name="payment"><option value="cpc">За клик</option><option value="cpm">За показы</option></select></label>}
       {command === "create" && !wb && <>
@@ -164,16 +174,16 @@ function CampaignForm({ shop, campaign, onCreated, command }: EditorProps & { co
         <label><input type="checkbox" name="zones" value="recommendations" defaultChecked={campaign?.placements?.includes("recommendations") ?? false} /> Рекомендации</label>
       </fieldset>}
       {command === "add" && campaign && <CampaignPicker shop={shop} campaign={campaign} selected={selected} onSelect={setSelected} />}
-      {products && command !== "add" && (productChoices?.length ? <fieldset className="campaign-product-options">
+      {products && command !== "add" && !defaults?.product && (productChoices?.length ? <fieldset className="campaign-product-options">
         <legend>Товары кампании</legend>
         {productChoices.map(item => <label key={item.id}><input type="checkbox" name="selectedProduct" value={item.id} />
           <span>{item.title || item.sellerSku || item.id}{item.sellerSku && item.title && <small>{item.sellerSku}</small>}</span></label>)}
       </fieldset> : <label>{wb ? "Артикулы ВБ (nmID)" : "SKU Ozon"}
         <textarea name="products" placeholder="Через пробел или с новой строки" rows={3} required />
       </label>)}
-      {command === "dates" && <><label>Новая дата начала <input type="date" name="from" /></label><label>Новая дата окончания <input type="date" name="to" /></label></>}
+      {command === "dates" && <><label>Дата начала <input type="date" name="from" defaultValue={defaults?.from} /></label><label>Дата окончания <input type="date" name="to" defaultValue={defaults?.to} /></label></>}
       {command === "budget" && wb && <label>Источник средств <select name="funding"><option value="0">Счёт</option><option value="1">Баланс</option><option value="3">Бонусы</option></select></label>}
-      {command === "bid" && wb && <label>Место показов <select name="placement">
+      {command === "bid" && wb && <label>Место показов <select name="placement" defaultValue={defaults?.placement}>
         {bidPlacements.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>}
       {command === "daily-limit" && <>
@@ -182,14 +192,14 @@ function CampaignForm({ shop, campaign, onCreated, command }: EditorProps & { co
         </select></label>
         {limitEnabled && <label><input name="carryOver" type="checkbox" /> Переносить остаток на следующий день</label>}
       </>}
-      {topPosition ? <label>{amountLabel}<select name="amount">
+      {topPosition ? <label>{amountLabel}<select name="amount" defaultValue={defaults?.amount}>
         {["4", "12", "20", "30"].map(position => <option key={position}>{position}</option>)}
       </select></label> : (command === "budget" || command === "bid" || (command === "create" && !wb) ||
-        (command === "daily-limit" && limitEnabled)) && <label>{amountLabel}<input name="amount" inputMode="decimal" required /></label>}
+        (command === "daily-limit" && limitEnabled)) && <label>{amountLabel}<input name="amount" inputMode="decimal" defaultValue={defaults?.amount} required /></label>}
       {command === "add" && targetDrr && <label>{amountLabel} <input name="amount" inputMode="decimal" placeholder="По умолчанию у площадки" /></label>}
       {error && <p role="alert" className="info-banner">{error}</p>}
       {result && <p role="status">{result.message}</p>}
-      <button type="submit" className="btn btn-primary" disabled={busy || Boolean(result)}>{busy ? "Ждём ответ площадки…" : actionLabel}</button>
+      <button type="submit" className="btn btn-primary" disabled={busy || Boolean(result)}>{busy ? "Ждём ответ площадки…" : inline && !["start", "pause", "stop", "add", "remove"].includes(command) ? "Сохранить" : actionLabel}</button>
       {result?.accepted && result.campaignId && onCreated && <button type="button" className="btn btn-outline" onClick={() => onCreated(result.campaignId!)}>Открыть созданную кампанию</button>}
       {result && (campaign || result.campaignId === null) && <button type="button" className="btn btn-outline" onClick={() => setResult(undefined)}>Подготовить новое действие</button>}
     </form>;

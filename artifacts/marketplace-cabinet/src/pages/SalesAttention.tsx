@@ -12,6 +12,7 @@ type Group = {
   error?: string;
 };
 type Shop = { id: number; marketplace: string; name: string; groups: Group[]; error?: string; sync?: { stale: boolean };
+  missingCosts?: number; belowMinimum?: number;
   pickup?: { count: number | null; partial?: boolean; detail?: string } | null;
   placement?: { from?: string; to?: string; amount: number | null; detail?: string } | null };
 const title = (kind: Group["kind"]) => kind === "cancellations" ? "Отмены к рассмотрению" : "Возвраты к рассмотрению";
@@ -52,7 +53,7 @@ export default function SalesAttention({ dashboard, platform, store, financeAler
       requests: shop.groups.filter(group => !hasNoRequests(group)),
       clear: shop.groups.filter(hasNoRequests),
     })) ?? [];
-    const alerts = byStore.filter(({ shop, requests }) => requests.length || shop.error || shop.sync?.stale ||
+    const alerts = byStore.filter(({ shop, requests }) => requests.length || shop.error || shop.sync?.stale || shop.missingCosts || shop.belowMinimum ||
       (shop.placement && (shop.placement.amount !== 0 || shop.placement.detail)) ||
       (shop.pickup && (shop.pickup.count !== 0 || shop.pickup.partial)));
     const clear = byStore.filter(({ shop, clear }) => clear.length || shop.placement?.amount === 0 && !shop.placement.detail);
@@ -69,6 +70,13 @@ export default function SalesAttention({ dashboard, platform, store, financeAler
         <h3>{shopName(shop)}</h3>
         {shop.error && <p className="card-sub">{shop.error}</p>}
         {shop.sync?.stale && <p className="card-sub">Заявки обновляются.</p>}
+        {!!shop.missingCosts && <div className="attention-line">
+          <Link href={"/products/minimum?tab=upload&scope=" + (shop.marketplace === "wildberries" ? "wb" : "ozon")}>Укажите себестоимость товаров →</Link>
+          <span>Без себестоимости · {shop.missingCosts}</span>
+        </div>}
+        {!!shop.belowMinimum && <div className="attention-line">
+          <Link href="/products/minimum">Цена продавца ниже заданного минимума →</Link><span>Товаров · {shop.belowMinimum}</span>
+        </div>}
         {shop.placement && (shop.placement.amount !== 0 || shop.placement.detail) && <PlacementLine shop={shop} />}
         {shop.pickup && (shop.pickup.count !== 0 || shop.pickup.partial) && <div className="attention-line">
           <Link href={'/inventory?section=pickup-returns&store=' + shop.id}>Возвраты к получению →</Link>

@@ -11,6 +11,12 @@ const decimal = (v: unknown) =>
     ? v.length <= 50
     : typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 1e9;
 const scopes = new Set(["all", "wb", "ozon"]);
+function optionalDate(value: unknown): value is string {
+  if (value === "") return true;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value + "T00:00:00Z");
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
 export function validateCommerceState(kind: string, value: unknown): Obj {
   if (!object(value) || JSON.stringify(value).length > 2500000)
     throw Error("Некорректный или слишком большой расчёт.");
@@ -86,14 +92,17 @@ export function validateCommerceState(kind: string, value: unknown): Obj {
         !["quantity", "value"].includes(p.mode)
       )
         throw Error("Проверьте распределение расходов.");
-    for (const a of value.approvals)
+    for (const a of value.approvals) {
+      if (!object(a) || !text(a.sku) || !a.sku.trim() ||
+          !["wb", "ozon"].includes(a.market) || !nonnegative(a.cost) || !nonnegative(a.price))
+        throw Error("Проверьте выбранную минимальную цену.");
+      if (a.source === "manual") {
+        if (a.price <= 0 || !optionalDate(a.from) || !optionalDate(a.to) || (a.from && a.to && a.from > a.to))
+          throw Error("Проверьте сумму и период действия минимальной цены.");
+        continue;
+      }
       if (
-        !object(a) ||
-        !text(a.sku) ||
-        !["wb", "ozon"].includes(a.market) ||
         ![5, 8, 10, 15, 20, 25, 30, 35, 40].includes(a.markup) ||
-        !nonnegative(a.cost) ||
-        !nonnegative(a.price) ||
         !nonnegative(a.payouts) ||
         !nonnegative(a.revenue) ||
         a.revenue <= 0 ||
@@ -102,6 +111,7 @@ export function validateCommerceState(kind: string, value: unknown): Obj {
         !text(a.period, 50)
       )
         throw Error("Проверьте выбранную минимальную цену.");
+    }
     return {
       version: 2,
       scope: value.scope,

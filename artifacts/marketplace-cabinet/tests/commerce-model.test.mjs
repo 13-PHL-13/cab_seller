@@ -4,6 +4,8 @@ import {validateImport,parseCsv,effectiveCost,mergeCosts,allocateDelivery,calcul
 import {validateManualImport,MANUAL_HEADERS,priceCosts} from '../src/commerce/costs-manual.js';
 import {unitRows,summarize,groupKey,setMatch,detachMatch,dateRange,exportRows} from '../src/commerce/unit-model.js';
 import {xlsxBytes} from '../src/commerce/unit-xlsx.js';
+import {costTemplateRows, validateCatalogCostImport} from '../src/commerce/costs-catalog.js';
+import {labelModules} from '../src/lib/label-barcode.ts';
 test('import preserves leading zeros and a genuine zero; errors prevent partial application',()=>{
  const result=validateImport(parseCsv('\uFEFFАртикул продавца;Себестоимость\n0001;0\n"A;2";"1 200,50"'));
  assert.deepEqual(result.items,[{sku:'0001',cost:0},{sku:'A;2',cost:1200.5}]);
@@ -20,6 +22,42 @@ test('allocation reconciles cents, quantity and value; blank draft rows do not b
  const result=calculateAllocatedBatch(rows,COMPONENTS,{labels:{total:90,mode:'quantity'},bags:{total:60,mode:'value'}});
  assert.deepEqual(result.map(r=>r.unitCost),[140,470]);assert.equal(result.reduce((n,r)=>n+r.batchCost,0),750);
  assert.throws(()=>calculateAllocatedBatch([{id:'x',sku:'x',qty:1,values:{purchase:0}}],COMPONENTS,{delivery:{total:10,mode:'value'}}));
+});
+test('the unit price sums displayed amounts and an empty expense does not erase other allocations', () => {
+  const rows = [{ id: 'x', sku: 'x', qty: 20, values: { purchase: 343.04 } }];
+  const pools = Object.fromEntries(Object.entries({
+    labels: 492.74, bags: 601.34, fulfillment: 793.17, delivery: 574.32,
+  }).map(([key, total]) => [key, { total, mode: 'quantity' }]));
+  const [result] = calculateAllocatedBatch(rows, COMPONENTS, pools);
+  assert.equal(result.unitCost, 466.13);
+  assert.equal(result.batchCost, 9322.37);
+  pools.delivery.total = '';
+  const [withoutDelivery] = calculateAllocatedBatch(rows, COMPONENTS, pools);
+  assert.equal(withoutDelivery.unitCost, 437.41);
+  assert.equal(withoutDelivery.unitShares.delivery, 0);
+});
+
+test('cost templates preserve codes and import rejects inconsistent or ambiguous identities', () => {
+  const catalog = [
+    { sku: '0001', name: 'Коврик', wb: ['001'], ozon: ['A'], markets: ['wb', 'ozon'] },
+    { sku: '0002', name: 'Коврик', wb: ['002'], ozon: [], markets: ['wb'] },
+  ];
+  const [headers, first, second] = costTemplateRows(catalog);
+  assert.equal(first[0], '0001');
+  assert.deepEqual(validateCatalogCostImport([headers, [...first.slice(0, -1), 0], second], catalog).items, [{ sku: '0001', cost: 0 }]);
+  assert.equal(validateCatalogCostImport([['Наименование товара', 'Себестоимость'], ['Коврик', '12,50']], catalog).errors.length, 1);
+  assert.deepEqual(validateCatalogCostImport([['Код ВБ', 'Себестоимость'], ['002', '12,50']], catalog).items, [{ sku: '0002', cost: 12.5 }]);
+  assert.equal(validateCatalogCostImport([headers, ['0001', 'Коврик', '002', '', 12]], catalog).errors.length, 1);
+});
+
+test('label symbols preserve codes and validate the EAN checksum', () => {
+  const ean = labelModules('4601234567893', 'EAN13');
+  assert.equal(ean.length, 117);
+  assert.equal(ean.slice(11, 14), '101');
+  assert.throws(() => labelModules('4601234567894', 'EAN13'), /Контрольная/);
+  assert.equal(labelModules('001234', 'CODE128').length, 88);
+  assert.notEqual(labelModules('001234', 'CODE128'), labelModules('1234', 'CODE128'));
+  assert.throws(() => labelModules('абв', 'CODE39'));
 });
 test('platform overrides survive common updates, and the draft feeds prices without mutating records',()=>{
  let records=mergeCosts([],[{sku:'x',cost:100}],'all');records=mergeCosts(records,[{sku:'x',cost:130}],'wb');records=mergeCosts(records,[{sku:'x',cost:90}],'all');

@@ -1,0 +1,66 @@
+.cost-flow {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .75rem;
+  list-style: none;
+  padding: 0;
+  margin: 0 0 1rem;
+}
+.cost-flow li {
+  position: relative;
+  background: #edf6f1;
+  border: 1px solid #cbded2;
+  border-radius: 12px;
+  color: #18352a;
+  padding: .75rem 1rem;
+}
+.cost-flow li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 4px);
+  right: -.56rem;
+  width: 7px;
+  height: 7px;
+  border-top: 1px solid #36584a;
+  border-right: 1px solid #36584a;
+  transform: rotate(45deg);
+}
+.cost-flow span { display: block; margin-top: .2rem; color: #36584a; }
+.cost-entry-form, .cost-direct-price {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .75rem;
+  margin: .75rem 0;
+}
+.cost-entry-form label, .cost-direct-price label {
+  flex: 1 1 9rem;
+  min-width: 0;
+  display: grid;
+  gap: .3rem;
+}
+.cost-entry-form input, .cost-entry-form select, .cost-direct-price input {
+  min-width: 0;
+  width: 100%;
+}
+.cost-missing { border-top: 1px solid #cbded2; margin-top: 1rem; padding-top: .75rem; }
+.cost-missing-list { display: grid; gap: .6rem; max-height: 20rem; overflow: auto; padding: .25rem; }
+.cost-file-zone.is-dragging { outline: 2px solid #28715c; background: #edf6f1; }
+@media (max-width: 640px) {
+  .commerce-prototype .cost-tabs {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+  .commerce-prototype .cost-tabs button {
+    white-space: normal;
+    text-align: left;
+    padding: .5rem .65rem;
+  }
+  .cost-flow { grid-template-columns: 1fr; }
+  .cost-flow li:not(:last-child)::after {
+    top: auto;
+    bottom: -.58rem;
+    right: calc(50% - 4px);
+    transform: rotate(135deg);
+  }
+}

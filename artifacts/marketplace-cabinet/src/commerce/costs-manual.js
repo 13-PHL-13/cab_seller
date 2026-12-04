@@ -7,7 +7,7 @@ export function validateManualImport(rows){
  if(rows.length>1001)throw Error('В ручной таблице допускается до 1000 строк.');
  const items=[],errors=[],seen=new Set();
  rows.slice(1).forEach((cells,i)=>{
-  if(!cells.some(v=>String(v??'').trim()))return;
+  if(!cells.slice(1).some(v=>String(v??'').trim()))return;
   const sku=String(cells[0]??'').trim(),qty=number(cells[2]),purchase=number(cells[1]);let error='';
   if(!sku||sku.length>160)error='Введите артикул до 160 символов.';
   else if(seen.has(sku))error='Артикул повторяется.';
@@ -27,5 +27,5 @@ export function priceCosts(state,scope,market){
   const rows=calculateAllocatedBatch(state.rows,cols,state.costPools);
   for(const row of rows){const index=records.findIndex(r=>r.scope===scope&&r.sku===row.sku),record={sku:row.sku,scope,cost:row.unitCost,source:'Текущий ручной расчёт'};if(index<0)records.push(record);else records[index]=record;}
   return {records,error:null};
- }catch(error){return {records:[],error:error.message};}
+ }catch(error){return {records,error:error.message};}
 }

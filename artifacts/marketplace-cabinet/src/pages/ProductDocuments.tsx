@@ -111,7 +111,7 @@ export default function ProductDocuments({ brands = false }: { brands?: boolean 
     return () => { active = false; window.clearInterval(timer); };
   }, []);
   return <div className="section-data-page">
-    <div className="page-header"><h1>Документы</h1><Link href="/products/catalog">← К каталогу</Link></div>
+    <div className="page-header"><h1>{brands ? "Права на бренд" : "Документы"}</h1><Link href="/products/catalog">← К каталогу</Link></div>
     {error && <p role="alert">{error}</p>}
     {!shops && !error && <p role="status">Проверяем документы магазинов…</p>}
     {shops?.length === 0 && <p>Доступных магазинов Ozon нет.</p>}

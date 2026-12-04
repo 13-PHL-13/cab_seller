@@ -383,7 +383,9 @@ export default function Finance() {
         {days.length > 0 && <p className="card-sub">Даты с выручкой · {dateLabel(days[0])} — {dateLabel(days.at(-1)!)} · {days.length} из {calendarDays(data.current.from, data.current.to).length} дн.</p>}
         {revenue?.current !== null && !revenue?.completeCurrent && <p className="card-sub">Выручка показана по имеющимся начислениям.</p>}
         {profit !== null && result?.cost === null && <p className="finance-cost-warning">
-          Без учёта себестоимости товаров. <Link href="/products/minimum">Укажите себестоимость товара</Link>
+          <Link href="/products/minimum?tab=upload">
+            {result.knownCost !== null ? "Учтена доступная себестоимость. Проверьте покрытие товаров." : "Без учёта себестоимости товаров"}
+          </Link>
         </p>}
         {profit !== null && !result?.complete && <p className="card-sub">Результат рассчитан по датам и магазинам, где есть и выручка, и расходы площадок.</p>}
         {profit !== null && result?.ownIncluded === null && <p className="card-sub">Собственные расходы компании в этот результат не входят.</p>}

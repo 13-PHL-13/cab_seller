@@ -34,8 +34,10 @@ export const SUB_NAV: Record<string, readonly Subsection[]> = {
   '/products': [
     ['/products/photo-tests', 'A/B-тест главного фото', ChartLine],
     ['/products/catalog', 'Каталог', Package],
-    ['/products/prices', 'Цены', Tag], ['/products/archive', 'Архив и корзина', Archive],
-    ['/products/documents', 'Документы', FileText], ['/products/documents/brands', 'Права на бренд', FileText], ['/products/minimum', 'Минимальные цены', Calculator],
+    ['/products/barcodes', 'Генератор штрихкодов ВБ и Ozon', Tag],
+    ['/products/prices', 'Цены', Tag], ['/products/minimum', 'Себестоимость и минимальные цены', Calculator],
+    ['/products/archive', 'Архив и корзина', Archive],
+    ['/products/documents', 'Документы', FileText], ['/products/documents/brands', 'Права на бренд', FileText],
   ],
   '/inventory': [
     ['/inventory?section=overview', 'Обзор', Boxes], ['/inventory?section=stock', 'Остатки', Package],
@@ -94,7 +96,7 @@ function activeRoute(items: readonly Subsection[], location: string, search: str
     : location === '/invitations/accept' ? '/team?section=members'
     : undefined;
   if (items.some(([href]) => href === detailSection)) return detailSection;
-  return explicit?.href ?? routes.find(({ query }) => !query)?.href;
+  return explicit?.href ?? routes.filter(({ query }) => !query).sort((a, b) => b.path.length - a.path.length)[0]?.href;
 }
 
 export function useCurrentSubsection(

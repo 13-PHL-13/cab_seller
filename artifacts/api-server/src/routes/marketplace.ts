@@ -23,6 +23,7 @@ import { PHOTO_BYTES, photoCatalogCard, photoHash, photoTestDay, photoType, vali
 import { ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
 import type { loadAttention } from '../lib/marketplace-attention';
 import { isInboxTab, wbReply, type loadInbox, type loadChatEvents } from '../lib/marketplace-inbox';
+import { readWbReviewReplySettings, writeWbReviewReplySettings } from '../lib/wb-review-replies';
 import { inventorySources, loadOzonPickupBarcode, ozonPickupBarcodeUrl, supplyDetailSources, wbDeliverySources, wbPickupReturnWindow, type InventorySource, type SupplyDetailSource, type loadInventory, type loadSupplyDetail } from '../lib/marketplace-inventory';
 import { changeMarketplaceStock, validateStockChange } from '../lib/marketplace-stock-edit';
 import { WbDraftError, changeWbSupplyDraft, checkWbDraftChange, listWbSupplyDrafts, validWbDraftId } from '../lib/wb-supply-drafts';
@@ -708,15 +709,15 @@ async function photoStores(req: import('express').Request, storeId: number | nul
   return groups.flatMap(value => value ?? []);
 }
 
-async function photoCampaigns(connection: MarketplaceConnection, campaignItemId: string) {
+async function photoCampaignMembership(connection: MarketplaceConnection) {
   const { from, to } = dashboardWindow('current');
   const { campaigns } = await sharedPromotion(connection, from, to);
+  const result: { id: string; name: string; ids: Set<string> }[] = [];
   if (connection.marketplace === 'wildberries') {
-    return campaigns.filter(campaign => campaign.status === '9' && campaign.items?.some(item => item.id === campaignItemId))
-      .map(({ id, name }) => ({ id, name }));
+    return { campaigns: campaigns.filter(campaign => campaign.status === '9')
+      .map(({ id, name, items }) => ({ id, name, ids: new Set(items?.map(item => item.id)) })), pending: false };
   }
   const eligible = campaigns.filter(campaign => isOzonClickCampaign(campaign) && campaign.status === 'CAMPAIGN_STATE_RUNNING');
-  const result: { id: string; name: string }[] = [];
   let pending = false;
   for (let offset = 0; offset < eligible.length; offset += 10) {
     const batch = await Promise.all(eligible.slice(offset, offset + 10).map(async campaign => ({
@@ -724,17 +725,37 @@ async function photoCampaigns(connection: MarketplaceConnection, campaignItemId:
     })));
     for (const { campaign, details } of batch) {
       pending ||= details.pending;
-      if (details.items?.some(item => item.id === campaignItemId)) result.push({ id: campaign.id, name: campaign.name });
+      result.push({ id: campaign.id, name: campaign.name, ids: new Set(details.items?.map(item => item.id)) });
     }
   }
-  if (!result.length && pending) throw new SyncDeferred(Date.now() + 60_000);
-  return result;
+  return { campaigns: result, pending };
+}
+
+async function photoCampaigns(connection: MarketplaceConnection, campaignItemId: string) {
+  const membership = await photoCampaignMembership(connection);
+  const found = membership.campaigns.filter(campaign => campaign.ids.has(campaignItemId)).map(({ id, name }) => ({ id, name }));
+  if (!found.length && membership.pending) throw new SyncDeferred(Date.now() + 60_000);
+  return found;
 }
 
 router.get('/marketplace/wb-photo-tests', async (req, res) => {
   const nmId = req.query.nmId;
   const storeId = storeIdFromRequest(req);
   const stores = await photoStores(req, storeId);
+  if (req.query.picker === '1') {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const shops = await Promise.all(stores.map(async connection => {
+      const id = connection.id;
+      if (connection.marketplace === 'ozon' && !ozonPhotoDeliveryAvailable())
+        return { id, eligible: [], detail: 'Для теста Ozon нужен публичный HTTPS-адрес Навигатора.' };
+      try {
+        const membership = await photoCampaignMembership(connection);
+        return { id, eligible: [...new Set(membership.campaigns.flatMap(campaign => [...campaign.ids]))],
+          detail: membership.pending ? 'Состав активных кампаний ещё загружается.' : undefined };
+      } catch (error) { return { id, eligible: [], detail: errorMessage(error) }; }
+    }));
+    res.json({ shops }); return;
+  }
   const [store] = stores;
   const ozon = store?.marketplace === 'ozon';
   let historyId = storeId && validWbPhotoId(nmId) ? nmId : null;
@@ -950,6 +971,32 @@ router.get(['/marketplace/dashboard/attention', '/marketplace/sales/attention'],
   ))).flatMap(group => group ?? []);
   const withPlacement = req.path === '/marketplace/dashboard/attention' &&
     (['owner', 'admin'].includes(req.companyRole ?? '') || Boolean(req.companyPermissions?.canSeeFinance));
+  const costsByShop = withPlacement && connections.length ? await pool.query<{
+    store: number; sku: string; hasCost: boolean; price: number | null; minimum: number | null;
+  }>(`
+    WITH settings AS (
+      SELECT state FROM commerce_state WHERE company_id=$1 AND kind='costs'
+    )
+    SELECT l.connection_id AS store,l.seller_sku AS sku,
+      (COALESCE(p.unit_cost,0)>0 OR EXISTS (
+        SELECT 1 FROM settings s,jsonb_array_elements(s.state->'records') record
+        WHERE record->>'sku'=COALESCE(p.seller_sku,l.seller_sku)
+        AND record->>'scope' IN ('all',CASE WHEN c.marketplace='wildberries' THEN 'wb' ELSE 'ozon' END)
+      )) AS "hasCost",
+      CASE WHEN (l.item->>'price') ~ '^[0-9]+([.][0-9]+)?$' THEN (l.item->>'price')::numeric END AS price,
+      COALESCE((SELECT (approval->>'price')::numeric
+        FROM settings s,jsonb_array_elements(s.state->'approvals') approval
+        WHERE approval->>'sku'=COALESCE(p.seller_sku,l.seller_sku)
+        AND approval->>'market'=CASE WHEN c.marketplace='wildberries' THEN 'wb' ELSE 'ozon' END
+        AND COALESCE(NULLIF(approval->>'from',''),'0000')<=$3
+        AND COALESCE(NULLIF(approval->>'to',''),'9999')>=$3
+        ORDER BY (approval->>'source'='manual') DESC NULLS LAST LIMIT 1),m.minimum_price) AS minimum
+    FROM marketplace_product_links l JOIN marketplace_connections c ON c.id=l.connection_id
+    LEFT JOIN cogs_products p ON p.id=l.product_id AND p.company_id=c.company_id
+    LEFT JOIN product_store_prices m ON m.product_id=p.id AND m.connection_id=c.id
+    WHERE c.company_id=$1 AND l.connection_id=ANY($2) AND l.item->>'archived' IS DISTINCT FROM 'true'
+  `, [companyIdFromRequest(req), connections.map(({ id }) => id), dashboardWindow('current').to])
+    .then((result) => result.rows) : [];
   const shops = await Promise.all(connections.map(async connection => {
     const shop = { id: connection.id, marketplace: connection.marketplace, name: connection.storeName };
     const pickupParams = connection.marketplace === 'ozon' ? { inventorySource: 'ozon-pvz-returns' as const }
@@ -967,7 +1014,10 @@ router.get(['/marketplace/dashboard/attention', '/marketplace/sales/attention'],
           .then(result => ({ count: result.rows.length, partial: Boolean(result.more || result.sync?.stale) }),
             error => ({ count: null, detail: errorMessage(error) })) : null,
     ]);
-    return { ...shop, ...attention, placement, pickup };
+    const cards = costsByShop.filter((card) => card.store === connection.id);
+    return { ...shop, ...attention, placement, pickup,
+      missingCosts: cards.filter((card) => !card.hasCost).length,
+      belowMinimum: cards.filter((card) => Number(card.price) > 0 && Number(card.price) < Number(card.minimum)).length };
   }));
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ shops });
@@ -1297,15 +1347,36 @@ router.get('/marketplace/inbox', async (req, res): Promise<void> => {
         const { messages, next, sync } = await sharedDataset<Awaited<ReturnType<typeof loadChatEvents>>>(connection, 'wb-chat-events', { cursor });
         return { ...shop, messages: messages?.filter(message => message.chatId === chatId), next, sync };
       }
-      const { chats, ...result } = await sharedDataset<Awaited<ReturnType<typeof loadInbox>>>(connection, 'wb-inbox',
+      const { chats, items, ...result } = await sharedDataset<Awaited<ReturnType<typeof loadInbox>>>(connection, 'wb-inbox',
         tab === 'chats' ? { inboxTab: tab } : { inboxTab: tab, answered: req.query.answered === '1', page });
-      return { ...shop, ...result, chats: chats?.map(({ sign, ...chat }) => ({ ...chat, canReply: Boolean(sign) })) };
+      return { ...shop, ...result, items: items?.map(({ firstName: _firstName, ...item }) => item),
+        chats: chats?.map(({ sign, ...chat }) => ({ ...chat, canReply: Boolean(sign) })) };
     } catch (error) {
       return { ...shop, error: errorMessage(error), waiting: error instanceof SyncDeferred };
     }
   }));
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ shops });
+});
+
+router.get('/marketplace/inbox/reply-rules', async (req, res, next) => {
+  if (!['owner', 'admin'].includes(req.companyRole ?? '')) { res.json({ editable: false, enabledAt: null, rules: [] }); return; }
+  try {
+    res.setHeader('Cache-Control', 'private, no-store').json({
+      editable: true, ...await readWbReviewReplySettings(companyIdFromRequest(req)),
+    });
+  } catch (error) { next(error); }
+});
+
+router.put('/marketplace/inbox/reply-rules', requireSameOrigin, async (req, res): Promise<void> => {
+  if (!['owner', 'admin'].includes(req.companyRole ?? '')) {
+    res.status(403).json({ error: 'Автоответы настраивает владелец или администратор.' }); return;
+  }
+  try {
+    res.json({ editable: true, ...await writeWbReviewReplySettings(companyIdFromRequest(req), req.body) });
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : 'Не удалось сохранить автоответы.' });
+  }
 });
 
 router.post('/marketplace/inbox/reply', async (req, res): Promise<void> => {
@@ -2453,22 +2524,22 @@ router.get('/marketplace/finance/overview', async (req, res): Promise<void> => {
   const connections = (await Promise.all(modes.map(mode => findConnections(company, mode, storeId, allowedStoreIds(req))))).flatMap(group => group ?? []);
   const periods = completedFinanceWindows();
   const includeOwn = platform === 'all' && !storeId && allowedStoreIds(req) === 'all';
-  type FinanceProductLink = { store: number | null; id: string; sku: string; externalId: string };
+  type FinanceProductLink = { store: number | null; id: string; sku: string; externalId: string; costSku: string };
   const wbStoreIds = connections.filter(item => item.marketplace === 'wildberries').map(item => item.id);
   const productLinks: Promise<FinanceProductLink[]> = connections.length ? pool.query<FinanceProductLink>(`
-      SELECT l.connection_id AS store,p.id,l.seller_sku AS sku,
+      SELECT l.connection_id AS store,p.id,l.seller_sku AS sku,p.seller_sku AS "costSku",
         CASE WHEN c.marketplace='ozon' THEN COALESCE((l.item->>'marketplaceData')::jsonb->>'ozonSku','')
           ELSE l.external_id END AS "externalId"
       FROM marketplace_product_links l JOIN marketplace_connections c ON c.id=l.connection_id
       JOIN cogs_products p ON p.id=l.product_id AND p.company_id=c.company_id
       WHERE c.company_id=$1 AND l.connection_id=ANY($2)
       UNION ALL
-      SELECT NULL,p.id,COALESCE(NULLIF(m.marketplace_sku,''),p.seller_sku),COALESCE(m.external_product_id,'')
+      SELECT NULL,p.id,COALESCE(NULLIF(m.marketplace_sku,''),p.seller_sku),p.seller_sku,COALESCE(m.external_product_id,'')
       FROM cogs_products p LEFT JOIN cogs_product_marketplaces m
         ON m.product_id=p.id AND m.company_id=p.company_id AND m.marketplace='wildberries'
       WHERE p.company_id=$1 AND $3 AND (m.product_id IS NOT NULL OR p.marketplace IN ('wildberries','both'))
     `, [company, connections.map(item => item.id), wbStoreIds.length > 0]).then(result => result.rows) : Promise.resolve([]);
-  const [history, links, expenses] = await Promise.all([
+  const [history, links, expenses, costs] = await Promise.all([
     connections.length ? db.select({
       productId: cogsCostHistoryTable.productId, effectiveAt: cogsCostHistoryTable.effectiveAt, unitCost: cogsCostHistoryTable.unitCost,
     }).from(cogsCostHistoryTable).where(eq(cogsCostHistoryTable.companyId, company)) : [],
@@ -2477,16 +2548,25 @@ router.get('/marketplace/finance/overview', async (req, res): Promise<void> => {
       amount: sellerExpensesTable.amount, description: sellerExpensesTable.description })
       .from(sellerExpensesTable).where(and(eq(sellerExpensesTable.companyId, company),
         gte(sellerExpensesTable.expenseDate, periods.previous.from), lte(sellerExpensesTable.expenseDate, periods.current.to))) : [],
+    connections.length ? pool.query<{ records: Array<{ sku: string; scope: string; cost: number }> }>(
+      "SELECT state->'records' AS records FROM commerce_state WHERE company_id=$1 AND kind='costs'", [company],
+    ).then((result) => result.rows[0]?.records ?? []) : [],
   ]);
   type Source = Awaited<ReturnType<typeof getWildberriesFinanceReport | typeof getOzonFinanceReport>>;
   const shops = await Promise.all(connections.map(async connection => {
     const store = { id: connection.id, name: connection.storeName, marketplace: connection.marketplace };
     const ownLinks = links.filter(item => item.store === connection.id || (item.store === null && connection.marketplace === 'wildberries'));
+    const scope = connection.marketplace === 'wildberries' ? 'wb' : 'ozon';
+    const reference = new Map<string, number>();
+    for (const area of ['all', scope]) for (const item of costs) {
+      if (item.scope === area && Number.isFinite(item.cost))
+        reference.set(item.sku.trim().toLocaleLowerCase('ru-RU'), item.cost);
+    }
     const load = async (range: { from: string; to: string }) => {
       const params = connection.marketplace === 'wildberries' ? { ...range, sourceVersion: 2 } : range;
       const result = await sharedDataset<Source>(connection, 'finance', params)
         .then(data => ({ data, error: undefined }), error => ({ data: undefined, error }));
-      const current = result.data ? financeOverviewDays(result.data, ownLinks, history) : [];
+      const current = result.data ? financeOverviewDays(result.data, ownLinks, history, reference) : [];
       const detail = result.error ? errorMessage(result.error) : undefined;
       if (result.data && !result.data.sync.stale) {
         return { days: current, sync: result.data.sync,
@@ -2494,7 +2574,7 @@ router.get('/marketplace/finance/overview', async (req, res): Promise<void> => {
       }
       const dates = new Map(current.map(day => [day.date, day]));
       const saved = await savedFinanceWindows<Source>(connection, range.from, range.to);
-      for (const report of saved) for (const day of financeOverviewDays(report, ownLinks, history)) {
+      for (const report of saved) for (const day of financeOverviewDays(report, ownLinks, history, reference)) {
         if (day.date >= range.from && day.date <= range.to && !dates.has(day.date)) dates.set(day.date, day);
       }
       const days = [...dates.values()].sort((a, b) => a.date.localeCompare(b.date));
