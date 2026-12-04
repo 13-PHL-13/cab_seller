@@ -27,14 +27,14 @@ export function alignedFinanceResult(data: FinanceOverview, own: number | null =
   const revenue = matched.length ? sumAmounts(matched.map(day => day.revenue!)) : null;
   const expenses = matched.length ? sumAmounts(matched.map(day => day.expenses!)) : null;
   const complete = matched.length > 0 && matched.length === dates.size * data.shops.length;
-  const cost = matched.length && matched.every(day => day.cost !== null) ? sumAmounts(matched.map(day => day.cost!)) : null;
+  const cost = complete && matched.every(day => day.cost !== null) ? sumAmounts(matched.map(day => day.cost!)) : null;
   const ownIncluded = complete ? own : null;
   const available = matched.flatMap(day => {
     const value = day.cost ?? day.partialCost ?? day.estimatedCost;
     return value == null ? [] : [value];
   });
   const knownCost = available.length && (cost !== null || available.some(value => value !== 0) ||
-    matched.some(day => day.partialCost !== undefined)) ? sumAmounts(available) : null;
+    matched.some(day => day.partialCost != null || day.estimatedCost != null)) ? sumAmounts(available) : null;
   const margin = revenue === null || expenses === null ? null : sumAmounts([revenue, -expenses, -(knownCost ?? 0), -(ownIncluded ?? 0)]);
   const missingCosts = new Set(matched.flatMap(day => day.missingCost?.map(item => item.sku) ?? []).filter(Boolean)).size;
   return { revenue, expenses, cost, knownCost, missingCosts, complete, ownIncluded, margin, days: new Set(matched.map(day => day.date)).size,

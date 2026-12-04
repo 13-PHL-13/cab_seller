@@ -30,6 +30,19 @@ test('known product costs lower the provisional result without marking costs as 
   assert.equal(result.missingCosts, 1);
 });
 
+test('finance keeps the available cost when a period is missing a day', () => {
+  const date = '2026-11-01';
+  const data = { current: { from: date, to: '2026-11-02' }, shops: [{ current: { days: [
+    { date, revenue: 100, expenses: 30, cost: 20 },
+  ] } }] };
+  const result = alignedFinanceResult(data);
+  assert.equal(result.knownCost, 20);
+  assert.equal(result.cost, null);
+  assert.equal(result.margin, 50);
+  data.shops[0].current.days[0] = { date, revenue: 100, expenses: 30, cost: null, estimatedCost: 0 };
+  assert.equal(alignedFinanceResult(data).knownCost, 0);
+});
+
 test('orders margin uses covered dates and only the selected stores', () => {
   const data = {
     current: { from: '2026-11-01', to: '2026-11-03' },

@@ -59,6 +59,12 @@ export function directCostForm(catalog, escape, format, records, scope) {
       ).join('') + '</div></form>') + '</details></section>';
 }
 
+export function minimumPriceDates(from, days, now = Date.now()) {
+  const start = from || new Date(now + 5 * 3600000).toISOString().slice(0, 10);
+  const end = new Date(Date.parse(start + "T00:00:00Z") + (days - 1) * 86400000);
+  return { from: start, to: end.toISOString().slice(0, 10) };
+}
+
 export function downloadCostTemplate(rows, name, separateTab = false) {
   const type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   const url = URL.createObjectURL(new Blob([xlsxBytes(rows)], { type }));
