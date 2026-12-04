@@ -51,6 +51,27 @@ export function verifiedPhotoSample(start: string, now: number, variant: Photo |
 }
 
 export type FlatStat = { advertId?: number | string; nmId?: number | string; date?: string; views?: number; clicks?: number };
+export function summarizePhotoOrders(samples: Record<string, Variant>, units: ReadonlyMap<string, number>, covered: boolean) {
+  const report = { mode: 'orders' as const, a: { dates: [] as string[], units: 0 }, b: { dates: [] as string[], units: 0 },
+    higher: null as Variant | null };
+  const dates = Object.keys(samples).filter(date => covered || units.has(date)).sort();
+  for (let weekday = 0; weekday < 7; weekday++) {
+    const paired = dates.filter(date => new Date(date).getUTCDay() === weekday);
+    const a = paired.filter(date => samples[date] === 'a');
+    const b = paired.filter(date => samples[date] === 'b');
+    for (const [variant, days] of [['a', a], ['b', b]] as const) {
+      for (const date of days.slice(0, Math.min(a.length, b.length))) {
+        report[variant].dates.push(date);
+        report[variant].units += units.get(date) ?? 0;
+      }
+    }
+  }
+  if (covered && report.a.dates.length && report.a.units !== report.b.units) {
+    report.higher = report.a.units > report.b.units ? 'a' : 'b';
+  }
+  return report;
+}
+
 export function summarizePhotoSamples(samples: Record<string, Variant>, stats: FlatStat[], nmId: string, advertId: string) {
   const byDate = new Map<string, { views: number; clicks: number }>();
   for (const item of stats) {

@@ -6,60 +6,70 @@ import MarketplaceActivity, { type MarketplaceActivityEvent } from "./Marketplac
 import "./wb-tools.css";
 
 type Metrics = { dates: string[]; views: number; clicks: number; ctr: number | null };
+type OrderMetrics = { dates: string[]; units: number };
 type Test = {
   history?: MarketplaceActivityEvent[];
-  id: string; sku: string; title: string; campaign_name: string; state: string;
+  id: string; sku: string; title: string; campaign_name: string; by_orders?: boolean; state: string;
   marketplace?: "ozon" | "wildberries";
   variant: "a" | "b" | "original" | null; start_day: string; detail: string | null; has_original: boolean;
-  report: { a: Metrics; b: Metrics; higher: "a" | "b" | null } | null; samples: Record<string, "a" | "b">;
+  report: ({ a: Metrics; b: Metrics; higher: "a" | "b" | null; mode?: undefined } |
+    { a: OrderMetrics; b: OrderMetrics; higher: "a" | "b" | null; mode: "orders" }) | null; samples: Record<string, "a" | "b">;
 };
-type Screen = { tests: Test[]; card: { name: string; sellerSku: string } | null; marketplace?: "ozon" | "wildberries";
-  campaigns: { id: string; name: string }[] | null; editable: boolean; detail?: string };
+type Screen = { tests: Test[]; card: { name: string; sellerSku: string; storeName: string; quantity: number | null; confirmed: boolean; sale: boolean | null } | null;
+  marketplace?: "ozon" | "wildberries"; editable: boolean; detail?: string };
+type Stock = { id: number; amounts: Record<string, number | null>; confirmed: boolean; saleChecked: boolean; inSale?: Record<string, number | null>; detail?: string };
 type Action = "stop" | "apply" | "restore" | "close";
 const path = "/api/marketplace/wb-photo-tests";
 const status: Record<string, string> = { queued: "Ожидает запуска", running: "Идёт тест", restoring: "Возвращаем исходное фото",
   report: "Собираем результаты", applying: "Меняем главное фото", review: "Требуется проверка", done: "Завершён" };
-const actionLabels: Record<Action, string> = { stop: "Остановить и вернуть исходное фото", apply: "Поставить фото с более высоким CTR",
+const actionLabels: Record<Action, string> = { stop: "Остановить и вернуть исходное фото", apply: "Поставить фото с лучшим результатом",
   restore: "Вернуть исходное фото", close: "Завершить после ручной проверки" };
 const label = { a: "Фото А", b: "Фото Б", original: "Исходное фото" };
 const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 
 function PhotoTestPicker() {
   const [catalog, setCatalog] = useState<StoreCatalog>();
-  const [eligibility, setEligibility] = useState<{ id: number; eligible: string[]; detail?: string }[]>();
+  const [eligibility, setEligibility] = useState<Stock[]>();
   const [query, setQuery] = useState("");
   const [store, setStore] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
-    void Promise.all([getStoreCatalog(controller.signal, false, true),
-      workspaceRequest<{ shops: { id: number; eligible: string[]; detail?: string }[] }>(path + "?picker=1", { signal: controller.signal }),
-    ]).then(([data, status]) => { setCatalog(data); setEligibility(status.shops); }).catch(reason => {
+    const onError = (reason: unknown) => {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Не удалось открыть список товаров.");
-    });
-    return () => controller.abort();
+    };
+    void getStoreCatalog(controller.signal).then(setCatalog).catch(onError);
+    const refreshStock = () => void workspaceRequest<{ shops: Stock[] }>(path + "?picker=1", { signal: controller.signal })
+      .then(data => { setEligibility(data.shops); setError(""); }).catch(onError);
+    refreshStock();
+    const timer = window.setInterval(() => { if (!document.hidden) refreshStock(); }, 30_000);
+    return () => { controller.abort(); window.clearInterval(timer); };
   }, []);
   const needle = query.trim().toLocaleLowerCase("ru");
   const cards = (catalog?.cards ?? []).filter(card => (!store || String(card.storeId) === store) &&
     (!needle || [card.cardName, card.productName ?? "", card.sellerSku, card.externalId].some(word => word.toLocaleLowerCase("ru").includes(needle))));
   const evaluated = cards.map(card => {
-    const marketplace = catalog?.shops.find(shop => shop.id === card.storeId)?.marketplace;
-    const storeInfo = eligibility?.find(entry => entry.id === card.storeId);
+    const shop = catalog?.shops.find(shop => shop.id === card.storeId);
+    const stock = eligibility?.find(entry => entry.id === card.storeId);
+    const ozon = shop?.marketplace === "ozon";
     let sku = card.externalId;
-    if (marketplace === "ozon") {
+    if (ozon) {
       try { sku = String(JSON.parse(card.marketplaceData).ozonSku ?? ""); } catch { sku = ""; }
     }
+    const units = stock?.amounts["sku:" + sku] ?? (ozon ? stock?.amounts["offer:" + card.sellerSku] : null) ?? null;
     const reason = card.archived ? "Карточка в архиве" : !/^[1-9]\d{0,15}$/.test(card.externalId) || !sku ? "Площадка пока не передала код товара" :
-      card.availableStock === 0 && !card.stockPartial ? "Товара нет в наличии" : storeInfo?.eligible.includes(sku) ? null :
-      storeInfo?.detail ?? (marketplace === "ozon" ? "Товар не найден в активной кампании с оплатой за клик" : "Товар не найден в активной рекламной кампании");
-    return { card, reason };
+      !stock?.confirmed || units === null ? stock?.detail ?? "Остаток пока не подтверждён" : units === 0 ? "Товара нет на складе площадки" :
+      ozon && !stock.saleChecked ? "Проверяем, есть ли товар в продаже" :
+      ozon && !Object.hasOwn(stock.inSale ?? {}, "offer:" + card.sellerSku) ? "Карточка Ozon вне продажи" : null;
+    return { card, reason, stockLabel: (ozon ? "Ozon FBO" : "ВБ FBW") + " · " + (shop?.name ?? "Магазин") + " · " +
+      (units === null ? "Остаток неизвестен" : number.format(units) + " шт." + (stock?.confirmed ? "" : " по последней выгрузке")) };
   });
   const products = evaluated.filter(item => item.reason === null);
   const unavailable = evaluated.filter(item => item.reason !== null);
   return <section className="card">
     <h2>Выберите товар для теста</h2>
-    <p className="card-sub">Товар должен быть в наличии, а активная рекламная кампания должна показывать его покупателям. Сервис сравнивает кликабельность двух фото.</p>
-    {error ? <p role="alert">{error}</p> : !catalog ? <p role="status">Загружаем товары…</p> : <>
+    <p className="card-sub">Выберите товар в продаже с подтверждённым остатком на складе площадки. Тест сравнивает, сколько штук заказали с каждым фото.</p>
+    {error ? <p role="alert">{error}</p> : !catalog || !eligibility ? <p role="status">Загружаем товары и остатки…</p> : <>
       <div className="header-actions">
         <label>Товар <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название, артикул или SKU" /></label>
         <label>Магазин <select value={store} onChange={event => setStore(event.target.value)}>
@@ -69,12 +79,10 @@ function PhotoTestPicker() {
       </div>
       {!products.length && <p>По этим фильтрам пока нет товаров, доступных для теста.</p>}
       <ul className="photo-picker-list">
-        {products.map(({ card }) => {
-          const shop = catalog.shops.find(item => item.id === card.storeId);
+        {products.map(({ card, stockLabel }) => {
           return <li key={card.storeId + ":" + card.externalId}>
             <div><strong>{card.productName ?? card.cardName}</strong>
-              <small>{card.sellerSku} · {shop?.marketplace === "ozon" ? "Ozon" : "ВБ"} · {shop?.name}
-                {card.availableStock != null && !card.stockPartial && " · доступно " + card.availableStock + " шт."}</small></div>
+              <small>{card.sellerSku} · {stockLabel}</small></div>
             <Link className="btn btn-outline" href={"/products/photo-tests?" +
               new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId })}>Выбрать</Link>
           </li>;
@@ -82,8 +90,10 @@ function PhotoTestPicker() {
       </ul>
       {!!unavailable.length && <details>
         <summary>Товары, которые пока не могут участвовать в A/B-тестах · {unavailable.length}</summary>
-        <ul className="photo-picker-list">{unavailable.map(({ card, reason }) =>
-          <li key={card.storeId + ":" + card.sellerSku}><strong>{card.productName ?? card.cardName} · {card.sellerSku}</strong><span>{reason}</span></li>)}</ul>
+        <ul className="photo-picker-list">{unavailable.map(({ card, reason, stockLabel }) =>
+          <li key={card.storeId + ":" + card.externalId}>
+            <div><strong>{card.productName ?? card.cardName} · {card.sellerSku}</strong><small>{stockLabel}</small></div><span>{reason}</span>
+          </li>)}</ul>
       </details>}
     </>}
   </section>;
@@ -106,7 +116,6 @@ export default function WbPhotoTests() {
   const cardMode = Boolean(nmId && storeId);
   const url = path + (cardMode ? "?" + query.toString() : "");
   const [data, setData] = useState<Screen>();
-  const [chosen, setChosen] = useState("");
   const [a, setA] = useState<File>();
   const [b, setB] = useState<File>();
   const [busy, setBusy] = useState(false);
@@ -127,7 +136,7 @@ export default function WbPhotoTests() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!a || !b || !chosen || !nmId || !ready) return;
+    if (!a || !b || !nmId || !ready || !data?.card?.sale || !data.card.confirmed || !(Number(data.card.quantity) > 0)) return;
     setBusy(true);
     setError("");
     setFeedback("");
@@ -136,7 +145,6 @@ export default function WbPhotoTests() {
       form.append("a", a);
       form.append("b", b);
       form.append("nmId", nmId);
-      form.append("campaignId", chosen);
       const response = await fetch(url, { method: "POST", credentials: "include", body: form });
       const reply = await response.json().catch(() => null);
       if (!response.ok) throw new Error(reply?.error ?? "Не удалось поставить тест в очередь.");
@@ -178,27 +186,25 @@ export default function WbPhotoTests() {
     {data?.detail && <p role="status">{data.detail}</p>}
     {!cardMode && data?.editable && <PhotoTestPicker />}
     {cardMode && data?.card && <section className="card">
-      <h2>{data.card.name} · {data.card.sellerSku} · {platform}</h2>
+      <h2>{data.card.name} · {data.card.sellerSku}</h2>
+      <p>{platform} · {data.card.storeName} · {data.card.quantity === null ? "Остаток неизвестен" : number.format(data.card.quantity) + " шт. на складах площадки"}{!data.card.confirmed && data.card.quantity !== null && " по последней выгрузке"}</p>
       <p className="card-sub">Варианты чередуются каждые два дня по Москве. Для сравнения берём полные дни с подтверждённым фото и одинаковыми днями недели.</p>
-      <p className="card-sub">До запуска проверьте, что товар в наличии и участвует в показах выбранной кампании.</p>
       {active ? <p>У этой карточки уже идёт тест.</p>
-        : data.editable && (data.campaigns?.length ? <form className="wb-photo-form" onSubmit={submit}>
-          <label>Рекламная кампания <select required value={chosen} onChange={event => setChosen(event.target.value)}>
-            <option value="">Выберите активную кампанию</option>
-            {data.campaigns.map(campaign => <option key={campaign.id} value={campaign.id}>{campaign.name}</option>)}
-          </select></label>
+        : data.editable && (data.card.sale && data.card.confirmed && (data.card.quantity ?? 0) > 0 ? <form className="wb-photo-form" onSubmit={submit}>
           <div className="wb-photo-grid">
             <label>Фото А <input required type="file" accept={formats} onChange={event => { setA(event.target.files?.[0]); setReady(false); }} />
               <FilePreview file={a} title="Предпросмотр фото А" /></label>
             <label>Фото Б <input required type="file" accept={formats} onChange={event => { setB(event.target.files?.[0]); setReady(false); }} />
               <FilePreview file={b} title="Предпросмотр фото Б" /></label>
           </div>
-          <p className="card-sub">{ozon ? "JPG или PNG, до 10 МБ на файл. Для сравнения используем показы и клики из выбранной кампании Ozon."
+          <p className="card-sub">{ozon ? "JPG или PNG, до 10 МБ на файл."
             : "JPG, PNG или WebP, от 700 × 900 пикселей, до 10 МБ на файл."} Тест длится 28 дней. По завершении вернём исходное фото.</p>
           <label className="wb-photo-check"><input type="checkbox" checked={ready} onChange={event => setReady(event.target.checked)} />
             Разрешаю менять первое фото этой карточки {platform} во время теста</label>
-          <button className="btn btn-primary" type="submit" disabled={busy || !ready || !chosen || !a || !b}>Запустить тест</button>
-        </form> : data.campaigns && <p>Добавьте товар в активную кампанию {platform}{ozon ? " с оплатой за клик" : ""}, чтобы получить показы и клики для сравнения.</p>)}
+          <button className="btn btn-primary" type="submit" disabled={busy || !ready || !a || !b}>Запустить тест</button>
+        </form> : <p>{!data.card.confirmed || data.card.quantity === null ? "Ждём подтверждения остатка на складе площадки."
+          : data.card.quantity === 0 ? "Товара нет на складе площадки." : data.card.sale === false ? "Карточка Ozon вне продажи."
+          : "Проверяем, есть ли товар в продаже."}</p>)}
     </section>}
     {feedback && <p role="status">{feedback}</p>}
     {error && <p role="alert">{error}</p>}
@@ -213,14 +219,18 @@ export default function WbPhotoTests() {
         <figcaption>{label[variant]}</figcaption>
         {test.report && <dl>
           <dt>Сопоставимых дней</dt><dd>{test.report[variant].dates.length}</dd>
-          <dt>Показы</dt><dd>{number.format(test.report[variant].views)}</dd>
-          <dt>Клики</dt><dd>{number.format(test.report[variant].clicks)}</dd>
-          <dt>CTR</dt><dd>{test.report[variant].ctr === null ? "—" : number.format(test.report[variant].ctr) + "%"}</dd>
+          {test.report.mode === "orders" ? <><dt>Заказано, шт.</dt><dd>{number.format(test.report[variant].units)}</dd></> : <>
+            <dt>Показы</dt><dd>{number.format(test.report[variant].views)}</dd>
+            <dt>Клики</dt><dd>{number.format(test.report[variant].clicks)}</dd>
+            <dt>CTR</dt><dd>{test.report[variant].ctr === null ? "—" : number.format(test.report[variant].ctr) + "%"}</dd>
+          </>}
         </dl>}
       </figure>)}</div>
       {test.history && <MarketplaceActivity events={test.history} photoTest />}
       {!test.report && <p className="card-sub">Подтверждённых полных дней · {Object.keys(test.samples).length}</p>}
-      {test.report && <p>{test.report.higher ? "Выше CTR за сопоставимые дни · " + label[test.report.higher]
+      {test.report && <p>{test.report.mode === "orders" ? test.report.higher ? "Заказано больше за сопоставимые дни · " + label[test.report.higher]
+        : !test.report.a.dates.length ? "Пока недостаточно сопоставимых дней." : test.report.a.units === test.report.b.units ? "Количество заказанных штук совпало." : "Победитель не определён."
+        : test.report.higher ? "Выше CTR за сопоставимые дни · " + label[test.report.higher]
         : test.report.a.ctr === null ? "Пока недостаточно сопоставимых показов." : "CTR вариантов совпал."}</p>}
       <div className="header-actions">
         {test.has_original && <a className="btn btn-outline" href={path + "/" + test.id + "/image/original"} download>Скачать исходное фото</a>}

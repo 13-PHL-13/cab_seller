@@ -1,19 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { pool, type MarketplaceConnection } from '@workspace/db';
 import { decryptCredentials } from './marketplace-credentials';
-import { projectOzonPeriod,type MarketplaceSnapshot } from './marketplace-data';
+import { applyOzonTodayPostings, projectOzonPeriod,type MarketplaceSnapshot } from './marketplace-data';
 import type { OzonBuyouts } from './ozon-buyouts';
 import {metricAccessReason,safeSellerInfo,type OzonSubscription} from './ozon-subscription';
 import { completedFinanceWindows, dashboardWindow } from './dashboard-layout';
 import { SyncDeferred, SyncRejected, syncContext, syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, providerTransportFailure, type SyncContext } from './sync-context';
-import { safeOrderPage, wbOrderFeedWindow } from './marketplace-orders';
+import { orderUnitsByDay, safeOrderPage, wbOrderFeedWindow, type OrderSource } from './marketplace-orders';
 import { ozonPlanningWindow } from './wb-campaign-planning';
 import { applyCatalogSnapshot } from './store-catalog';
 import { observeCampaignActivity } from './campaign-activity';
 import type { ImportedMarketplaceProduct } from './marketplace-catalog';
 import { safeAttentionPage } from './marketplace-attention';
 import { safeInboxPage } from './marketplace-inbox';
-import { safeInventoryPage, wbDeliverySources, wbStockSummaryWindow, type InventorySource, type SupplyDetailSource } from './marketplace-inventory';
+import { safeInventoryPage, wbDeliverySources, wbStockSummaryWindow, type InventorySource, type SupplyDetailSource, type loadInventory } from './marketplace-inventory';
 import { savedPromotionDays, type MarketingData } from './marketplace-promotion';
 import { qualitySources, safeQualityPage, type QualitySource } from './marketplace-quality';
 import { safeNoticePage } from './marketplace-notices';
@@ -32,6 +32,10 @@ const datasetTtl = (kind: DatasetKind, params: Params = {}) => {
   if (['finance-balance', 'wb-finance-documents', 'placement', 'buyer-price', 'documents', 'quality', 'ozon-ad-phrases'].includes(kind) ||
     (kind === 'inventory' && ['box', 'pallet', 'return', 'removal-stock', 'removal-supply'].includes(params.inventorySource ?? ''))) return 24 * 3600_000;
   if (kind === 'ozon-seller-actions') return 3600_000;
+  if (kind === 'orders' && params.sourceVersion === 4) return 5 * 60_000;
+  if (kind === 'inventory' && params.inventorySource === 'ozon-pvz-returns') return 20 * 60_000;
+  if (kind === 'inventory' && ['ozon-campaign-stock', 'ozon-sellable-stock'].includes(params.inventorySource ?? '')) return 30 * 60_000;
+  if (kind === 'inventory' && ['wb-stock-summary', 'wb-warehouse-remains'].includes(params.inventorySource ?? '')) return 2 * 3600_000;
   if (kind === 'campaign-details' && params.campaignMode === 'bid-recommendation') return 3600_000;
   if (kind === 'subscription' || kind === 'wb-inbox' || kind === 'wb-chat-events' || kind === 'inventory' || kind === 'supply-detail' || kind === 'attention' || kind === 'notices') return 3600_000;
   if (kind === 'ozon-inbox-access') return 6 * 3600_000;
@@ -127,11 +131,12 @@ export async function savedWbCampaignBidRecommendations(connection: MarketplaceC
   return recommendations;
 }
 
-async function overlappingSavedDatasets<T>(connection: MarketplaceConnection, kind: 'snapshot' | 'promotion' | 'finance', from: string, to: string) {
+async function overlappingSavedDatasets<T>(connection: MarketplaceConnection, kind: 'snapshot' | 'promotion' | 'finance' | 'orders', from: string, to: string) {
   const { rows } = await pool.query<{ result: string | null; partial_result: string | null; updated_at: Date | null }>(`
     SELECT result,partial_result,updated_at FROM marketplace_sync_jobs
     WHERE connection_id=$1 AND revision=$2 AND kind=$3
       AND params->>'from' <= $5 AND params->>'to' >= $4
+      AND ($3 <> 'orders' OR COALESCE(params->>'sourceVersion','') IN ('','4'))
       AND (result IS NOT NULL OR partial_result IS NOT NULL)
     ORDER BY updated_at DESC NULLS LAST,generation DESC LIMIT 12
   `, [connection.id, revisionOf(connection.credentialsCiphertext), kind, from, to]);
@@ -184,34 +189,74 @@ export async function sharedPromotion(connection: MarketplaceConnection, from: s
   };
 }
 
+export async function sharedPlatformStock(connection: MarketplaceConnection, saleOnly = false) {
+  if (connection.marketplace === 'ozon') {
+    return { ...await sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory',
+      { inventorySource: saleOnly ? 'ozon-sellable-stock' : 'ozon-campaign-stock', sourceVersion: 2 }), aggregate: true };
+  }
+  const summary = () => sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory',
+    { inventorySource: 'wb-stock-summary', ...wbStockSummaryWindow(), sourceVersion: 2 });
+  const report = () => sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory', { inventorySource: 'wb-warehouse-remains' });
+  const fallback = async () => {
+    const attempts = await Promise.allSettled([summary(), report()]);
+    for (const result of attempts) if (result.status === 'fulfilled' && !result.value.sync.stale) return { ...result.value, aggregate: true };
+    for (const result of attempts) if (result.status === 'fulfilled') return { ...result.value, aggregate: true };
+    const pending = attempts.find(result => result.status === 'rejected' && result.reason instanceof SyncDeferred);
+    if (pending?.status === 'rejected') throw pending.reason;
+    throw new Error('ВБ: складские отчёты недоступны. Для выгрузки нужен ключ с правом «Аналитика».');
+  };
+  try {
+    const detailed = await sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory',
+      { inventorySource: 'platform-stock', sourceVersion: 4 });
+    if (detailed.sync.stale) return await fallback().catch(() => ({ ...detailed, aggregate: false }));
+    return { ...detailed, aggregate: false };
+  } catch (error) {
+    if (!(error instanceof SyncRejected) || ![401, 402, 403].includes(error.status)) throw error;
+    return fallback();
+  }
+}
+
+export async function ozonOrdersToday(connection: MarketplaceConnection) {
+  const day = dashboardWindow('current').to;
+  return sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from: day, to: day, sourceVersion: 4 });
+}
+
 export async function sharedSnapshot(connection: MarketplaceConnection, from: string, to: string) {
   const today = new Date().toISOString().slice(0, 10);
   const rollingFrom = new Date(Date.parse(today) - 89 * 86400000).toISOString().slice(0,10);
   // Ozon's day rows can serve every section/filter from the same 90-day feed.
   // WB funnel totals are period-specific; only its raw sales feed is shared.
-  const range = connection.marketplace === 'ozon' && from >= rollingFrom && to <= today
-    ? { from: rollingFrom, to: today } : { from, to };
+  const range = from >= rollingFrom ? { from: rollingFrom, to: today } : { from, to: to < today ? to : today };
   if (connection.marketplace === 'wildberries') {
     return sharedWildberriesSnapshot(connection, from, to);
   }
   const oldestBuyout=new Date(Date.parse(today)-31*86400000).toISOString().slice(0,10);
-  const [analytic,buyouts,subscription]=await Promise.allSettled([
+  const localToday = dashboardWindow('current').to;
+  const showToday = localToday >= from && localToday <= to;
+  const [analytic,buyouts,subscription,postings]=await Promise.allSettled([
     sharedDataset<MarketplaceSnapshot>(connection,'snapshot',range),
     sharedDataset<OzonBuyouts>(connection,'buyouts',{from:oldestBuyout,to:today}),
     sharedDataset<OzonSubscription>(connection,'subscription',{}),
+    showToday ? ozonOrdersToday(connection) : undefined,
   ]);
   const savedAnalytic = analytic.status === 'rejected'
     ? (await overlappingSavedDatasets<MarketplaceSnapshot>(connection, 'snapshot', from, to))
       .find(saved => saved.data.metricSchemaVersion === 2 && [...saved.data.daily.keys()].some(date => date >= from && date <= to))
     : undefined;
-  if(analytic.status==='rejected' && !savedAnalytic && buyouts.status==='rejected' && subscription.status==='rejected')throw analytic.reason;
+  const operational = postings.status === 'fulfilled' ? postings.value : undefined;
+  const savedOrders = showToday && !operational
+    ? (await overlappingSavedDatasets<{ sources: OrderSource[] }>(connection, 'orders', localToday, localToday))[0]
+    : undefined;
+  const dayOrders = operational ?? savedOrders?.data;
+  const orderStats = dayOrders && orderUnitsByDay(dayOrders.sources, 'ozon', localToday, localToday);
+  if(analytic.status==='rejected' && !savedAnalytic && !dayOrders && buyouts.status==='rejected' && subscription.status==='rejected')throw analytic.reason;
   const snapshot=analytic.status==='fulfilled' ? analytic.value : savedAnalytic ? {
     ...savedAnalytic.data,
     sync: pendingDatasetStatus(analytic.reason, savedAnalytic.updatedAt),
   } : {
     daily:new Map(),funnel:{orders:0,units:0,views:0,cartAdds:0},
     unavailable:{orders:'Аналитика заказов Ozon загружается.',revenue:'Аналитика сумм Ozon загружается.',views:'Аналитика просмотров Ozon загружается.',carts:'Аналитика корзин Ozon загружается.'},
-    sync:buyouts.status==='fulfilled'?buyouts.value.sync:subscription.status==='fulfilled'?subscription.value.sync:undefined!,
+    sync: pendingDatasetStatus(analytic.status === 'rejected' ? analytic.reason : undefined, operational?.sync.updatedAt ?? savedOrders?.updatedAt),
   } as MarketplaceSnapshot & {sync:SyncStatus};
   snapshot.subscription=subscription.status==='fulfilled' ? subscription.value : {type:'UNKNOWN',label:subscription.reason instanceof SyncDeferred?'Тариф уточняется':'Не удалось определить тариф',isPremium:null,advancedAnalytics:null,checkedAt:null};
   const projected=projectOzonPeriod(snapshot,from,to);
@@ -220,6 +265,13 @@ export async function sharedSnapshot(connection: MarketplaceConnection, from: st
   for(let stamp=Date.parse(from);stamp<=Date.parse(to);stamp+=86400000){
     const date=new Date(stamp).toISOString().slice(0,10);
     const point=snapshot.daily.get(date)??{date,revenue:0,orders:0,units:0,views:0,cartAdds:0,missing:{views:Boolean(savedAnalytic||snapshot.unavailable?.views),carts:Boolean(savedAnalytic||snapshot.unavailable?.carts),orders:Boolean(savedAnalytic||snapshot.unavailable?.orders),revenue:Boolean(savedAnalytic||snapshot.unavailable?.revenue)}};
+    if (date === localToday) {
+      const confirmed = orderStats ? orderStats.totals.get(date) : undefined;
+      const freshComplete = Boolean(operational && !operational.sync.stale && orderStats?.complete);
+      if (applyOzonTodayPostings(point, confirmed, freshComplete, snapshot.daily.has(date), snapshot.sync.stale)) {
+        snapshot.operationalOrdersDay = date;
+      }
+    }
     const realization=buyouts.status==='fulfilled'?buyouts.value.daily.get(date):undefined;
     point.boughtUnits=realization?.units??null;point.boughtAmount=realization?.amount??null;
     if(!realization)missingBuyouts=true;
@@ -605,7 +657,10 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
     SELECT payload,status,fetched_at FROM marketplace_sync_pages
     WHERE id=$1 AND (expires_at>now() OR (status<400 AND fetched_at>=$2))
       AND (NOT $3 OR status>=400 OR fetched_at>=$2)
-  `, [pageId, job.generation, refreshByGeneration]);
+      AND (NOT $4 OR status>=400 OR expires_at>now())
+      AND ($5::integer IS NULL OR status>=400 OR fetched_at>=now()-$5*interval '1 millisecond' OR fetched_at>=$2)
+  `, [pageId, job.generation, refreshByGeneration, policy.ttl === 0, path === '/v4/product/info/stocks' ||
+      (job.kind === 'orders' && job.params.sourceVersion === 4) ? policy.ttl : null]);
   if (cached.rows[0]) {
     if (cached.rows[0].status >= 400) {
       const error = JSON.parse(cached.rows[0].payload);
@@ -657,11 +712,17 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
     const retryAt = retryAtFromHeaders(response.headers, Date.now(), policy.interval);
     await pool.query('UPDATE marketplace_sync_budgets SET next_allowed_at=GREATEST(next_allowed_at,$2) WHERE id=$1', [budget, new Date(retryAt)]);
   }
-  let payload = response.status === 204 ? '' : await response.text();
+  let payload: string;
+  try { payload = response.status === 204 ? '' : await response.text(); }
+  catch (error) {
+    if (ozonPickupReturns) throw new SyncDeferred(Date.now() + 60_000, 'network', 'Ozon · возвраты к получению: ' + providerTransportFailure(error));
+    throw error;
+  }
   if (response.status !== 204 && !csv) {
     let parsed: unknown;
     try { parsed = JSON.parse(payload); }
     catch (error) {
+      if (ozonPickupReturns) throw new SyncDeferred(Date.now() + 60_000, 'network', 'Ozon · возвраты к получению: получен неполный ответ.');
       if (wbDelivery) throw new Error('ВБ: площадка не передала читаемый список заказов по этой схеме доставки.');
       throw error;
     }
@@ -690,7 +751,9 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
     WHERE id=(SELECT id FROM marketplace_sync_jobs WHERE kind=ANY($2::text[]) AND
       ((state IN ('queued','waiting') AND next_attempt_at<=now()) OR (state='running' AND lease_until<now()))
       ORDER BY (state='running') DESC,
-        CASE WHEN kind='wb-funnel-week' THEN 0
+        CASE WHEN kind='orders' AND params->>'sourceVersion'='4' THEN 0
+        WHEN kind='inventory' AND params->>'inventorySource' IN ('wb-warehouse-remains','ozon-pvz-returns','wb-stock-summary') THEN 1
+        WHEN kind='wb-funnel-week' THEN 1
         WHEN kind='finance' AND params @> $3::jsonb THEN 1 ELSE 2 END,
         next_attempt_at,accessed_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`, [token, Object.keys(handlers), completedFinanceWindows().current]);
   const job = rows[0] as Job | undefined;
@@ -762,10 +825,9 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
     const failures = subscription ? 0 : error instanceof SyncDeferred && error.reason === 'budget' ? job.failures : job.failures + 1;
     const retryAt = subscription ? Date.now()+6*3600_000 : error instanceof SyncDeferred ? error.retryAt : context.deferredUntil.length ? Math.min(...context.deferredUntil) : Date.now() + 3600_000;
     console.warn('Marketplace dataset deferred or blocked', { connectionId: job.connection_id, kind: job.kind, deferred, failures });
-    const pickupNetworkFailure = job.kind === 'inventory' && job.params.inventorySource === 'ozon-pvz-returns'
-      && error instanceof SyncDeferred && error.reason === 'network';
-    const backoff = pickupNetworkFailure
-      ? Date.now() + Math.min(60, 2 ** Math.min(Math.max(0, failures - 1), 6)) * 60_000
+    const pickupRetry = job.kind === 'inventory' && job.params.inventorySource === 'ozon-pvz-returns' && error instanceof SyncDeferred;
+    const backoff = pickupRetry
+      ? Date.now() + Math.min(30, 2 ** Math.min(Math.max(0, failures - 1), 5)) * 60_000
       : failures > 8 ? Date.now() + 24 * 3600_000 : 0;
     await pool.query(`UPDATE marketplace_sync_jobs SET state=$3,next_attempt_at=$4,lease_until=NULL,lease_token=NULL,failures=$5,last_error=$6 WHERE id=$1 AND lease_token=$2`,
       [job.id, token, deferred ? 'waiting' : 'blocked', new Date(Math.max(retryAt, backoff)), failures,
@@ -834,6 +896,7 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
     add('finance-balance', wb ? {} : finance.current);
     add('orders', current);
     add('orders', previous);
+    if (!wb) add('orders', { from: current.to, to: current.to, sourceVersion: 4 });
     add('promotion', current);
     add('promotion', previous);
     for (const inventorySource of ['platform-stock', 'seller-stock', 'supplies', 'warehouses'] as const) {
@@ -849,7 +912,12 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       add('finance', { ...finance.current, sourceVersion: 2 });
       add('finance', { ...finance.previous, sourceVersion: 2 });
       add('wb-order-feed', { ...wbOrderFeedWindow(), sourceVersion: 2 });
-      add('inventory', { inventorySource: 'wb-stock-summary', ...wbStockSummaryWindow() });
+      add('inventory', { inventorySource: 'wb-stock-summary', ...wbStockSummaryWindow(), sourceVersion: 2 });
+      const warehouseBlocked = await pool.query(`
+        SELECT 1 FROM marketplace_sync_jobs WHERE connection_id=$1 AND revision=$2 AND kind='inventory'
+          AND params->>'inventorySource' IN ('platform-stock','wb-stock-summary') AND state='blocked' LIMIT 1
+      `, [connection.id, revision]);
+      if (warehouseBlocked.rowCount) add('inventory', { inventorySource: 'wb-warehouse-remains' });
       add('wb-finance-documents', finance.current);
       add('campaign-details', { campaignMode: 'billing' });
       add('inventory', { inventorySource: 'wb-pvz-returns', to: current.to });

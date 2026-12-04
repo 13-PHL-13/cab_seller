@@ -72,6 +72,7 @@ export async function ensureCollaborationSchema():Promise<void>{
    );
    ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS ozon_sku text;
    ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS ozon_stats jsonb NOT NULL DEFAULT '{}';
+   ALTER TABLE wb_photo_tests ALTER COLUMN campaign_id DROP NOT NULL;
    ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS ozon_import_task text;
    CREATE TABLE IF NOT EXISTS ozon_campaign_schedules (
      connection_id integer NOT NULL REFERENCES marketplace_connections(id) ON DELETE CASCADE,

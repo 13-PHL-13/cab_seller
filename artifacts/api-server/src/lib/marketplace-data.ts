@@ -17,10 +17,26 @@ type DailyPoint = {
   missing?: Partial<Record<'revenue'|'orders'|'views'|'carts',boolean>>;
 };
 
+export function applyOzonTodayPostings(point: DailyPoint, confirmed: { units: number; amount: number | null } | undefined,
+  complete: boolean, analyticPresent: boolean, analyticStale: boolean) {
+  const units = confirmed?.units ?? 0;
+  const hasMoreOrders = Boolean(confirmed && (point.missing?.orders || units > point.orders));
+  const replace = hasMoreOrders || (complete && (!analyticPresent || point.missing?.orders || analyticStale) && units >= point.orders);
+  if (replace) {
+    point.orders = units;
+    point.revenue = confirmed?.amount ?? 0;
+    point.missing = { ...point.missing, orders: false, revenue: Boolean(confirmed && confirmed.amount === null) };
+  } else if (!complete && point.orders === 0) {
+    point.missing = { ...point.missing, orders: true, revenue: true };
+  }
+  return replace;
+}
+
 export type MarketplaceSnapshot = {
   subscription?:OzonSubscription;
   metricSchemaVersion?:number;
   wbDailyFunnel?: boolean;
+  operationalOrdersDay?: string;
   orderAmount?: number | null;
   daily: Map<string, DailyPoint>;
   funnel: Omit<DailyPoint, "date" | "revenue">;
