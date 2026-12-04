@@ -244,6 +244,9 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
       await assert.rejects(sharedDataset(ozon, 'orders', { from: yesterday, to: yesterday, sourceVersion: 4 }), SyncDeferred);
       const line = { source: 'Ozon FBO', category: 'order', date: yesterday, id: 'yesterday', units: 4, amount: 600 };
       await workOne({ ...handlers, orders: async () => ({ sources: [{ source: 'Ozon FBO', lines: [line] }] }) });
+      await assert.rejects(sharedDataset(ozon, 'orders', { from: currentRange.to, to: currentRange.to, sourceVersion: 4 }), SyncDeferred);
+      const late = { ...line, date: currentRange.to, id: 'late', units: 1, amount: 100, orderedAt: yesterday + 'T20:59:59Z' };
+      await workOne({ ...handlers, orders: async () => ({ sources: [{ source: 'Ozon FBO', lines: [late] }] }) });
       await assert.rejects(sharedDataset(ozon, 'snapshot', oldRange), SyncDeferred);
       const point = { date: knownDay, revenue: 700, orders: 4, units: 0, views: 0, cartAdds: 0, missing: { views: true, carts: true } };
       await workOne({ ...handlers, snapshot: async () => ({
@@ -256,8 +259,8 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
       assert.equal(snapshot.sync.state, 'waiting');
       assert.equal(restored.daily.find(p => p.date === knownDay)?.orders, 4);
       assert.equal(restored.daily.find(p => p.date === zeroDay)?.orders, 0);
-      assert.equal(restored.daily.find(p => p.date === yesterday)?.orders, 4);
-      assert.equal(restored.daily.find(p => p.date === yesterday)?.orderAmount, 600);
+      assert.equal(restored.daily.find(p => p.date === yesterday)?.orders, 5);
+      assert.equal(restored.daily.find(p => p.date === yesterday)?.orderAmount, 700);
       assert.deepEqual(snapshot.operationalOrdersDays, [yesterday]);
       assert.equal(restored.daily.find(p => p.date === currentRange.to)?.orders, null);
       assert.equal(restored.totals.orders, null);

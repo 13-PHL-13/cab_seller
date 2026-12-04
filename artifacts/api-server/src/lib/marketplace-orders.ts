@@ -1,4 +1,5 @@
 import { providerFetch } from './sync-context.ts';
+import { moscowDate } from './dashboard-layout.ts';
 
 type Json = Record<string, unknown>;
 type Platform = 'ozon' | 'wildberries';
@@ -79,7 +80,7 @@ const wbCancelReasons: Record<string, string> = {
 };
 
 export function wbOrderFeedWindow(now = Date.now()) {
-  const today = new Date(now + 3 * 3600000).toISOString().slice(0, 10);
+  const today = moscowDate(now);
   return { from: new Date(Date.parse(today) - 30 * 86400000).toISOString().slice(0, 10), to: today };
 }
 
@@ -179,10 +180,11 @@ async function wbOrders(credentials: Credentials, from: string, to: string): Pro
   throw new Error('Список заказов ВБ не удалось загрузить полностью.');
 }
 
-async function ozonOrders(credentials: Credentials, path: string, source: Source, from: string, to: string, byHour: boolean): Promise<OrderLine[]> {
+async function ozonOrders(credentials: Credentials, path: string, source: Source, from: string, to: string, byHour: boolean, moscow: boolean): Promise<OrderLine[]> {
+  const offset = moscow ? '+03:00' : '+05:00';
   const filter = {
-    since: new Date(from + 'T00:00:00+05:00').toISOString(),
-    to: new Date(to + 'T23:59:59.999+05:00').toISOString(),
+    since: new Date(from + 'T00:00:00' + offset).toISOString(),
+    to: new Date(to + 'T23:59:59.999' + offset).toISOString(),
   };
   const result = new Map<string, OrderLine>();
   let cursor = '';
@@ -195,9 +197,10 @@ async function ozonOrders(credentials: Credentials, path: string, source: Source
     for (const item of rows(payload.postings)) {
       const number = str(item.posting_number);
       const orderedAt = str(source === 'Ozon FBO' ? item.created_at : item.in_process_at);
-      const stamp = Date.parse(byHour ? orderedAt || str(item.in_process_at || item.created_at) : str(item.in_process_at || item.created_at));
+      const fallbackTime = str(item.in_process_at || item.created_at);
+      const stamp = Date.parse(byHour || moscow ? orderedAt || fallbackTime : fallbackTime);
       if (!number || !Number.isFinite(stamp)) continue;
-      const date = new Date(stamp + 5 * 3600_000).toISOString().slice(0, 10);
+      const date = moscow ? moscowDate(stamp) : new Date(stamp + 5 * 3600_000).toISOString().slice(0, 10);
       if (date < from || date > to) continue;
       const cancelled = str(item.status) === 'cancelled';
       for (const [index, product] of rows(item.products).entries()) {
@@ -208,7 +211,7 @@ async function ozonOrders(credentials: Credentials, path: string, source: Source
         const id = number + ':' + index;
         result.set(id, {
           id, orderNumber: number, date, source, sku: str(product.offer_id || product.sku),
-          ozonSku: str(product.sku), orderedAt,
+          ozonSku: str(product.sku), orderedAt: orderedAt || fallbackTime,
           name: str(product.name), units, amount: unitPrice === null ? null : unitPrice * units,
           location: str(item.location), status: str(item.status), category: cancelled ? 'cancelled' : 'order',
           reason: str(record(item.cancellation).cancel_reason || record(item.cancellation).reason_name),
@@ -223,14 +226,15 @@ async function ozonOrders(credentials: Credentials, path: string, source: Source
   throw new Error('Список отправлений Ozon не удалось загрузить полностью.');
 }
 
-async function ozonReturns(credentials: Credentials, from: string, to: string): Promise<OrderLine[]> {
+async function ozonReturns(credentials: Credentials, from: string, to: string, moscow: boolean): Promise<OrderLine[]> {
   const result = new Map<string, OrderLine>();
+  const offset = moscow ? '+03:00' : '+05:00';
   let lastId = 0;
   for (let page = 0; page < 80; page++) {
     const payload = record(await getJson('https://api-seller.ozon.ru/v1/returns/list', credentials, {
       filter: { logistic_return_date: {
-        time_from: new Date(from + 'T00:00:00+05:00').toISOString(),
-        time_to: new Date(to + 'T23:59:59.999+05:00').toISOString(),
+        time_from: new Date(from + 'T00:00:00' + offset).toISOString(),
+        time_to: new Date(to + 'T23:59:59.999' + offset).toISOString(),
       } }, limit: 500, last_id: lastId,
     }));
     if (!Array.isArray(payload.returns)) throw new Error('Ozon вернул неожиданный ответ на список возвратов.');
@@ -239,7 +243,7 @@ async function ozonReturns(credentials: Credentials, from: string, to: string): 
       const id = str(item.id);
       const stamp = Date.parse(str(item.date ?? record(item.logistic).return_date));
       if (!id || !Number.isFinite(stamp)) continue;
-      const date = new Date(stamp + 5 * 3600_000).toISOString().slice(0, 10);
+      const date = moscow ? moscowDate(stamp) : new Date(stamp + 5 * 3600_000).toISOString().slice(0, 10);
       const product = record(item.product);
       const units = num(product.quantity);
       if (date < from || date > to || units === null || units <= 0) continue;
@@ -258,6 +262,11 @@ async function ozonReturns(credentials: Credentials, from: string, to: string): 
   throw new Error('Список возвратов Ozon не удалось загрузить полностью.');
 }
 
+export function moscowOrderDate(line: OrderLine) {
+  const stamp = line.orderedAt ? Date.parse(line.orderedAt) : NaN;
+  return Number.isFinite(stamp) ? moscowDate(stamp) : line.date;
+}
+
 export function orderUnitsByDay(sources: OrderSource[], platform: Platform, from: string, to: string,
   match: (line: OrderLine) => boolean = () => true, moscow = false) {
   const expected: Source[] = platform === 'ozon' ? ['Ozon FBO', 'Ozon FBS'] : ['ВБ'];
@@ -267,9 +276,7 @@ export function orderUnitsByDay(sources: OrderSource[], platform: Platform, from
   const seen = new Set<string>();
   for (const { lines } of verified) for (const line of lines) {
     const key = line.source + ':' + line.id;
-    const stamp = line.orderedAt && Date.parse(line.orderedAt);
-    const date = moscow && platform === 'ozon' && typeof stamp === 'number' && Number.isFinite(stamp)
-      ? new Date(stamp + 3 * 3600_000).toISOString().slice(0, 10) : line.date;
+    const date = moscow && platform === 'ozon' ? moscowOrderDate(line) : line.date;
     if (line.category !== 'order' || date < from || date > to || seen.has(key) || !match(line)) continue;
     seen.add(key);
     const value = totals.get(date) ?? { units: 0, amount: 0 };
@@ -280,14 +287,14 @@ export function orderUnitsByDay(sources: OrderSource[], platform: Platform, from
   return { totals, complete };
 }
 
-export async function loadMarketplaceOrders(platform: Platform, credentials: Credentials, from: string, to: string, byHour = false, postingsOnly = false) {
+export async function loadMarketplaceOrders(platform: Platform, credentials: Credentials, from: string, to: string, byHour = false, postingsOnly = false, moscow = false) {
   const tasks: [Source, Promise<OrderLine[]>][] = platform === 'wildberries'
     ? [['ВБ', wbOrders(credentials, from, to)]]
     : [
-      ['Ozon FBO', ozonOrders(credentials, '/v3/posting/fbo/list', 'Ozon FBO', from, to, byHour)],
-      ['Ozon FBS', ozonOrders(credentials, '/v4/posting/fbs/list', 'Ozon FBS', from, to, byHour)],
+      ['Ozon FBO', ozonOrders(credentials, '/v3/posting/fbo/list', 'Ozon FBO', from, to, byHour, moscow)],
+      ['Ozon FBS', ozonOrders(credentials, '/v4/posting/fbs/list', 'Ozon FBS', from, to, byHour, moscow)],
     ];
-  if (platform === 'ozon' && !byHour && !postingsOnly) tasks.push(['Возвраты Ozon', ozonReturns(credentials, from, to)]);
+  if (platform === 'ozon' && !byHour && !postingsOnly) tasks.push(['Возвраты Ozon', ozonReturns(credentials, from, to, moscow)]);
   const sources = await Promise.all(tasks.map(async ([source, load]): Promise<OrderSource> => {
     try { return { source, lines: await load }; }
     catch (error) { return { source, lines: [], error: error instanceof Error ? error.message : 'Источник недоступен.' }; }

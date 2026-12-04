@@ -22,6 +22,11 @@ export interface DashboardWindow {
   partialErrors: string[];
   syncByStore?: Record<number, { state: string; stale: boolean; updatedAt: string | null; nextAttemptAt: string }>;
 }
+
+const moscowCalendar = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit",
+});
+export const moscowDate = (now: Date | number = Date.now()) => moscowCalendar.format(now);
 export interface BlockContext {
   sectionId?: 'products';
   section: string;
@@ -81,7 +86,7 @@ export function limitDashboardWindow(window: DashboardWindow, dates: string[]): 
 }
 
 export function dailyMetricSum(stores:StoreIdentity[],window:DashboardWindow|undefined,date:string,key:DashboardMetric,partial=false){
-  const values=metricCoverage(stores,window,key,true).included.map(store=>window?.stores.find(item=>item.id===store.id)?.data.daily.find(point=>point.date===date)?.[key]);
+  const values=stores.map(store=>window?.stores.find(item=>item.id===store.id)?.data.daily.find(point=>point.date===date)?.[key]);
   return completeSum(partial?values.filter(value=>typeof value==='number'&&Number.isFinite(value)):values);
 }
 export function sameDailyMetricCohort(stores:StoreIdentity[],current:DashboardWindow|undefined,previous:DashboardWindow|undefined,date:string,previousDate:string,key:DashboardMetric){

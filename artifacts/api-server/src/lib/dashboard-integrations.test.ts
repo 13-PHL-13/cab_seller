@@ -175,6 +175,23 @@ test('Ozon loads hourly order sources independently without requesting returns',
   assert.ok(response.sources[1]?.error);
 });
 
+test('Ozon order windows separate Moscow days exactly at midnight', async () => {
+  const response = await syncContext.run({
+    deferredUntil: [],
+    fetch: async (__url, init) => {
+      const { filter } = JSON.parse(String(init.body));
+      assert.deepEqual(filter, { since: '2026-12-03T21:00:00.000Z', to: '2026-12-04T20:59:59.999Z' });
+      return Response.json({ has_next: false, postings: ['2026-12-04T20:59:59Z', '2026-12-04T21:00:00Z'].map(time => ({
+        posting_number: time, created_at: time, in_process_at: time, status: 'delivered',
+        products: [{ sku: 910, quantity: 1, price: '150' }],
+      })) });
+    },
+  }, () => loadMarketplaceOrders('ozon', { apiKey: 'fixture', clientId: 'fixture' }, '2026-12-04', '2026-12-04', false, true, true));
+  assert.deepEqual(response.sources.map(source => source.lines.map(line => [line.date, line.orderedAt])), [
+    [['2026-12-04', '2026-12-04T20:59:59Z']], [['2026-12-04', '2026-12-04T20:59:59Z']],
+  ]);
+});
+
 test('Ozon schedule reconciles the current hour and respects restrictions imposed by the marketplace', () => {
   const active = 'CAMPAIGN_STATE_RUNNING', inactive = 'CAMPAIGN_STATE_INACTIVE';
   assert.equal(moscowHourSlot(new Date('2026-12-06T20:59:59Z')), 167);

@@ -4,9 +4,9 @@ import { decryptCredentials } from './marketplace-credentials';
 import { applyOzonPostings, projectOzonPeriod,type MarketplaceSnapshot } from './marketplace-data';
 import type { OzonBuyouts } from './ozon-buyouts';
 import {metricAccessReason,safeSellerInfo,type OzonSubscription} from './ozon-subscription';
-import { completedFinanceWindows, dashboardWindow } from './dashboard-layout';
+import { completedFinanceWindows, dashboardWindow, moscowDate } from './dashboard-layout';
 import { SyncDeferred, SyncRejected, syncContext, syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, providerTransportFailure, type SyncContext } from './sync-context';
-import { orderUnitsByDay, safeOrderPage, wbOrderFeedWindow, type OrderSource } from './marketplace-orders';
+import { moscowOrderDate, orderUnitsByDay, safeOrderPage, wbOrderFeedWindow, type OrderSource } from './marketplace-orders';
 import { ozonPlanningWindow } from './wb-campaign-planning';
 import { applyCatalogSnapshot } from './store-catalog';
 import { observeCampaignActivity } from './campaign-activity';
@@ -22,7 +22,7 @@ import { ozonPlacementReportParams, ozonReportWindow } from './ozon-generated-re
 
 export type DatasetKind = 'snapshot' | 'finance' | 'finance-balance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'campaign-details' | 'search-terms' | 'ozon-ad-phrases' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed' | 'wb-inbox' | 'wb-chat-events' | 'inventory' | 'quality' | 'notices' | 'wb-finance-documents' | 'supply-detail' | 'ozon-seller-actions' | 'ozon-inbox-access' | 'wb-cluster-settings';
 type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number; sku?: string; campaignId?: string; campaignMode?: string; strategy?: string; inboxTab?: string; answered?: boolean; page?: number; cursor?: number; inventorySource?: InventorySource; qualitySource?: QualitySource;
-  supplyId?: string; preorder?: boolean; supplySource?: SupplyDetailSource; candidates?: boolean };
+  supplyId?: string; preorder?: boolean; supplySource?: SupplyDetailSource; candidates?: boolean; calendar?: 'moscow' };
 type Job = { id: string; connection_id: number; revision: string; kind: DatasetKind; params: Params; generation: Date; lease_token: string; failures: number; result: string | null; partial_result: string | null; updated_at: Date | null };
 type Handler = (connection: MarketplaceConnection, params: Params) => Promise<unknown>;
 type Handlers = Record<'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription', Handler> & Partial<Record<DatasetKind, Handler>>;
@@ -48,7 +48,8 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const jobId = (connection: MarketplaceConnection, revision: string, kind: DatasetKind, params: Params) =>
   hash(`${connection.companyId}:${connection.id}:${revision}:${kind}:${JSON.stringify(
     kind === "catalog" && connection.marketplace === "ozon" ? { ...params, sourceVersion: 2 } : params)}`);
-const wbToday = () => new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
+const wbToday = () => moscowDate();
+const ozonSalesCalendar = { calendar: 'moscow' } as const;
 
 type DayFunnel = { orders: number; views: number; cartAdds: number; orderAmount: number | null };
 
@@ -132,16 +133,17 @@ export async function savedWbCampaignBidRecommendations(connection: MarketplaceC
 }
 
 async function overlappingSavedDatasets<T>(connection: MarketplaceConnection, kind: 'snapshot' | 'promotion' | 'finance' | 'orders', from: string, to: string) {
-  const { rows } = await pool.query<{ result: string | null; partial_result: string | null; updated_at: Date | null }>(`
-    SELECT result,partial_result,updated_at FROM marketplace_sync_jobs
+  const { rows } = await pool.query<{ result: string | null; partial_result: string | null; updated_at: Date | null; params: Params }>(`
+    SELECT result,partial_result,updated_at,params FROM marketplace_sync_jobs
     WHERE connection_id=$1 AND revision=$2 AND kind=$3
       AND params->>'from' <= $5 AND params->>'to' >= $4
       AND ($3 <> 'orders' OR COALESCE(params->>'sourceVersion','') IN ('','4'))
       AND (result IS NOT NULL OR partial_result IS NOT NULL)
-    ORDER BY updated_at DESC NULLS LAST,generation DESC LIMIT 12
+    ORDER BY CASE WHEN $3='orders' AND params->>'calendar'='moscow' THEN 0 ELSE 1 END,
+      updated_at DESC NULLS LAST,generation DESC LIMIT 12
   `, [connection.id, revisionOf(connection.credentialsCiphertext), kind, from, to]);
   return rows.flatMap(row => (kind === 'orders' ? [row.partial_result, row.result] : [row.result, row.partial_result]).flatMap(stored => stored ? [{
-    data: unpackSyncResult<T>(stored), updatedAt: row.updated_at?.toISOString() ?? null,
+    data: unpackSyncResult<T>(stored), updatedAt: row.updated_at?.toISOString() ?? null, params: row.params,
   }] : []));
 }
 
@@ -217,19 +219,48 @@ export async function sharedPlatformStock(connection: MarketplaceConnection, sal
 }
 
 export async function ozonOrdersToday(connection: MarketplaceConnection, day = dashboardWindow('current').to) {
-  return sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from: day, to: day, sourceVersion: 4 });
+  return sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from: day, to: day, sourceVersion: 4, ...ozonSalesCalendar });
+}
+
+export async function sharedSalesOrders(connection: MarketplaceConnection, from: string, to: string) {
+  if (connection.marketplace !== 'ozon') return sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from, to });
+  try {
+    return await sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from, to, ...ozonSalesCalendar });
+  } catch (error) {
+    const records = await overlappingSavedDatasets<{ sources: OrderSource[] }>(connection, 'orders', from, to);
+    const saved = records.find(record => !record.params.calendar && record.params.sourceVersion === undefined &&
+      record.params.from === from && record.params.to !== undefined && record.params.to >= to);
+    if (!saved) throw error;
+    return {
+      sources: saved.data.sources.map(source => ({
+        ...source,
+        lines: source.lines.map(line => ({ ...line, date: moscowOrderDate(line) }))
+          .filter(line => line.date >= from && line.date <= to),
+      })),
+      sync: pendingDatasetStatus(error, saved.updatedAt),
+    };
+  }
 }
 
 async function savedOzonPostingsForDay(connection: MarketplaceConnection, day: string) {
-  const records = await overlappingSavedDatasets<{ sources: OrderSource[] }>(connection, 'orders', day, day);
-  const bySource = new Map<OrderSource['source'], OrderSource>();
-  for (const { data } of records) {
-    for (const source of data.sources) {
-      if (!source.error && !bySource.has(source.source)) bySource.set(source.source, source);
-    }
-  }
+  // Older reports used UTC+5, so the last two hours of a Moscow day may
+  // have been saved in the following report.
+  const next = new Date(Date.parse(day) + 86400000).toISOString().slice(0, 10);
+  const records = await overlappingSavedDatasets<{ sources: OrderSource[] }>(connection, 'orders', day, next);
+  const covers = (params: Params, date: string) => !!params.from && !!params.to && params.from <= date && params.to >= date;
+  const sources = (['Ozon FBO', 'Ozon FBS'] as const).flatMap(source => {
+    const find = (date: string, calendar?: 'moscow') => records
+      .filter(record => record.params.calendar === calendar && covers(record.params, date))
+      .flatMap(record => record.data.sources).find(item => item.source === source && !item.error);
+    const current = find(day, 'moscow');
+    if (current) return [current];
+    return [day, next].flatMap(date => {
+      const previous = find(date);
+      return previous ? [{ ...previous, lines: previous.lines.filter(line => line.date === date) }] : [];
+    });
+  });
   return {
-    confirmed: orderUnitsByDay([...bySource.values()], 'ozon', day, day).totals.get(day),
+    confirmed: orderUnitsByDay(sources, 'ozon', day, day, undefined, true).totals.get(day),
     updatedAt: records[0]?.updatedAt,
   };
 }
@@ -913,9 +944,10 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
     add('attention', { sourceVersion: 2 });
     add('notices', { from: finance.current.from });
     add('finance-balance', wb ? {} : finance.current);
-    add('orders', current);
-    add('orders', previous);
-    if (!wb) add('orders', { from: current.to, to: current.to, sourceVersion: 4 });
+    const ordersCalendar = wb ? {} : ozonSalesCalendar;
+    add('orders', { ...current, ...ordersCalendar });
+    add('orders', { ...previous, ...ordersCalendar });
+    if (!wb) add('orders', { from: current.to, to: current.to, sourceVersion: 4, ...ozonSalesCalendar });
     add('promotion', current);
     add('promotion', previous);
     for (const inventorySource of ['platform-stock', 'seller-stock', 'supplies', 'warehouses'] as const) {

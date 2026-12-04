@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { completedFinanceWindows, dashboardWindow, dashboardStoreData } from "./dashboard-layout.ts";
-test("14-day windows are contiguous and use the company local calendar", () => {
+test("14-day windows shift at midnight Moscow time and remain contiguous", () => {
+  const before = new Date("2026-11-19T20:59:59.999Z");
+  assert.deepEqual(dashboardWindow("current", before), { from: "2026-11-06", to: "2026-11-19" });
   const now = new Date("2026-11-19T21:00:00Z");
   assert.deepEqual(dashboardWindow("current", now), {
     from: "2026-11-07",
@@ -12,8 +14,9 @@ test("14-day windows are contiguous and use the company local calendar", () => {
     to: "2026-11-06",
   });
 });
-test("finance periods exclude the current local day and contain consecutive 30-day windows", () => {
-  assert.deepEqual(completedFinanceWindows(new Date("2026-11-30T19:00:00Z")), {
+test("finance periods exclude the current Moscow day and contain consecutive 30-day windows", () => {
+  assert.equal(completedFinanceWindows(new Date("2026-11-30T20:59:59Z")).current.to, "2026-11-29");
+  assert.deepEqual(completedFinanceWindows(new Date("2026-11-30T21:00:00Z")), {
     current: { from: "2026-11-01", to: "2026-11-30" },
     previous: { from: "2026-10-02", to: "2026-10-31" },
   });

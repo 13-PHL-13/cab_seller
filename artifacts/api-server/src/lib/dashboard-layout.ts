@@ -1,11 +1,15 @@
 import type { MarketplaceSnapshot } from "./marketplace-data";
+
+const moscowCalendar = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit",
+});
+export const moscowDate = (now: Date | number = Date.now()) => moscowCalendar.format(now);
+
 export function dashboardWindow(
   view: "current" | "previous",
   now = new Date(),
 ) {
-  const today = new Date(now.getTime() + 5 * 3600000)
-    .toISOString()
-    .slice(0, 10);
+  const today = moscowDate(now);
   const shift = (days: number) =>
     new Date(Date.parse(today + "T00:00:00Z") + days * 86400000)
       .toISOString()

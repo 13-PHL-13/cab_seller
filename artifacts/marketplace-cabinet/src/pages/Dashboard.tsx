@@ -33,6 +33,7 @@ import {
   platformPeriodMetric,
   sameMetricCohort,
   calendarDays,
+  moscowDate,
   money,
   quantity,
   type BlockContext,
@@ -84,12 +85,9 @@ const blankFinance = (): Finance => ({
   ads: null,
   extra: null,
 });
-function localToday() {
-  return new Date(Date.now() + 5 * 3600000).toISOString().slice(0, 10);
-}
-function fallbackWindow() {
-  const to = localToday(),
-    from = new Date(Date.parse(to + "T00:00:00Z") - 13 * 86400000)
+function fallbackWindow(today: string, previous: boolean) {
+  const to = previous ? new Date(Date.parse(today) - 14 * 86400000).toISOString().slice(0, 10) : today;
+  const from = new Date(Date.parse(to) - 13 * 86400000)
       .toISOString()
       .slice(0, 10);
   return { from, to, stores: [], partialErrors: [] } as DashboardWindow;
@@ -160,6 +158,7 @@ function dayPoints(
   window: DashboardWindow | undefined,
   dates: string[],
   partial = false,
+  completeOn?: string,
 ): DashboardPoint[] {
   return dates.map(
     (date) =>
@@ -167,7 +166,7 @@ function dayPoints(
         ["date", date],
         ...keys.map((key) => [
           key,
-          dailyMetricSum(stores,window,date,key,partial),
+          dailyMetricSum(stores,window,date,key,partial && date !== completeOn),
         ]),
       ]) as DashboardPoint,
   );
@@ -218,7 +217,6 @@ function Summary({
             .slice(0, 10),
         ]
       : [],
-    partial,
   );
   const ids = stores.map(store => store.id);
   const result = financeMarginForRange(finance, ids, window, "current");
@@ -251,7 +249,7 @@ function Summary({
                 </span>
               </div>
               <div>
-                <span>Сегодня</span>
+                <span>Сегодня, МСК</span>
                 <span>
                   <strong>{formatter(daily[0]?.[metric] ?? null)}</strong>{" "}
                   <Change
@@ -530,9 +528,9 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     ),
     selected = available.filter((s) => !store || String(s.id) === store),
     platforms = [...new Set(selected.map((s) => s.marketplace))];
-  const today = localToday(),
+  const today = moscowDate(),
     { current: financeCurrent, previous: financePrevious } = completedFinanceWindows(today),
-    chosen = windows[period] ?? fallbackWindow(),
+    chosen = windows[period] ?? fallbackWindow(today, period === "previous"),
     previous = period === "current" ? windows.previous : undefined,
     dates = calendarDays(chosen.from, chosen.to);
   const wbStores = selected.filter((item) => item.marketplace === "wildberries");
@@ -581,9 +579,15 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     }); };
     refresh();
     const timer = window.setInterval(refresh, 30_000);
+    const midnight = Date.parse(moscowDate() + "T00:00:00+03:00") + 86400000;
+    const midnightTimer = window.setTimeout(refresh, Math.max(0, midnight - Date.now()));
+    const refreshVisible = () => { if (!document.hidden) refresh(); };
+    document.addEventListener("visibilitychange", refreshVisible);
     return () => {
       active = false;
       window.clearInterval(timer);
+      window.clearTimeout(midnightTimer);
+      document.removeEventListener("visibilitychange", refreshVisible);
     };
   }, [platform, store, view]);
   useEffect(() => {
@@ -845,11 +849,11 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     return kind === "orders" ? ["orders", "orderAmount"] : ["bought", "boughtAmount"];
   }
   function chartPeriods(own: MarketplaceStore[], metrics: DashboardMetric[]) {
-    const visibleDates = dashboardDatePrefix(own, chosen, dates, metrics);
+    const coveredDates = dashboardDatePrefix(own, chosen, dates, metrics);
     return {
-      visibleDates,
-      chartWindow: limitDashboardWindow(chosen, visibleDates),
-      chartPrevious: previous && limitDashboardWindow(previous, calendarDays(previous.from, previous.to).slice(0, visibleDates.length)),
+      coveredDates,
+      chartWindow: limitDashboardWindow(chosen, coveredDates),
+      chartPrevious: previous && limitDashboardWindow(previous, calendarDays(previous.from, previous.to).slice(0, coveredDates.length)),
     };
   }
   const buyoutPeriods = chartPeriods(wbStores, ["bought"]);
@@ -859,18 +863,18 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     own: MarketplaceStore[],
     id: string,
     aggregate: boolean,
-    visible = { visibleDates: dates, chartWindow: chosen, chartPrevious: previous },
+    visible: ReturnType<typeof chartPeriods>,
   ) {
-    const { visibleDates, chartWindow, chartPrevious } = visible;
+    const { coveredDates, chartWindow, chartPrevious } = visible;
     const coverageMetrics = groupMetrics(kind);
     const coherent = aggregate && kind !== "orders";
     const currentOwn=coherent?chartCoverage(own,chartWindow,coverageMetrics).included:own;
     const previousOwn=coherent?chartCoverage(own,chartPrevious,coverageMetrics).included:own;
     const sameGroup=!coherent||currentOwn.length>0&&currentOwn.map(s=>s.id).sort().join(',')===previousOwn.map(s=>s.id).sort().join(',');
-    const currentPoints = dayPoints(currentOwn, chartWindow, visibleDates,!coherent),
+    const currentPoints = dayPoints(currentOwn, chosen, dates, !coherent, aggregate ? today : undefined),
       previousDates = chartPrevious
         ? calendarDays(chartPrevious.from, chartPrevious.to)
-        : visibleDates,
+        : [],
       previousPoints = dayPoints(previousOwn, chartPrevious, previousDates,!coherent),
       unit = canSeeMoney ? units[id] ?? "count" : "count",
       label =
@@ -890,7 +894,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
               : kind,
           ];
     const colors = ["#d63dd0", "#8651d0", "#16a59c", "#4184d4"];
-    const comparable=(key:DashboardMetric,index:number)=>sameGroup&&sameMetricCohort(currentOwn,chartWindow,chartPrevious,key,true)&&(coherent||sameDailyMetricCohort(own,chartWindow,chartPrevious,visibleDates[index],previousDates[index],key));
+    const comparable=(key:DashboardMetric,index:number)=>!!previousDates[index]&&sameGroup&&sameMetricCohort(currentOwn,chartWindow,chartPrevious,key,true)&&(coherent||sameDailyMetricCohort(own,chartWindow,chartPrevious,dates[index],previousDates[index],key));
     const series: ChartSeries[] = metrics.flatMap((key, i) => [
       {
         key,
@@ -922,13 +926,13 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     return (
       <>
       <p className="dashboard-coverage" role="note">
-        {datesLabel(chartWindow)} · {visibleDates.length} дн.
-        {chartWindow.to !== chosen.to && " · Последние дни ещё загружаются"}
+        {datesLabel(chosen)} · МСК
+        {coveredDates.length < dates.length ? " · Данные по " + dateLabel(chartWindow.to) + ", последние дни ещё загружаются" : " · " + dates.length + " дн."}
       </p>
       {!loading && <CoverageNotice stores={own} window={chartWindow} metrics={coherent?coverageMetrics:metrics} previous={chartPrevious} coherent={coherent} />}
       <DashboardChart
         title={label}
-        dates={visibleDates}
+        dates={dates}
         series={
           kind === "funnel" && aggregate
             ? series.filter((s) => !s.previous)
@@ -1036,7 +1040,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                 onChange={(e) => setPeriod(e.target.value as typeof period)}
               >
                 <option value="current">
-                  {datesLabel(windows.current ?? fallbackWindow())}
+                  {datesLabel(windows.current ?? fallbackWindow(today, false))}
                 </option>
                 <option value="previous">
                   {windows.previous
@@ -1117,7 +1121,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
           <p role="status">Загружаем данные подключённых магазинов…</p>
         )}
         {!loading && selected.length > 0 && <div className="dashboard-source-status">
-          <p>{fullThrough ? "Данные по " + dateLabel(fullThrough) : "Данные загружены частично"}
+          <p>{fullThrough ? "Полные данные по " + dateLabel(fullThrough) : "Данные загружены частично"}
             {Number.isFinite(nextRetry) && " · Следующая попытка " + retryLabel(nextRetry)}</p>
           <details>
           <summary className="btn btn-card-action">
