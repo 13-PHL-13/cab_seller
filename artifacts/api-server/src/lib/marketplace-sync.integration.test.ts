@@ -160,6 +160,17 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     const ozonCipher=encryptCredentials({clientId:'fixture-ozon',apiKey:'fixture'});
     await pool.query("UPDATE marketplace_connections SET marketplace='ozon',credentials_ciphertext=$2 WHERE id=$1",[connection.id,ozonCipher]);
     const ozon={...connection,marketplace:'ozon',credentialsCiphertext:ozonCipher};
+    const pickup = { inventorySource: 'ozon-pvz-returns' as const };
+    await assert.rejects(sharedDataset(ozon, 'inventory', pickup), SyncDeferred);
+    await assert.rejects(sharedDataset(ozon, 'inventory', { ...pickup, sourceVersion: 2 }), SyncDeferred);
+    await pool.query(`UPDATE marketplace_sync_jobs SET state='waiting',next_attempt_at=now()+interval '24 hours',
+      last_error=CASE WHEN params ? 'sourceVersion' THEN 'Ozon: площадка вернула HTTP 429. Данные загружаются в фоне.'
+        ELSE 'Ozon: площадка не ответила. Данные загружаются в фоне. Следующая попытка: завтра.' END WHERE kind='inventory'`);
+    await ensureMarketplaceSyncSchema();
+    const pickupWaits = await pool.query("SELECT last_error,next_attempt_at FROM marketplace_sync_jobs WHERE kind='inventory'");
+    assert.ok(pickupWaits.rows.find(row => row.last_error.includes('не ответила')).next_attempt_at.getTime() < Date.now() + 120_000);
+    assert.ok(pickupWaits.rows.find(row => row.last_error.includes('HTTP 429')).next_attempt_at.getTime() > Date.now() + 23 * 3600_000);
+    await pool.query("DELETE FROM marketplace_sync_jobs WHERE kind='inventory'");
     const {getOzonBuyouts}=await import('./ozon-buyouts.ts');
     const subscriptionHandlers={...handlers,buyouts:()=>getOzonBuyouts({clientId:'fixture-ozon',apiKey:'fixture'},'2026-11-20','2026-11-20')};
     t.mock.method(globalThis,'fetch',async()=>new Response('subscription required; private provider body',{status:403}));

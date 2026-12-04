@@ -400,9 +400,9 @@ export async function ensureMarketplaceSyncSchema(): Promise<void> {
     WHERE kind='inventory' AND params->>'inventorySource'='wb-pvz-returns' AND state='blocked'
       AND last_error='Не удалось обработать ответ площадки.'`);
   // Shorten waits caused by the old network retry policy for this read-only view.
-  await pool.query(`UPDATE marketplace_sync_jobs SET next_attempt_at=LEAST(next_attempt_at, now()+interval '15 minutes')
+  await pool.query(`UPDATE marketplace_sync_jobs SET next_attempt_at=LEAST(next_attempt_at, now()+interval '1 minute')
     WHERE kind='inventory' AND params->>'inventorySource'='ozon-pvz-returns' AND state='waiting'
-      AND last_error='Ozon: площадка не ответила.'`);
+      AND last_error LIKE 'Ozon: площадка не ответила.%'`);
   // Rebuild derived results from retained raw pages; do not reset provider budgets.
   await pool.query(`UPDATE marketplace_sync_jobs j SET state='queued',next_attempt_at=now(),params=params||'{"sourceVersion":5}'::jsonb
     FROM marketplace_connections c WHERE j.connection_id=c.id AND
