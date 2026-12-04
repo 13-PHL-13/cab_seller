@@ -9,6 +9,7 @@ import { SyncDeferred, SyncRejected, syncContext, syncPolicy, assertReplaySafe, 
 import { safeOrderPage } from './marketplace-orders';
 import { ozonPlanningWindow } from './wb-campaign-planning';
 import { applyCatalogSnapshot } from './store-catalog';
+import { observeCampaignActivity } from './campaign-activity';
 import type { ImportedMarketplaceProduct } from './marketplace-catalog';
 import { safeAttentionPage } from './marketplace-attention';
 import { safeInboxPage } from './marketplace-inbox';
@@ -586,7 +587,10 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   if (cached.rows[0]) {
     if (cached.rows[0].status >= 400) throw new SyncRejected(cached.rows[0].status,JSON.parse(cached.rows[0].payload).reason==='subscription'?'subscription':'other');
     syncContext.getStore()?.sourceTimes?.push(cached.rows[0].fetched_at.getTime());
-    return new Response(cached.rows[0].status === 204 ? null : cached.rows[0].payload, { status: cached.rows[0].status, headers: responseHeaders });
+    return new Response(cached.rows[0].status === 204 ? null : cached.rows[0].payload, {
+      status: cached.rows[0].status,
+      headers: { ...responseHeaders, 'x-navigator-fetched-at': cached.rows[0].fetched_at.toISOString() },
+    });
   }
   const budget = hash(`${budgetScope(connection)}:${policy.group}`);
   try {await reserveBudget(budget, policy.interval,policy.group==='ozon:analytics'?50:undefined);}
@@ -638,8 +642,11 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   await pool.query(`INSERT INTO marketplace_sync_pages(id,connection_id,revision,payload,status,expires_at) VALUES($1,$2,$3,$4,$5,$6)
     ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload,status=EXCLUDED.status,fetched_at=now(),expires_at=EXCLUDED.expires_at`,
   [pageId, connection.id, job.revision, payload, response.status, new Date(Date.now() + policy.ttl)]);
-  syncContext.getStore()?.sourceTimes?.push(Date.now());
-  return new Response(response.status === 204 ? null : payload, { status: response.status, headers: responseHeaders });
+  const fetchedAt = new Date();
+  syncContext.getStore()?.sourceTimes?.push(fetchedAt.getTime());
+  return new Response(response.status === 204 ? null : payload, {
+    status: response.status, headers: { ...responseHeaders, 'x-navigator-fetched-at': fetchedAt.toISOString() },
+  });
 }
 
 export async function workOne(handlers: Handlers): Promise<boolean> {
@@ -690,6 +697,10 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
     if (!handler) throw new Error('Нет обработчика для этого набора данных.');
     const value = await syncContext.run(context, () => handler(connection!, job.params));
     const sourceAt = new Date(context.sourceTimes?.length ? Math.min(...context.sourceTimes) : Date.now());
+    if (job.kind === 'promotion') {
+      await observeCampaignActivity(connection.id, connection.marketplace, (value as MarketingData).campaigns ?? [])
+        .catch(() => console.warn('Could not record updated campaign states'));
+    }
     if (job.kind === 'wb-funnel-week') await storeWbDays(connection, (value as { days: [string, DayFunnel][] }).days, sourceAt, true);
     if(job.kind==='subscription'){
       const subscription=value as OzonSubscription;subscription.checkedAt=sourceAt.toISOString();

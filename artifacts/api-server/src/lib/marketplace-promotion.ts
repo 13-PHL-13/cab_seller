@@ -16,6 +16,7 @@ export type Campaign = {
   placements?: string[];
   canChangeProducts?: boolean;
   budgetMode?: 'daily' | 'weekly';
+  observedAt?: string;
 };
 export type CampaignDay = { id: string; date: string; orders: number | null; expense: number | null; orderAmount: number | null; placement?: string; views?: number | null; clicks?: number | null };
 export type SearchTerm = { text: string; views: number | null; clicks: number | null; buyers: number | null; orders: number | null };
@@ -228,6 +229,7 @@ async function wbCampaigns(apiKey: string) {
   let next = '';
   for (let page = 0; page < 60; page++) {
     const response = await request('https://advert-api.wildberries.ru/api/advert/v3/adverts?' + new URLSearchParams(next ? { next } : {}), { Authorization: apiKey });
+    const observedAt = response.headers.get('x-navigator-fetched-at') ?? new Date().toISOString();
     const data = record(await response.json());
     if (!Array.isArray(data.adverts)) throw new Error('ВБ не вернул список кампаний.');
     for (const row of list(data.adverts)) {
@@ -239,7 +241,7 @@ async function wbCampaigns(apiKey: string) {
       const items = Array.isArray(row.nms) ? wbCampaignItems(row.nms, text(row.currency)) : undefined;
       const canChangeNms = record(row.restrictions).canChangeNms;
       result.set(id, {
-        id, name: text(info.name) || 'Кампания ' + id, status: text(row.status), type, payment: text(info.paymentType),
+        id, name: text(info.name) || 'Кампания ' + id, status: text(row.status), type, payment: text(info.paymentType), observedAt,
         items, placements, canChangeProducts: typeof canChangeNms === 'boolean' ? canChangeNms : undefined,
         searchItems: items?.map(item => Number(item.id)).filter(Number.isSafeInteger),
         settings: [
@@ -300,6 +302,7 @@ async function ozonCampaigns(headers: Record<string, string>) {
   const result = new Map<string, Campaign>();
   for (let page = 1; page <= 60; page++) {
     const response = await request('https://api-performance.ozon.ru/api/client/campaign?' + new URLSearchParams({ page: String(page), pageSize: '100' }), headers);
+    const observedAt = response.headers.get('x-navigator-fetched-at') ?? new Date().toISOString();
     const data = record(await response.json());
     if (!Array.isArray(data.list)) throw new Error('Ozon не вернул список кампаний.');
     const items = list(data.list);
@@ -314,7 +317,7 @@ async function ozonCampaigns(headers: Record<string, string>) {
       const mode = text(row.productCampaignMode);
       const payment = text(row.paymentType);
       result.set(id, {
-        id, name: text(row.title) || 'Кампания ' + id, status: text(row.state), type: text(row.advObjectType || row.paymentType), strategy, payment,
+        id, name: text(row.title) || 'Кампания ' + id, status: text(row.state), type: text(row.advObjectType || row.paymentType), strategy, payment, observedAt,
         budgetMode: (number(row.dailyBudget) ?? 0) > 0 && (number(row.weeklyBudget) ?? 0) === 0 ? 'daily' : 'weekly',
         searchPlacement: (Array.isArray(row.placement) ? row.placement : [row.placement]).includes('PLACEMENT_TOP_PROMOTION'),
         settings: [
@@ -803,12 +806,13 @@ export async function submitCampaignCommand(platform: 'ozon' | 'wildberries', cr
   const url = (platform === 'ozon' ? 'https://api-performance.ozon.ru' : 'https://advert-api.wildberries.ru') + operation.path;
   const headers = platform === 'ozon' ? await performanceHeaders(credentials) : { Authorization: credentials.apiKey };
   const defer = await reserve(url);
+  const requestedAt = new Date().toISOString();
   const response = await fetch(url, {
     method: operation.method, headers: { ...headers, 'Content-Type': 'application/json' },
     body: operation.body ? JSON.stringify(operation.body) : undefined,
     signal: AbortSignal.timeout(20_000), redirect: 'error',
   }).catch(() => undefined);
-  if (!response || response.status === 408 || response.status >= 500) return { accepted: false, campaignId: null };
+  if (!response || response.status === 408 || response.status >= 500) return { accepted: false, campaignId: null, requestedAt };
   if (response.status === 429) throw new SyncDeferred(await defer(response.headers), 'provider');
   if (!response.ok) throw new SyncRejected(response.status);
   const result: unknown = await response.json().catch(() => null);
@@ -820,8 +824,8 @@ export async function submitCampaignCommand(platform: 'ozon' | 'wildberries', cr
       throw new Error(minimum === null ? 'ВБ отклонил слишком низкий дневной лимит.' : 'Дневной лимит ниже минимума ВБ: ' +
         (minimum / 100).toLocaleString('ru-RU') + ' в валюте магазина.');
     }
-    if (!limits.length) return { accepted: false, campaignId: null };
+    if (!limits.length) return { accepted: false, campaignId: null, requestedAt };
   }
   const id = text(record(result).campaignId ?? result);
-  return { accepted: true, campaignId: campaignDigits.test(id) ? id : null };
+  return { accepted: true, campaignId: campaignDigits.test(id) ? id : null, requestedAt };
 }

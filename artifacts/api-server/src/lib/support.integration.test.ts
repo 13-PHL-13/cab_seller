@@ -18,6 +18,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   const { default: supportRouter } = await import('../routes/support.ts');
   const { default: workspaceRouter } = await import('../routes/workspace.ts');
   const { ensureCollaborationSchema } = await import('./collaboration-schema.ts');
+  const { campaignActivity, observeCampaignActivity, recordCampaignCommand } = await import('./campaign-activity.ts');
   const host = express();
   host.use('/api', supportRouter);
   host.use('/api', express.json(), workspaceRouter);
@@ -80,6 +81,22 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     }
     const store = (await pool.query("INSERT INTO marketplace_connections(company_id,marketplace,store_name,last_sync_at) VALUES($1,'ozon','Тестовый магазин',now()) RETURNING id", [company])).rows[0];
     await pool.query("INSERT INTO marketplace_sync_jobs VALUES($1,'orders','waiting','HTTP 429',now())", [store.id]);
+    const changeAt = (seconds: number) => new Date(Date.now() - (60 - seconds) * 1000).toISOString();
+    const initial = changeAt(0), sentAt = changeAt(5), active = changeAt(10), stale = changeAt(3), paused = changeAt(20);
+    const observe = (status: string, observedAt: string) => observeCampaignActivity(store.id, 'ozon', [{ id: '501', status, observedAt }]);
+    await observe('CAMPAIGN_STATE_INACTIVE', initial);
+    assert.deepEqual(await campaignActivity(store.id, '501'), []);
+    await recordCampaignCommand(store.id, '501', 'start', 'schedule', { accepted: true, requestedAt: sentAt });
+    await Promise.all([
+      observe('CAMPAIGN_STATE_RUNNING', active),
+      observe('CAMPAIGN_STATE_RUNNING', active),
+      observe('CAMPAIGN_STATE_INACTIVE', stale),
+    ]);
+    await observe('CAMPAIGN_STATE_INACTIVE', paused);
+    const campaignEvents = await campaignActivity(store.id, '501');
+    assert.deepEqual(campaignEvents.map(row => [row.kind, row.value, row.at.toISOString()]),
+      [['campaign-state', 'paused', paused], ['campaign-state', 'running', active], ['campaign-command', 'start', sentAt]]);
+    assert.deepEqual(await campaignActivity(store.id, '502'), []);
     await recordSupportError({ userId: reporter, companyId: company, originalUrl: '/api/marketplace/sales?hidden=fixture', id: 'support-error-fixture' } as import('express').Request, 502);
     process.env.SUPPORT_OPERATOR_USER_IDS = operator;
     assert.equal((await request('/users')).status, 401);

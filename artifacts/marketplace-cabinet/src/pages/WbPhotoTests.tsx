@@ -2,10 +2,12 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearch } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { getStoreCatalog, type StoreCatalog } from "@/lib/cogs-api";
+import MarketplaceActivity, { type MarketplaceActivityEvent } from "./MarketplaceActivity";
 import "./wb-tools.css";
 
 type Metrics = { dates: string[]; views: number; clicks: number; ctr: number | null };
 type Test = {
+  history?: MarketplaceActivityEvent[];
   id: string; sku: string; title: string; campaign_name: string; state: string;
   marketplace?: "ozon" | "wildberries";
   variant: "a" | "b" | "original" | null; start_day: string; detail: string | null; has_original: boolean;
@@ -216,6 +218,7 @@ export default function WbPhotoTests() {
           <dt>CTR</dt><dd>{test.report[variant].ctr === null ? "—" : number.format(test.report[variant].ctr) + "%"}</dd>
         </dl>}
       </figure>)}</div>
+      {test.history && <MarketplaceActivity events={test.history} photoTest />}
       {!test.report && <p className="card-sub">Подтверждённых полных дней · {Object.keys(test.samples).length}</p>}
       {test.report && <p>{test.report.higher ? "Выше CTR за сопоставимые дни · " + label[test.report.higher]
         : test.report.a.ctr === null ? "Пока недостаточно сопоставимых показов." : "CTR вариантов совпал."}</p>}
