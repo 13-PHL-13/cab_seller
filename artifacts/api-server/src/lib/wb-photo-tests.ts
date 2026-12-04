@@ -3,17 +3,19 @@ import { eq } from 'drizzle-orm';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { decryptCredentials } from './marketplace-credentials';
-import { reserveMarketplaceRequest } from './marketplace-sync';
+import { reserveMarketplaceRequest, sharedDataset, sharedPlatformStock } from './marketplace-sync';
+import { orderUnitsByDay, type OrderSource } from './marketplace-orders';
+import { platformStockAmounts } from './marketplace-inventory';
 import { SyncDeferred } from './sync-context';
 import { logger } from './logger';
 import { performanceHeaders } from './marketplace-promotion';
 import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat } from './ozon-photo-contract';
 import type { OzonStoreCredentials } from './ozon-performance';
 
-import { photoHash, photoPlan, photoTestDay, photoType, PHOTO_BYTES, summarizePhotoSamples, verifiedPhotoSample, type Photo, type Variant, type FlatStat } from './wb-photo-plan';
+import { photoHash, photoPlan, photoTestDay, photoType, PHOTO_BYTES, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample, type Photo, type Variant, type FlatStat } from './wb-photo-plan';
 
 type PhotoRow = {
-  id: string; connection_id: number; nm_id: string; sku: string; campaign_id: string;
+  id: string; connection_id: number; nm_id: string; sku: string; campaign_id: string | null;
   state: string; variant: Photo | null; target: Photo | null; start_day: string;
   verified_at: Date | null; stable_since: Date | null; attempt_at: Date | null; attempt_confirmed: boolean | null;
   stop_requested: boolean; requested_photo: Photo | null; before_hash: string | null; original_hash: string | null;
@@ -196,7 +198,7 @@ async function ozonImportFinished(connection: MarketplaceConnection, job: PhotoR
 }
 
 async function recordOzonSample(connection: MarketplaceConnection, job: PhotoRow, date: string) {
-  if (job.ozon_stats[date]) return;
+  if (!job.campaign_id || job.ozon_stats[date]) return;
   const data = await ozonPhotoPost<{ rows?: { sku: string; campaignId: string; date: string; views: string; clicks: string }[] }>(
     connection, '/api/client/statistics/products/sku', { campaignIds: [job.campaign_id], dateFrom: date, dateTo: date }, true);
   const stat = ozonPhotoStat(data.rows, job.ozon_sku!, job.campaign_id, date);
@@ -206,6 +208,26 @@ async function recordOzonSample(connection: MarketplaceConnection, job: PhotoRow
 
 async function reportTest(connection: MarketplaceConnection, job: PhotoRow) {
   const dates = Object.keys(job.samples).sort();
+  if (!job.campaign_id) {
+    const first = dates[0], last = dates.at(-1);
+    const ozon = connection.marketplace === 'ozon';
+    const nextDay = last ? new Date(Date.parse(last) + 86_400_000).toISOString().slice(0, 10) : '';
+    const readyAt = nextDay ? Date.parse(nextDay + 'T06:00:00+03:00') : 0;
+    if (Date.now() < readyAt) throw new SyncDeferred(readyAt);
+    const data = first && last ? await sharedDataset<{ sources: OrderSource[] }>(connection, 'orders',
+      { from: first, to: ozon ? nextDay : last, ...(ozon ? { sourceVersion: 4 } : {}) }).catch(error => {
+        if (Date.now() < readyAt + 3 * 86_400_000) throw error;
+        return undefined;
+      }) : undefined;
+    const stats = data && first && last ? orderUnitsByDay(data.sources, ozon ? 'ozon' : 'wildberries', first, last,
+      line => ozon ? line.ozonSku === job.ozon_sku || line.sku === job.sku : line.wbItemId === job.nm_id, true) : undefined;
+    const complete = Boolean(stats?.complete && data?.sync.updatedAt && Date.parse(data.sync.updatedAt) >= readyAt);
+    if (!complete && readyAt && Date.now() < readyAt + 3 * 86_400_000) throw new SyncDeferred(Date.now() + 30 * minute);
+    const report = summarizePhotoOrders(job.samples, new Map([...(stats?.totals ?? [])].map(([date, point]) => [date, point.units])), complete);
+    await pool.query("UPDATE wb_photo_tests SET state='done',report=$2,detail=$3,finished_at=COALESCE(finished_at,now()) WHERE id=$1",
+      [job.id, JSON.stringify(report), readyAt && !complete ? 'Заказы загрузились не полностью. Победитель не определён.' : null]);
+    return;
+  }
   let stats: FlatStat[] = [];
   if (job.ozon_sku) {
     const yesterday = photoTestDay(Date.now() - 86_400_000);
@@ -280,10 +302,20 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
   if (current.hash !== job.before_hash) throw new PhotoTestNeedsReview('Главное фото изменилось вне теста. Проверьте карточку.');
   const plan = photoPlan(job.start_day, now);
   const target = job.requested_photo ?? (job.stop_requested ? 'original' : plan.target);
+  if (!job.campaign_id && !job.requested_photo && !job.stop_requested && target !== 'original') {
+    const stock = await sharedPlatformStock(connection, true).catch(() => undefined);
+    const amounts = stock && platformStockAmounts(stock, connection.marketplace);
+    const quantity = amounts?.get('sku:' + (job.ozon_sku ?? job.nm_id)) ?? amounts?.get('offer:' + job.sku);
+    if (!stock || stock.more || stock.sync.stale || !quantity) {
+      await pool.query("UPDATE wb_photo_tests SET stable_since=NULL,next_at=now()+interval '30 minutes',detail=$2 WHERE id=$1",
+        [job.id, quantity === 0 && !stock?.sync.stale ? 'Тест приостановлен: товар закончился на складах площадки.' : 'Ждём подтверждения остатка на складах площадки.']);
+      return;
+    }
+  }
   const sample = verifiedPhotoSample(job.start_day, now, job.variant, job.stable_since, job.verified_at);
   if (sample) await pool.query('UPDATE wb_photo_tests SET samples=samples || $2::jsonb WHERE id=$1',
     [job.id, JSON.stringify({ [sample.date]: sample.variant })]);
-  if (ozon) {
+  if (ozon && job.campaign_id) {
     const yesterday = photoTestDay(now - 86_400_000);
     if (job.samples[yesterday] && now >= Date.parse(photoTestDay(now) + 'T06:00:00+03:00')) {
       // A statistics delay must not prevent the next photo or restoration.
@@ -298,7 +330,7 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
   if (target && target !== 'original' && photoHash(target === 'a' ? job.image_a : job.image_b) === current.hash) {
     await pool.query(`
       UPDATE wb_photo_tests SET state=$2,variant=$3,
-        stable_since=CASE WHEN variant=$3 AND verified_at>now()-interval '3 hours' THEN stable_since ELSE now() END,
+        stable_since=CASE WHEN variant=$3 AND verified_at>now()-interval '3 hours' THEN COALESCE(stable_since,now()) ELSE now() END,
         verified_at=now(),next_at=now()+interval '1 hour',detail=NULL,
         finished_at=CASE WHEN $2='done' THEN COALESCE(finished_at,now()) ELSE finished_at END WHERE id=$1
     `, [job.id, job.state === 'applying' ? 'done' : 'running', target]);
@@ -306,7 +338,7 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
   }
   if (!target || target === job.variant) {
     await pool.query(`
-      UPDATE wb_photo_tests SET stable_since=CASE WHEN verified_at > now()-interval '3 hours' THEN stable_since ELSE now() END,
+      UPDATE wb_photo_tests SET stable_since=CASE WHEN verified_at > now()-interval '3 hours' THEN COALESCE(stable_since,now()) ELSE now() END,
         verified_at=now(),next_at=now()+interval '1 hour',detail=NULL WHERE id=$1
     `, [job.id]);
     return;

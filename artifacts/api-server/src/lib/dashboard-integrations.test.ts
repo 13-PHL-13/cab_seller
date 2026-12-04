@@ -4,14 +4,55 @@ import { crc32 } from 'node:zlib';
 import { loadAttention } from './marketplace-attention.ts';
 import { actionProductCommand, campaignCommand, loadOzonSearchTerms, loadWbCampaignBid, loadWbClusterSettings, wbClusterCommand, type Action, type ActionProduct, type Campaign } from './marketplace-promotion.ts';
 import { assertReplaySafe, syncContext } from './sync-context.ts';
-import { loadInventory, loadOzonPickupBarcode, safeInventoryPage, wbStockSummaryWindow } from './marketplace-inventory.ts';
+import { loadInventory, loadOzonPickupBarcode, platformStockAmounts, safeInventoryPage, wbStockSummaryWindow } from './marketplace-inventory.ts';
 import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { inspectOzonRealizationReport, parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
 import { campaignActivityState, campaignEarlyMinutes, campaignOrderHours, campaignScheduleAction, campaignScheduleHours, campaignScheduleTiming, latestCampaignStatus, moscowHourSlot, ozonPlanningWindow } from './wb-campaign-planning.ts';
-import { photoCatalogCard, photoPlan, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
+import { photoCatalogCard, photoPlan, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
 import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat } from './ozon-photo-contract.ts';
-import { loadMarketplaceOrders, type OrderLine } from './marketplace-orders.ts';
+import { loadMarketplaceOrders, orderUnitsByDay, type OrderLine } from './marketplace-orders.ts';
+import { applyOzonTodayPostings } from './marketplace-data.ts';
+
+test('confirmed postings fill a delayed Ozon chart without adding cancelled or duplicate lines', () => {
+  const date = '2026-12-04';
+  const order: OrderLine = { id: 'one', orderNumber: 'one', date, source: 'Ozon FBO', sku: 'one', name: 'Test',
+    units: 3, amount: 450, location: '', status: 'delivering', category: 'order', reason: '' };
+  const data = orderUnitsByDay([{ source: 'Ozon FBO', lines: [order, order, { ...order, id: 'cancelled', category: 'cancelled' }] },
+    { source: 'Ozon FBS', lines: [], error: 'waiting' }], 'ozon', date, date);
+  const point = { date, orders: 0, revenue: 0, units: 0, views: 0, cartAdds: 0, missing: { orders: false, revenue: false } };
+  assert.equal(data.complete, false);
+  assert.equal(applyOzonTodayPostings(point, undefined, false, true, true), false);
+  assert.equal(point.missing.orders, true);
+  assert.equal(applyOzonTodayPostings(point, data.totals.get(date), false, true, true), true);
+  assert.deepEqual([point.orders, point.revenue], [3, 450]);
+  assert.equal(applyOzonTodayPostings(point, { units: 2, amount: 350 }, true, true, false), false);
+  assert.equal(point.orders, 3);
+});
+
+test('non-ad photo tests pair weekdays and retain completely covered zero-order days', () => {
+  const samples = { '2026-11-02': 'a', '2026-11-09': 'b', '2026-11-03': 'a' } as const;
+  const units = new Map([['2026-11-09', 2], ['2026-11-03', 10]]);
+  assert.deepEqual(summarizePhotoOrders(samples, units, true), {
+    mode: 'orders', a: { dates: ['2026-11-02'], units: 0 }, b: { dates: ['2026-11-09'], units: 2 }, higher: 'b',
+  });
+  assert.equal(summarizePhotoOrders(samples, units, false).higher, null);
+});
+
+test('WB fallback warehouse report excludes goods in transit and repeated warehouse subtotals', async () => {
+  const id = '219eaecf-e532-4bd8-9f15-8036ec1b042d';
+  const result = await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
+    assertReplaySafe(url, init.method!);
+    const path = new URL(url).pathname;
+    if (path.endsWith('/warehouse_remains')) return Response.json({ data: { taskId: id } });
+    if (path.endsWith('/' + id + '/status')) return Response.json({ data: { status: 'done' } });
+    assert.ok(path.endsWith('/' + id + '/download'));
+    return Response.json([{ nmId: 123, warehouses: [{ warehouseName: 'To the client', quantity: 8 },
+      { warehouseName: 'Total in warehouses', quantity: 0 }] },
+    { nmId: 456, warehouses: [{ warehouseName: 'Total in warehouses', quantity: 4 }, { warehouseName: 'Minsk', quantity: 4 }] }]);
+  } }, () => loadInventory('wildberries', { apiKey: 'fixture' }, 'wb-warehouse-remains', '', ''));
+  assert.deepEqual([...platformStockAmounts(result, 'wildberries')], [['sku:123', 0], ['sku:456', 4]]);
+});
 
 test('Ozon realization diagnostics expose column presence without any report values', () => {
   const csv = Buffer.from('Номер отправления;Артикул;Количество;Дата реализации;Дата возврата;Вид операции\n' +
@@ -259,6 +300,15 @@ test('campaign stock uses available Ozon FBO units and keeps unknown stock disti
   assert.deepEqual(result, { rows: [
     { article: 'fbo', sku: '745', available: 5 }, { article: 'fbs-only', sku: null, available: 0 }, { article: 'unknown', sku: null, available: null },
   ], more: false });
+});
+
+test('photo test store stock asks Ozon for cards currently in sale', async () => {
+  const result = await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
+    assert.equal(new URL(url).pathname, '/v4/product/info/stocks');
+    assert.equal(JSON.parse(String(init.body)).filter.visibility, 'IN_SALE');
+    return Response.json({ items: [], total_items: 0 });
+  } }, () => loadInventory('ozon', { clientId: 'fixture', apiKey: 'fixture' }, 'ozon-sellable-stock', '', ''));
+  assert.deepEqual(result, { rows: [], more: false });
 });
 
 test('campaign cards prefer a newer verified status over a cached campaign list', () => {

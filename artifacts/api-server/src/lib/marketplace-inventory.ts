@@ -4,6 +4,22 @@ type Json = Record<string, unknown>;
 type Keys = { apiKey: string; clientId?: string };
 type Row = Record<string, string | number | null>;
 type Page = { rows: Row[]; more?: boolean };
+export function platformStockAmounts(report: Page, platform: string) {
+  const keys = new Map<string, number | null>();
+  for (const row of report.rows) {
+    const article = String(row.article ?? '');
+    if (!article) continue;
+    const identifiers = platform === 'ozon'
+      ? [row.sku && 'sku:' + row.sku, 'offer:' + article].filter((key): key is string => typeof key === 'string' && key.length > 0)
+      : ['sku:' + article];
+    for (const key of identifiers) {
+      const previous = keys.get(key);
+      const quantity = typeof row.available === 'number' && row.available >= 0 ? row.available : null;
+      keys.set(key, quantity === null || previous === null ? null : (previous ?? 0) + quantity);
+    }
+  }
+  return keys;
+}
 const record = (value: unknown): Json => value && typeof value === 'object' ? value as Json : {};
 const list = (value: unknown) => {
   if (!Array.isArray(value)) throw new Error('Площадка вернула неизвестный формат складского отчёта.');
@@ -20,7 +36,7 @@ const wbRates = 'https://common-api.wildberries.ru/api/v1/tariffs/';
 const wbWarehouses = 'https://marketplace-api.wildberries.ru/api/v3/warehouses';
 export const ozonDeliverySources = ['ozon-logistics', 'ozon-pickup-planning', 'ozon-pickup-history'] as const;
 export const wbDeliverySources = ['wb-pickup', 'wb-dbs', 'wb-dbw'] as const;
-export const inventorySources = ['platform-stock', 'seller-stock', 'supplies', 'warehouses', 'box', 'pallet', 'return', 'removal-stock', 'removal-supply', 'ozon-pvz-returns', 'wb-pvz-returns', 'wb-stock-summary', 'ozon-campaign-stock', ...ozonDeliverySources, ...wbDeliverySources] as const;
+export const inventorySources = ['platform-stock', 'seller-stock', 'supplies', 'warehouses', 'box', 'pallet', 'return', 'removal-stock', 'removal-supply', 'ozon-pvz-returns', 'wb-pvz-returns', 'wb-stock-summary', 'wb-warehouse-remains', 'ozon-campaign-stock', 'ozon-sellable-stock', ...ozonDeliverySources, ...wbDeliverySources] as const;
 export type InventorySource = typeof inventorySources[number];
 export const supplyDetailSources = ['summary', 'items', 'packages', 'discrepancies'] as const;
 export type SupplyDetailSource = typeof supplyDetailSources[number];
@@ -99,6 +115,7 @@ export function wbPickupReturnWindow(day: string) {
 }
 
 export const wbStockSummaryUrl = 'https://seller-analytics-api.wildberries.ru/api/v2/stocks-report/products/products';
+const wbWarehouseReport = 'https://seller-analytics-api.wildberries.ru/api/v1/warehouse_remains';
 
 export function wbStockSummaryWindow(now = Date.now()) {
   const startOfToday = Math.floor((now + 3 * 3_600_000) / 86_400_000) * 86_400_000;
@@ -107,6 +124,27 @@ export function wbStockSummaryWindow(now = Date.now()) {
 }
 
 async function wbInventory(source: InventorySource, keys: Keys, day: string, from: string): Promise<Page> {
+  if (source === 'wb-warehouse-remains') {
+    const created = record(record(await request(wbWarehouseReport + '?locale=en&groupByNm=true', keys)).data);
+    const id = str(created.taskId);
+    if (!/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id)) throw new Error('ВБ: не передан номер складского отчёта.');
+    const task = wbWarehouseReport + '/tasks/' + id;
+    const state = str(record(record(await request(task + '/status', keys)).data).status).toLowerCase();
+    if (state === 'failed' || state === 'error' || state === 'purged') throw new SyncDeferred(Date.now() + 2 * 3600_000, 'provider', 'ВБ: складской отчёт не сформирован. Запросим новый.');
+    if (state !== 'done') throw new SyncDeferred(Date.now() + 15 * 60_000, 'budget', 'ВБ формирует складской отчёт.');
+    const download = await request(task + '/download', keys);
+    if (download === null) return { rows: [] };
+    const totals = new Map<string, number | null>();
+    for (const item of list(download)) {
+      const article = str(item.nmId);
+      if (!isId(article)) throw new Error('ВБ: в складском отчёте отсутствует артикул.');
+      const all = list(item.warehouses).filter(row => str(row.warehouseName).trim().toLowerCase() === 'total in warehouses');
+      const count = all.length === 1 ? num(all[0]!.quantity) : null;
+      const previous = totals.get(article);
+      totals.set(article, count === null || previous === null ? null : (previous ?? 0) + count);
+    }
+    return { rows: [...totals].map(([article, available]) => ({ article, available, region: 'Все склады ВБ' })) };
+  }
   if (source === 'wb-stock-summary') {
     const rows = new Map<string, Row>();
     const limit = 1000;
@@ -117,8 +155,9 @@ async function wbInventory(source: InventorySource, keys: Keys, day: string, fro
         availabilityFilters: ['deficient', 'actual', 'balanced', 'nonActual', 'nonLiquid', 'invalidData'],
         limit, offset,
       }));
-      const data = list(record(response.data).items);
-      for (const entry of data) {
+      const data = record(response.data).items;
+      if (!Array.isArray(data)) throw new Error('ВБ: в резервной сводке не передан список товаров.');
+      for (const entry of list(data)) {
         const item = entry;
         const metrics = record(entry.metrics);
         if (!isId(item.nmID)) throw new Error('ВБ: в сводке остатков отсутствует артикул.');
@@ -197,7 +236,7 @@ async function ozonInventory(source: InventorySource, keys: Keys, from: string, 
     let lastId = 0;
     for (let pageNumber = 0; pageNumber < 5; pageNumber++) {
       const page = record(await request(ozon + '/v1/returns/list', keys, {
-        filter: { visual_status_name: 'ArrivedAtReturnPlace' }, limit: 500, last_id: lastId,
+        filter: { visual_status_name: 'ArrivedAtReturnPlace' }, limit: 100, last_id: lastId,
       }));
       const items = list(page.returns);
       for (const item of items) {
@@ -221,13 +260,13 @@ async function ozonInventory(source: InventorySource, keys: Keys, from: string, 
     }
     return { rows: [...rows.values()], more: true };
   }
-  if (source === 'ozon-campaign-stock') {
+  if (source === 'ozon-campaign-stock' || source === 'ozon-sellable-stock') {
     const rows = new Map<string, Row>();
     const seen = new Set<string>();
     let cursor = '';
     for (let pageNumber = 0; pageNumber < 5; pageNumber++) {
       const page = record(await request(ozon + '/v4/product/info/stocks', keys, {
-        limit: 1000, filter: { visibility: 'ALL' }, ...(cursor ? { cursor } : {}),
+        limit: 1000, filter: { visibility: source === 'ozon-sellable-stock' ? 'IN_SALE' : 'ALL' }, ...(cursor ? { cursor } : {}),
       }));
       const items = list(page.items);
       for (const item of items) {

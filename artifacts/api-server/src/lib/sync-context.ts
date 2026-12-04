@@ -100,6 +100,11 @@ export function syncPolicy(url: string): { group: string; interval: number; ttl:
     if (pathname === '/api/communications/v2/news') return { group: 'wb:news', interval: 3600_000, ttl: 6 * 3600_000 };
     if (hostname === 'documents-api.wildberries.ru') return { group: 'wb:documents:' + pathname, interval: 24 * 3600_000, ttl: 24 * 3600_000 };
     if (pathname === '/api/v2/stocks-report/products/products') return { group: 'wb:stock-summary', interval: 60 * 60_000, ttl: 2 * 3600_000 };
+    if (pathname === '/api/v1/warehouse_remains') return { group: 'wb:warehouse-remains:create', interval: 3600_000, ttl: 2 * 3600_000 };
+    if (pathname.startsWith('/api/v1/warehouse_remains/tasks/')) {
+      const status = pathname.endsWith('/status');
+      return { group: 'wb:warehouse-remains:' + (status ? 'status' : 'download'), interval: 15 * 60_000, ttl: status ? 0 : 2 * 3600_000 };
+    }
     if (pathname.includes('/stocks-report/')) return { group: 'wb:stocks-report', interval: 20_000, ttl: 3600_000 };
     if (hostname === 'marketplace-api.wildberries.ru' && /^\/api\/v3\/stocks\/[1-9]\d*$/.test(pathname)) return { group: 'wb:stock-edit', interval: 30_000, ttl: 3600_000 };
     if (['/api/analytics/v1/warehouse-measurements', '/api/analytics/v1/measurement-penalties', '/api/v1/analytics/banned-products/blocked'].includes(pathname)) {
@@ -141,6 +146,9 @@ export function syncPolicy(url: string): { group: string; interval: number; ttl:
     }
     // 50/day baseline for analytics; use one shared budget for all dimensions.
     if (pathname === '/v1/analytics/data') return { group: 'ozon:analytics', interval: 60_000, ttl: 2 * 3600_000 };
+    if (/^\/v[34]\/posting\/fb[os]\/list$/.test(pathname)) return { group: 'ozon:' + pathname, interval: 1000, ttl: 5 * 60_000 };
+    if (pathname === '/v1/returns/list') return { group: 'ozon:' + pathname, interval: 5000, ttl: 20 * 60_000 };
+    if (pathname === '/v4/product/info/stocks') return { group: 'ozon:' + pathname, interval: 1000, ttl: 30 * 60_000 };
     return { group: `ozon:${pathname}`, interval: 1000, ttl: pathname.includes('/finance/') || pathname.startsWith('/v2/conditional-cancellation/') || pathname.startsWith('/v2/returns/rfbs/') ? 3600_000 : 6 * 3600_000 };
   }
   if (hostname === 'api-performance.ozon.ru') return { group: 'ozon:performance:' + pathname.replace(/^(\/api\/client\/campaign\/)[1-9]\d{0,19}(?=\/)/, '$1:id'), interval: 1000, ttl: 6 * 3600_000 };
@@ -149,6 +157,8 @@ export function syncPolicy(url: string): { group: string; interval: number; ttl:
 
 export function assertReplaySafe(url: string, method: string): void {
   const target = new URL(url);
+  if (method.toUpperCase() === 'GET' && target.origin === 'https://seller-analytics-api.wildberries.ru'
+    && /^\/api\/v1\/warehouse_remains(?:\/tasks\/[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\/(?:status|download))?$/i.test(target.pathname)) return;
   if (method.toUpperCase() === 'GET' && target.origin === 'https://api-performance.ozon.ru'
     && /^\/api\/client\/campaign\/[1-9]\d{0,19}\/(?:v2\/products|objects)$/.test(target.pathname)) return;
   if (method.toUpperCase() === 'GET' && target.origin === 'https://supplies-api.wildberries.ru'

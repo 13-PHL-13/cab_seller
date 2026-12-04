@@ -258,14 +258,36 @@ async function ozonReturns(credentials: Credentials, from: string, to: string): 
   throw new Error('Список возвратов Ozon не удалось загрузить полностью.');
 }
 
-export async function loadMarketplaceOrders(platform: Platform, credentials: Credentials, from: string, to: string, byHour = false) {
+export function orderUnitsByDay(sources: OrderSource[], platform: Platform, from: string, to: string,
+  match: (line: OrderLine) => boolean = () => true, moscow = false) {
+  const expected: Source[] = platform === 'ozon' ? ['Ozon FBO', 'Ozon FBS'] : ['ВБ'];
+  const verified = sources.filter(source => expected.includes(source.source) && !source.error);
+  const complete = expected.every(source => verified.some(entry => entry.source === source));
+  const totals = new Map<string, { units: number; amount: number | null }>();
+  const seen = new Set<string>();
+  for (const { lines } of verified) for (const line of lines) {
+    const key = line.source + ':' + line.id;
+    const stamp = line.orderedAt && Date.parse(line.orderedAt);
+    const date = moscow && platform === 'ozon' && typeof stamp === 'number' && Number.isFinite(stamp)
+      ? new Date(stamp + 3 * 3600_000).toISOString().slice(0, 10) : line.date;
+    if (line.category !== 'order' || date < from || date > to || seen.has(key) || !match(line)) continue;
+    seen.add(key);
+    const value = totals.get(date) ?? { units: 0, amount: 0 };
+    value.units += line.units;
+    value.amount = line.amount === null || value.amount === null ? null : value.amount + line.amount;
+    totals.set(date, value);
+  }
+  return { totals, complete };
+}
+
+export async function loadMarketplaceOrders(platform: Platform, credentials: Credentials, from: string, to: string, byHour = false, postingsOnly = false) {
   const tasks: [Source, Promise<OrderLine[]>][] = platform === 'wildberries'
     ? [['ВБ', wbOrders(credentials, from, to)]]
     : [
       ['Ozon FBO', ozonOrders(credentials, '/v3/posting/fbo/list', 'Ozon FBO', from, to, byHour)],
       ['Ozon FBS', ozonOrders(credentials, '/v4/posting/fbs/list', 'Ozon FBS', from, to, byHour)],
     ];
-  if (platform === 'ozon' && !byHour) tasks.push(['Возвраты Ozon', ozonReturns(credentials, from, to)]);
+  if (platform === 'ozon' && !byHour && !postingsOnly) tasks.push(['Возвраты Ozon', ozonReturns(credentials, from, to)]);
   const sources = await Promise.all(tasks.map(async ([source, load]): Promise<OrderSource> => {
     try { return { source, lines: await load }; }
     catch (error) { return { source, lines: [], error: error instanceof Error ? error.message : 'Источник недоступен.' }; }
