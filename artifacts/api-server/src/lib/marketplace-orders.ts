@@ -136,7 +136,7 @@ export function applyWbOrderFeed(sources: OrderSource[], feed: WbOrderStatus[], 
 async function getJson(url: string, credentials: Credentials, body?: object): Promise<unknown> {
   const headers: Record<string, string> = credentials.clientId
     ? { 'Client-Id': credentials.clientId, 'Api-Key': credentials.apiKey, 'Content-Type': 'application/json' }
-    : { Authorization: credentials.apiKey };
+    : { Authorization: credentials.apiKey, ...(body ? { 'Content-Type': 'application/json' } : {}) };
   const response = await providerFetch(url, {
     method: body ? 'POST' : 'GET',
     headers,

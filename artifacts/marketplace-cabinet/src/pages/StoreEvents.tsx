@@ -6,7 +6,7 @@ import { workspaceRequest } from '@/lib/collaboration-api';
 type Notice = { id: string; title: string; body: string; date: string };
 type Shop = { id: number; name: string; marketplace: string; error?: string; waiting?: boolean; notices?: Notice[];
   sync?: { updatedAt: string | null; stale: boolean; state: string } };
-type Dataset = { storeId: number; storeName: string; marketplace: string; kind: string; state: string;
+type Dataset = { storeId: number; storeName: string; marketplace: string; kind: string; source?: string | null; state: string;
   sourceUpdatedAt: string | null; nextAttemptAt: string; hasSavedResult: boolean; error?: string | null };
 const readDate = (value?: string | null) => value
   ? /^\d{4}-\d{2}-\d{2}$/.test(value) ? value.split('-').reverse().join('.') : new Date(value).toLocaleString('ru-RU')
@@ -19,8 +19,24 @@ const datasetName: Record<string, string> = { snapshot: 'Дашборд', financ
   'wb-inbox': 'Отзывы и вопросы ВБ', 'wb-chat-events': 'Чаты ВБ', 'wb-funnel-day': 'Воронка ВБ за день', 'wb-funnel-week': 'Воронка ВБ за неделю',
   'search-terms': 'Поисковые запросы', 'campaign-details': 'Настройки кампании', 'action-products': 'Товары акции',
   placement: 'Стоимость размещения FBO', 'buyer-price': 'Цены на витрине Ozon', subscription: 'Тариф Ozon', 'wb-finance-documents': 'Финансовые документы ВБ',
-  'ozon-ad-phrases': 'Поисковые фразы рекламы Ozon',
+  'ozon-ad-phrases': 'Поисковые фразы рекламы Ozon', 'wb-cluster-settings': 'Ставки и минус-фразы ВБ',
   'supply-detail': 'Карточка поставки', documents: 'Документы товаров Ozon', 'ozon-seller-actions': 'Акции продавца Ozon', buyouts: 'Выкупы' };
+
+const sourceName: Record<string, string> = {
+  'platform-stock': 'Остатки на складах площадки', 'seller-stock': 'Остатки на складах продавца',
+  'wb-stock-summary': 'Остатки ВБ по товарам и выкупы', 'ozon-campaign-stock': 'Остатки Ozon FBO для кампаний',
+  'ozon-pvz-returns': 'Возвраты Ozon к получению', 'wb-pvz-returns': 'Возвраты ВБ к получению',
+  supplies: 'Поставки', warehouses: 'Склады', 'removal-stock': 'Вывоз со склада Ozon', 'removal-supply': 'Вывоз с поставки Ozon',
+  reviews: 'Доступ к отзывам Ozon', questions: 'Доступ к вопросам Ozon',
+  billing: 'Рекламный баланс', 'daily-limit': 'Дневной лимит рекламы', products: 'Товары кампании', objects: 'Объекты кампании',
+};
+const diagnose = (item: Dataset) => {
+  const detail = item.error?.split('Данные загружаются в фоне.')[0].trim();
+  if (item.marketplace === 'wildberries' && item.source === 'platform-stock' && detail?.includes('403')) {
+    return 'ВБ отклонил отчёт по складам (HTTP 403). Для детализации нужен ключ «Аналитика»: персональный, сервисный или базовый с секретом.';
+  }
+  return detail;
+};
 
 function useStoreReport<T>(path: string, shouldRetry?: (value: T) => boolean) {
   const [result, setResult] = useState<{ path: string; value?: T; error?: string }>();
@@ -98,10 +114,10 @@ export function IntegrationStatus() {
         rowKey={item => item.storeId + ':' + item.kind + ':' + result.value!.datasets.indexOf(item)}
         columns={[
           { key: 'shop', title: 'Магазин', value: item => nameOf(item.marketplace) + ' · ' + item.storeName },
-          { key: 'data', title: 'Данные', value: item => datasetName[item.kind] ?? item.kind },
+          { key: 'data', title: 'Данные', value: item => (item.source && sourceName[item.source]) || datasetName[item.kind] || item.kind },
           { key: 'state', title: 'Состояние', value: item => stage[item.state],
             render: item => <>{item.state === 'ready' && item.error ? 'Часть данных недоступна' : stage[item.state] ?? 'Состояние неизвестно'}
-              {item.error && <small className="integration-detail">{item.error}</small>}
+              {diagnose(item) && <small className="integration-detail">{diagnose(item)}</small>}
               {item.state !== 'ready' && item.hasSavedResult && <small className="integration-detail">Предыдущие данные сохранены</small>}</> },
           { key: 'loaded', title: 'Последняя загрузка', value: item => item.sourceUpdatedAt, render: item => readDate(item.sourceUpdatedAt) },
           { key: 'retry', title: 'Следующая попытка', value: item => item.state === 'ready' || item.state === 'blocked' ? null : item.nextAttemptAt,

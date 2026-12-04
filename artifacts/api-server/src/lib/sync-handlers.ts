@@ -4,11 +4,11 @@ import { getOzonFinanceReport } from './marketplace-finance-ozon';
 import { getWildberriesFinanceReport } from './marketplace-finance';
 import { loadOzonCatalogPrices, loadProductsForImport, loadWbCatalogPrices } from './marketplace-catalog';
 import { reserveMarketplaceRequest, sharedDataset,type startMarketplaceSync } from './marketplace-sync';
-import {getOzonSubscription,type OzonSubscription} from './ozon-subscription';
+import {getOzonSubscription,loadOzonInboxCounter,type OzonSubscription} from './ozon-subscription';
 import {SyncRejected} from './sync-context';
 import { getOzonBuyouts } from './ozon-buyouts';
 import { loadMarketplaceOrders, loadWbOrderFeed } from './marketplace-orders';
-import { loadActionProducts, loadCampaignDetails, loadMarketing, loadOzonSearchTerms, loadWbAdvertisingBalance, loadWbCampaignBid, loadWbDailyLimit, loadWbSearchTerms } from './marketplace-promotion';
+import { loadActionProducts, loadCampaignDetails, loadMarketing, loadOzonSearchTerms, loadWbAdvertisingBalance, loadWbCampaignBid, loadWbDailyLimit, loadWbSearchTerms, loadWbClusterSettings } from './marketplace-promotion';
 import { loadAttention } from './marketplace-attention';
 import { isInboxTab, loadInbox, loadChatEvents } from './marketplace-inbox';
 import { loadInventory, loadSupplyDetail } from './marketplace-inventory';
@@ -28,6 +28,10 @@ const ozonReport = (kind: 'placement' | 'buyer-price') =>
   };
 
 export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
+  'ozon-inbox-access': (connection, { inboxTab }) => {
+    if (connection.marketplace !== 'ozon' || (inboxTab !== 'reviews' && inboxTab !== 'questions')) throw new Error('Ozon: проверка не найдена.');
+    return loadOzonInboxCounter(decryptCredentials(connection.credentialsCiphertext), inboxTab);
+  },
   'wb-funnel-day': (connection, params) => {
     if (connection.marketplace !== 'wildberries' || !params.from || params.from !== params.to) throw new Error('ВБ: не задан день воронки.');
     return getWildberriesFunnelDay(decryptCredentials(connection.credentialsCiphertext), params.from);
@@ -35,6 +39,10 @@ export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
   'wb-funnel-week': (connection, params) => {
     if (connection.marketplace !== 'wildberries' || !params.from || !params.to) throw new Error('ВБ: не задана неделя воронки.');
     return getWildberriesFunnelWeek(decryptCredentials(connection.credentialsCiphertext), params.from, params.to);
+  },
+  'wb-cluster-settings': (connection, { campaignId, sku }) => {
+    if (connection.marketplace !== 'wildberries' || !campaignId || !sku) throw new Error('ВБ: выберите кампанию и товар.');
+    return loadWbClusterSettings(decryptCredentials<{ apiKey: string }>(connection.credentialsCiphertext).apiKey, campaignId, sku);
   },
   'wb-order-feed': (connection, params) => {
     if (connection.marketplace !== 'wildberries' || !params.from || !params.to) throw new Error('ВБ: не задан период ленты заказов.');

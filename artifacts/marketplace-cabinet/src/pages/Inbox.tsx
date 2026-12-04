@@ -237,11 +237,57 @@ const ozonEntries = {
   questions: { title: 'Вопросы Ozon', access: 'Для загрузки вопросов Ozon через API нужна подписка с доступом к этому методу, например Premium Plus.' },
 } as const;
 
+type OzonAccess = { state: string; count?: number; checkedAt?: string | null; detail?: string };
+type OzonInboxShop = { id: number; name: string; reviews: OzonAccess; questions: OzonAccess };
+
+function OzonCounterAccess({ shops, feature }: { shops?: OzonInboxShop[]; feature: OzonTab }) {
+  if (!shops) return <p className="card-sub" role="status">Проверяем доступ магазина Ozon…</p>;
+  if (!shops.length) return <p className="card-sub">Для выбранных магазинов проверка Ozon недоступна.</p>;
+  const states: Record<string, string> = {
+    available: 'API подтвердил доступ к счётчику', stale: 'Счётчик по последней проверке',
+    waiting: 'Ожидаем проверку через API', subscription: 'Ozon требует подписку для этого метода',
+    denied: 'Ozon отклонил доступ. Проверьте права ключа и подписку',
+    key: 'Ozon не принял ключ. Проверьте подключение', error: 'Не удалось подтвердить доступ',
+  };
+  return <ul>{shops.map(shop => {
+    const result = shop[feature];
+    return <li key={shop.id}><strong>{shop.name}</strong> · {states[result.state]}
+      {typeof result.count === 'number' && <> · всего {result.count}</>}
+      {result.checkedAt && <> · {new Date(result.checkedAt).toLocaleString('ru-RU')}</>}
+      {result.detail && <p className="card-sub">{result.detail}</p>}
+    </li>;
+  })}</ul>;
+}
+
 export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTab; replies?: boolean }) {
   const [, navigate] = useLocation();
   const search = new URLSearchParams(useSearch());
   const store = search.get('store') ?? '';
   const [available, setAvailable] = useState<{ id: number; storeName: string }[]>([]);
+  const [ozonShops, setOzonShops] = useState<OzonInboxShop[]>();
+  const [ozonError, setOzonError] = useState('');
+  useEffect(() => {
+    if (replies || tab) return;
+    const controller = new AbortController();
+    const globalStore = localStorage.getItem('navigator-active-store-id');
+    const filter = globalStore ? '?' + new URLSearchParams({ storeId: globalStore }) : '';
+    let timer: number | undefined;
+    const load = async () => {
+      try {
+        const result = await workspaceRequest<{ shops: OzonInboxShop[] }>('/api/marketplace/inbox/ozon-access' + filter, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setOzonShops(result.shops);
+        setOzonError('');
+        if (result.shops.some(shop => ['waiting', 'stale'].includes(shop.reviews.state) || ['waiting', 'stale'].includes(shop.questions.state))) {
+          timer = window.setTimeout(load, 30_000);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) setOzonError(error instanceof Error ? error.message : 'Не удалось проверить доступ Ozon.');
+      }
+    };
+    void load();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [ozon, tab, replies]);
   useEffect(() => {
     if (ozon) return;
     const controller = new AbortController();
@@ -264,7 +310,8 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
     </div>
     {tab === 'feedbacks' && <Link className="btn btn-card-action" href="/inbox/wb-auto-replies">Настроить автоответы ВБ на 5 звёзд →</Link>}
     {replies ? <WbReviewReplies stores={available} /> : ozon ? <section className="card">
-      <h2>Базовый тариф магазина на площадке Ozon</h2>
+      <h2>Доступ к счётчику по магазинам</h2>
+      {ozonError ? <p role="status">{ozonError}</p> : <OzonCounterAccess shops={ozonShops} feature={ozon} />}
       <p>{ozonEntries[ozon].access}</p>
       <a className="btn btn-card-action" href="https://seller.ozon.ru/" target="_blank" rel="noreferrer">Открыть Ozon Seller <ExternalLink size={16} aria-hidden="true" /></a>
     </section> : tab ? <InboxList key={tab + store} tab={tab} store={store} /> : <>
@@ -274,7 +321,7 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
       <section><h2>Ozon</h2>
         {(Object.keys(ozonEntries) as OzonTab[]).map(key => <article className="card" key={key}>
           <h3>{ozonEntries[key].title}</h3>
-          <p className="card-sub">Базовый тариф магазина на площадке Ozon</p>
+          {ozonError ? <p role="status">{ozonError}</p> : <OzonCounterAccess shops={ozonShops} feature={key} />}
           <p>{ozonEntries[key].access}</p>
           <Link className="btn btn-card-action" href={'/inbox/ozon-' + key}>Подробнее →</Link>
         </article>)}

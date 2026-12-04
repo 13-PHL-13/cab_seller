@@ -1,5 +1,5 @@
 import { SyncDeferred, SyncRejected, mergeSyncStatuses } from '../lib/sync-context';
-import { sharedDataset, sharedPromotion, sharedSnapshot, savedFinanceWindows, savedWbCampaignBidRecommendations, datasetStatuses, reserveMarketplaceRequest, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, type SyncStatus } from '../lib/marketplace-sync';
+import { sharedDataset, sharedPromotion, sharedSnapshot, savedFinanceWindows, savedWbCampaignBidRecommendations, datasetStatuses, reserveMarketplaceRequest, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, queueWbClusterRefresh, type SyncStatus } from '../lib/marketplace-sync';
 import { getOzonFinanceReport, getOzonMarketplaceBuyoutCsv, ozonBuyoutReportUrl } from "../lib/marketplace-finance-ozon";
 import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
 import {
@@ -25,7 +25,7 @@ import { ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
 import type { loadAttention } from '../lib/marketplace-attention';
 import { isInboxTab, wbReply, type loadInbox, type loadChatEvents } from '../lib/marketplace-inbox';
 import { readWbReviewReplySettings, writeWbReviewReplySettings } from '../lib/wb-review-replies';
-import { inventorySources, loadOzonPickupBarcode, ozonPickupBarcodeUrl, supplyDetailSources, wbDeliverySources, wbPickupReturnWindow, type InventorySource, type SupplyDetailSource, type loadInventory, type loadSupplyDetail } from '../lib/marketplace-inventory';
+import { inventorySources, loadOzonPickupBarcode, ozonPickupBarcodeUrl, supplyDetailSources, wbDeliverySources, wbPickupReturnWindow, wbStockSummaryWindow, type InventorySource, type SupplyDetailSource, type loadInventory, type loadSupplyDetail } from '../lib/marketplace-inventory';
 import { changeMarketplaceStock, validateStockChange } from '../lib/marketplace-stock-edit';
 import { WbDraftError, changeWbSupplyDraft, checkWbDraftChange, listWbSupplyDrafts, validWbDraftId } from '../lib/wb-supply-drafts';
 import { isQualitySource, qualitySources, type loadQuality } from '../lib/marketplace-quality';
@@ -33,7 +33,7 @@ import type { loadMarketplaceNotices } from '../lib/marketplace-notices';
 import { documentId, documentExtension, getWbFinanceDocument, wbDocumentUrl, type loadWbFinanceDocuments } from '../lib/wb-finance-documents';
 import { changeOzonSellerActionActivity, loadOzonVoucherLink, ozonVoucherUrl, saveOzonSellerAction, sellerActionCommand, type loadOzonSellerActions, type loadOzonSellerActionProducts } from '../lib/ozon-seller-actions';
 import { prepareCardChanges, sendCardChanges } from '../lib/marketplace-card-update';
-import { actionProductCommand, actionProductCommands, campaignActions, campaignCommand, isOzonClickCampaign, ozonBudgetMode, submitActionProductCommand, submitCampaignCommand, type Campaign, type CampaignDetailsData, type loadActionProducts, type loadOzonSearchTerms } from '../lib/marketplace-promotion';
+import { actionProductCommand, actionProductCommands, campaignActions, campaignCommand, canSetWbClusterBid, isOzonClickCampaign, loadWbClusterSettings, wbClusterCommand, ozonBudgetMode, submitActionProductCommand, submitCampaignCommand, type Campaign, type CampaignDetailsData, type loadActionProducts, type loadOzonSearchTerms } from '../lib/marketplace-promotion';
 import { checkOzonRealizationReport, downloadReport, loadOzonGeneratedReport, loadOzonFinanceDocument, loadOzonPlacementFile, ozonFinanceDocumentTypes, ozonPlacementReportParams, ozonReportWindow } from '../lib/ozon-generated-reports';
 import { placementReportColumns } from '../lib/ozon-report-table';
 import { createOzonDirectDraft, directSupplyRequest, directSupplyTarget, getOzonDirectDraft, getOzonDirectSupplyStatus,
@@ -492,7 +492,7 @@ router.get('/marketplace/sales', async (req, res): Promise<void> => {
       const [report, feed] = await Promise.allSettled([
         sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from: sourceFrom, to }),
         connection.marketplace === 'wildberries' && to >= feedWindow.from
-          ? sharedDataset<Awaited<ReturnType<typeof loadWbOrderFeed>>>(connection, 'wb-order-feed', feedWindow)
+          ? sharedDataset<Awaited<ReturnType<typeof loadWbOrderFeed>>>(connection, 'wb-order-feed', { ...feedWindow, sourceVersion: 2 })
           : Promise.resolve(null),
       ]);
       const orderSources = report.status === 'fulfilled' ? report.value.sources : [];
@@ -1073,6 +1073,47 @@ router.get('/marketplace/inventory/ozon-pickup-barcode', async (req, res): Promi
   }
 });
 
+async function wbPlatformStock(connection: MarketplaceConnection) {
+  const summary = () => sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory',
+    { inventorySource: 'wb-stock-summary', ...wbStockSummaryWindow() });
+  try {
+    const detailed = await sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory',
+      { inventorySource: 'platform-stock', sourceVersion: 4 });
+    if (detailed.sync.state === 'blocked') {
+      const backup = await summary().catch(() => undefined);
+      if (backup && !backup.sync.stale) return { ...backup, aggregate: true };
+    }
+    return { ...detailed, aggregate: false };
+  } catch (error) {
+    if (!(error instanceof SyncRejected) || ![401, 402, 403].includes(error.status)) throw error;
+    try { return { ...await summary(), aggregate: true }; }
+    catch (fallback) {
+      if (fallback instanceof SyncDeferred) throw fallback;
+      throw new Error('ВБ: нет доступа к отчёту по складам площадки. Для детализации нужен персональный или сервисный ключ «Аналитика» либо базовый ключ с секретом.');
+    }
+  }
+}
+
+async function wbStockInAcceptance(connection: MarketplaceConnection) {
+  try {
+    const supplies = await sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory',
+      { inventorySource: 'supplies', sourceVersion: 2 });
+    if (supplies.more || supplies.sync.stale) return { waiting: supplies.sync.state !== 'blocked' && supplies.sync.stale };
+    const receiving = supplies.rows.filter(row => row.status === 'На приёмке' && row.preorder !== '1' && row.detailId);
+    if (receiving.length > 12) return;
+    const results = await Promise.all(receiving.map(row => sharedDataset<Awaited<ReturnType<typeof loadSupplyDetail>>>(
+      connection, 'supply-detail', { supplyId: String(row.detailId), preorder: false, supplySource: 'items', sourceVersion: 2 })));
+    if (results.some(result => result.sync.stale || result.more)) return { waiting: results.some(result => result.sync.stale && result.sync.state !== 'blocked') };
+    const quantities = new Map<string, number>();
+    for (const row of results.flatMap(result => result.rows)) {
+      if (!row.nmId || typeof row.quantity !== 'number' || typeof row.accepted !== 'number') return;
+      const id = String(row.nmId);
+      quantities.set(id, (quantities.get(id) ?? 0) + Math.max(0, row.quantity - row.accepted));
+    }
+    return { quantities: Object.fromEntries(quantities) };
+  } catch (error) { return { waiting: error instanceof SyncDeferred }; }
+}
+
 router.get(['/marketplace/inventory', '/marketplace/sales/delivery'], async (req, res): Promise<void> => {
   const storeId = storeIdFromRequest(req);
   const source = req.query.source as InventorySource;
@@ -1088,15 +1129,20 @@ router.get(['/marketplace/inventory', '/marketplace/sales/delivery'], async (req
   if (tariff && !canSeeFinance) { res.status(403).json({ error: 'У вашей роли нет доступа к тарифам.' }); return; }
   const kinds: Marketplace[] = ozonOnly ? ['ozon'] : tariff || source.startsWith('wb-') ? ['wildberries'] : ['ozon', 'wildberries'];
   const stores = (await Promise.all(kinds.map(kind => findConnections(companyIdFromRequest(req), kind, storeId, allowedStoreIds(req))))).flatMap(group => group ?? []);
-  const dates = removal ? completedFinanceWindows().current : tariff || wbReturns ? { to: dashboardWindow('current').to } : {};
+  const dates = source === 'wb-stock-summary' ? wbStockSummaryWindow() : removal ? completedFinanceWindows().current : tariff || wbReturns ? { to: dashboardWindow('current').to } : {};
   const sourceVersion = source === 'platform-stock' ? { sourceVersion: 4 }
     : source === 'wb-dbw' ? { sourceVersion: 3 }
     : ['seller-stock', 'supplies', ...wbDeliverySources].includes(source) ? { sourceVersion: 2 } : {};
   const shops = await Promise.all(stores.map(async connection => {
     const shop = { id: connection.id, name: connection.storeName, marketplace: connection.marketplace };
     try {
-      const result = await sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory', { inventorySource: source, ...dates, ...sourceVersion });
+      const result = source === 'platform-stock' && connection.marketplace === 'wildberries' ? await wbPlatformStock(connection)
+        : await sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory', { inventorySource: source, ...dates, ...sourceVersion });
       if (!canSeeFinance && removal) result.rows = result.rows.map(({ price: _price, ...row }) => row);
+      if (source === 'wb-stock-summary') {
+        const incoming = await wbStockInAcceptance(connection);
+        return { ...shop, ...result, acceptance: incoming?.quantities, acceptanceWaiting: incoming?.waiting };
+      }
       return { ...shop, ...result };
     } catch (error) {
       return { ...shop, error: errorMessage(error), waiting: error instanceof SyncDeferred };
@@ -1195,7 +1241,7 @@ router.get('/marketplace/inventory/supply/:supplyId', async (req, res): Promise<
   res.setHeader('Cache-Control', 'private, no-store');
   const shop = { id: connection.id, name: connection.storeName, marketplace };
   try {
-    const result = await sharedDataset<Awaited<ReturnType<typeof loadSupplyDetail>>>(connection, 'supply-detail', { supplyId, preorder, supplySource });
+    const result = await sharedDataset<Awaited<ReturnType<typeof loadSupplyDetail>>>(connection, 'supply-detail', { supplyId, preorder, supplySource, ...(marketplace === 'wildberries' && supplySource === 'items' ? { sourceVersion: 2 } : {}) });
     res.json({ shop, ...result });
   } catch (error) {
     const unavailable = supplySource === 'discrepancies' && error instanceof SyncRejected && [401, 402, 403].includes(error.status);
@@ -1265,7 +1311,16 @@ router.get('/marketplace/notices/orders', async (req, res): Promise<void> => {
     try {
       const result = await sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from, to });
       const errors = result.sources.flatMap(source => source.error ? [source.source + ' · ' + source.error] : []);
-      const rows = result.sources.flatMap(source => source.lines)
+      let sources = result.sources;
+      if (connection.marketplace === 'wildberries') {
+        try {
+          const feed = await sharedDataset<Awaited<ReturnType<typeof loadWbOrderFeed>>>(connection, 'wb-order-feed',
+            { ...wbOrderFeedWindow(), sourceVersion: 2 });
+          sources = applyWbOrderFeed(sources, feed.statuses, new Map(), from, to);
+          if (feed.sync.issue) errors.push('Лента ВБ · ' + feed.sync.issue);
+        } catch (error) { errors.push('Лента ВБ · ' + errorMessage(error)); }
+      }
+      const rows = sources.flatMap(source => source.lines)
         .sort((a, b) => b.date.localeCompare(a.date));
       const unique = new Map<string, typeof rows[number]>();
       for (const row of rows) {
@@ -1293,9 +1348,11 @@ router.get('/marketplace/integrations/status', async (req, res): Promise<void> =
     findConnections(companyIdFromRequest(req), platform, storeId, allowedStoreIds(req))
   ))).flatMap(group => group ?? []);
   const rows = await datasetStatuses(stores.map(store => store.id));
-  const datasets = rows.flatMap(({ params: _params, ...row }) => {
+  const datasets = rows.flatMap(({ params, ...row }) => {
+    const source = row.kind === 'inventory' ? params.inventorySource
+      : row.kind === 'campaign-details' ? params.campaignMode ?? null : row.kind === 'ozon-inbox-access' ? params.inboxTab : null;
     const store = stores.find(item => item.id === row.storeId);
-    return store ? [{ ...row, storeName: store.storeName, marketplace: store.marketplace }] : [];
+    return store ? [{ ...row, source, storeName: store.storeName, marketplace: store.marketplace }] : [];
   });
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ datasets });
@@ -1356,6 +1413,29 @@ router.get('/marketplace/quality', async (req, res): Promise<void> => {
   }));
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ shops, ...dates });
+});
+
+router.get('/marketplace/inbox/ozon-access', async (req, res): Promise<void> => {
+  const storeId = storeIdFromRequest(req);
+  if (req.query.storeId !== undefined && !storeId) { res.status(400).json({ error: 'Выберите магазин Ozon.' }); return; }
+  const stores = await findConnections(companyIdFromRequest(req), 'ozon', storeId, allowedStoreIds(req)) ?? [];
+  const shops = await Promise.all(stores.map(async connection => {
+    const check = async (inboxTab: 'reviews' | 'questions') => {
+      try {
+        const result = await sharedDataset<{ count: number }>(connection, 'ozon-inbox-access', { inboxTab });
+        return { state: result.sync.stale ? 'stale' : 'available', count: result.count, checkedAt: result.sync.updatedAt, detail: result.sync.issue };
+      } catch (error) {
+        if (error instanceof SyncRejected) return { state: error.reason === 'subscription' || error.status === 402 ? 'subscription'
+          : error.status === 403 ? 'denied' : error.status === 401 ? 'key' : 'error',
+          detail: error.reason === 'subscription' ? undefined : errorMessage(error) };
+        return { state: error instanceof SyncDeferred ? 'waiting' : 'error', detail: errorMessage(error) };
+      }
+    };
+    const [reviews, questions] = await Promise.all([check('reviews'), check('questions')]);
+    return { id: connection.id, name: connection.storeName, reviews, questions };
+  }));
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ shops });
 });
 
 router.get('/marketplace/inbox', async (req, res): Promise<void> => {
@@ -1477,12 +1557,20 @@ async function visibleCampaignDetails(connection: MarketplaceConnection, campaig
     pending = true;
   }
   const hasProducts = Boolean(items?.length && (!isOzon || products));
-  const [catalog, stock] = await Promise.all([
-    hasProducts ? placementCatalog(connection).catch(() => []) : [],
-    hasProducts && includeStock ? sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(
-      connection, 'inventory', isOzon ? { inventorySource: 'ozon-campaign-stock' } : { inventorySource: 'platform-stock', sourceVersion: 4 }).catch(() => undefined) : undefined,
+  const stockReport = async () => {
+    if (!hasProducts || !includeStock) return {};
+    try {
+      const result = isOzon ? await sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory',
+        { inventorySource: 'ozon-campaign-stock', sourceVersion: 2 }) : await wbPlatformStock(connection);
+      return { result };
+    } catch (error) { return { issue: errorMessage(error), pending: error instanceof SyncDeferred }; }
+  };
+  const [catalog, stockReportInfo] = await Promise.all([
+    hasProducts ? placementCatalog(connection).catch(() => []) : [], stockReport(),
   ]);
+  const stock = stockReportInfo.result;
   const byId = new Map(catalog.map(item => [isOzon ? item.sku : item.nmId, item]));
+  const skuToArticle = new Map((stock?.rows ?? []).flatMap(row => row.sku && row.article ? [[String(row.sku), String(row.article)] as const] : []));
   const totals = new Map<string, number>();
   const partialItems = new Set<string>();
   for (const row of stock?.rows ?? []) {
@@ -1509,17 +1597,18 @@ async function visibleCampaignDetails(connection: MarketplaceConnection, campaig
   return {
     ...(items ? { items: items.map(item => {
       const listing = byId.get(item.id);
-      const stockKey = isOzon ? listing?.sellerSku ?? '' : item.id;
+      const stockKey = isOzon ? skuToArticle.get(item.id) ?? listing?.sellerSku ?? '' : item.id;
       return { id: item.id, title: item.title || listing?.name, sellerSku: listing?.sellerSku,
         settings: canSeeFinance ? item.settings : [], bidRecommendation: recommendations?.get(item.id),
         placementCost: listing ? paid?.get(listing.productId) : undefined,
         ...(includeStock && hasProducts ? {
-          availableStock: totals.get(stockKey) ?? (!isOzon && stock && !stock.more && !partialItems.has(stockKey) && listing ? 0 : null),
+          availableStock: totals.get(stockKey) ?? (!isOzon && stock && !stock.more && !('aggregate' in stock && stock.aggregate) && !partialItems.has(stockKey) && listing ? 0 : null),
           stockIncomplete: Boolean(stock?.more) || partialItems.has(stockKey), stockStale: Boolean(stock?.sync.stale),
         } : {}) };
     }) } : {}),
     settings: canSeeFinance ? [...(loaded?.settings ?? []), ...(billing?.settings ?? []), ...(dailyLimit?.settings ?? [])] : [],
-    detail, pending, stale: loaded?.sync.stale || billing?.sync.stale || dailyLimit?.sync.stale,
+    detail, pending: pending || Boolean(stockReportInfo.pending), stockIssue: stockReportInfo.issue ?? stock?.sync.issue,
+    stockUpdatedAt: stock?.sync.updatedAt, stale: loaded?.sync.stale || billing?.sync.stale || dailyLimit?.sync.stale,
     itemKind: isOzon && !products ? 'objects' : 'products',
   };
 }
@@ -1601,6 +1690,57 @@ router.get('/marketplace/promotion', async (req, res): Promise<void> => {
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ ...window, canSeeFinance, canManageCampaigns, shops });
 });
+
+router.route('/marketplace/promotion/wb-clusters/:campaignId')
+  .all(requireCompanyFinance, async (req, res, next) => {
+    const storeId = storeIdFromRequest(req), campaignId = String(req.params.campaignId), sku = String(req.query.sku ?? '');
+    if (!storeId || !/^[1-9]\d{0,15}$/.test(campaignId) || !/^[1-9]\d{0,15}$/.test(sku)) {
+      res.status(400).json({ error: 'Выберите магазин, кампанию и товар ВБ.' }); return;
+    }
+    const [connection] = await findConnections(companyIdFromRequest(req), 'wildberries', storeId, allowedStoreIds(req)) ?? [];
+    if (!connection) { res.sendStatus(404); return; }
+    try {
+      const { from, to } = dashboardWindow('current');
+      const campaign = (await sharedPromotion(connection, from, to)).campaigns.find(item => item.id === campaignId);
+      if (!campaign?.items?.some(item => item.id === sku)) { res.status(404).json({ error: 'Товар не найден в кампании.' }); return; }
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.locals.wbClusters = { connection, campaign, sku };
+      next();
+    } catch (error) {
+      res.status(error instanceof SyncDeferred ? 202 : 502).json({ detail: errorMessage(error) });
+    }
+  })
+  .get(async (_req, res) => {
+    const { connection, campaign, sku } = res.locals.wbClusters as { connection: MarketplaceConnection; campaign: Campaign; sku: string };
+    try {
+      const result = await sharedDataset<Awaited<ReturnType<typeof loadWbClusterSettings>>>(connection, 'wb-cluster-settings',
+        { campaignId: campaign.id, sku });
+      res.json({ ...result, canBid: canSetWbClusterBid(campaign) });
+    } catch (error) {
+      res.status(error instanceof SyncDeferred ? 202 : 502).json({ detail: errorMessage(error) });
+    }
+  })
+  .put(requireSameOrigin, async (req, res) => {
+    if (!['owner', 'admin'].includes(req.companyRole ?? '')) { res.sendStatus(403); return; }
+    const { connection, campaign, sku } = res.locals.wbClusters as { connection: MarketplaceConnection; campaign: Campaign; sku: string };
+    const body = req.body ?? {};
+    const operation = body.confirmed === true ? wbClusterCommand(body, campaign, sku) : null;
+    if (!operation) { res.status(400).json({ error: 'Проверьте параметры и подтвердите изменение.' }); return; }
+    try {
+      await withCampaignScheduleLock('wildberries', connection.id, campaign.id, async () => {
+        const current = await sharedDataset<Awaited<ReturnType<typeof loadWbClusterSettings>>>(connection, 'wb-cluster-settings',
+          { campaignId: campaign.id, sku });
+        if (current.sync.stale || (body.command === 'minus' && (current.minus === null || JSON.stringify(current.minus) !== JSON.stringify(body.previous)))) {
+          res.status(409).json({ error: 'Настройки изменились или обновляются. Откройте список заново перед изменением.' }); return;
+        }
+        const result = await submitCampaignCommand('wildberries', decryptCredentials(connection.credentialsCiphertext), operation,
+          url => reserveMarketplaceRequest(connection, url));
+        await queueWbClusterRefresh(connection, campaign.id, sku).catch(() => undefined);
+        if (!result.accepted) { res.status(502).json({ error: 'ВБ не подтвердил изменение. Сверьте результат перед повтором.' }); return; }
+        res.json({ accepted: true });
+      });
+    } catch (error) { res.status(error instanceof SyncDeferred ? 429 : 502).json({ error: errorMessage(error) }); }
+  });
 
 router.post('/marketplace/promotion/campaign-command', requireCompanyFinance, async (req, res): Promise<void> => {
   if (!['owner', 'admin'].includes(req.companyRole ?? '')) {

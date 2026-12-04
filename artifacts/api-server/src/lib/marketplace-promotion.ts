@@ -709,6 +709,54 @@ export function ozonBudgetMode(campaign: Campaign): 'daily' | 'weekly' {
   return value('Дневной бюджет') > 0 && value('Недельный бюджет') === 0 ? 'daily' : 'weekly';
 }
 
+export async function loadWbClusterSettings(apiKey: string, campaignId: string, productId: string) {
+  const advertId = wbId(campaignId), nmId = wbId(productId);
+  if (!advertId || !nmId) throw new Error('ВБ: выберите кампанию и товар.');
+  const read = async (method: 'get-bids' | 'get-minus') => {
+    const response = await providerFetch('https://advert-api.wildberries.ru/adv/v0/normquery/' + method, {
+      method: 'POST', headers: { Authorization: apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ advert_id: advertId, nm_id: nmId }] }),
+    });
+    if (!response.ok) throw new SyncRejected(response.status);
+    return record(await response.json());
+  };
+  const [rates, excludes] = await Promise.allSettled([read('get-bids'), read('get-minus')]);
+  const failure = [rates, excludes].find(result => result.status === 'rejected' && !(result.reason instanceof SyncRejected));
+  if (failure?.status === 'rejected') throw failure.reason;
+  const rejected = (result: PromiseSettledResult<Json>) => result.status === 'rejected' && result.reason instanceof SyncRejected ? result.reason.status : null;
+  const bids = rates.status === 'fulfilled' && Array.isArray(rates.value.bids)
+    ? list(rates.value.bids).flatMap(row => {
+      const phrase = text(row.norm_query), amount = number(row.bid_kopecks);
+      return text(row.advert_id) === campaignId && text(row.nm_id) === productId && phrase && amount !== null
+        ? [{ phrase, amount: amount / 100, currency: text(row.currency) }] : [];
+    }) : null;
+  const minus = excludes.status === 'fulfilled' && Array.isArray(excludes.value.items)
+    ? list(excludes.value.items).filter(row => text(row.advert_id) === campaignId && text(row.nm_id) === productId)
+        .flatMap(row => Array.isArray(row.norm_queries) ? row.norm_queries.map(text).filter(Boolean) : []) : null;
+  return { bids, minus, bidsStatus: rejected(rates), minusStatus: rejected(excludes) };
+}
+
+export function wbClusterCommand(body: Json, campaign: Campaign, productId: string): CampaignRequest | null {
+  const advertId = wbId(campaign.id), nmId = wbId(productId);
+  if (!advertId || !nmId || !['4', '9', '11'].includes(campaign.status) || !campaign.items?.some(item => item.id === productId)) return null;
+  const phrase = (value: unknown) => typeof value === 'string' && value.length <= 200 ? value.trim() : '';
+  if (body.command === 'minus' && Array.isArray(body.phrases) && body.phrases.length <= 1000) {
+    const terms = body.phrases.map(phrase);
+    if (terms.some(term => !term)) return null;
+    return { path: '/adv/v0/normquery/set-minus', method: 'POST',
+      body: { advert_id: advertId, nm_id: nmId, norm_queries: [...new Set(terms)] } };
+  }
+  const amount = campaignMoney(body.amount, 100), term = phrase(body.phrase);
+  return body.command === 'bid' && amount && term && canSetWbClusterBid(campaign)
+    ? { path: '/api/advert/v1/normquery/bids', method: 'POST',
+        body: { bids: [{ advertId, nmId, normQuery: term, bidMinorUnits: amount }] } }
+    : null;
+}
+
+export function canSetWbClusterBid(campaign: Campaign) {
+  return wbPayment(campaign) === 'cpm' && Boolean(campaign.placements?.includes('search') && !campaign.placements.includes('combined'));
+}
+
 export function wbCampaignStatusCommand(campaignId: string, command: 'start' | 'pause' | 'stop'): CampaignRequest | null {
   return wbId(campaignId) === null ? null : { path: '/adv/v0/' + command + '?id=' + campaignId, method: 'GET' };
 }
@@ -829,6 +877,10 @@ export async function submitCampaignCommand(platform: 'ozon' | 'wildberries', cr
         (minimum / 100).toLocaleString('ru-RU') + ' в валюте магазина.');
     }
     if (!limits.length) return { accepted: false, campaignId: null, requestedAt };
+  }
+  if (operation.path === '/api/advert/v1/normquery/bids') {
+    if (list(record(result).failed).length) throw new Error('ВБ отклонил ставку для поискового кластера.');
+    if (!list(record(result).success).length) return { accepted: false, campaignId: null, requestedAt };
   }
   const id = text(record(result).campaignId ?? result);
   return { accepted: true, campaignId: campaignDigits.test(id) ? id : null, requestedAt };

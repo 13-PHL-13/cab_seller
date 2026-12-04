@@ -8,6 +8,7 @@ import CampaignEditor, { InlineCampaignField, type CampaignAction } from "./Camp
 import DashboardPage from "./Dashboard";
 import WbBidRecommendation, { campaignParameterNumber, type SavedBidRecommendation } from "./WbBidRecommendation";
 import WbCampaignPlanning from "./WbCampaignPlanning";
+import WbClusterSettings from "./WbClusterSettings";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { calendarDays, change, completeSum, coveredChartDates, money, quantity } from "@/lib/dashboard-model";
 import "./section-data.css";
@@ -23,7 +24,7 @@ type Campaign = {
   payment?: string; strategy?: string; searchPlacement?: boolean; scheduleEnabled?: boolean;
   commands?: CampaignAction[]; placements?: string[]; budgetMode?: "daily" | "weekly";
   details?: { itemKind: 'products' | 'objects'; items?: CampaignItem[];
-    settings: Setting[]; detail?: string; pending: boolean; stale?: boolean };
+    settings: Setting[]; detail?: string; pending: boolean; stale?: boolean; stockIssue?: string; stockUpdatedAt?: string | null };
 };
 type Action = { id: string; name: string; type: string; from: string; to: string; eligible: number | null; participating: number | null; autoAddDates?: string[]; placementEligible?: boolean; placementParticipating?: boolean };
 type ActionDetail = {
@@ -274,6 +275,13 @@ function CampaignSettings({ shop, campaign, finance, canManage }: { shop: Shop; 
       : <p className="card-sub">Площадка пока не передала настройки кампании.</p>}
     {shop.marketplace === "wildberries" && finance && <p className="card-sub">В кабинете ВБ счёт и баланс для взаимозачёта показаны вместе. Состояние автопополнения можно проверить <a href="https://cmp.wildberries.ru/campaigns/finances">в кабинете ВБ</a>.</p>}
     <h3>{isProducts ? "Товары кампании" : "Объекты кампании"}</h3>
+    {isProducts && !!campaign.details?.items?.length && <p className="card-sub">
+      Доступный остаток на складах {shop.marketplace === "ozon" ? "Ozon FBO" : "ВБ FBW"}.
+      {campaign.details.stockUpdatedAt && <> Последняя выгрузка · {new Date(campaign.details.stockUpdatedAt).toLocaleString("ru-RU")}.</>}
+    </p>}
+    {campaign.details?.stockIssue && <p className="card-sub" role="status">Остатки · {campaign.details.stockIssue}</p>}
+    {shop.marketplace === "wildberries" && finance && !!details?.items?.length &&
+      <WbClusterSettings storeId={shop.id} campaignId={campaign.id} products={details.items} editable={Boolean(canManage)} />}
     {can("add") && <InlineCampaignField shop={shop} campaign={campaign} command="add" />}
     {can("remove") && <InlineCampaignField shop={shop} campaign={campaign} command="remove" />}
     {(["budget", "daily-limit", "dates", "placements"] as const).filter(command =>
@@ -293,8 +301,9 @@ function CampaignSettings({ shop, campaign, finance, canManage }: { shop: Shop; 
         { key: "sku", title: "Артикул", value: item => item.sellerSku },
         { key: "id", title: "ID на площадке", value: item => item.id },
         ...(isProducts ? [{ key: "stock", title: "На складах площадки", numeric: true, value: (item: CampaignItem) => item.availableStock,
-          render: (item: CampaignItem) => item.availableStock == null ? "Нет данных"
+          render: (item: CampaignItem) => item.availableStock == null ? "Остаток не подтверждён"
             : item.stockStale ? quantity(item.availableStock) + " шт. · по последней выгрузке"
+            : item.availableStock === 0 && !item.stockIncomplete ? "0 шт. · Нет наличия"
             : (item.stockIncomplete ? "От " : "") + quantity(item.availableStock) + " шт." }] : []),
         ...(details.items.some(item => item.placementCost !== undefined) ? [{
           key: "placement", title: "Платное размещение", numeric: true, value: (item: CampaignItem) => item.placementCost,

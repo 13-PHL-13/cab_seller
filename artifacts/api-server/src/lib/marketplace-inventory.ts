@@ -20,7 +20,7 @@ const wbRates = 'https://common-api.wildberries.ru/api/v1/tariffs/';
 const wbWarehouses = 'https://marketplace-api.wildberries.ru/api/v3/warehouses';
 export const ozonDeliverySources = ['ozon-logistics', 'ozon-pickup-planning', 'ozon-pickup-history'] as const;
 export const wbDeliverySources = ['wb-pickup', 'wb-dbs', 'wb-dbw'] as const;
-export const inventorySources = ['platform-stock', 'seller-stock', 'supplies', 'warehouses', 'box', 'pallet', 'return', 'removal-stock', 'removal-supply', 'ozon-pvz-returns', 'wb-pvz-returns', 'ozon-campaign-stock', ...ozonDeliverySources, ...wbDeliverySources] as const;
+export const inventorySources = ['platform-stock', 'seller-stock', 'supplies', 'warehouses', 'box', 'pallet', 'return', 'removal-stock', 'removal-supply', 'ozon-pvz-returns', 'wb-pvz-returns', 'wb-stock-summary', 'ozon-campaign-stock', ...ozonDeliverySources, ...wbDeliverySources] as const;
 export type InventorySource = typeof inventorySources[number];
 export const supplyDetailSources = ['summary', 'items', 'packages', 'discrepancies'] as const;
 export type SupplyDetailSource = typeof supplyDetailSources[number];
@@ -98,7 +98,37 @@ export function wbPickupReturnWindow(day: string) {
   return { from: new Date(Date.parse(day) - 29 * 86_400_000).toISOString().slice(0, 10), to: day };
 }
 
-async function wbInventory(source: InventorySource, keys: Keys, day: string): Promise<Page> {
+export const wbStockSummaryUrl = 'https://seller-analytics-api.wildberries.ru/api/v2/stocks-report/products/products';
+
+export function wbStockSummaryWindow(now = Date.now()) {
+  const startOfToday = Math.floor((now + 3 * 3_600_000) / 86_400_000) * 86_400_000;
+  const day = (ago: number) => new Date(startOfToday - ago * 86_400_000).toISOString().slice(0, 10);
+  return { from: day(28), to: day(1) };
+}
+
+async function wbInventory(source: InventorySource, keys: Keys, day: string, from: string): Promise<Page> {
+  if (source === 'wb-stock-summary') {
+    const rows = new Map<string, Row>();
+    const limit = 1000;
+    for (let offset = 0; offset < limit * 10; offset += limit) {
+      const response = record(await request(wbStockSummaryUrl, keys, {
+        currentPeriod: { start: from, end: day }, stockType: 'wb', skipDeletedNm: true,
+        orderBy: { field: 'avgOrders', mode: 'desc' },
+        availabilityFilters: ['deficient', 'actual', 'balanced', 'nonActual', 'nonLiquid', 'invalidData'],
+        limit, offset,
+      }));
+      const data = list(record(response.data).items);
+      for (const entry of data) {
+        const item = entry;
+        const metrics = record(entry.metrics);
+        if (!isId(item.nmID)) throw new Error('ВБ: в сводке остатков отсутствует артикул.');
+        rows.set(str(item.nmID), { article: str(item.nmID), title: str(item.name), region: 'Все склады ВБ',
+          available: num(metrics.stockCount), sold: num(metrics.buyoutCount) });
+      }
+      if (data.length < limit) return { rows: [...rows.values()] };
+    }
+    return { rows: [...rows.values()], more: true };
+  }
   if (source === 'wb-pvz-returns') {
     const { from, to } = wbPickupReturnWindow(day);
     const query = new URLSearchParams({ dateFrom: from, dateTo: to, status: 'active', limit: '1000', offset: '0' });
@@ -127,7 +157,7 @@ async function wbInventory(source: InventorySource, keys: Keys, day: string): Pr
   }
   if (source === 'platform-stock' || source === 'seller-stock') {
     const payload = await request(wbAnalytics + (source === 'platform-stock' ? 'wb-warehouses' : 'seller-warehouses'), keys, { limit: 5000 });
-    const items = payload === null ? [] : list(record(record(payload).data).items);
+    const items = list(record(record(payload).data).items);
     return { rows: items.map(item => ({
       article: str(item.nmId), size: str(item.chrtId), warehouse: str(item.warehouseName) || str(item.warehouseId),
       warehouseId: str(item.warehouseId),
@@ -203,13 +233,16 @@ async function ozonInventory(source: InventorySource, keys: Keys, from: string, 
       for (const item of items) {
         const article = str(item.offer_id);
         if (!article) continue;
-        const fbo = list(item.stocks).filter(stock => str(stock.type).toLowerCase() === 'fbo');
+        const entries = list(item.stocks);
+        const fbo = entries.filter(stock => str(stock.type).toLowerCase() === 'fbo');
+        const skuIds = [...new Set(fbo.map(stock => str(stock.sku)).filter(isId))];
         const available = fbo.map(stock => {
           const present = num(stock.present), reserved = num(stock.reserved);
           return present === null || reserved === null ? null : Math.max(0, present - reserved);
         });
-        rows.set(article, { article,
-          available: available.some(value => value === null) ? null : available.reduce<number>((sum, value) => sum + (value ?? 0), 0) });
+        rows.set(article, { article, sku: skuIds.length === 1 ? skuIds[0]! : null,
+          available: available.some(value => value === null) || (!fbo.length && entries.some(stock => !str(stock.type))) ? null
+            : available.reduce<number>((sum, value) => sum + (value ?? 0), 0) });
       }
       cursor = str(page.cursor);
       if (!cursor || items.length === 0 || (typeof page.total_items === 'number' && rows.size >= page.total_items)) {
@@ -306,7 +339,7 @@ async function ozonInventory(source: InventorySource, keys: Keys, from: string, 
 }
 
 export function loadInventory(platform: 'ozon' | 'wildberries', keys: Keys, source: InventorySource, from: string, to: string) {
-  return platform === 'ozon' ? ozonInventory(source, keys, from, to) : wbInventory(source, keys, to);
+  return platform === 'ozon' ? ozonInventory(source, keys, from, to) : wbInventory(source, keys, to, from);
 }
 
 export const ozonPickupBarcodeUrl = ozon + '/v1/return/giveout/get-png';
@@ -317,7 +350,9 @@ export async function loadOzonPickupBarcode(keys: Keys, onLimit: (headers: Heade
     headers: { 'Client-Id': keys.clientId ?? '', 'Api-Key': keys.apiKey, 'Content-Type': 'application/json' },
   });
   if (response.status === 429) throw new SyncDeferred(await onLimit(response.headers), 'provider');
-  if (!response.ok) throw new Error('Ozon вернул HTTP ' + response.status + '.');
+  if (!response.ok) throw new Error([401, 403].includes(response.status)
+    ? 'Ozon отклонил доступ к штрихкоду (HTTP ' + response.status + '). Проверьте права ключа на возвраты.'
+    : 'Ozon не выдал штрихкод (HTTP ' + response.status + ').');
   const body = Buffer.from(await response.arrayBuffer());
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   if (body.length > 1_000_000) throw new Error('Ozon вернул слишком большой файл штрихкода.');
@@ -345,7 +380,7 @@ async function wbSupplyDetail(keys: Keys, id: string, preorder: boolean, source:
     query.set('limit', '1000');
     const items = list(await request(url + '/goods?' + query, keys));
     return { more: items.length === 1000, rows: items.map(item => ({
-      article: str(item.vendorCode) || str(item.nmID), size: str(item.techSize), barcode: str(item.barcode),
+      article: str(item.vendorCode) || str(item.nmID), nmId: str(item.nmID), size: str(item.techSize), barcode: str(item.barcode),
       quantity: num(item.quantity), accepted: num(item.acceptedQuantity), available: num(item.readyForSaleQuantity),
     })) };
   }
