@@ -3,6 +3,24 @@
 .wb-planning h3 { color: #126949; font-weight: 750; padding-top: .35rem; }
 .wb-heat-group { background: #e4f3ea; border: 1px solid #a8d1b9; border-radius: 4px; font: inherit; font-size: .82rem; color: #16543c; }
 .wb-heat-group[aria-pressed="true"] { background: #16634c; color: white; }
+.campaign-start-option { position: relative; width: fit-content; max-width: 100%; }
+.campaign-start-tooltip {
+  position: absolute; z-index: 4; inset-inline-start: 0; top: 100%; padding: 8px 10px;
+  width: min(320px, 100%); background: #17392f; color: #fff; border-radius: 8px;
+  font-size: .8rem; white-space: normal; visibility: hidden;
+}
+.campaign-start-option:hover .campaign-start-tooltip,
+.campaign-start-option:focus-within .campaign-start-tooltip { visibility: visible; }
+.marketplace-activity { margin-block: 12px; padding: 9px 12px; border: 1px solid #d6e7df; border-radius: 10px; }
+.marketplace-activity > summary { min-height: 32px; cursor: pointer; font-weight: 650; }
+.marketplace-activity ol { list-style: none; padding: 0; margin: 8px 0 0; }
+.marketplace-activity li { display: grid; grid-template-columns: 11rem 1fr; gap: 6px 12px; padding: 7px 0; }
+.marketplace-activity li + li { border-top: 1px solid #d6e7df; }
+.marketplace-activity time { font-variant-numeric: tabular-nums; }
+.marketplace-activity small { display: block; color: var(--text-muted, #4b625a); }
+@media (max-width: 510px) {
+  .marketplace-activity li { grid-template-columns: 1fr; gap: 3px; }
+}
 .wb-heat-scroll { min-width: 0; max-width: 100%; overflow-x: auto; }
 .wb-heat-grid { display: grid; grid-template-columns: 33px repeat(24, minmax(29px, 1fr)); gap: 3px; min-width: 805px; padding: 2px 2px 6px; }
 .wb-heat-heading, .wb-heat-cell { display: grid; place-items: center; min-height: 30px; font-size: .82rem; }

@@ -8,7 +8,7 @@ import { loadInventory, loadOzonPickupBarcode, safeInventoryPage } from './marke
 import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { inspectOzonRealizationReport, parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
-import { campaignOrderHours, campaignScheduleHours, moscowHourSlot, ozonPlanningWindow, ozonScheduleAction } from './wb-campaign-planning.ts';
+import { campaignActivityState, campaignOrderHours, campaignScheduleHours, moscowHourSlot, ozonPlanningWindow, ozonScheduleAction, ozonScheduleTiming } from './wb-campaign-planning.ts';
 import { photoCatalogCard, photoPlan, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
 import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat } from './ozon-photo-contract.ts';
 import { loadMarketplaceOrders, type OrderLine } from './marketplace-orders.ts';
@@ -141,6 +141,25 @@ test('Ozon schedule reconciles the current hour and respects restrictions impose
   const campaign: Campaign = { id: '12', type: 'SKU', payment: 'CPC', name: 'Fixture', status: inactive, settings: [] };
   assert.deepEqual(campaignCommand('ozon', { campaignId: '12', command: 'start' }, campaign),
     { path: '/api/client/campaign/12/activate', method: 'POST', body: { campaignId: '12' } });
+});
+
+test('Ozon early start opens at 07:45 and leaves 09:00 as the end', () => {
+  const time = (value: string) => Date.parse('2026-12-07T' + value + ':00+03:00');
+  assert.deepEqual(ozonScheduleTiming([8], true, time('07:44')), { scheduled: false, nextAt: time('07:45') });
+  assert.deepEqual(ozonScheduleTiming([8], true, time('07:45')), { scheduled: true, nextAt: time('08:00') });
+  assert.deepEqual(ozonScheduleTiming([8], false, time('07:45')), { scheduled: false, nextAt: time('08:00') });
+  assert.equal(ozonScheduleTiming([8], true, time('08:59')).scheduled, true);
+  assert.equal(ozonScheduleTiming([8], true, time('09:00')).scheduled, false);
+  assert.deepEqual(ozonScheduleTiming([8, 9], true, time('08:44')), { scheduled: true, nextAt: time('09:00') });
+  assert.equal(ozonScheduleTiming([0], true, Date.parse('2026-12-06T23:45:00+03:00')).scheduled, true);
+  assert.equal(ozonScheduleTiming([], true, time('07:45')).scheduled, false);
+});
+
+test('campaign history distinguishes active ads, pauses and budget stops', () => {
+  assert.equal(campaignActivityState('wildberries', '9'), 'running');
+  assert.equal(campaignActivityState('wildberries', '11'), 'paused');
+  assert.equal(campaignActivityState('ozon', 'CAMPAIGN_STATE_STOPPED'), 'budget');
+  assert.equal(campaignActivityState('ozon', 'CAMPAIGN_STATE_MODERATION_IN_PROGRESS'), undefined);
 });
 
 test('Ozon photo replacement sends the offer ID and preserves the ordered gallery and color image', () => {

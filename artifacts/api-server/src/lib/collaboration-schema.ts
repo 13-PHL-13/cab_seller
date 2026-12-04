@@ -84,6 +84,36 @@ export async function ensureCollaborationSchema():Promise<void>{
      detail text,
      PRIMARY KEY(connection_id,campaign_id)
    );
+   ALTER TABLE ozon_campaign_schedules ADD COLUMN IF NOT EXISTS early_start boolean NOT NULL DEFAULT false;
+   ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS finished_at timestamptz;
+   CREATE TABLE IF NOT EXISTS marketplace_photo_activity (
+     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+     test_id uuid NOT NULL REFERENCES wb_photo_tests(id) ON DELETE CASCADE,
+     variant text NOT NULL CHECK (variant IN ('a','b','original')),
+     sent_at timestamptz,
+     verified_at timestamptz NOT NULL
+   );
+   CREATE INDEX IF NOT EXISTS marketplace_photo_activity_test_idx ON marketplace_photo_activity(test_id,verified_at DESC);
+   CREATE TABLE IF NOT EXISTS marketplace_campaign_activity_state (
+     connection_id integer NOT NULL REFERENCES marketplace_connections(id) ON DELETE CASCADE,
+     campaign_id text NOT NULL,
+     state text NOT NULL,
+     seen_at timestamptz NOT NULL,
+     changed_at timestamptz,
+     PRIMARY KEY(connection_id,campaign_id)
+   );
+   CREATE TABLE IF NOT EXISTS marketplace_campaign_activity (
+     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+     connection_id integer NOT NULL REFERENCES marketplace_connections(id) ON DELETE CASCADE,
+     campaign_id text NOT NULL,
+     kind text NOT NULL CHECK (kind IN ('campaign-state','campaign-command')),
+     value text NOT NULL,
+     occurred_at timestamptz NOT NULL,
+     source text,
+     accepted boolean
+   );
+   CREATE INDEX IF NOT EXISTS marketplace_campaign_activity_campaign_idx
+     ON marketplace_campaign_activity(connection_id,campaign_id,occurred_at DESC);
    CREATE INDEX IF NOT EXISTS ozon_campaign_schedule_due_idx ON ozon_campaign_schedules(next_at) WHERE enabled;
    CREATE UNIQUE INDEX IF NOT EXISTS wb_photo_active_idx ON wb_photo_tests (connection_id,nm_id)
      WHERE state IN ('queued','running','review','restoring','applying');

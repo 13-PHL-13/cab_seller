@@ -230,7 +230,7 @@ async function reportTest(connection: MarketplaceConnection, job: PhotoRow) {
     }
   }
   const report = summarizePhotoSamples(job.samples, stats, job.ozon_sku ?? job.nm_id, job.campaign_id);
-  await pool.query("UPDATE wb_photo_tests SET state='done',report=$2,detail=NULL WHERE id=$1", [job.id, JSON.stringify(report)]);
+  await pool.query("UPDATE wb_photo_tests SET state='done',report=$2,detail=NULL,finished_at=COALESCE(finished_at,now()) WHERE id=$1", [job.id, JSON.stringify(report)]);
 }
 
 async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
@@ -238,7 +238,7 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
   const ozon = connection.marketplace === 'ozon';
   if (job.state === 'report') { await reportTest(connection, job); return; }
   if (!job.original && job.stop_requested) {
-    await pool.query("UPDATE wb_photo_tests SET state='done',detail='Тест остановлен до замены фото.' WHERE id=$1", [job.id]);
+    await pool.query("UPDATE wb_photo_tests SET state='done',detail='Тест остановлен до замены фото.',finished_at=COALESCE(finished_at,now()) WHERE id=$1", [job.id]);
     return;
   }
   const current = await currentMedia(connection, job);
@@ -254,10 +254,21 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
     if (job.attempt_confirmed && current.hash !== job.before_hash && (!ozon || await ozonImportFinished(connection, job))) {
       const finished = job.state === 'applying', restored = job.target === 'original';
       await pool.query(`
-        UPDATE wb_photo_tests SET state=$2,variant=target,target=NULL,attempt_at=NULL,attempt_confirmed=NULL,ozon_import_task=NULL,
-          before_hash=$3,stable_since=now(),verified_at=now(),next_at=now()+$4*interval '1 minute',detail=$5 WHERE id=$1
+        WITH pending AS (
+          SELECT id,attempt_at FROM wb_photo_tests
+          WHERE id=$1 AND target=$6 AND date_trunc('milliseconds',attempt_at)=$7::timestamptz AND attempt_confirmed
+          FOR UPDATE
+        ), confirmed AS (
+          UPDATE wb_photo_tests AS test SET state=$2,variant=target,target=NULL,attempt_at=NULL,attempt_confirmed=NULL,ozon_import_task=NULL,
+            before_hash=$3,stable_since=now(),verified_at=now(),next_at=now()+$4*interval '1 minute',detail=$5,
+            finished_at=CASE WHEN $2 IN ('done','report') THEN COALESCE(finished_at,now()) ELSE finished_at END
+          FROM pending WHERE test.id=pending.id
+          RETURNING test.id,test.variant,test.verified_at,pending.attempt_at
+        )
+        INSERT INTO marketplace_photo_activity(test_id,variant,sent_at,verified_at)
+        SELECT id,variant,attempt_at,verified_at FROM confirmed
       `, [job.id, finished ? 'done' : restored ? 'report' : 'running', current.hash, restored && !finished && !ozon ? 24 * 60 : 20,
-        finished ? job.target === 'original' ? 'Исходное фото возвращено.' : 'Выбранное фото опубликовано.' : null]);
+        finished ? job.target === 'original' ? 'Исходное фото возвращено.' : 'Выбранное фото опубликовано.' : null, job.target, job.attempt_at]);
       return;
     }
     if (job.attempt_at && now - job.attempt_at.getTime() <= (ozon ? 180 : 60) * minute) {
@@ -280,7 +291,7 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
     }
   }
   if (target === 'original' && (job.variant === 'original' || current.hash === job.original_hash)) {
-    await pool.query("UPDATE wb_photo_tests SET state=$2,variant='original',next_at=now()+interval '1 day' WHERE id=$1",
+    await pool.query("UPDATE wb_photo_tests SET state=$2,variant='original',next_at=now()+interval '1 day',finished_at=COALESCE(finished_at,now()) WHERE id=$1",
       [job.id, job.state === 'applying' ? 'done' : 'report']);
     return;
   }
@@ -288,7 +299,8 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
     await pool.query(`
       UPDATE wb_photo_tests SET state=$2,variant=$3,
         stable_since=CASE WHEN variant=$3 AND verified_at>now()-interval '3 hours' THEN stable_since ELSE now() END,
-        verified_at=now(),next_at=now()+interval '1 hour',detail=NULL WHERE id=$1
+        verified_at=now(),next_at=now()+interval '1 hour',detail=NULL,
+        finished_at=CASE WHEN $2='done' THEN COALESCE(finished_at,now()) ELSE finished_at END WHERE id=$1
     `, [job.id, job.state === 'applying' ? 'done' : 'running', target]);
     return;
   }
@@ -338,7 +350,8 @@ export function startWbPhotoTests() {
           const wait = error instanceof SyncDeferred ? new Date(error.retryAt) : new Date(Date.now() + (job.state === 'report' ? 120 : 10) * minute);
           const detail = error instanceof PhotoTestNeedsReview ? error.message : error instanceof SyncDeferred
             ? 'Ожидаем доступ к API площадки.' : job.state === 'report' ? 'Статистика ещё загружается.' : 'Не удалось проверить фото. Повторим проверку.';
-          await pool.query('UPDATE wb_photo_tests SET state=$2,next_at=$3,detail=$4 WHERE id=$1', [job.id, state, wait, detail]);
+          await pool.query(`UPDATE wb_photo_tests SET state=$2,next_at=$3,detail=$4,
+            finished_at=CASE WHEN $2='done' THEN COALESCE(finished_at,now()) ELSE finished_at END WHERE id=$1`, [job.id, state, wait, detail]);
         } finally {
           await pool.query('UPDATE wb_photo_tests SET lease_until=NULL WHERE id=$1', [job.id]);
         }

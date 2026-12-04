@@ -5,7 +5,8 @@ import { queueCampaignRefresh, reserveMarketplaceRequest } from './marketplace-s
 import { campaignCommand, isOzonClickCampaign, performanceHeaders, submitCampaignCommand, type Campaign } from './marketplace-promotion';
 import type { OzonStoreCredentials } from './ozon-performance';
 import { SyncDeferred, SyncRejected } from './sync-context';
-import { moscowHourSlot, ozonScheduleAction } from './wb-campaign-planning';
+import { ozonScheduleTiming, ozonScheduleAction } from './wb-campaign-planning';
+import { observeCampaignActivity, recordCampaignCommand } from './campaign-activity';
 import { logger } from './logger';
 
 const minute = 60_000;
@@ -44,10 +45,10 @@ export async function disableOzonSchedule(connectionId: number, campaignId: stri
 
 async function checkSchedule(connectionId: number, campaignId: string) {
   const args = [connectionId, campaignId];
-  const { rows: [row] } = await pool.query<{ hours: number[] }>(
-    'SELECT hours FROM ozon_campaign_schedules WHERE connection_id=$1 AND campaign_id=$2 AND enabled AND next_at<=now()', args);
+  const { rows: [row] } = await pool.query<{ hours: number[]; early_start: boolean }>(
+    'SELECT hours,early_start FROM ozon_campaign_schedules WHERE connection_id=$1 AND campaign_id=$2 AND enabled AND next_at<=now()', args);
   if (!row) return;
-  let time = Math.floor(Date.now() / 3600_000) * 3600_000 + 3600_000;
+  let time = ozonScheduleTiming(row.hours, row.early_start).nextAt;
   let detail = '';
   let enabled = true;
   try {
@@ -60,21 +61,28 @@ async function checkSchedule(connectionId: number, campaignId: string) {
     const response = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(20_000) });
     if (response.status === 429) throw new SyncDeferred(await onLimit(response.headers));
     if (!response.ok) throw new SyncRejected(response.status);
+    const observedAt = new Date().toISOString();
     const { list } = await response.json() as { list?: Array<{ id: string | number; title: string; state: string; advObjectType: string; paymentType?: string }> };
     if (!Array.isArray(list)) throw new Error('Недоступен список кампаний');
     const item = list.find(entry => String(entry.id) === campaignId);
     const campaign: Campaign | undefined = item && { id: campaignId, name: item.title, type: item.advObjectType ?? '', status: item.state, payment: item.paymentType, settings: [] };
+    if (campaign) await observeCampaignActivity(store.id, 'ozon', [{ ...campaign, observedAt }])
+      .catch(() => logger.warn('Could not record the latest campaign state'));
     if (!campaign || !isOzonClickCampaign(campaign) || ['CAMPAIGN_STATE_ARCHIVED', 'CAMPAIGN_STATE_FINISHED'].includes(campaign.status)) {
       enabled = false;
       detail = 'Автоуправление выключено. Кампания завершена или недоступна.';
     } else {
-      const shouldRun = row.hours.includes(moscowHourSlot(new Date()));
+      const schedule = ozonScheduleTiming(row.hours, row.early_start);
+      time = schedule.nextAt;
+      const shouldRun = schedule.scheduled;
       const command = ozonScheduleAction(campaign.status, shouldRun);
       const operation = command && campaignCommand('ozon', { command, campaignId }, campaign);
       if (!ozonScheduleStatuses.includes(campaign.status) || campaign.status === 'CAMPAIGN_STATE_STOPPED') {
         detail = campaign.status === 'CAMPAIGN_STATE_STOPPED' ? 'Ozon приостановил кампанию из-за бюджета.' : 'Ozon пока не разрешает автоматическое переключение.';
-      } else if (operation) {
+      } else if (operation && command) {
         const result = await submitCampaignCommand('ozon', credentials, operation, target => reserveMarketplaceRequest(store, target));
+        await recordCampaignCommand(store.id, campaign.id, command, 'schedule', result)
+          .catch(() => logger.warn('Could not record the scheduled campaign command'));
         time = Math.min(time, Date.now() + (result.accepted ? 2 : 5) * minute);
         detail = result.accepted ? 'Ozon принял команду. Проверяем состояние.' : 'Ozon ещё не подтвердил команду. Сверим состояние перед повтором.';
         if (result.accepted) await queueCampaignRefresh(store).catch(() => undefined);
