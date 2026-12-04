@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { completeSum,change,calendarDays,metricCoverage,metricSum,sameMetricCohort,chartCoverage,dailyMetricSum,sameDailyMetricCohort } from '../src/lib/dashboard-model.ts';
 import {completedFinanceWindows,financePeriodAmounts,financeComparisonBaseline} from '../src/lib/finance-comparison.ts';
-import { coveredChartDates, dashboardDatePrefix, limitDashboardWindow, platformPeriodMetric } from '../src/lib/dashboard-model.ts';
+import { coveredChartDates, dashboardDatePrefix, limitDashboardWindow, moscowDate, platformPeriodMetric } from '../src/lib/dashboard-model.ts';
 import { alignedFinanceResult, financeMarginForRange, financeMetric, shopExpenseComparison } from '../src/lib/finance-overview.ts';
 import { accumulateExpenseBars } from '../src/lib/store-finance-model.ts';
 
@@ -125,7 +125,12 @@ test('a new pending day keeps saved Ozon and WB orders available without inventi
  assert.equal(sameDailyMetricCohort(stores, window, window, from, to, 'orders'), false);
 });
 
-test('aggregate dates stop before an incomplete tail and totals compare the same number of days', () => {
+test('the Moscow day changes at 21:00 UTC', () => {
+ assert.equal(moscowDate(new Date('2026-12-04T20:59:59.999Z')), '2026-12-04');
+ assert.equal(moscowDate(new Date('2026-12-04T21:00:00.000Z')), '2026-12-05');
+});
+
+test('aggregate totals compare covered days while the incomplete day stays on the chart', () => {
  const dates = calendarDays('2026-11-29', '2026-12-02');
  const stores = [{id: 1, storeName: 'Ozon', marketplace: 'ozon'}, {id: 2, storeName: 'ВБ', marketplace: 'wildberries'}];
  const report = (reportDates, values) => ({
@@ -139,6 +144,7 @@ test('aggregate dates stop before an incomplete tail and totals compare the same
  const current = report(dates, [[null, 4, 0, 2], [null, 1, 0, null]]);
  const available = dashboardDatePrefix(stores, current, dates, ['orders']);
  assert.deepEqual(available, dates.slice(0, 3));
+ assert.deepEqual(dates.map(date => dailyMetricSum(stores, current, date, 'orders')), [null, 5, 0, null]);
  assert.deepEqual(coveredChartDates(dates, [[0, 4, 0, null], [null, null, null, null]]), dates.slice(0, 3));
  const previousDates = calendarDays('2026-11-25', '2026-11-28');
  const previous = report(previousDates, [[1, 2, 3, 100], [4, 5, 6, 100]]);
