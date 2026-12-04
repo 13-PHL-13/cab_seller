@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { pool, type MarketplaceConnection } from '@workspace/db';
 import { decryptCredentials } from './marketplace-credentials';
-import { applyOzonTodayPostings, projectOzonPeriod,type MarketplaceSnapshot } from './marketplace-data';
+import { applyOzonPostings, projectOzonPeriod,type MarketplaceSnapshot } from './marketplace-data';
 import type { OzonBuyouts } from './ozon-buyouts';
 import {metricAccessReason,safeSellerInfo,type OzonSubscription} from './ozon-subscription';
 import { completedFinanceWindows, dashboardWindow } from './dashboard-layout';
@@ -140,7 +140,7 @@ async function overlappingSavedDatasets<T>(connection: MarketplaceConnection, ki
       AND (result IS NOT NULL OR partial_result IS NOT NULL)
     ORDER BY updated_at DESC NULLS LAST,generation DESC LIMIT 12
   `, [connection.id, revisionOf(connection.credentialsCiphertext), kind, from, to]);
-  return rows.flatMap(row => [row.result,row.partial_result].flatMap(stored => stored ? [{
+  return rows.flatMap(row => (kind === 'orders' ? [row.partial_result, row.result] : [row.result, row.partial_result]).flatMap(stored => stored ? [{
     data: unpackSyncResult<T>(stored), updatedAt: row.updated_at?.toISOString() ?? null,
   }] : []));
 }
@@ -216,13 +216,27 @@ export async function sharedPlatformStock(connection: MarketplaceConnection, sal
   }
 }
 
-export async function ozonOrdersToday(connection: MarketplaceConnection) {
-  const day = dashboardWindow('current').to;
+export async function ozonOrdersToday(connection: MarketplaceConnection, day = dashboardWindow('current').to) {
   return sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from: day, to: day, sourceVersion: 4 });
 }
 
+async function savedOzonPostingsForDay(connection: MarketplaceConnection, day: string) {
+  const records = await overlappingSavedDatasets<{ sources: OrderSource[] }>(connection, 'orders', day, day);
+  const bySource = new Map<OrderSource['source'], OrderSource>();
+  for (const { data } of records) {
+    for (const source of data.sources) {
+      if (!source.error && !bySource.has(source.source)) bySource.set(source.source, source);
+    }
+  }
+  return {
+    confirmed: orderUnitsByDay([...bySource.values()], 'ozon', day, day).totals.get(day),
+    updatedAt: records[0]?.updatedAt,
+  };
+}
+
 export async function sharedSnapshot(connection: MarketplaceConnection, from: string, to: string) {
-  const today = new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
   const rollingFrom = new Date(Date.parse(today) - 89 * 86400000).toISOString().slice(0,10);
   // Ozon's day rows can serve every section/filter from the same 90-day feed.
   // WB funnel totals are period-specific; only its raw sales feed is shared.
@@ -231,32 +245,37 @@ export async function sharedSnapshot(connection: MarketplaceConnection, from: st
     return sharedWildberriesSnapshot(connection, from, to);
   }
   const oldestBuyout=new Date(Date.parse(today)-31*86400000).toISOString().slice(0,10);
-  const localToday = dashboardWindow('current').to;
+  const localToday = dashboardWindow('current', now).to;
+  const localYesterday = new Date(Date.parse(localToday) - 86400000).toISOString().slice(0, 10);
   const showToday = localToday >= from && localToday <= to;
+  const showYesterday = localYesterday >= from && localYesterday <= to;
   const [analytic,buyouts,subscription,postings]=await Promise.allSettled([
     sharedDataset<MarketplaceSnapshot>(connection,'snapshot',range),
     sharedDataset<OzonBuyouts>(connection,'buyouts',{from:oldestBuyout,to:today}),
     sharedDataset<OzonSubscription>(connection,'subscription',{}),
-    showToday ? ozonOrdersToday(connection) : undefined,
+    showToday ? ozonOrdersToday(connection, localToday) : undefined,
   ]);
   const savedAnalytic = analytic.status === 'rejected'
     ? (await overlappingSavedDatasets<MarketplaceSnapshot>(connection, 'snapshot', from, to))
       .find(saved => saved.data.metricSchemaVersion === 2 && [...saved.data.daily.keys()].some(date => date >= from && date <= to))
     : undefined;
   const operational = postings.status === 'fulfilled' ? postings.value : undefined;
-  const savedOrders = showToday && !operational
-    ? (await overlappingSavedDatasets<{ sources: OrderSource[] }>(connection, 'orders', localToday, localToday))[0]
-    : undefined;
-  const dayOrders = operational ?? savedOrders?.data;
-  const orderStats = dayOrders && orderUnitsByDay(dayOrders.sources, 'ozon', localToday, localToday);
-  if(analytic.status==='rejected' && !savedAnalytic && !dayOrders && buyouts.status==='rejected' && subscription.status==='rejected')throw analytic.reason;
+  const [savedToday, savedYesterday] = await Promise.all([
+    showToday && (!operational || operational.sync.stale) ? savedOzonPostingsForDay(connection, localToday) : undefined,
+    showYesterday ? savedOzonPostingsForDay(connection, localYesterday) : undefined,
+  ]);
+  const orderStats = operational && orderUnitsByDay(operational.sources, 'ozon', localToday, localToday);
+  const openDayOrders = savedToday?.confirmed ?? orderStats?.totals.get(localToday);
+  const closedDayOrders = savedYesterday?.confirmed;
+  const complete = Boolean(operational && !operational.sync.stale && orderStats?.complete);
+  if(analytic.status==='rejected' && !savedAnalytic && !operational && !openDayOrders && !closedDayOrders && buyouts.status==='rejected' && subscription.status==='rejected')throw analytic.reason;
   const snapshot=analytic.status==='fulfilled' ? analytic.value : savedAnalytic ? {
     ...savedAnalytic.data,
     sync: pendingDatasetStatus(analytic.reason, savedAnalytic.updatedAt),
   } : {
     daily:new Map(),funnel:{orders:0,units:0,views:0,cartAdds:0},
     unavailable:{orders:'Аналитика заказов Ozon загружается.',revenue:'Аналитика сумм Ozon загружается.',views:'Аналитика просмотров Ozon загружается.',carts:'Аналитика корзин Ozon загружается.'},
-    sync: pendingDatasetStatus(analytic.status === 'rejected' ? analytic.reason : undefined, operational?.sync.updatedAt ?? savedOrders?.updatedAt),
+    sync: pendingDatasetStatus(analytic.status === 'rejected' ? analytic.reason : undefined, savedToday?.updatedAt ?? operational?.sync.updatedAt ?? savedYesterday?.updatedAt),
   } as MarketplaceSnapshot & {sync:SyncStatus};
   snapshot.subscription=subscription.status==='fulfilled' ? subscription.value : {type:'UNKNOWN',label:subscription.reason instanceof SyncDeferred?'Тариф уточняется':'Не удалось определить тариф',isPremium:null,advancedAnalytics:null,checkedAt:null};
   const projected=projectOzonPeriod(snapshot,from,to);
@@ -265,12 +284,12 @@ export async function sharedSnapshot(connection: MarketplaceConnection, from: st
   for(let stamp=Date.parse(from);stamp<=Date.parse(to);stamp+=86400000){
     const date=new Date(stamp).toISOString().slice(0,10);
     const point=snapshot.daily.get(date)??{date,revenue:0,orders:0,units:0,views:0,cartAdds:0,missing:{views:Boolean(savedAnalytic||snapshot.unavailable?.views),carts:Boolean(savedAnalytic||snapshot.unavailable?.carts),orders:Boolean(savedAnalytic||snapshot.unavailable?.orders),revenue:Boolean(savedAnalytic||snapshot.unavailable?.revenue)}};
-    if (date === localToday) {
-      const confirmed = orderStats ? orderStats.totals.get(date) : undefined;
-      const freshComplete = Boolean(operational && !operational.sync.stale && orderStats?.complete);
-      if (applyOzonTodayPostings(point, confirmed, freshComplete, snapshot.daily.has(date), snapshot.sync.stale)) {
-        snapshot.operationalOrdersDay = date;
-      }
+    const dayOpen = date === localToday;
+    const confirmed = dayOpen ? openDayOrders : date === localYesterday ? closedDayOrders : undefined;
+    if ((dayOpen || confirmed) && applyOzonPostings(point, confirmed, {
+      dayOpen, complete, analyticPresent: snapshot.daily.has(date), analyticStale: snapshot.sync.stale,
+    })) {
+      (snapshot.operationalOrdersDays ??= []).push(date);
     }
     const realization=buyouts.status==='fulfilled'?buyouts.value.daily.get(date):undefined;
     point.boughtUnits=realization?.units??null;point.boughtAmount=realization?.amount??null;
