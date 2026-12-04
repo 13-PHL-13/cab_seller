@@ -1,14 +1,54 @@
 import SortableTable from "@/components/SortableTable";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useSearch } from "wouter";
-import { Building2, Copy, Plus, RefreshCw, Trash2, UserPlus, Users } from "lucide-react";
+import { Building2, Copy, Plus, RefreshCw, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
 import { acceptInvitation, askForAccess, changeMemberAccess, createCompany, declineAccessRequest, getAccessRequests, getInvitation, getWorkspace,
   inviteMember, removeMember, resendInvitation, revokeInvitation, switchCompany, type AccessRequest, type Workspace, type WorkspaceInvitation,
   type WorkspaceInviteDetails, type WorkspaceMember } from "@/lib/workspace-api";
 import { AccessEditor, AccessOverview, accessSectionLabels, REQUEST_STATUS, ROLE_LABEL, storesLabel } from "@/components/TeamAccess";
+import { useCurrentSubsection } from "@/components/sidebar-navigation";
 const statusLabel = (item: WorkspaceInvitation) => item.acceptedAt ? "Принято" : item.revokedAt ? "Отозвано"
   : new Date(item.expiresAt).getTime() <= Date.now() ? "Истекло" : "Ожидает принятия";
 const inviteDates = new Intl.DateTimeFormat("ru-RU", { timeZone: "Asia/Yekaterinburg", dateStyle: "short", timeStyle: "short" });
+
+const overviewLinks = [
+  ["#team-preview-companies", "Мои компании", Building2],
+  ["#team-preview-access", "Мой доступ", ShieldCheck],
+  ["#team-preview-members", "Участники", Users],
+  ["#team-preview-invitations", "Приглашения", UserPlus],
+] as const;
+const memberOverviewLinks = overviewLinks.slice(0, 3);
+
+function TeamOverview({ workspace, canManage, storeOptions, companyName, self, pendingCount }: {
+  workspace: Workspace | null; canManage: boolean; storeOptions: NonNullable<Workspace["stores"]>;
+  companyName: string; self?: WorkspaceMember; pendingCount: number;
+}) {
+  const root = useRef<HTMLDivElement>(null);
+  const scrollArea = useRef<HTMLElement>(null);
+  const items = canManage ? overviewLinks : memberOverviewLinks;
+  useEffect(() => { scrollArea.current = root.current?.closest("main") ?? root.current; }, []);
+  const current = useCurrentSubsection(items, "/team", "", scrollArea) ?? items[0][0];
+  const pendingInvites = workspace?.invitations.filter(item => statusLabel(item) === "Ожидает принятия").length ?? 0;
+  const summaries = [
+    workspace && <>Активная компания «{companyName}» · всего {workspace.companies.length}</>,
+    self && <>{ROLE_LABEL[self.role]} · {storesLabel(self.storeAccess, storeOptions)}</>,
+    workspace && <>Участников {workspace.members.length}{pendingCount ? " · Новых запросов " + pendingCount : ""}</>,
+    workspace && <>Ожидают принятия {pendingInvites}</>,
+  ];
+  const destinations = ["companies", "access", "members", "invitations"];
+  return <div ref={root} className="team-overview">
+    <nav className="team-overview-switcher" aria-label="Подразделы компании">
+      {items.map(([href, title, Icon]) => <a key={href} href={href} aria-current={current === href ? "location" : undefined}>
+        <Icon size={16} aria-hidden="true" />{title}
+      </a>)}
+    </nav>
+    {items.map(([href, title, Icon], index) => <section className="card team-overview-card" id={href.slice(1)} key={href}>
+      <h2><Icon size={19} aria-hidden="true" />{title}</h2>
+      {summaries[index] && <p className="card-sub">{summaries[index]}</p>}
+      <Link className="btn btn-card-action" aria-label={title + " · Подробнее"} href={"/team?section=" + destinations[index]}>Подробнее →</Link>
+    </section>)}
+  </div>;
+}
 
 export default function TeamPage() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
@@ -105,24 +145,8 @@ export default function TeamPage() {
       </div></header>
     {error && <div className="alert alert-error" role="alert">{error}</div>}{message && <div className="alert alert-success" role="status">{message}</div>}
     {invitation && <section className="card" style={{ marginBottom: 20 }}><h2>Приглашение в компанию</h2><p>Компания «{invitation.companyName}» предоставит вам этот доступ после принятия.</p><AccessOverview access={invitation} stores={invitation.stores} /><button className="btn btn-primary" disabled={busy} onClick={() => void accept()}>Принять приглашение</button></section>}
-    {!branch && !invitationPage && <>
-      <section className="card"><h2>Мои компании</h2>
-        {workspace && <p>Выбрана компания «{workspace.companies.find(company => company.id === workspace.activeCompanyId)?.name}»</p>}
-        <Link className="btn btn-card-action" href="/team?section=companies">Подробнее →</Link>
-      </section>
-      <section className="card"><h2>Мой доступ</h2>
-        {self && <p>{ROLE_LABEL[self.role]} · {storesLabel(self.storeAccess, storeOptions)}</p>}
-        <Link className="btn btn-card-action" href="/team?section=access">Посмотреть мой доступ →</Link>
-      </section>
-      <section className="card"><h2>{canManage ? "Участники и права доступа" : "Участники"}</h2>
-        {workspace && <p>В компании {workspace.members.length} участников{canManage && pending.length ? " · Запросы доступа: " + pending.length : ""}</p>}
-        <Link className="btn btn-card-action" href="/team?section=members">Подробнее →</Link>
-      </section>
-      {canManage && <section className="card"><h2>Приглашения</h2>
-        <p>Ожидают принятия · {workspace?.invitations.filter(item => statusLabel(item) === "Ожидает принятия").length ?? 0}</p>
-        <Link className="btn btn-card-action" href="/team?section=invitations">Подробнее →</Link>
-      </section>}
-    </>}
+    {!branch && !invitationPage && <TeamOverview workspace={workspace} canManage={canManage} storeOptions={storeOptions}
+      companyName={companyName} self={self} pendingCount={pending.length} />}
     {branch === 'companies' && <section className="card" id="team-companies" style={{ marginBottom: 20 }}><h2><Building2 size={19} /> Мои компании</h2>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
         <select value={workspace?.activeCompanyId ?? ""} onChange={(e) => void chooseCompany(e.target.value)} disabled={!workspace || busy} aria-label="Активная компания">

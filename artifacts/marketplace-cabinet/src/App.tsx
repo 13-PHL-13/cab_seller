@@ -117,6 +117,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   const browserBack = useRef(false);
   const [mobile, setMobile] = useState(() => window.matchMedia(MOBILE_NAVIGATION).matches);
   const [open, setOpen] = useState(false);
+  const keepNavigationTo = useRef<string | null>(null);
   const { allowed: aiAllowed, panelOpen, setPanelOpen } = useAiWorkspace();
   const requestedPanel = panelOpen ? 'assistant' : open ? 'navigation' : undefined;
   const activePanel = mobile ? requestedPanel : undefined;
@@ -138,9 +139,10 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
     return () => query.removeEventListener('change', resize);
   }, [setPanelOpen]);
   useEffect(() => {
-    setOpen(false);
+    if (keepNavigationTo.current !== location) setOpen(false);
+    keepNavigationTo.current = null;
     setPanelOpen(false);
-  }, [pageKey, setPanelOpen]);
+  }, [pageKey, location, setPanelOpen]);
   useEffect(() => {
     const restore = () => { browserBack.current = true; requestAnimationFrame(() => { browserBack.current = false; }); };
     window.addEventListener('popstate', restore);
@@ -214,6 +216,9 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   const branch = [...MAIN_NAV, ...SERVICE_NAV].find(item =>
     [item.href, ...(item.aliases ?? [])].some(path => path && isSidebarPath(location, path)));
   const canSeeFinance = elevated || Boolean(currentMember?.canSeeFinance);
+  const canShowNavItem = ({ href, sections }: NavItem) => !workspace || elevated || ((href !== '/finance' || canSeeFinance) &&
+    (!sections || sections.some(section => currentMember?.sections.includes(section))));
+  const pinned = activePanel === 'navigation' && branch && canShowNavItem(branch) ? branch : undefined;
   const subsections = useMemo(() => {
     const entries = branch?.href ? SUB_NAV[branch.href] : undefined;
     return entries?.filter(([href]) =>
@@ -222,6 +227,12 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   }, [branch?.href, canSeeFinance, elevated]);
   const currentSubsection = useCurrentSubsection(subsections, location, search, main);
   useEffect(() => {
+    if (activePanel !== 'navigation' || !sidebar.current) return;
+    sidebar.current.scrollTop = 0;
+    sidebar.current.querySelector<HTMLAnchorElement>('.sidebar-current-nav .nav-item')?.focus({ preventScroll: true });
+  }, [activePanel, pinned?.href]);
+  useEffect(() => {
+    if (activePanel === 'navigation') return;
     const panel = sidebar.current;
     const selected = panel?.querySelector('.sidebar-subnav [aria-current]');
     if (!panel || !selected) return;
@@ -231,19 +242,24 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
     const { top: start, bottom } = selected.getBoundingClientRect();
     if (start < top) panel.scrollTop -= top - start + 4;
     else if (bottom > panelBounds.bottom) panel.scrollTop += bottom - panelBounds.bottom + 4;
-  }, [currentSubsection, mobile, open]);
+  }, [currentSubsection, mobile, open, activePanel]);
   const renderNav = (items: NavItem[]) => items
-    .filter(({ href, sections }) => !workspace || elevated || ((href !== '/finance' || canSeeFinance) &&
-      (!sections || sections.some(section => currentMember?.sections.includes(section)))))
+    .filter(canShowNavItem)
     .map(({ href, aliases, label, icon: Icon }) => {
       const active = [href, ...(aliases ?? [])].some(path => path && isSidebarPath(location, path));
       const content = <><Icon size={17} aria-hidden="true" /><span className="sidebar-label">{label}</span>{href === '/tasks' && <span className="task-count">{receivedCount}</span>}</>;
       if (!href) return <span key={label} className="nav-item nav-item-unavailable" aria-disabled="true">{content}</span>;
       const onNavigate = () => setOpen(false);
+      const openSection = () => {
+        if (mobile && !active && SUB_NAV[href]?.length) {
+          keepNavigationTo.current = href;
+          setOpen(true);
+        } else onNavigate();
+      };
       return <div key={href} className="sidebar-branch">
         <Link href={href} className={`nav-item${active ? ' active' : ''}`} title={label}
           aria-label={href === '/tasks' && receivedCount ? label + ' · ' + receivedCount : label}
-          aria-current={active ? 'page' : undefined} onClick={onNavigate}>{content}</Link>
+          aria-current={active ? 'page' : undefined} onClick={openSection}>{content}</Link>
         {active && subsections.length > 0 && <ul className="sidebar-subnav" aria-label={label + ' · подразделы'}>
           {subsections.map(([to, title, SubIcon]) => {
             const anchor = to.startsWith('#');
@@ -302,11 +318,14 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
             <X size={20} aria-hidden="true" />
           </button>
         </div>
+        {pinned && <nav className="sidebar-current-nav" aria-label="Текущий раздел">
+          {renderNav([pinned])}
+        </nav>}
         <nav className="sidebar-main-nav" aria-label="Разделы кабинета">
-          {renderNav(MAIN_NAV)}
+          {renderNav(MAIN_NAV.filter(item => item !== pinned))}
         </nav>
         <nav className="sidebar-bottom-nav" aria-label="Управление кабинетом">
-          {renderNav(SERVICE_NAV)}
+          {renderNav(SERVICE_NAV.filter(item => item !== pinned))}
         </nav>
         <div className="sidebar-footer">© 2026 Навигатор продаж</div>
       </aside>

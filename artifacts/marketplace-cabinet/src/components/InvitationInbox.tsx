@@ -81,7 +81,7 @@ function InvitationAccess({ id }: { id: string }) {
     void getInboxInvitationAccess(id).then(setAccess).catch(reason => setError(reason.message));
   }}>
     <summary>Какой доступ вы получите</summary>
-    {access ? <AccessOverview access={access} stores={access.stores} compact /> :
+    {access ? <AccessOverview access={access} stores={access.stores} /> :
       <p role={error ? "alert" : "status"}>{error || "Проверяем права из приглашения…"}</p>}
   </details>;
 }

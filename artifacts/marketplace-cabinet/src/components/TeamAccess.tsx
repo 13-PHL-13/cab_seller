@@ -30,6 +30,7 @@ const sections = [
 ] as const;
 
 const sectionLabels = Object.fromEntries(sections.map(([key, label]) => [key, label]));
+const sectionDescriptions = Object.fromEntries(sections.map(([key, , description]) => [key, description]));
 
 const actions = [
   ["canSeeFinance", "Видеть финансовые данные", "Открывает денежные показатели в доступных разделах, включая выручку, расходы и выплаты."],
@@ -39,6 +40,86 @@ const actions = [
 ] as const;
 type MemberAccess = WorkspacePermissions & { role: CompanyRole };
 const fullRole = (role: CompanyRole) => role === "owner" || role === "admin";
+const derivedSections = [["team", "Компания и команда"], ["chats", "Чаты с ИИ"]] as const;
+type SectionKey = (typeof sections)[number][0] | (typeof derivedSections)[number][0];
+
+function sectionAccess(access: MemberAccess): Record<SectionKey, { view: string; change?: string }> {
+  const manager = fullRole(access.role);
+  const finance = manager || access.canSeeFinance;
+  const canEdit = manager || access.canEditCogs;
+  const canApprove = manager || access.canApprovePrices;
+  const shops = access.storeAccess === "all" || access.storeAccess.length > 0;
+  return {
+    dashboard: { view: shops ? "Заказы, выкупы, воронку и предупреждения" + (finance ? ". Финансовую сводку по магазинам." : ".") : "" },
+    analytics: { view: shops ? sectionDescriptions.analytics : "" },
+    funnel: {
+      view: shops ? "Кампании, заказы из рекламы, акции и поисковые запросы" + (finance ? ". Расходы и бюджеты." : ".") : "",
+      change: !shops ? "" : manager ? "Настраивать кампании, менять ставки, бюджеты и товары, управлять акциями."
+        : finance && canApprove ? "Управлять товарами в доступных акциях Ozon." : "",
+    },
+    inbox: {
+      view: shops ? "Отзывы, вопросы и чаты ВБ" + (manager ? ". Настройки автоответов." : ".") : "",
+      change: shops ? "Отвечать покупателям ВБ" + (manager ? ". Настраивать автоответы на 5 звёзд." : ".") : "",
+    },
+    products: {
+      view: "Каталог, карточки, цены, штрихкоды и документы" + (finance && access.storeAccess === "all" ? ". Общую себестоимость и минимальные цены." : "."),
+      change: [
+        canEdit && "Редактировать товары и себестоимость.",
+        canEdit && finance && canApprove && shops && "Менять цены в магазинах.",
+        finance && canApprove && access.storeAccess === "all" && "Утверждать общие минимальные цены.",
+        manager && shops && "Запускать тесты главного фото.",
+      ].filter(Boolean).join(" "),
+    },
+    inventory: { view: shops ? "Остатки, склады, поставки и возвраты" + (finance ? ". Стоимость размещения Ozon." : ".") : "",
+      change: manager && shops ? "Менять остатки и создавать черновики поставок." : "" },
+    finance: { view: "Выручку, расходы, начисления, выплаты и финансовые отчёты.",
+      change: "Добавлять и удалять собственные расходы компании." },
+    quality: { view: shops ? sectionDescriptions.quality : "", change: canEdit && shops ? "Уточнять размеры и вес упаковки ВБ." : "" },
+    events: { view: shops ? sectionDescriptions.events : "" },
+    settings: { view: "Профиль, уведомления и состояние подключений.",
+      change: manager ? "Настраивать API, ИИ, профиль и уведомления." : "Настраивать профиль и уведомления." },
+    team: { view: "Свои компании, участников и права доступа" + (manager ? ". Приглашения и запросы сотрудников." : "."),
+      change: manager ? "Приглашать сотрудников и управлять их доступом в рамках своей роли." : "Переключать компании и запрашивать расширение доступа." },
+    tasks: { view: manager ? "Поручения компании и свои задачи." : "Свои поручения и переписку по ним.",
+      change: manager || access.canIssueTasks ? "Обновлять статус своих задач и назначать поручения коллегам." : "Обновлять статус своих задач и отвечать по ним." },
+    chats: { view: "Свою переписку с ИИ и прикреплённую аналитику.", change: "Создавать, переименовывать и архивировать свои чаты." },
+    marketplaces: { view: shops ? sectionDescriptions.marketplaces : "Сведения о площадках.", change: "Подключать магазины и управлять доступными подключениями." },
+  };
+}
+
+const matrixSections = [
+  ...sections.filter(([key]) => key !== "tasks" && key !== "marketplaces"),
+  derivedSections[0],
+  ...sections.filter(([key]) => key === "tasks"),
+  derivedSections[1],
+  ...sections.filter(([key]) => key === "marketplaces"),
+];
+
+function AccessMatrix({ access, onToggle }: { access: MemberAccess; onToggle?: (key: string, enabled: boolean) => void }) {
+  const rights = sectionAccess(access);
+  const visible = new Set<SectionKey>(visibleSections(access).map(([key]) => key));
+  visible.add("team");
+  if (visible.has("dashboard")) visible.add("chats");
+  return <ul className="team-access-matrix" aria-label="Права по разделам">
+    {matrixSections.map(([key, title]) => {
+      const section = visible.has(key) ? rights[key] : undefined;
+      const editable = onToggle && key !== "team" && key !== "chats" && !fullRole(access.role);
+      return <li key={key}>
+        {editable ? <label className="team-access-matrix-toggle">
+          <input type="checkbox" checked={access.sections.includes(key)} onChange={event => onToggle(key, event.target.checked)} />
+          <strong>{title}</strong>
+        </label> : <strong className="team-access-matrix-title">{title}</strong>}
+        <dl>
+          <div><dt>Видит</dt><dd>{section?.view || "-"}</dd></div>
+          <div><dt>Может менять</dt><dd>{section?.change || "-"}</dd></div>
+        </dl>
+        {editable && key === "finance" && access.sections.includes(key) && !access.canSeeFinance &&
+          <p className="team-access-hint"><LockKeyhole size={15} aria-hidden="true" /> Включите право «Видеть финансовые данные».</p>}
+      </li>;
+    })}
+  </ul>;
+}
+
 const visibleSections = (access: MemberAccess) =>
   sections.filter(([key]) => fullRole(access.role) || (access.sections.includes(key) && (key !== "finance" || access.canSeeFinance)));
 const visibleActions = (access: MemberAccess) => actions.filter(([key]) => fullRole(access.role) || access[key]);
@@ -57,9 +138,7 @@ export function storesLabel(scope: WorkspacePermissions["storeAccess"], stores: 
   }).join(", ");
 }
 
-export function AccessOverview({ access, stores, compact = false }: { access: MemberAccess; stores: WorkspaceStore[]; compact?: boolean }) {
-  const shown = visibleSections(access);
-  const permitted = visibleActions(access);
+export function AccessOverview({ access, stores, summaryOnly = false }: { access: MemberAccess; stores: WorkspaceStore[]; summaryOnly?: boolean }) {
   return <div className="team-access-overview">
     <div className="team-access-overview-head">
       <span className="team-access-role-icon"><ShieldCheck size={22} aria-hidden="true" /></span>
@@ -67,15 +146,8 @@ export function AccessOverview({ access, stores, compact = false }: { access: Me
     </div>
     <dl className="team-access-facts">
       <div><dt>Магазины</dt><dd>{storesLabel(access.storeAccess, stores)}</dd></div>
-      <div><dt>Доступные разделы</dt><dd>{shown.length ? shown.map(([, title]) => title).join(", ") : "Доступ к рабочим разделам закрыт."}</dd></div>
-      <div><dt>Дополнительные действия</dt><dd>{permitted.length ? permitted.map(([, title]) => title).join(", ") : "Дополнительных прав нет."}</dd></div>
     </dl>
-    {!compact && (shown.length > 0 || permitted.length > 0) && <details className="team-access-history">
-      <summary>Что входит в доступ</summary>
-      <dl className="team-access-facts">
-        {[...shown, ...permitted].map(([key, title, description]) => <div key={key}><dt>{title}</dt><dd>{description}</dd></div>)}
-      </dl>
-    </details>}
+    {!summaryOnly && <AccessMatrix access={access} />}
   </div>;
 }
 
@@ -186,15 +258,6 @@ export function AccessEditor({ actor, stores, companyName, member, review, onClo
                 }}>Убрать недоступные магазины</button>}
               </div>}
             </fieldset>
-            {role !== "admin" && <fieldset><legend>Разделы</legend>
-              <div className="team-access-section-options">
-                {sections.map(([key, label, description]) => <label className="team-access-choice" key={key}>
-                  <input type="checkbox" checked={permissions.sections.includes(key)} onChange={e =>
-                    setPermissions(value => ({ ...value, sections: e.target.checked ? [...value.sections, key] : value.sections.filter(section => section !== key) }))} />
-                  <span><strong>{label}</strong><small>{description}</small></span>
-                </label>)}
-              </div>
-            </fieldset>}
             <fieldset><legend>{role === "admin" ? "Какие права администратор сможет выдавать" : "Что сотрудник сможет делать"}</legend>
               <div className="team-access-section-options">
                 {actions.map(([key, label, description]) => {
@@ -208,10 +271,14 @@ export function AccessEditor({ actor, stores, companyName, member, review, onClo
               </div>
             </fieldset>
           </div>
-          <aside className="team-access-preview"><h3>Что получит сотрудник</h3><AccessOverview access={draft} stores={stores} compact />
-            {!fullRole(role) && permissions.sections.includes("finance") && !permissions.canSeeFinance &&
-              <p className="team-access-hint"><LockKeyhole size={15} /> Для раздела «Финансы» включите право «Видеть финансовые данные».</p>}
+          <aside className="team-access-preview"><h3>Что получит сотрудник</h3>
+            <AccessOverview access={draft} stores={stores} summaryOnly />
           </aside>
+          <fieldset className="team-access-section-editor"><legend>Права по разделам</legend>
+            {role !== "admin" && <p className="card-sub">Отметьте нужные разделы. Права просмотра и изменения обновятся сразу.</p>}
+            <AccessMatrix access={draft} onToggle={(key, checked) =>
+              setPermissions(value => ({ ...value, sections: checked ? [...value.sections, key] : value.sections.filter(section => section !== key) }))} />
+          </fieldset>
         </div> : <>
           {stage === "confirm" && <>
             {!member && <p>Приглашение для <strong>{email}</strong></p>}
