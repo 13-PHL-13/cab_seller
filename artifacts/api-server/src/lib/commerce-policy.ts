@@ -17,6 +17,33 @@ function optionalDate(value: unknown): value is string {
   const date = new Date(value + "T00:00:00Z");
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
+type CatalogCodeIdentity = {
+  marketplace: string;
+  externalProductId: string;
+  marketplaceSku?: string;
+  marketplaceData?: string | null;
+};
+
+export function costCatalogCodes(identities: CatalogCodeIdentity[], market: string): string[] {
+  const codes = new Set<string>();
+  for (const identity of identities) {
+    if (identity.marketplace !== market) continue;
+    if (identity.externalProductId) codes.add(identity.externalProductId);
+    if (identity.marketplaceSku) codes.add(identity.marketplaceSku);
+    if (!identity.marketplaceData) continue;
+    try {
+      const data = JSON.parse(identity.marketplaceData);
+      for (const value of market === "ozon" ? [data?.ozonSku, data?.productId] : [data?.nmId]) {
+        if (typeof value === "string" && value.trim()) codes.add(value.trim());
+        if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) codes.add(String(value));
+      }
+    } catch {
+      // Keep the recorded external ID for older catalog entries.
+    }
+  }
+  return [...codes];
+}
+
 export function validateCommerceState(kind: string, value: unknown): Obj {
   if (!object(value) || JSON.stringify(value).length > 2500000)
     throw Error("Некорректный или слишком большой расчёт.");

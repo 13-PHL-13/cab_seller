@@ -3,7 +3,7 @@ import {COST_KEY,COMPONENTS,AVITO_COMPONENTS,SCENARIOS,round,number,effectiveCos
 import {readTabularFile} from './costs-file.js';
 import {MANUAL_HEADERS,validateManualImport,priceCosts} from './costs-manual.js';
 import {costProducts,costTemplateRows,findCostProduct,validateCatalogCostImport} from './costs-catalog.js';
-import {costDiagram,costDatalist,directCostForm,downloadCostTemplate,missingCostProducts} from './costs-controls.js';
+import {costDiagram,costDatalist,directCostForm,downloadCostTemplate,missingCostProducts,minimumPriceDates} from './costs-controls.js';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>Number(n).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' ₽';
 const names={all:'Все площадки — общая себестоимость',wb:'ВБ',ozon:'Ozon'};
@@ -125,6 +125,7 @@ export function initCosts(root,runtime){
     '</li>').join('')+'</ul>':'')+
    '<form class="cost-direct-price" data-direct-price="'+esc(sku)+'" data-market="'+esc(market)+'">'+
    pick+'<label>Минимальная цена, ₽<input type="number" name="price" min="0.01" max="1000000000" step="0.01" required></label>'+
+   '<label>Срок действия<select name="duration"><option value="">Свои даты</option><option value="7">7 дней</option><option value="14">14 дней</option><option value="30">30 дней</option></select></label>'+
    '<label>Действует с<input type="date" name="from"></label><label>Действует по<input type="date" name="to"></label>'+
    '<button class="cost-primary" type="submit"'+(permission('approvePrices')?'':' disabled')+'>Сохранить цену</button></form></details>';
  }
@@ -146,13 +147,28 @@ export function initCosts(root,runtime){
   await saveChanges(()=>{
    state.approvals=state.approvals.filter((entry)=>!same(entry)||!samePeriod(entry));
    state.approvals.push({sku,market,cost:cost.cost,price:round(price),source:'manual',from,to});
-  }, 'Минимальная цена сохранена для '+sku+'.',minimumView);
+  }, 'Минимальная цена сохранена для '+sku+'.',()=>minimumView(market+'/'+form.dataset.directPrice));
  }
- function minimumView(){
+ function minimumView(savedFormKey){
+  const drafts = new Map([...root.querySelectorAll('[data-direct-price]')].filter(form=>form.closest('details').open).map(form=>{
+   const key=form.dataset.market+'/'+form.dataset.directPrice;
+   return [key,{values:new FormData(form),previousFrom:form.dataset.previousFrom,previousTo:form.dataset.previousTo,
+    focus:form.contains(document.activeElement)?document.activeElement.name:''}];
+  }));
   $('#cost-content').innerHTML=`<h2 class="cost-minimum-heading">Минимальные цены по площадкам</h2>${costDiagram("minimum",esc)}${pricePeriodControls()}<p class="cost-hint">Раскройте площадку. Выберите цену для каждого товара или отметьте весь столбец. Поиск ограничивает массовый выбор найденными товарами.</p>${Object.keys(names).filter(k=>k!=='all').map(market=>{
    const data=priceCosts(state,scope,market);marketRecords[market]=data.records;const f=getPreviousDashboardFinance(market),skus=marketSkus(market),valid=scenario(1,0,number(f.payouts),number(f.revenue)),ratio=valid?number(f.payouts)/number(f.revenue):NaN;
    return `<section class="cost-panel cost-market-panel" data-task-block data-cost-context data-price-market="${market}"><details class="cost-market" data-market-details="${market}"${openMarkets.has(market)?' open':''}><summary><strong>${esc(names[market])}</strong><span>Товаров: ${skus.length}</span></summary><div class="cost-market-body"><div class="cost-section-title" data-task-heading><div><h2>Минимальные цены · ${esc(names[market])}</h2><p>Себестоимость — затраты на единицу. Остальные суммы — цены продажи на площадке. Процент прибыли считается от себестоимости.</p></div></div><div class="cost-finance-grid">${[['revenue','Выручка, ₽'],['payouts','Выплаты, ₽'],['period','Период финансовых данных']].map(([key,label])=>`<label>${label}<input data-finance-key="${key}" data-market="${market}" readonly${key==='period'?' maxlength="60"':' type="number" min="0" step="0.01"'} value="${esc((key==='period'?f.periodLabel:f[key])??'')}"></label>`).join('')}<div class="cost-ratio"><span>Выплаты / Выручка</span><strong>${Number.isFinite(ratio)?(ratio*100).toLocaleString('ru-RU',{maximumFractionDigits:2})+'%':'—'}</strong></div></div><p class="cost-hint">${esc(f.source)} · ${esc(f.periodLabel)}. ${esc(f.message)}${f.updatedAt?' Обновлено: '+esc(new Date(f.updatedAt).toLocaleString('ru-RU')):''}</p><details class="cost-formula"><summary>Как рассчитываются цены и прибыль</summary><p>Коэффициент = выплаты ÷ выручка. Цена = себестоимость × (1 + процент ÷ 100) ÷ коэффициент. Прибыль = цена × коэффициент − себестоимость. Цена округляется вверх до копеек.</p></details><p class="cost-hint">Текущий ручной расчёт применяется автоматически. Отдельная себестоимость площадки имеет приоритет над общей.</p>${data.error?`<p class="cost-status is-error">Исправьте ручной расчёт: ${esc(data.error)}</p>`:''}<label class="cost-search-label">Найти артикул<input data-minimum-search="${market}" value="${esc(marketQueries[market]||'')}" placeholder="Артикул продавца" type="search"></label>${skus.length?manualPriceControls("",market):""}<div data-minimum-table="${market}">${skus.length?minimumTable(skus,market,f):'<p class="cost-empty">Добавьте товары или загрузите себестоимость для этой площадки либо общую для всех.</p>'}</div></div></details></section>`;
-  }).join('')}`;syncBulkStates();
+  }).join('')}`;
+  for(const form of root.querySelectorAll('[data-direct-price]')){
+   const draft=drafts.get(form.dataset.market+'/'+form.dataset.directPrice);
+   if(!draft||form.dataset.market+'/'+form.dataset.directPrice===savedFormKey)continue;
+   form.closest('details').open=true;
+   for(const [name,value] of draft.values)form.elements.namedItem(name).value=value;
+   if(draft.previousFrom!==undefined)form.dataset.previousFrom=draft.previousFrom;
+   if(draft.previousTo!==undefined)form.dataset.previousTo=draft.previousTo;
+   if(draft.focus)form.elements.namedItem(draft.focus)?.focus({preventScroll:true});
+  }
+  syncBulkStates();
  }
  function minimumTable(skus,market,f){const records=marketRecords[market]||[],validFinance=!!scenario(1,0,number(f.payouts),number(f.revenue));return `<div class="cost-table-wrap"><table class="cost-table cost-price-table"><thead><tr>${sortHeader(market,'sku','Артикул продавца',{className:'cost-sticky'})}${sortHeader(market,'cost','Себестоимость',{numeric:true,extra:'<small>Затраты на единицу</small>'})}${sortHeader(market,'0','Цена без убытка',{numeric:true})}${SCENARIOS.map(p=>`${sortHeader(market,String(p),'Цена с прибылью '+p+'%',{numeric:true,extra:`<small>На площадке · прибыль от себестоимости</small><label class="cost-bulk-choice"><input type="checkbox" data-bulk-markup="${p}" data-market="${market}"${validFinance?'':' disabled'} aria-label="Выбрать ${p}% для всех ${skus.length} товаров ${esc(names[market])}">Выбрать все (${skus.length})</label>`})}`).join('')}${sortHeader(market,'approved','Выбранная минимальная цена',{numeric:true})}</tr></thead><tbody>${sortedRows(market,skus,(sku,key)=>{
   if(key==='sku')return sku;
@@ -194,6 +210,7 @@ export function initCosts(root,runtime){
    form.dataset.previousFrom=from;
    form.dataset.previousTo=to;
    form.elements.price.value=price;
+   form.elements.duration.value='';
    form.elements.from.value=from;
    form.elements.to.value=to;
    form.elements.price.focus();
@@ -241,6 +258,17 @@ export function initCosts(root,runtime){
   if(el.dataset.poolTotal){const id=el.dataset.poolTotal;state.costPools[id]={...(state.costPools[id]||{mode:'quantity'}),total:el.value};recalculate();save();}
  });
  listen(root,'change',async e=>{
+  const field=e.target;
+  if(field.form?.matches('[data-direct-price]')){
+   const {from,to,duration}=field.form.elements;
+   if(field===to){duration.value='';return;}
+   if((field===duration||field===from)&&duration.value){
+    const dates=minimumPriceDates(from.value,Number(duration.value));
+    from.value=dates.from;
+    to.value=dates.to;
+   }
+   return;
+  }
   if(e.target.id==='cost-period-preset'&&e.target.value){
    const end=new Date(Date.now()+5*3600000);
    const yesterday=Date.UTC(end.getUTCFullYear(),end.getUTCMonth(),end.getUTCDate()-1);

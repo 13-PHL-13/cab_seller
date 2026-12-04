@@ -16,6 +16,7 @@ import {
 import {
   commercePermissions,
   commerceWriteAllowed,
+  costCatalogCodes,
   validateCommerceState,
 } from "../lib/commerce-policy";
 const router: IRouter = Router();
@@ -53,7 +54,7 @@ export async function ensureCommerceSchema() {
 router.get("/commerce/bootstrap", async (req, res, next) => {
   try {
     const companyId = req.companyId!;
-    const [states, products, links, history, connections] = await Promise.all([
+    const [states, products, links, history, connections, storeLinks] = await Promise.all([
       pool.query(
         "SELECT kind,state,revision FROM commerce_state WHERE company_id=$1",
         [companyId],
@@ -78,6 +79,13 @@ router.get("/commerce/bootstrap", async (req, res, next) => {
         })
         .from(marketplaceConnectionsTable)
         .where(eq(marketplaceConnectionsTable.companyId, companyId)),
+      pool.query<{ productId: string; marketplace: string; externalProductId: string; marketplaceData: string | null; archived: boolean }>(`
+        SELECT l.product_id AS "productId", c.marketplace, l.external_id AS "externalProductId",
+          l.item->>'marketplaceData' AS "marketplaceData", l.item->>'archived' IS NOT DISTINCT FROM 'true' AS archived
+        FROM marketplace_product_links l
+        JOIN marketplace_connections c ON c.id=l.connection_id
+        WHERE c.company_id=$1 AND l.product_id IS NOT NULL
+      `, [companyId]),
     ]);
     const state = Object.fromEntries(
       states.rows.map((r) => [
@@ -153,19 +161,27 @@ router.get("/commerce/bootstrap", async (req, res, next) => {
         });
       }
     }
-    const catalog = products.filter((product) => product.publicationStatus !== "archived").map((product) => {
-      const identities = links.filter((link) => link.productId === product.id && link.publicationStatus !== "archived");
-      const markets = identities.length ? identities.map((link) => link.marketplace) :
-        product.marketplace === "both" ? ["wildberries", "ozon"] : [product.marketplace];
-      const codes = (market: string) => identities.filter((link) => link.marketplace === market)
-        .flatMap((link) => [link.externalProductId, link.marketplaceSku]).filter(Boolean);
-      return {
+    const storeCardsByProduct = new Map<string, typeof storeLinks.rows>();
+    for (const card of storeLinks.rows) {
+      const cards = storeCardsByProduct.get(card.productId) ?? [];
+      cards.push(card);
+      storeCardsByProduct.set(card.productId, cards);
+    }
+    const catalog = products.filter((product) => product.publicationStatus !== "archived").flatMap((product) => {
+      const storeCards = storeCardsByProduct.get(product.id) ?? [];
+      const tracked = new Set(storeCards.map(card => card.marketplace));
+      const legacy = links.filter(link => link.productId === product.id && link.publicationStatus !== "archived" && !tracked.has(link.marketplace));
+      const identities = [...storeCards.filter(card => !card.archived), ...legacy];
+      const planned = product.marketplace === "both" ? ["wildberries", "ozon"] : [product.marketplace];
+      const markets = identities.length ? identities.map(link => link.marketplace) : planned.filter(market => !tracked.has(market));
+      if (!markets.length) return [];
+      return [{
         sku: product.sellerSku,
         name: product.productName,
-        markets: [...new Set(markets.map((market) => market === "wildberries" ? "wb" : market))],
-        wb: [...new Set(codes("wildberries"))],
-        ozon: [...new Set(codes("ozon"))],
-      };
+        markets: [...new Set(markets.map(market => market === "wildberries" ? "wb" : market))],
+        wb: costCatalogCodes(identities, "wildberries"),
+        ozon: costCatalogCodes(identities, "ozon"),
+      }];
     });
     res.json({
       companyId,

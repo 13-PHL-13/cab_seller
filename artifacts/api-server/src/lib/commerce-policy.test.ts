@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   commercePermissions,
   commerceWriteAllowed,
+  costCatalogCodes,
   validateCommerceState,
 } from "./commerce-policy.ts";
 const state = () => ({
@@ -16,6 +17,16 @@ const state = () => ({
   customColumns: [],
   approvals: [],
 });
+test("cost catalog resolves current marketplace IDs and preserves older recorded codes", () => {
+  const cards = [
+    { marketplace: "ozon", externalProductId: "100", marketplaceData: '{"ozonSku":100,"productId":"200"}' },
+    { marketplace: "ozon", externalProductId: "300", marketplaceSku: "OFR-300", marketplaceData: "invalid" },
+    { marketplace: "wildberries", externalProductId: "0009", marketplaceData: '{"nmId":"0009"}' },
+  ];
+  assert.deepEqual(costCatalogCodes(cards, "ozon"), ["100", "200", "300", "OFR-300"]);
+  assert.deepEqual(costCatalogCodes(cards, "wildberries"), ["0009"]);
+});
+
 test("cost state allows unfinished draft fields but never invalid committed costs", () => {
   assert.equal(validateCommerceState("costs", state()).records[0].cost, 0);
   for (const cost of [-1, NaN, Infinity, 1e10])

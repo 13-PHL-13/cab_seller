@@ -5,6 +5,13 @@ import {validateManualImport,MANUAL_HEADERS,priceCosts} from '../src/commerce/co
 import {unitRows,summarize,groupKey,setMatch,detachMatch,dateRange,exportRows} from '../src/commerce/unit-model.js';
 import {xlsxBytes} from '../src/commerce/unit-xlsx.js';
 import {costTemplateRows, validateCatalogCostImport} from '../src/commerce/costs-catalog.js';
+import {minimumPriceDates} from '../src/commerce/costs-controls.js';
+
+test('minimum price periods include the first day and use the dashboard date by default', () => {
+  assert.deepEqual(minimumPriceDates('2026-12-29', 7), { from: '2026-12-29', to: '2027-01-04' });
+  assert.deepEqual(minimumPriceDates('', 14, Date.parse('2026-12-04T19:30:00Z')),
+    { from: '2026-12-05', to: '2026-12-18' });
+});
 import {labelModules} from '../src/lib/label-barcode.ts';
 test('import preserves leading zeros and a genuine zero; errors prevent partial application',()=>{
  const result=validateImport(parseCsv('\uFEFFАртикул продавца;Себестоимость\n0001;0\n"A;2";"1 200,50"'));

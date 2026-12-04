@@ -151,11 +151,11 @@ function ExpenseForm({ to, onSave }: { to: string; onSave: () => void }) {
   </details>;
 }
 
-function Waterfall({ revenue, expenses, cost, own, profit }: {
-  revenue: number | null; expenses: number | null; cost: number | null; own: number | null; profit: number | null;
+function Waterfall({ revenue, expenses, cost, own, profit, estimatedCost }: {
+  revenue: number | null; expenses: number | null; cost: number | null; own: number | null; profit: number | null; estimatedCost: boolean;
 }) {
   const values = [['Выручка', revenue], ['Расходы площадок', expenses === null ? null : -expenses],
-    ['Себестоимость', cost === null ? null : -cost], ['Собственные расходы', own === null ? null : -own], ['Результат', profit]] as const;
+    [estimatedCost ? 'Доступная себестоимость · оценка' : 'Себестоимость', cost === null ? null : -cost], ['Собственные расходы', own === null ? null : -own], ['Результат', profit]] as const;
   let running = 0;
   let confirmed = true;
   const bars = values.map(([label, value], index) => {
@@ -337,13 +337,13 @@ export default function Finance() {
   const data = report?.data;
   const revenue = data ? financeMetric(data, 'revenue') : null;
   const expenses = data ? financeMetric(data, 'expenses') : null;
-  const cost = data ? financeMetric(data, 'cost') : null;
   const own = data?.includeOwn ? sumAmounts(data.expenses.filter(expense => expense.date >= data.current.from && expense.date <= data.current.to)
     .map(expense => Number(expense.amount))) : null;
   const result = data ? alignedFinanceResult(data, own) : null;
   const profit = result?.margin ?? null;
   const margin = result?.profitability ?? null;
   const estimated = profit !== null && (!result?.complete || result.cost === null || result.ownIncluded === null);
+  const estimatedCost = result?.cost == null && result?.knownCost != null;
   const weeks = data ? financeWeeks(data) : [];
   const chartRevenue = weeks.some(week => week.revenue !== null) ? sumAmounts(weeks.flatMap(week => week.revenue === null ? [] : [week.revenue])) : null;
   const chartPrevious = weeks.some(week => week.revenue !== null) && weeks.every(week => week.revenue === null || week.previous !== null)
@@ -384,7 +384,8 @@ export default function Finance() {
         {revenue?.current !== null && !revenue?.completeCurrent && <p className="card-sub">Выручка показана по имеющимся начислениям.</p>}
         {profit !== null && result?.cost === null && <p className="finance-cost-warning">
           <Link href="/products/minimum?tab=upload">
-            {result.knownCost !== null ? "Учтена доступная себестоимость. Проверьте покрытие товаров." : "Без учёта себестоимости товаров"}
+            {result.knownCost === null ? "Без учёта себестоимости товаров" : result.missingCosts
+              ? "Оценка · себестоимость загружена не для всех товаров" : "Оценка по доступной себестоимости"}
           </Link>
         </p>}
         {profit !== null && !result?.complete && <p className="card-sub">Результат рассчитан по датам и магазинам, где есть и выручка, и расходы площадок.</p>}
@@ -401,8 +402,8 @@ export default function Finance() {
           {metrics.map(([key, label]) => {
             const metric = financeMetric(data, key);
             return <dl key={key}>
-              <div><dt>Статья</dt><dd><strong>{label}</strong></dd></div>
-              <div><dt>{windowLabel(data.current)}</dt><dd>{money(metric.current)}</dd></div>
+              <div><dt>Статья</dt><dd><strong>{key === 'cost' && estimatedCost ? 'Доступная себестоимость · оценка' : label}</strong></dd></div>
+              <div><dt>{windowLabel(data.current)}</dt><dd>{money(key === 'cost' ? result?.knownCost ?? null : metric.current)}</dd></div>
               <div><dt>{windowLabel(data.previous)}</dt><dd>{money(metric.previous)}</dd></div>
               <div><dt>{metric.comparison === null ? 'Изменение' : 'Изменение за ' + metric.matchedDays + ' сопоставимых дн.'}</dt>
                 <dd>{signedMoney(metric.comparison)} {metric.comparison !== null && <Change value={metric.comparisonCurrent}
@@ -416,7 +417,8 @@ export default function Finance() {
           {' · ' + windowLabel(data.current)}
           {days.length > 0 && ' · выручка за ' + days.length + ' из ' + calendarDays(data.current.from, data.current.to).length + ' дн.'}
         </p>
-        <Waterfall revenue={result?.revenue ?? null} expenses={result?.expenses ?? null} cost={result?.cost ?? null} own={result?.ownIncluded ?? null} profit={profit} />
+        <Waterfall revenue={result?.revenue ?? null} expenses={result?.expenses ?? null} cost={result?.knownCost ?? null}
+          own={result?.ownIncluded ?? null} profit={profit} estimatedCost={estimatedCost} />
         <h3>Динамика выручки по неделям</h3>
         {chartRevenue !== null && <p className="card-sub">
           <strong>{money(chartRevenue)}</strong> · {windowLabel(data.current)} · {weeks.reduce((sum, week) => sum + week.count, 0)} сопоставимых по магазинам дн.
@@ -437,7 +439,8 @@ export default function Finance() {
       <p className="card-sub">{{
         'finance-accruals': expenses?.current == null ? 'Расшифровка по магазинам и датам' : 'Расходы и корректировки площадок · ' + money(expenses.current),
         'finance-balance': 'Выплаты площадок и сверка с банковской выпиской',
-        'finance-cost': cost?.current == null ? 'Проверка себестоимости и собственных расходов' : 'Себестоимость · ' + money(cost.current),
+        'finance-cost': result?.knownCost == null ? 'Проверка себестоимости и собственных расходов' :
+          (estimatedCost ? 'Доступная себестоимость · оценка · ' : 'Себестоимость · ') + money(result.knownCost),
         'finance-unit': 'Маржа товаров и минимальная цена',
         'finance-documents': 'Отчёты и документы ВБ и Ozon',
       }[id]}</p>
@@ -467,7 +470,7 @@ export default function Finance() {
     {section === 'finance-cost' && <section className="card" id="finance-cost">
       <h2>Себестоимость и собственные расходы</h2>
       {data && <>
-        <p>Себестоимость по операциям с подтверждённой стоимостью за {windowLabel(data.current)} · <strong>{money(cost?.current ?? null)}</strong></p>
+        <p>{estimatedCost ? 'Доступная себестоимость · оценка' : 'Себестоимость'} за {windowLabel(data.current)} · <strong>{money(result?.knownCost ?? null)}</strong></p>
         {data.shops.filter(shop => shop.marketplace === 'ozon' && shop.current.days.some(day => day.cost === null)).map(shop =>
           <p className="card-sub" key={shop.id}>{shopName(shop)} · Для расчёта себестоимости нужны количества из отчёта о реализации.</p>)}
         {data.shops.flatMap(shop => shop.current.days.flatMap(day => day.missingCost.map((item, index) =>

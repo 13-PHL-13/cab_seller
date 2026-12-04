@@ -641,8 +641,9 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
           const shop = financeOverview?.shops.find(item => item.id === s.id);
           if (shop && financeOverview) {
             const data = { ...financeOverview, shops: [shop] };
-            for (const key of ["revenue", "expenses", "cost"] as const) result[key] = financeMetric(data, key).current;
+            for (const key of ["revenue", "expenses"] as const) result[key] = financeMetric(data, key).current;
             const balance = alignedFinanceResult(data);
+            result.cost = balance.knownCost;
             result.margin = balance.margin;
             result.profitability = balance.profitability;
             if (s.marketplace === "wildberries") result.ads = shopExpenseComparison(financeOverview, shop).rows.find(row => row.key === "ads")?.amount ?? null;
@@ -1363,16 +1364,16 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                       value={totals[key]}
                       percent={key === "profitability"}
                     />
-                    <Change
+                    {(key !== "cost" || totalMargin?.cost != null) && <Change
                       value={totals[key]}
                       previous={financeBaseline(selected,key)}
                       title={financeComparisonTitle}
-                      inverse={["expenses", "cost", "ads", "extra"].includes(
-                        key,
-                      )}
-                    />
+                      inverse={["expenses", "cost", "ads", "extra"].includes(key)}
+                    />}
                   </div>
-                  {key === "cost" && totalMargin?.cost == null && <CostWarning />}
+                  {key === "cost" && totalMargin?.cost == null && (totalMargin?.knownCost == null
+                    ? <CostWarning />
+                    : <p className="cost-warning"><CostCoverage result={totalMargin} /></p>)}
                   {(key === "margin" || key === "profitability") && totalMargin?.margin != null && totalMargin.cost === null &&
                     <p className="cost-warning"><CostCoverage result={totalMargin} /></p>}
                   {key === "extra" && <p className="card-sub">Расходы, внесённые в сервис. Начисления Ozon за услуги FBO показаны в карточке магазина.</p>}
@@ -1380,7 +1381,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                     <div className="finance-breakdown">
                       {platforms.map((p) => {
                         const own = selected.filter(store => store.marketplace === p);
-                        const balance = key === "margin" || key === "profitability" ? marginFor(own) : null;
+                        const balance = key === "margin" || key === "profitability" || key === "cost" ? marginFor(own) : null;
                         const value = key === "margin" || key === "profitability" ? balance?.[key] ?? null :
                           completeSum(own.map(store => finances[store.id]?.[key]).filter(value => typeof value === "number" && Number.isFinite(value)));
                         return (
@@ -1388,8 +1389,10 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                           <Market platform={p} />
                           <div className="finance-market-values">
                             <FinanceValue value={value} percent={key === "profitability"} />
-                            <Change value={value} previous={financeBaseline(own,key)} inverse={['expenses','cost','ads','extra'].includes(key)} title={financeComparisonTitle} />
-                            {balance?.margin != null && balance.cost === null && <p className="cost-warning"><CostCoverage result={balance} /></p>}
+                            {(key !== "cost" || balance?.cost != null) && <Change value={value} previous={financeBaseline(own,key)}
+                              inverse={['expenses','cost','ads','extra'].includes(key)} title={financeComparisonTitle} />}
+                            {balance?.margin != null && balance.cost === null && (key !== "cost" || value !== null) &&
+                              <p className="cost-warning"><CostCoverage result={balance} /></p>}
                           </div>
                         </div>
                         );
@@ -1460,7 +1463,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                         {isOzon && marginValue === null && finance.revenue !== null && <p className="store-finance-note">
                           Для маржи нужны подтверждённые продажи по товарам и их себестоимость на дату продажи.
                         </p>}
-                        {storeMargin?.cost == null && <CostWarning />}
+                        {costValue === null && <CostWarning />}
                         <div className="profitability">
                           <span>Рентабельность</span>
                           {storeMargin?.profitability == null && finance.profitability === null ? <strong>Не рассчитана</strong> : <FinanceValue value={storeMargin?.profitability ?? finance.profitability} percent />}
