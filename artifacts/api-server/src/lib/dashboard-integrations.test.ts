@@ -8,7 +8,7 @@ import { loadInventory, loadOzonPickupBarcode, safeInventoryPage } from './marke
 import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { inspectOzonRealizationReport, parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
-import { campaignActivityState, campaignEarlyMinutes, campaignOrderHours, campaignScheduleAction, campaignScheduleHours, campaignScheduleTiming, moscowHourSlot, ozonPlanningWindow } from './wb-campaign-planning.ts';
+import { campaignActivityState, campaignEarlyMinutes, campaignOrderHours, campaignScheduleAction, campaignScheduleHours, campaignScheduleTiming, latestCampaignStatus, moscowHourSlot, ozonPlanningWindow } from './wb-campaign-planning.ts';
 import { photoCatalogCard, photoPlan, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
 import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat } from './ozon-photo-contract.ts';
 import { loadMarketplaceOrders, type OrderLine } from './marketplace-orders.ts';
@@ -171,6 +171,44 @@ test('WB starts ready or paused campaigns and pauses active campaigns', () => {
     assert.equal(campaignScheduleAction('wildberries', status, true), null);
     assert.equal(campaignScheduleAction('wildberries', status, false), null);
   }
+});
+
+test('WB pickup returns treats HTTP 204 as a successful empty report', async () => {
+  await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
+    assert.equal(new URL(url).pathname, '/api/analytics/v1/item-returns');
+    assert.equal(new URL(url).searchParams.get('status'), 'active');
+    assert.equal(init.method, 'GET');
+    return new Response(null, { status: 204 });
+  } }, async () => {
+    assert.deepEqual(await loadInventory('wildberries', { apiKey: 'fixture' }, 'wb-pvz-returns', '', '2026-12-04'), { rows: [] });
+  });
+});
+
+test('campaign stock uses available Ozon FBO units and keeps unknown stock distinct from zero', async () => {
+  const cursors: unknown[] = [];
+  const result = await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
+    assert.equal(new URL(url).pathname, '/v4/product/info/stocks');
+    const request = JSON.parse(String(init.body));
+    cursors.push(request.cursor);
+    return Response.json(request.cursor ? { total_items: 3, items: [
+      { offer_id: 'unknown', stocks: [{ type: 'fbo', present: 2 }] },
+    ] } : { cursor: 'next-page', total_items: 3, items: [
+      { offer_id: 'fbo', stocks: [{ type: 'fbo', present: 9, reserved: 4 }, { type: 'fbs', present: 10, reserved: 0 }] },
+      { offer_id: 'fbs-only', stocks: [{ type: 'fbs', present: 3, reserved: 0 }] },
+    ] });
+  } }, () => loadInventory('ozon', { clientId: 'fixture', apiKey: 'fixture' }, 'ozon-campaign-stock', '', ''));
+  assert.deepEqual(cursors, [undefined, 'next-page']);
+  assert.deepEqual(result, { rows: [
+    { article: 'fbo', available: 5 }, { article: 'fbs-only', available: 0 }, { article: 'unknown', available: null },
+  ], more: false });
+});
+
+test('campaign cards prefer a newer verified status over a cached campaign list', () => {
+  const pause = { state: 'paused', at: new Date('2026-12-04T09:49:54Z') };
+  assert.equal(latestCampaignStatus('wildberries', '9', '2026-12-04T09:32:00Z', pause), '11');
+  assert.equal(latestCampaignStatus('wildberries', '9', '2026-12-04T09:50:00Z', pause), '9');
+  assert.equal(latestCampaignStatus('ozon', 'CAMPAIGN_STATE_RUNNING', undefined, pause), 'CAMPAIGN_STATE_INACTIVE');
+  assert.equal(latestCampaignStatus('ozon', 'CAMPAIGN_STATE_ARCHIVED', undefined, { ...pause, state: 'ended' }), 'CAMPAIGN_STATE_ARCHIVED');
 });
 
 test('campaign history distinguishes active ads, pauses and budget stops', () => {

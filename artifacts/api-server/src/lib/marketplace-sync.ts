@@ -5,7 +5,7 @@ import { projectOzonPeriod,type MarketplaceSnapshot } from './marketplace-data';
 import type { OzonBuyouts } from './ozon-buyouts';
 import {metricAccessReason,safeSellerInfo,type OzonSubscription} from './ozon-subscription';
 import { completedFinanceWindows, dashboardWindow } from './dashboard-layout';
-import { SyncDeferred, SyncRejected, syncContext, syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, type SyncContext } from './sync-context';
+import { SyncDeferred, SyncRejected, syncContext, syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, providerTransportFailure, type SyncContext } from './sync-context';
 import { safeOrderPage } from './marketplace-orders';
 import { ozonPlanningWindow } from './wb-campaign-planning';
 import { applyCatalogSnapshot } from './store-catalog';
@@ -395,6 +395,14 @@ export async function ensureMarketplaceSyncSchema(): Promise<void> {
   await pool.query(`UPDATE marketplace_sync_jobs j SET state='queued',next_attempt_at=now(),params=params||'{"sourceVersion":3}'::jsonb
     FROM marketplace_connections c WHERE j.connection_id=c.id AND c.marketplace='ozon'
     AND j.kind='snapshot' AND (j.params->>'sourceVersion') IS DISTINCT FROM '3'`);
+  // Reprocess empty WB returns reports rejected by the old parser.
+  await pool.query(`UPDATE marketplace_sync_jobs SET state='queued',next_attempt_at=now(),generation=now(),last_error=NULL,failures=0
+    WHERE kind='inventory' AND params->>'inventorySource'='wb-pvz-returns' AND state='blocked'
+      AND last_error='Не удалось обработать ответ площадки.'`);
+  // Shorten waits caused by the old network retry policy for this read-only view.
+  await pool.query(`UPDATE marketplace_sync_jobs SET next_attempt_at=LEAST(next_attempt_at, now()+interval '1 minute')
+    WHERE kind='inventory' AND params->>'inventorySource'='ozon-pvz-returns' AND state='waiting'
+      AND last_error LIKE 'Ozon: площадка не ответила.%'`);
   // Rebuild derived results from retained raw pages; do not reset provider budgets.
   await pool.query(`UPDATE marketplace_sync_jobs j SET state='queued',next_attempt_at=now(),params=params||'{"sourceVersion":5}'::jsonb
     FROM marketplace_connections c WHERE j.connection_id=c.id AND
@@ -596,8 +604,12 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   try {await reserveBudget(budget, policy.interval,policy.group==='ozon:analytics'?50:undefined);}
   catch(error){if(error instanceof SyncDeferred)throw new SyncDeferred(error.retryAt,'budget',`${source}: соблюдаем интервал запросов.`);throw error;}
   let response: Response;
-  try { response = await fetch(url, { ...init, signal: AbortSignal.timeout(30_000), redirect: 'error' }); }
-  catch { throw new SyncDeferred(Date.now() + Math.max(60_000,policy.interval), 'network',`${source}: площадка не ответила.`); }
+  const ozonPickupReturns = job.kind === 'inventory' && job.params.inventorySource === 'ozon-pvz-returns' && path === '/v1/returns/list';
+  try { response = await fetch(url, { ...init, signal: AbortSignal.timeout(ozonPickupReturns ? 45_000 : 30_000), redirect: 'error' }); }
+  catch (error) {
+    const detail = ozonPickupReturns ? 'Ozon · возвраты к получению: ' + providerTransportFailure(error) : `${source}: площадка не ответила.`;
+    throw new SyncDeferred(Date.now() + Math.max(60_000, policy.interval), 'network', detail);
+  }
   if (response.status === 429 || response.status === 408 || response.status >= 500) {
     const retryAt = retryAtFromHeaders(response.headers, Date.now(), response.status === 429 ? policy.interval : 60_000);
     const saved = await pool.query('UPDATE marketplace_sync_budgets SET next_allowed_at=GREATEST(next_allowed_at,$2) WHERE id=$1 RETURNING next_allowed_at', [budget, new Date(retryAt)]);
@@ -727,8 +739,13 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
     const failures = subscription ? 0 : error instanceof SyncDeferred && error.reason === 'budget' ? job.failures : job.failures + 1;
     const retryAt = subscription ? Date.now()+6*3600_000 : error instanceof SyncDeferred ? error.retryAt : context.deferredUntil.length ? Math.min(...context.deferredUntil) : Date.now() + 3600_000;
     console.warn('Marketplace dataset deferred or blocked', { connectionId: job.connection_id, kind: job.kind, deferred, failures });
+    const pickupNetworkFailure = job.kind === 'inventory' && job.params.inventorySource === 'ozon-pvz-returns'
+      && error instanceof SyncDeferred && error.reason === 'network';
+    const backoff = pickupNetworkFailure
+      ? Date.now() + Math.min(60, 2 ** Math.min(Math.max(0, failures - 1), 6)) * 60_000
+      : failures > 8 ? Date.now() + 24 * 3600_000 : 0;
     await pool.query(`UPDATE marketplace_sync_jobs SET state=$3,next_attempt_at=$4,lease_until=NULL,lease_token=NULL,failures=$5,last_error=$6 WHERE id=$1 AND lease_token=$2`,
-      [job.id, token, deferred ? 'waiting' : 'blocked', new Date(Math.max(retryAt, failures > 8 ? Date.now() + 24 * 3600_000 : 0)), failures,
+      [job.id, token, deferred ? 'waiting' : 'blocked', new Date(Math.max(retryAt, backoff)), failures,
         subscription ? error.message : deferred ? context.deferredMessages?.at(-1)??(error instanceof SyncDeferred?error.message:'Ожидание доступного интервала площадки.') : error instanceof SyncRejected ? error.message : error instanceof Error && /^(Ozon|ВБ):/.test(error.message) ? error.message : 'Не удалось обработать ответ площадки.']);
   } finally { clearInterval(heartbeat); }
   return true;
@@ -826,7 +843,7 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       add('buyer-price', ozonReportWindow());
       add('documents');
       add('ozon-seller-actions', { page: 0 });
-      for (const inventorySource of ['ozon-logistics', 'ozon-pickup-planning', 'ozon-pickup-history', 'ozon-pvz-returns'] as const) add('inventory', { inventorySource });
+      for (const inventorySource of ['ozon-logistics', 'ozon-pickup-planning', 'ozon-pickup-history', 'ozon-pvz-returns', 'ozon-campaign-stock'] as const) add('inventory', { inventorySource });
       for (const inventorySource of ['removal-stock', 'removal-supply'] as const) add('inventory', { inventorySource, ...finance.current });
     }
     await Promise.allSettled([

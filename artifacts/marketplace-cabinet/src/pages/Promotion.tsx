@@ -16,10 +16,11 @@ import "./dashboard-prototype.css";
 type Day = { id: string; date: string; orders: number | null; expense: number | null; orderAmount: number | null; placement?: string; views?: number | null; clicks?: number | null };
 type Setting = { name: string; value: string };
 type CampaignItem = { id: string; title?: string; sellerSku?: string; settings: Setting[];
-  bidRecommendation?: SavedBidRecommendation; placementCost?: number };
+  bidRecommendation?: SavedBidRecommendation; placementCost?: number;
+  availableStock?: number | null; stockIncomplete?: boolean; stockStale?: boolean };
 type Campaign = {
   id: string; name: string; type: string; status: string; settings: Setting[];
-  payment?: string; strategy?: string; searchPlacement?: boolean;
+  payment?: string; strategy?: string; searchPlacement?: boolean; scheduleEnabled?: boolean;
   commands?: CampaignAction[]; placements?: string[]; budgetMode?: "daily" | "weekly";
   details?: { itemKind: 'products' | 'objects'; items?: CampaignItem[];
     settings: Setting[]; detail?: string; pending: boolean; stale?: boolean };
@@ -285,10 +286,16 @@ function CampaignSettings({ shop, campaign, finance, canManage }: { shop: Shop; 
     {campaign.type === "SEARCH_PROMO" && details?.itemKind === "objects" && <p className="card-sub">Ozon передаёт ставки за заказ в отчёте по товарам магазина. В этой карточке доступны объекты кампании.</p>}
     {details?.items?.length === 0 && <p className="card-sub">{isProducts ? "Площадка не вернула товары для этой кампании." : "Площадка не вернула объекты этой кампании."}</p>}
     {!!details?.items?.length && <SortableTable label={isProducts ? "Товары кампании" : "Объекты кампании"}
-      rows={details.items} rowKey={item => item.id} columns={[
+      rows={details.items} rowKey={item => item.id}
+      rowClassName={item => isProducts && item.availableStock === 0 && !item.stockIncomplete && !item.stockStale ? "campaign-item-out-of-stock" : undefined}
+      columns={[
         { key: "title", title: isProducts ? "Товар" : "Объект", value: item => item.title || item.sellerSku || item.id },
         { key: "sku", title: "Артикул", value: item => item.sellerSku },
         { key: "id", title: "ID на площадке", value: item => item.id },
+        ...(isProducts ? [{ key: "stock", title: "На складах площадки", numeric: true, value: (item: CampaignItem) => item.availableStock,
+          render: (item: CampaignItem) => item.availableStock == null ? "Нет данных"
+            : item.stockStale ? quantity(item.availableStock) + " шт. · по последней выгрузке"
+            : (item.stockIncomplete ? "От " : "") + quantity(item.availableStock) + " шт." }] : []),
         ...(details.items.some(item => item.placementCost !== undefined) ? [{
           key: "placement", title: "Платное размещение", numeric: true, value: (item: CampaignItem) => item.placementCost,
           render: (item: CampaignItem) => item.placementCost === undefined ? "—"
@@ -515,7 +522,10 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
     return <article className="card campaign-overview" key={campaign.id}>
         <div className="card-head">
           <h3>{campaign.name}</h3>
-          <span>{states[campaign.status] ?? "Статус " + campaign.status}</span>
+          <div className="campaign-statuses">
+            <span>{states[campaign.status] ?? "Статус " + campaign.status}</span>
+            {campaign.scheduleEnabled && <span className="campaign-schedule-badge">Показы по времени</span>}
+          </div>
         </div>
         <p className="card-sub">Период {dates[0] && shortDate(dates[0])} — {dates.at(-1) && shortDate(dates.at(-1)!)} · {dates.length} дн.</p>
         <dl className="campaign-settings-grid">{rows.map(([key, title]) => {

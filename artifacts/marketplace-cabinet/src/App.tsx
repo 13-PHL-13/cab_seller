@@ -216,7 +216,6 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   const canSeeFinance = elevated || Boolean(currentMember?.canSeeFinance);
   const canShowNavItem = ({ href, sections }: NavItem) => !workspace || elevated || ((href !== '/finance' || canSeeFinance) &&
     (!sections || sections.some(section => currentMember?.sections.includes(section))));
-  const pinned = mobile && branch && canShowNavItem(branch) ? branch : undefined;
   const subsections = useMemo(() => {
     const entries = branch?.href ? SUB_NAV[branch.href] : undefined;
     return entries?.filter(([href]) =>
@@ -225,22 +224,18 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   }, [branch?.href, canSeeFinance, elevated]);
   const currentSubsection = useCurrentSubsection(subsections, location, search, main);
   useEffect(() => {
-    if (!mobile || !sidebar.current || activePanel === 'assistant') return;
-    sidebar.current.scrollTop = 0;
-    if (activePanel === 'navigation') sidebar.current.querySelector<HTMLAnchorElement>('.sidebar-current-nav .nav-item')?.focus({ preventScroll: true });
-  }, [activePanel, mobile, pinned?.href]);
-  useEffect(() => {
-    if (mobile) return;
     const panel = sidebar.current;
-    const selected = panel?.querySelector('.sidebar-subnav [aria-current]');
-    if (!panel || !selected) return;
+    if (!panel || activePanel === 'assistant') return;
+    const selected = panel.querySelector<HTMLElement>('.sidebar-subnav [aria-current]') ?? panel.querySelector<HTMLElement>('.nav-item.active');
+    if (!selected) return;
+    if (activePanel === 'navigation') panel.querySelector<HTMLElement>('.nav-item.active')?.focus({ preventScroll: true });
     const panelBounds = panel.getBoundingClientRect();
-    const stickyHeader = panel.querySelector(mobile && !open ? '.mobile-rail-toolbar' : '.brand-approved');
+    const stickyHeader = panel.querySelector(mobile && activePanel !== 'navigation' ? '.mobile-rail-toolbar' : '.brand-approved');
     const top = panelBounds.top + (stickyHeader?.getBoundingClientRect().height ?? 0);
     const { top: start, bottom } = selected.getBoundingClientRect();
     if (start < top) panel.scrollTop -= top - start + 4;
     else if (bottom > panelBounds.bottom) panel.scrollTop += bottom - panelBounds.bottom + 4;
-  }, [currentSubsection, mobile, open, activePanel]);
+  }, [branch?.href, currentSubsection, mobile, activePanel]);
   const renderNav = (items: NavItem[]) => items
     .filter(canShowNavItem)
     .map(({ href, aliases, label, icon: Icon }) => {
@@ -310,19 +305,16 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
             <X size={20} aria-hidden="true" />
           </button>
         </div>
-        {pinned && <nav className="sidebar-current-nav" aria-label="Текущий раздел">
-          {renderNav([pinned])}
-        </nav>}
         <nav className="sidebar-main-nav" aria-label="Разделы кабинета">
-          {renderNav(MAIN_NAV.filter(item => item !== pinned))}
+          {renderNav(MAIN_NAV)}
         </nav>
         <nav className="sidebar-bottom-nav" aria-label="Управление кабинетом">
-          {renderNav(SERVICE_NAV.filter(item => item !== pinned))}
+          {renderNav(SERVICE_NAV)}
         </nav>
         <div className="sidebar-footer">© 2026 Навигатор продаж</div>
       </aside>
       <main ref={main} className="main" inert={!!activePanel}>
-        <div className="app-topbar">
+        <div className={backLink && /^\/promotion\/campaigns\/\d+\/\d+\/?$/.test(location) ? "app-topbar app-topbar-campaign" : "app-topbar"}>
           {backLink && <Link href={backLink} className="btn btn-outline app-back-link"><ArrowLeft size={16} aria-hidden="true" /> Назад</Link>}
           <div className="account-bar">{workspace && workspace.companies.length > 1 && <select aria-label="Активная компания" value={workspace.activeCompanyId} onChange={(event) => void changeCompany(event.target.value)}>{workspace.companies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select>}{stores.length > 0 && location !== '/' && !location.startsWith('/dashboard/') && location !== '/sales' && location !== '/promotion/funnel' && <select aria-label="Фильтр по магазину" value={activeStoreId} onChange={(event) => { const id = event.target.value; if (id) localStorage.setItem('navigator-active-store-id', id); else localStorage.removeItem('navigator-active-store-id'); setActiveStoreId(id); window.location.reload(); }}><option value="">Все магазины</option>{stores.map((store) => <option key={store.id} value={store.id}>{store.storeName} · {store.marketplace === 'ozon' ? 'Ozon' : 'Wildberries'}</option>)}</select>}<AccountMenu onLogout={onLogout} /></div>
         </div>

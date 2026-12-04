@@ -1729,20 +1729,56 @@ function Waterfall({ finance, name, isOzon, breakdown, pairedExpenses, completeC
     { label: [(isOzon || wbSplit) ? "Прочие" : "Расходы", (isOzon || wbSplit) ? "расходы" : "площадки"],
       amount: isOzon ? breakdown?.expenses ?? null : wbSplit ? sumAmounts([finance.expenses!, -finance.ads!]) : finance.expenses, tone: "expense" },
     { label: ["Реклама"], amount: isOzon ? breakdown?.ads ?? null : finance.ads, tone: "expense" },
-    { label: isOzon ? ["Услуги FBO"] : ["Доп.", "расходы"], amount: isOzon ? breakdown?.fbo ?? null : finance.extra, tone: "expense" },
+    { label: isOzon ? ["Услуги", "FBO"] : ["Доп.", "расходы"], amount: isOzon ? breakdown?.fbo ?? null : finance.extra, tone: "expense" },
     { label: ["Расходы", "итого"], amount: total, tone: "total" },
     { label: ["Маржа"], amount: finance.margin, tone: "margin" },
   ].map(({ label, tone, amount }) => ({ label, tone, ...storeFinanceBars([amount])[0] }));
   const low = Math.min(0, ...rows.map(bar => bar.to));
   const high = Math.max(0, ...rows.map(bar => bar.to));
   const span = high - low || 1;
-  const largest = Math.max(1, Math.abs(low), high);
+  const middle = low + span / 2;
+  const ticks = high === low ? [0]
+    : low === 0 || high === 0 ? [low, middle, high]
+    : -low < span / 8 ? [0, high / 2, high]
+    : high < span / 8 ? [low, low / 2, 0] : [low, 0, high];
   const y = (value: number) => 190 - (value - low) / span * 150;
-  const step = 556 / rows.length;
-  const barWidth = Math.min(50, step * 0.62);
   const fill = (tone: string, value: number | null) => tone === "revenue" ? "#2f7a6a" :
     tone === "margin" ? (value !== null && value < 0 ? "#ad4141" : "#83af99") :
     tone === "total" ? "#80543b" : tone === "expense" ? "#e3b598" : "#c4d9cd";
+  const chart = (compact: boolean) => {
+    const width = compact ? 320 : 640;
+    const left = compact ? 6 : 72;
+    const right = width - 7;
+    const step = (right - left) / rows.length;
+    const barWidth = Math.min(50, step * 0.62);
+    const shortMoney = new Intl.NumberFormat("ru-RU", { notation: "compact", maximumFractionDigits: 0 });
+    return <svg className={"waterfall" + (compact ? " waterfall-compact" : " waterfall-wide")}
+      viewBox={`0 0 ${width} 245`} role="img" aria-label={"Финансовые показатели магазина " + name}>
+      <title>Суммы в рублях. Расходы итого включают доступную себестоимость.</title>
+      {ticks.map(tick =>
+        <g key={tick}>
+          <line x1={left} x2={right} y1={y(tick)} y2={y(tick)} className="grid-line" />
+          {!compact && <text x={left - 6} y={y(tick) + 4} textAnchor="end" className="waterfall-axis">{quantity(tick)}</text>}
+        </g>)}
+      {rows.map((bar, column) => {
+        const x = left + step * (column + 0.5);
+        const caption = bar.tone === "cost" ? "Себестоимость" : bar.label.join(" ");
+        const color = fill(bar.tone, bar.value);
+        return <g key={caption}>
+          <title>{caption + " · " + (bar.value === null ? "сумма неизвестна" : money(bar.value))}</title>
+          {bar.value !== null && (bar.tone === "total" ?
+            <line className="waterfall-total" x1={x - barWidth / 2} x2={x + barWidth / 2} y1={y(bar.to)} y2={y(bar.to)}
+              stroke={color} strokeWidth={2} vectorEffect="non-scaling-stroke" /> :
+            <rect x={x - barWidth / 2} y={Math.min(y(0), y(bar.to))} width={barWidth}
+              height={Math.abs(y(0) - y(bar.to))} rx={4} fill={color} />)}
+          <text x={x} y={bar.to < 0 ? y(bar.to) + 14 : y(bar.to) - 8} textAnchor="middle" className="waterfall-value">
+            {bar.value === null ? "—" : compact ? shortMoney.format(bar.value) : money(bar.value)}
+          </text>
+          {bar.label.map((line, index) => <text key={line} x={x} y={217 + index * 12} textAnchor="middle" className="waterfall-label">{line}</text>)}
+        </g>;
+      })}
+    </svg>;
+  };
   return <>
     {total !== null && <p className="store-finance-note">{reportedExpenses === null ? "Итого по доступным статьям начислений и себестоимости." :
       completeCost ? "Итого включена себестоимость товаров." :
@@ -1750,35 +1786,14 @@ function Waterfall({ finance, name, isOzon, breakdown, pairedExpenses, completeC
       "Итого включена доступная себестоимость. По части товаров или дней расчёт предварительный."}</p>}
     {isOzon && breakdown && !breakdown.complete && <p className="store-finance-note">Показаны доступные статьи начислений Ozon.</p>}
     <div className="store-finance-chart">
-      <ul className="store-finance-mobile-bars" aria-label={"Финансовые показатели магазина " + name}>
-        {rows.map(({ label, value, tone }) => <li key={tone + label.join(" ")}>
-          <div><span>{tone === "cost" ? "Себестоимость" : label.join(" ")}</span><strong>{money(value)}</strong></div>
-          <div className={"store-finance-mobile-track" + (tone === "total" ? " is-total" : "")} aria-hidden="true">
-            {value !== null && <span style={{ width: Math.abs(value) / largest * 100 + "%", background: fill(tone, value) }} />}
-          </div>
-        </li>)}
-      </ul>
-      <svg className="waterfall" viewBox="0 0 640 245" role="img" aria-label={"Финансовые показатели магазина " + name}>
-        <title>Расходы итого включают доступную себестоимость. Прочерк означает, что сумма неизвестна.</title>
-        {(high === low ? [0] : [0, 1, 2]).map(index => {
-          const tick = low + span * index / 2;
-          return <g key={index}>
-            <line x1={72} x2={633} y1={y(tick)} y2={y(tick)} className="grid-line" />
-            <text x={66} y={y(tick) + 4} textAnchor="end" className="waterfall-axis">{quantity(tick)}</text>
-          </g>;
-        })}
-        {rows.map((bar, index) => {
-          const x = 72 + step * (index + 0.5);
-          return <g key={bar.label.join(" ")}>
-            <title>{bar.tone === "cost" ? "Себестоимость" : bar.label.join(" ")}: {bar.value === null ? "сумма неизвестна" : money(bar.value)}</title>
-            {bar.value !== null && (bar.tone === "total" ?
-              <line x1={x - barWidth / 2} x2={x + barWidth / 2} y1={y(bar.to)} y2={y(bar.to)} stroke={fill(bar.tone, bar.value)} strokeWidth={2} /> :
-              <rect x={x - barWidth / 2} y={Math.min(y(0), y(bar.to))} width={barWidth} height={Math.abs(y(0) - y(bar.to))} rx={4} fill={fill(bar.tone, bar.value)} />)}
-            <text x={x} y={bar.to < 0 ? y(bar.to) + 14 : y(bar.to) - 8} textAnchor="middle" className="waterfall-value">{bar.value === null ? "—" : money(bar.value)}</text>
-            {bar.label.map((line, row) => <text key={line} x={x} y={214 + row * 13} textAnchor="middle" className="waterfall-label">{line}</text>)}
-          </g>;
-        })}
-      </svg>
+      {chart(false)}
+      {chart(true)}
+      <details className="store-finance-exact">
+        <summary>Точные суммы</summary>
+        <dl>{rows.map(({ label, value, tone }) => <div key={tone + label.join(" ")}>
+          <dt>{tone === "cost" ? "Себестоимость" : label.join(" ")}</dt><dd>{money(value)}</dd>
+        </div>)}</dl>
+      </details>
     </div>
   </>;
 }

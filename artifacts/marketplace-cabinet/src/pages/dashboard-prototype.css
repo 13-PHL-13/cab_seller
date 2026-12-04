@@ -120,7 +120,7 @@
 .prototype-dashboard .store-panels { align-items: start; }
 .prototype-dashboard .store-finance-chart{max-width:100%;container-type:inline-size}
 .prototype-dashboard .store-panel .waterfall{display:block;width:100%;max-height:none}
-.prototype-dashboard .store-finance-mobile-bars{display:none}
+.prototype-dashboard .store-panel .waterfall-compact,.prototype-dashboard .store-finance-exact{display:none}
 .prototype-dashboard .platform-heading { flex-wrap: wrap; gap: 7px 14px; }
 .prototype-dashboard .platform-heading .orders-metrics { flex: 1 1 320px; margin-left: 0; align-self: start; }
 .prototype-dashboard .chart-title-stack { gap: 5px; }
@@ -135,18 +135,18 @@
   .prototype-dashboard .chart-tap-hint{display:inline}
 }
 @container (max-width:539px){
-  .prototype-dashboard .store-panel .waterfall{display:none}
-  .prototype-dashboard .store-finance-mobile-bars{display:grid;gap:10px;list-style:none;margin:12px 0;padding:0}
-  .prototype-dashboard .store-finance-mobile-bars li>div:first-child{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:4px}
-  .prototype-dashboard .store-finance-mobile-bars strong{color:var(--ink);white-space:nowrap;font-variant-numeric:tabular-nums}
-  .prototype-dashboard .store-finance-mobile-track{height:9px;background:#eaf1ed;border-radius:4px}
-  .prototype-dashboard .store-finance-mobile-track.is-total{height:2px;margin-block:4px}
-  .prototype-dashboard .store-finance-mobile-track span{display:block;height:100%;background:#85aa98;border-radius:4px}
-  .prototype-dashboard .store-finance-mobile-track .is-revenue{background:#2f7a6a}
+  .prototype-dashboard .store-panel .waterfall-wide{display:none}
+  .prototype-dashboard .store-panel .waterfall-compact,.prototype-dashboard .store-finance-exact{display:block}
 }
+.prototype-dashboard .store-finance-exact summary{padding:.5rem 0;cursor:pointer;color:var(--brand-strong)}
+.prototype-dashboard .store-finance-exact dl{margin:0}
+.prototype-dashboard .store-finance-exact dl > div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:4px 0}
+.prototype-dashboard .store-finance-exact dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
 .prototype-dashboard .store-panel .waterfall-value{font-size:12px}
 .prototype-dashboard .store-panel .waterfall-label{font-size:11px}
 .prototype-dashboard .store-panel .waterfall-axis{font-size:11px}
+.prototype-dashboard .store-panel .waterfall-compact .waterfall-label{font-size:9px}
+.prototype-dashboard .store-panel .waterfall-compact .waterfall-value{font-size:10px}
 .prototype-dashboard .ozon-expense-summary{display:block;cursor:pointer}
 .prototype-dashboard .ozon-expense-summary::-webkit-details-marker{display:none}
 .prototype-dashboard .ozon-expense-summary:focus-visible{outline:2px solid #338dbe;outline-offset:3px}
