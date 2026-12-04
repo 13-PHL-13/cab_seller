@@ -6,7 +6,7 @@ import { campaignCommand, isOzonClickCampaign, performanceHeaders, submitCampaig
 import type { OzonStoreCredentials } from './ozon-performance';
 import { SyncDeferred, SyncRejected } from './sync-context';
 import { campaignActivityState, campaignScheduleTiming, campaignScheduleAction, type CampaignEarlyMinutes } from './wb-campaign-planning';
-import { observeCampaignActivity, recordCampaignCommand } from './campaign-activity';
+import { lastAcceptedCampaignCommand, observeCampaignActivity, recordCampaignCommand } from './campaign-activity';
 import { logger } from './logger';
 
 export type SchedulePlatform = 'ozon' | 'wildberries';
@@ -110,8 +110,8 @@ async function loadWbStatus(store: MarketplaceConnection, credentials: OzonStore
 async function checkSchedule(platform: SchedulePlatform, connectionId: number, campaignId: string) {
   const table = campaignScheduleTable(platform);
   const args = [connectionId, campaignId];
-  const { rows: [row] } = await pool.query<{ hours: number[]; early_minutes: CampaignEarlyMinutes }>(
-    `SELECT hours,${campaignEarlyMinutesSql(platform)} AS early_minutes FROM ${table}
+  const { rows: [row] } = await pool.query<{ hours: number[]; early_minutes: CampaignEarlyMinutes; updated_at: Date }>(
+    `SELECT hours,${campaignEarlyMinutesSql(platform)} AS early_minutes,updated_at FROM ${table}
       WHERE connection_id=$1 AND campaign_id=$2 AND enabled AND next_at<=now()`, args);
   if (!row) return;
   const name = platform === 'ozon' ? 'Ozon' : 'ВБ';
@@ -128,6 +128,7 @@ async function checkSchedule(platform: SchedulePlatform, connectionId: number, c
       enabled = false;
       detail = 'Автоуправление выключено. Кампания завершена или недоступна.';
     } else if (!campaign || !canScheduleCampaign(platform, campaign) || state === 'budget') {
+      time = Math.min(time, Date.now() + (platform === 'wildberries' ? 15 : 5) * minute);
       detail = state === 'budget' ? name + ' приостановил кампанию из-за бюджета.' : name + ' пока не подтвердил статус, доступный для автоуправления.';
     } else {
       const schedule = campaignScheduleTiming(row.hours, row.early_minutes);
@@ -136,18 +137,24 @@ async function checkSchedule(platform: SchedulePlatform, connectionId: number, c
       const operation = command && (platform === 'wildberries' ? wbCampaignStatusCommand(campaignId, command)
         : campaignCommand(platform, { command, campaignId }, campaign));
       if (operation && command) {
-        const result = await submitCampaignCommand(platform, credentials, operation, async target => {
-          const defer = await reserveMarketplaceRequest(store, target);
-          if (campaignScheduleTiming(row.hours, row.early_minutes).scheduled !== schedule.scheduled) {
-            throw new SyncDeferred(Date.now() + minute);
-          }
-          return defer;
-        });
-        await recordCampaignCommand(store.id, campaignId, command, 'schedule', result)
-          .catch(() => logger.warn('Could not record the scheduled campaign command'));
-        time = Math.min(time, Date.now() + (result.accepted ? 2 : 5) * minute);
-        detail = result.accepted ? name + ' принял команду. Проверяем состояние.' : name + ' пока не подтвердил команду. Проверим состояние перед повтором.';
-        if (result.accepted) await queueCampaignRefresh(store).catch(() => undefined);
+        const last = await lastAcceptedCampaignCommand(connectionId, campaignId, new Date(schedule.since ?? row.updated_at.getTime()));
+        if (last?.source === 'schedule' && last.value === command) {
+          time = Math.min(time, Date.now() + (platform === 'wildberries' ? 15 : 5) * minute);
+          detail = name + ' принял команду для текущего интервала. Ждём подтверждения статуса.';
+        } else {
+          const result = await submitCampaignCommand(platform, credentials, operation, async target => {
+            const defer = await reserveMarketplaceRequest(store, target);
+            const current = campaignScheduleTiming(row.hours, row.early_minutes);
+            if (current.scheduled !== schedule.scheduled || current.since !== schedule.since) {
+              throw new SyncDeferred(Date.now() + minute);
+            }
+            return defer;
+          });
+          await recordCampaignCommand(store.id, campaignId, command, 'schedule', result);
+          time = Math.min(time, Date.now() + (result.accepted ? 2 : 5) * minute);
+          detail = result.accepted ? name + ' принял команду. Проверяем состояние.' : name + ' пока не подтвердил команду. Проверим состояние перед повтором.';
+          if (result.accepted) await queueCampaignRefresh(store).catch(() => undefined);
+        }
       } else detail = schedule.scheduled ? 'По данным площадки кампания активна.' : 'По данным площадки кампания приостановлена.';
     }
   } catch (error) {
@@ -155,7 +162,7 @@ async function checkSchedule(platform: SchedulePlatform, connectionId: number, c
       enabled = false;
       detail = 'Автоуправление выключено. Проверьте права рекламного ключа ' + name + '.';
     } else if (error instanceof SyncRejected && [400, 404, 422].includes(error.status)) {
-      time = Date.now() + (platform === 'wildberries' ? 15 : 5) * minute;
+      time = Math.min(campaignScheduleTiming(row.hours, row.early_minutes).nextAt, Date.now() + (platform === 'wildberries' ? 15 : 5) * minute);
       detail = name + ' отклонил переключение. Проверим статус и актуальное расписание.';
     } else {
       const nextSlot = campaignScheduleTiming(row.hours, row.early_minutes).nextAt;

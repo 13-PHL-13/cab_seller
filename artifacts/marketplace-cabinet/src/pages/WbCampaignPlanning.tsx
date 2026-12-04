@@ -115,7 +115,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
         </label>
         <details className="campaign-start-help">
           <summary>Как работает ранний запуск</summary>
-          <p>Для интервала 08:00–09:00 запуск запланирован на {exampleStart} МСК, пауза — на 09:00. Время ответа зависит от площадки.</p>
+          <p>Для соседних часов 08:00–11:00 сервис запланирует один запуск в {exampleStart} МСК и одну паузу в 11:00. Между ними команды переключения не отправляются.</p>
         </details>
       </div>}
       {plan.editable && <div className="header-actions">

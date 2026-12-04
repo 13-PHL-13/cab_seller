@@ -302,10 +302,19 @@ test('support registry and temporary screens enforce account access in PostgreSQ
         await runDueCampaignSchedules('wildberries');
         assert.equal(commands.length, 2);
         await pool.query("UPDATE marketplace_sync_budgets SET next_allowed_at=now()");
+        // An accepted launch can be returned as paused until Wildberries confirms the change.
+        wbStatus = 11;
+        await pool.query("UPDATE wb_campaign_schedules SET next_at=now() WHERE connection_id=$1 AND campaign_id='601'", [wbStore.id]);
+        await runDueCampaignSchedules('wildberries');
+        assert.deepEqual(commands.slice(2), ['/adv/v1/promotion/count']);
+        assert.match((await readWbSchedule('601')).detail, /принял команду для текущего интервала/);
+        wbStatus = 9;
+        await pool.query("UPDATE marketplace_sync_budgets SET next_allowed_at=now()");
+        await pool.query("UPDATE marketplace_campaign_activity_state SET seen_at=now()-interval '16 minutes' WHERE connection_id=$1 AND campaign_id='601'", [wbStore.id]);
         const outsideHours = (moscowHourSlot(new Date()) + 12) % 168;
         await pool.query("UPDATE wb_campaign_schedules SET hours=ARRAY[$2::smallint],next_at=now() WHERE connection_id=$1 AND campaign_id='601'", [wbStore.id, outsideHours]);
         await runDueCampaignSchedules('wildberries');
-        assert.deepEqual(commands.slice(2), ['/adv/v1/promotion/count', '/adv/v0/pause?id=601']);
+        assert.deepEqual(commands.slice(3), ['/adv/v1/promotion/count', '/adv/v0/pause?id=601']);
         const wbEvents = await campaignActivity(wbStore.id, '601');
         assert.ok(wbEvents.some(row => row.kind === 'campaign-state' && row.value === 'running'));
         assert.ok(wbEvents.some(row => row.kind === 'campaign-command' && row.value === 'pause'));
