@@ -33,13 +33,19 @@ export function campaignOrderHours(lines: OrderLine[], items: Set<string>, artic
   return { hours, missingHours };
 }
 
-export function ozonScheduleTiming(hours: readonly number[], earlyStart: boolean, now = Date.now()) {
+export type CampaignEarlyMinutes = 0 | 15 | 30 | 45;
+
+export function campaignEarlyMinutes(value: unknown): CampaignEarlyMinutes | undefined {
+  return value === 0 || value === 15 || value === 30 || value === 45 ? value : undefined;
+}
+
+export function campaignScheduleTiming(hours: readonly number[], earlyMinutes: CampaignEarlyMinutes, now = Date.now()) {
   const hour = 3_600_000;
   const nextHour = Math.floor(now / hour) * hour + hour;
   const active = hours.includes(moscowHourSlot(new Date(now)));
   const upcoming = hours.includes(moscowHourSlot(new Date(nextHour)));
-  const earlyBoundary = nextHour - 15 * 60_000;
-  const opensEarly = earlyStart && upcoming && !active;
+  const earlyBoundary = nextHour - earlyMinutes * 60_000;
+  const opensEarly = earlyMinutes > 0 && upcoming && !active;
   return {
     scheduled: active || (opensEarly && now >= earlyBoundary),
     nextAt: opensEarly && now < earlyBoundary ? earlyBoundary : nextHour,
@@ -57,9 +63,10 @@ export function campaignActivityState(platform: string, status: string): string 
   return Object.hasOwn(states, status) ? states[status] : undefined;
 }
 
-export function ozonScheduleAction(status: string, scheduled: boolean) {
-  if (status === 'CAMPAIGN_STATE_RUNNING') return scheduled ? null : 'pause';
-  if (status === 'CAMPAIGN_STATE_INACTIVE') return scheduled ? 'start' : null;
+export function campaignScheduleAction(platform: 'ozon' | 'wildberries', status: string, scheduled: boolean) {
+  const state = campaignActivityState(platform, status);
+  if (state === 'running') return scheduled ? null : 'pause';
+  if (state === 'paused' || state === 'ready') return scheduled ? 'start' : null;
   return null;
 }
 

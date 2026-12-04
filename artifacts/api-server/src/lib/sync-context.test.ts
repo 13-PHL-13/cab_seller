@@ -42,6 +42,18 @@ test('ordinary WB Basic budgets remain independent and conservative', () => {
   assert.equal(syncPolicy('https://finance-api.wildberries.ru/api/finance/v1/sales-reports/detailed').interval, 43200000);
   assert.throws(() => syncPolicy('https://untrusted.example/api'), /не разрешён/);
 });
+test('WB scheduling uses a shared status budget and independent budgets per command', () => {
+  const origin = 'https://advert-api.wildberries.ru';
+  const status = syncPolicy(origin + '/adv/v1/promotion/count');
+  const start = syncPolicy(origin + '/adv/v0/start?id=1');
+  const pause = syncPolicy(origin + '/adv/v0/pause?id=1');
+  assert.equal(status.interval, 15 * 60_000);
+  assert.equal(start.interval, 12 * 60_000);
+  assert.equal(pause.interval, 12 * 60_000);
+  assert.notEqual(start.group, pause.group);
+  assert.equal(start.group, syncPolicy(origin + '/adv/v0/start?id=2').group);
+  assert.throws(() => assertReplaySafe(origin + '/adv/v0/start?id=1', 'GET'));
+});
 test('POST read methods can resume, while writes and redirects cannot enter the worker', () => {
   assert.doesNotThrow(() => assertReplaySafe('https://api-seller.ozon.ru/v3/product/list','POST'));
   assert.throws(() => assertReplaySafe('https://api-seller.ozon.ru/v1/product/import','POST'));

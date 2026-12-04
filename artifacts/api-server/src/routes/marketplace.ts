@@ -17,8 +17,8 @@ import { financeOverviewDays, type FinanceBalance } from '../lib/finance-overvie
 import { routerBalance } from '../lib/ai-balance';
 import { completedFinanceWindows, dashboardWindow, dashboardStoreData } from '../lib/dashboard-layout';
 import { applyWbOrderFeed, wbOrderFeedWindow, type loadWbOrderFeed, type OrderSource } from '../lib/marketplace-orders';
-import { campaignOrderHours, campaignScheduleHours, ozonPlanningWindow } from '../lib/wb-campaign-planning';
-import { disableOzonSchedule, ozonScheduleStatuses, withOzonScheduleLock } from '../lib/ozon-campaign-schedule';
+import { campaignEarlyMinutes, campaignOrderHours, campaignScheduleHours, ozonPlanningWindow, type CampaignEarlyMinutes } from '../lib/wb-campaign-planning';
+import { campaignEarlyMinutesSql, campaignScheduleTable, canScheduleCampaign, disableCampaignSchedule, withCampaignScheduleLock, type SchedulePlatform } from '../lib/campaign-schedule';
 import { campaignActivity, isCampaignTimeCommand, observeCampaignActivity, recordCampaignCommand } from '../lib/campaign-activity';
 import { PHOTO_BYTES, photoCatalogCard, photoHash, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
 import { ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
@@ -640,17 +640,19 @@ router.route('/marketplace/promotion/:planning/:campaignId')
       const ozon = connection.marketplace === 'ozon';
       const planning = ozonPlanningWindow();
       const { from, to } = ozon ? planning : completedFinanceWindows().current;
-      const { rows: [saved] } = await pool.query<{ hours: number[]; updated_at: Date; enabled?: boolean; early_start?: boolean; detail?: string; last_checked_at?: Date }>(
-        ozon ? 'SELECT hours,updated_at,enabled,early_start,detail,last_checked_at FROM ozon_campaign_schedules WHERE connection_id=$1 AND campaign_id=$2'
-          : 'SELECT hours,updated_at FROM wb_campaign_schedules WHERE connection_id=$1 AND campaign_id=$2', [connection.id, campaign.id]);
+      const platform = ozon ? 'ozon' : 'wildberries';
+      const { rows: [saved] } = await pool.query<{ hours: number[]; updated_at: Date; enabled: boolean; early_minutes: CampaignEarlyMinutes; detail: string | null; last_checked_at: Date | null }>(`
+        SELECT hours,updated_at,enabled,${campaignEarlyMinutesSql(platform)} AS early_minutes,detail,last_checked_at
+        FROM ${campaignScheduleTable(platform)} WHERE connection_id=$1 AND campaign_id=$2
+      `, [connection.id, campaign.id]);
       const history = await campaignActivity(connection.id, campaign.id);
       const details = ozon ? await visibleCampaignDetails(connection, campaign, false) : null;
       const catalog = await placementCatalog(connection);
       const items = new Set((ozon ? details?.itemKind === 'products' ? details.items : undefined : campaign.items)?.map(item => item.id) ?? []);
       const base = { from, to, schedule: saved?.hours ?? null, updatedAt: saved?.updated_at ?? null,
         editable: photoCanEdit(req), products: items.size, history,
-        ...(ozon ? { enabled: saved?.enabled ?? false, earlyStart: saved?.early_start ?? false, scheduleDetail: saved?.detail, lastCheckedAt: saved?.last_checked_at,
-          canEnable: isOzonClickCampaign(campaign) && ozonScheduleStatuses.includes(campaign.status) } : {}) };
+        enabled: saved?.enabled ?? false, earlyMinutes: saved?.early_minutes ?? 0, earlyStart: Boolean(saved?.early_minutes),
+        scheduleDetail: saved?.detail, lastCheckedAt: saved?.last_checked_at, canEnable: canScheduleCampaign(platform, campaign) };
       if (!items.size) { res.json({ ...base, detail: details?.detail ?? 'Площадка пока не передала товары, которые можно сопоставить с заказами.', pending: details?.pending }); return; }
       const articles = new Set(catalog.filter(item => items.has(ozon ? item.sku : item.nmId) && item.sellerSku).map(item => item.sellerSku));
       try {
@@ -673,32 +675,41 @@ router.route('/marketplace/promotion/:planning/:campaignId')
       const hours = campaignScheduleHours(req.body?.hours);
       if (!hours) { res.status(400).json({ error: 'Выберите часы от понедельника до воскресенья.' }); return; }
       const { connection, campaign } = res.locals.wbPlanning as { connection: MarketplaceConnection; campaign: Campaign };
-      if (connection.marketplace === 'ozon') {
-        const enabled: unknown = req.body?.enabled;
-        const earlyStart: unknown = req.body?.earlyStart;
-        if (earlyStart !== undefined && typeof earlyStart !== 'boolean') {
-          res.status(400).json({ error: 'Проверьте настройку раннего запуска.' }); return;
-        }
-        if (typeof enabled !== 'boolean' || (enabled && (!hours.length || !isOzonClickCampaign(campaign) || !ozonScheduleStatuses.includes(campaign.status)))) {
+      const platform: SchedulePlatform = connection.marketplace === 'ozon' ? 'ozon' : 'wildberries';
+      const table = campaignScheduleTable(platform);
+      const enabled = req.body?.enabled as unknown;
+      const minutes = req.body?.earlyMinutes as unknown;
+      const legacyEarly = req.body?.earlyStart as unknown;
+      const earlyMinutes = minutes === undefined
+        ? typeof legacyEarly === 'boolean' ? legacyEarly ? 15 : 0 : undefined
+        : campaignEarlyMinutes(minutes);
+      if ((minutes !== undefined && earlyMinutes === undefined) || (legacyEarly !== undefined && typeof legacyEarly !== 'boolean')) {
+        res.status(400).json({ error: 'Выберите запуск по расписанию или за 15, 30, 45 минут.' }); return;
+      }
+      if (enabled !== undefined && typeof enabled !== 'boolean') {
+        res.status(400).json({ error: 'Проверьте настройку автоуправления.' }); return;
+      }
+      await withCampaignScheduleLock(platform, connection.id, campaign.id, async () => {
+        const args = [connection.id, campaign.id];
+        const { rows: [previous] } = await pool.query<{ enabled: boolean; early_minutes: CampaignEarlyMinutes }>(
+          `SELECT enabled,${campaignEarlyMinutesSql(platform)} AS early_minutes FROM ${table} WHERE connection_id=$1 AND campaign_id=$2`, args);
+        const nextEnabled = enabled ?? previous?.enabled ?? false;
+        if (nextEnabled && (!hours.length || !canScheduleCampaign(platform, campaign))) {
           res.status(400).json({ error: 'Для автоуправления выберите часы и кампанию, которую можно переключать.' }); return;
         }
-        const { rows: [saved] } = await withOzonScheduleLock(connection.id, campaign.id, () =>
-          pool.query<{ hours: number[]; enabled: boolean; early_start: boolean; updated_at: Date }>(`
-            INSERT INTO ozon_campaign_schedules(connection_id,campaign_id,hours,enabled,early_start)
-            VALUES($1,$2,$3,$4,COALESCE($5,false))
-            ON CONFLICT(connection_id,campaign_id) DO UPDATE SET hours=EXCLUDED.hours,enabled=EXCLUDED.enabled,
-              early_start=COALESCE($5,ozon_campaign_schedules.early_start),updated_at=now(),next_at=now(),detail=NULL
-            RETURNING hours,enabled,early_start,updated_at
-          `, [connection.id, campaign.id, hours, enabled, earlyStart ?? null]));
-        res.json({ schedule: saved.hours, enabled: saved.enabled, earlyStart: saved.early_start, updatedAt: saved.updated_at, scheduleDetail: null });
-        return;
-      }
-      const { rows: [saved] } = await pool.query<{ hours: number[]; updated_at: Date }>(`
-        INSERT INTO wb_campaign_schedules(connection_id,campaign_id,hours) VALUES($1,$2,$3)
-        ON CONFLICT(connection_id,campaign_id) DO UPDATE SET hours=EXCLUDED.hours,updated_at=now()
-        RETURNING hours,updated_at
-      `, [connection.id, campaign.id, hours]);
-      res.json({ schedule: saved.hours, updatedAt: saved.updated_at });
+        const nextMinutes = earlyMinutes ?? previous?.early_minutes ?? 0;
+        const ozon = platform === 'ozon';
+        const { rows: [saved] } = await pool.query<{ hours: number[]; enabled: boolean; early_start_minutes: CampaignEarlyMinutes; updated_at: Date }>(`
+          INSERT INTO ${table}(connection_id,campaign_id,hours,enabled,early_start_minutes${ozon ? ',early_start' : ''})
+          VALUES($1,$2,$3,$4,$5${ozon ? ',$5>0' : ''})
+          ON CONFLICT(connection_id,campaign_id) DO UPDATE SET hours=EXCLUDED.hours,enabled=EXCLUDED.enabled,
+            early_start_minutes=EXCLUDED.early_start_minutes,updated_at=now(),next_at=now(),detail=NULL
+            ${ozon ? ',early_start=EXCLUDED.early_start' : ''}
+          RETURNING hours,enabled,early_start_minutes,updated_at
+        `, [...args, hours, nextEnabled, nextMinutes]);
+        res.json({ schedule: saved!.hours, enabled: saved!.enabled, earlyMinutes: saved!.early_start_minutes,
+          earlyStart: Boolean(saved!.early_start_minutes), updatedAt: saved!.updated_at, scheduleDetail: null });
+      });
     } catch (error) {
       if (error instanceof SyncDeferred) { res.status(409).json({ error: 'Идёт сверка кампании. Повторите сохранение через минуту.' }); return; }
       next(error);
@@ -1607,9 +1618,9 @@ router.post('/marketplace/promotion/campaign-command', requireCompanyFinance, as
         .catch(() => req.log.warn('Could not record manual campaign command'));
       return result;
     };
-    const result = platform === 'ozon' && campaign && ['start', 'pause'].includes(String(body.command))
-      ? await withOzonScheduleLock(store.id, campaign.id, async () => {
-        await disableOzonSchedule(store.id, campaign!.id);
+    const result = campaign && isCampaignTimeCommand(body.command)
+      ? await withCampaignScheduleLock(platform, store.id, campaign.id, async () => {
+        await disableCampaignSchedule(platform, store.id, campaign.id);
         return submit();
       }) : await submit();
     await queueCampaignRefresh(store).catch(() => undefined);

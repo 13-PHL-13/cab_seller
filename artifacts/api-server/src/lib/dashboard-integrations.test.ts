@@ -8,7 +8,7 @@ import { loadInventory, loadOzonPickupBarcode, safeInventoryPage } from './marke
 import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { inspectOzonRealizationReport, parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
-import { campaignActivityState, campaignOrderHours, campaignScheduleHours, moscowHourSlot, ozonPlanningWindow, ozonScheduleAction, ozonScheduleTiming } from './wb-campaign-planning.ts';
+import { campaignActivityState, campaignEarlyMinutes, campaignOrderHours, campaignScheduleAction, campaignScheduleHours, campaignScheduleTiming, moscowHourSlot, ozonPlanningWindow } from './wb-campaign-planning.ts';
 import { photoCatalogCard, photoPlan, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
 import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat } from './ozon-photo-contract.ts';
 import { loadMarketplaceOrders, type OrderLine } from './marketplace-orders.ts';
@@ -131,28 +131,46 @@ test('Ozon schedule reconciles the current hour and respects restrictions impose
   assert.equal(moscowHourSlot(new Date('2026-12-06T20:59:59Z')), 167);
   const slot = moscowHourSlot(new Date('2026-12-06T21:00:00Z'));
   assert.equal(slot, 0);
-  assert.equal(ozonScheduleAction(inactive, [0, 1].includes(slot)), 'start');
-  assert.equal(ozonScheduleAction(active, true), null);
-  assert.equal(ozonScheduleAction(active, false), 'pause');
-  assert.equal(ozonScheduleAction(inactive, false), null);
+  assert.equal(campaignScheduleAction('ozon', inactive, [0, 1].includes(slot)), 'start');
+  assert.equal(campaignScheduleAction('ozon', active, true), null);
+  assert.equal(campaignScheduleAction('ozon', active, false), 'pause');
+  assert.equal(campaignScheduleAction('ozon', inactive, false), null);
   for (const status of ['ARCHIVED', 'FINISHED', 'STOPPED', 'MODERATION_IN_PROGRESS']) {
-    assert.equal(ozonScheduleAction('CAMPAIGN_STATE_' + status, true), null);
+    assert.equal(campaignScheduleAction('ozon', 'CAMPAIGN_STATE_' + status, true), null);
   }
   const campaign: Campaign = { id: '12', type: 'SKU', payment: 'CPC', name: 'Fixture', status: inactive, settings: [] };
   assert.deepEqual(campaignCommand('ozon', { campaignId: '12', command: 'start' }, campaign),
     { path: '/api/client/campaign/12/activate', method: 'POST', body: { campaignId: '12' } });
 });
 
-test('Ozon early start opens at 07:45 and leaves 09:00 as the end', () => {
+test('early-start choices retain the end of the slot and work across midnight', () => {
   const time = (value: string) => Date.parse('2026-12-07T' + value + ':00+03:00');
-  assert.deepEqual(ozonScheduleTiming([8], true, time('07:44')), { scheduled: false, nextAt: time('07:45') });
-  assert.deepEqual(ozonScheduleTiming([8], true, time('07:45')), { scheduled: true, nextAt: time('08:00') });
-  assert.deepEqual(ozonScheduleTiming([8], false, time('07:45')), { scheduled: false, nextAt: time('08:00') });
-  assert.equal(ozonScheduleTiming([8], true, time('08:59')).scheduled, true);
-  assert.equal(ozonScheduleTiming([8], true, time('09:00')).scheduled, false);
-  assert.deepEqual(ozonScheduleTiming([8, 9], true, time('08:44')), { scheduled: true, nextAt: time('09:00') });
-  assert.equal(ozonScheduleTiming([0], true, Date.parse('2026-12-06T23:45:00+03:00')).scheduled, true);
-  assert.equal(ozonScheduleTiming([], true, time('07:45')).scheduled, false);
+  for (const [minutes, before, start] of [[15, '07:44', '07:45'], [30, '07:29', '07:30'], [45, '07:14', '07:15']] as const) {
+    assert.equal(campaignEarlyMinutes(minutes), minutes);
+    assert.deepEqual(campaignScheduleTiming([8], minutes, time(before)), { scheduled: false, nextAt: time(start) });
+    assert.deepEqual(campaignScheduleTiming([8], minutes, time(start)), { scheduled: true, nextAt: time('08:00') });
+    assert.equal(campaignScheduleTiming([8], minutes, time('08:59')).scheduled, true);
+    assert.equal(campaignScheduleTiming([8], minutes, time('09:00')).scheduled, false);
+  }
+  for (const value of [-15, 20, 60, '15', null, true]) assert.equal(campaignEarlyMinutes(value), undefined);
+  assert.equal(campaignEarlyMinutes(0), 0);
+  assert.deepEqual(campaignScheduleTiming([8], 0, time('07:45')), { scheduled: false, nextAt: time('08:00') });
+  assert.deepEqual(campaignScheduleTiming([8, 9], 45, time('08:44')), { scheduled: true, nextAt: time('09:00') });
+  assert.equal(campaignScheduleTiming([0], 45, Date.parse('2026-12-06T23:15:00+03:00')).scheduled, true);
+  assert.equal(campaignScheduleTiming([], 45, time('07:45')).scheduled, false);
+});
+
+test('WB starts ready or paused campaigns and pauses active campaigns', () => {
+  for (const status of ['4', '11']) {
+    assert.equal(campaignScheduleAction('wildberries', status, true), 'start');
+    assert.equal(campaignScheduleAction('wildberries', status, false), null);
+  }
+  assert.equal(campaignScheduleAction('wildberries', '9', true), null);
+  assert.equal(campaignScheduleAction('wildberries', '9', false), 'pause');
+  for (const status of ['-1', '7', '8', 'unexpected']) {
+    assert.equal(campaignScheduleAction('wildberries', status, true), null);
+    assert.equal(campaignScheduleAction('wildberries', status, false), null);
+  }
 });
 
 test('campaign history distinguishes active ads, pauses and budget stops', () => {
