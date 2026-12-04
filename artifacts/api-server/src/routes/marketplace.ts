@@ -2358,8 +2358,11 @@ router.get(["/marketplace/dashboard", "/marketplace/sales/dashboard", "/marketpl
           }
           const detail = dashboardStoreData(snapshot,target);
           for(const warning of Object.values(snapshot.unavailable??{}))if(warning)partialErrors.push(`${target === "ozon" ? "Ozon" : "ВБ"} · ${connection.storeName}: ${warning}`);
-          if (snapshot.operationalOrdersDay) partialErrors.push(`Ozon · ${connection.storeName}: за сегодня учтены данные по отправлениям FBO/FBS.`);
-          if (requestTo !== to && !snapshot.operationalOrdersDay) {
+          if (snapshot.operationalOrdersDays?.length) {
+            const dates = snapshot.operationalOrdersDays.map(date => date.slice(5).split('-').reverse().join('.')).join(', ');
+            partialErrors.push(`Ozon · ${connection.storeName}: учтены отправления FBO/FBS за ${dates}.`);
+          }
+          if (requestTo !== to && !snapshot.operationalOrdersDays?.includes(to)) {
             for (const key of Object.keys(detail.totals) as Array<keyof typeof detail.totals>) detail.totals[key] = null;
           }
           if (!['owner','admin'].includes(req.companyRole??'') && !req.companyPermissions?.canSeeFinance) {
