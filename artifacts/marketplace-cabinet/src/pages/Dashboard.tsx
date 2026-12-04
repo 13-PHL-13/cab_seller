@@ -1270,7 +1270,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
       );})()}
       {view !== "funnel" && wbStores.length > 0 && <Block
         id="bought-chart"
-        title={view === "sales" ? "Динамика выкупов · ВБ*" : "Выкупы · ВБ*"}
+        title={view === "sales" ? "Динамика выкупов · ВБ" : "Выкупы · ВБ"}
         stores={wbStores}
         period={datesLabel(buyoutPeriods.chartWindow)}
         sourceData={contextData(wbStores)}
@@ -1278,18 +1278,16 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         headerSummary={<Summary stores={wbStores} partial window={buyoutPeriods.chartWindow} previous={buyoutPeriods.chartPrevious} current={windows.current} kind="bought" finance={financeOverview} />}
       >
         {chart("bought", wbStores, "bought-total", false, buyoutPeriods)}
-        <p className="card-sub">* Ozon на стандартном тарифе не передаёт ежедневные выкупы для этого графика.</p>
       </Block>}
       {view !== "sales" && wbStores.length > 0 && <Block
         id="funnel-chart"
-        title="Воронка продаж · ВБ*"
+        title="Воронка продаж · ВБ"
         stores={wbStores}
         period={datesLabel(funnelPeriods.chartWindow)}
         sourceData={contextData(wbStores)}
       >
         {funnelMetrics(wbStores, funnelPeriods.chartWindow, funnelPeriods.chartPrevious)}
         {chart("funnel", wbStores, "funnel-total", false, funnelPeriods)}
-        <p className="card-sub">* Ozon на стандартном тарифе не передаёт все этапы воронки для этого графика.</p>
       </Block>}
       {view === "sales" && !loading && <SalesDetails from={chosen.from} to={chosen.to} platform={platform} store={store} period={period} />}
       {canFinance && (

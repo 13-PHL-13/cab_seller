@@ -12,8 +12,8 @@ export class SyncDeferred extends Error {
 export class SyncRejected extends Error {
   readonly status: number;
   readonly reason: 'subscription' | 'other';
-  constructor(status: number,reason:'subscription'|'other'='other') {
-    super(reason==='subscription' ? 'Ozon: данные не загружены из-за ограничения подписки. Требуется Premium Plus или Premium Pro.' : `Площадка отклонила запрос (HTTP ${status}).`);
+  constructor(status: number,reason:'subscription'|'other'='other', diagnostic?: string) {
+    super(reason==='subscription' ? 'Ozon: данные не загружены из-за ограничения подписки. Требуется Premium Plus или Premium Pro.' : `Площадка отклонила запрос (HTTP ${status}).` + (diagnostic ? ` ${diagnostic}` : ''));
     this.status=status;
     this.reason=reason;
   }
@@ -99,6 +99,7 @@ export function syncPolicy(url: string): { group: string; interval: number; ttl:
     if (hostname === 'buyer-chat-api.wildberries.ru') return { group: 'wb:chat:' + pathname, interval: 3600_000, ttl: 3600_000 };
     if (pathname === '/api/communications/v2/news') return { group: 'wb:news', interval: 3600_000, ttl: 6 * 3600_000 };
     if (hostname === 'documents-api.wildberries.ru') return { group: 'wb:documents:' + pathname, interval: 24 * 3600_000, ttl: 24 * 3600_000 };
+    if (pathname === '/api/v2/stocks-report/products/products') return { group: 'wb:stock-summary', interval: 60 * 60_000, ttl: 2 * 3600_000 };
     if (pathname.includes('/stocks-report/')) return { group: 'wb:stocks-report', interval: 20_000, ttl: 3600_000 };
     if (hostname === 'marketplace-api.wildberries.ru' && /^\/api\/v3\/stocks\/[1-9]\d*$/.test(pathname)) return { group: 'wb:stock-edit', interval: 30_000, ttl: 3600_000 };
     if (['/api/analytics/v1/warehouse-measurements', '/api/analytics/v1/measurement-penalties', '/api/v1/analytics/banned-products/blocked'].includes(pathname)) {
@@ -113,6 +114,9 @@ export function syncPolicy(url: string): { group: string; interval: number; ttl:
     if (hostname === 'advert-api.wildberries.ru' && pathname === '/api/advert/v4/fullstats') return { group: 'wb:ads-stats', interval: 3600_000, ttl: 6 * 3600_000 };
     if (hostname === 'content-api.wildberries.ru' && pathname.startsWith('/content/v3/media/')) {
       return { group: 'wb:media', interval: 30 * 60_000, ttl: 0 };
+    }
+    if (hostname === 'advert-api.wildberries.ru' && /\/normquery\/(get-(bids|minus)|set-minus|bids)$/.test(pathname)) {
+      return { group: 'wb:cluster:' + pathname, interval: 12 * 60_000, ttl: pathname.includes('/get-') ? 12 * 60_000 : 0 };
     }
     if (hostname === 'advert-api.wildberries.ru' && pathname === '/adv/v1/normquery/stats') return { group: 'wb:search-clusters', interval: 30 * 60_000, ttl: 6 * 3600_000 };
     if (hostname === 'advert-api.wildberries.ru' && /^\/(?:adv\/v(?:0|1|2)\/(?:auction\/(?:nms|placements)|seacat\/save-ad|budget\/deposit|rename|start|pause|stop)|api\/advert\/(?:v1\/bids|v0\/daily-limits))$/.test(pathname)) {
@@ -168,6 +172,7 @@ export function assertReplaySafe(url: string, method: string): void {
     'POST https://api-seller.ozon.ru/v3/chat/list',
     'POST https://api-seller.ozon.ru/v3/chat/history',
     'POST https://seller-analytics-api.wildberries.ru/api/analytics/v1/stocks-report/wb-warehouses',
+    'POST https://seller-analytics-api.wildberries.ru/api/v2/stocks-report/products/products',
     'POST https://seller-analytics-api.wildberries.ru/api/analytics/v1/stocks-report/seller-warehouses',
     'GET https://seller-analytics-api.wildberries.ru/api/analytics/v1/warehouse-measurements',
     'GET https://seller-analytics-api.wildberries.ru/api/analytics/v1/measurement-penalties',
@@ -201,6 +206,8 @@ export function assertReplaySafe(url: string, method: string): void {
     'GET https://seller-analytics-api.wildberries.ru/api/analytics/v1/item-returns',
     'GET https://advert-api.wildberries.ru/api/advert/v4/fullstats',
     'POST https://advert-api.wildberries.ru/adv/v1/normquery/stats',
+    'POST https://advert-api.wildberries.ru/adv/v0/normquery/get-bids',
+    'POST https://advert-api.wildberries.ru/adv/v0/normquery/get-minus',
     'GET https://dp-calendar-api.wildberries.ru/api/v1/calendar/promotions',
     'GET https://dp-calendar-api.wildberries.ru/api/v1/calendar/promotions/nomenclatures',
     'POST https://finance-api.wildberries.ru/api/finance/v1/sales-reports/detailed',
@@ -212,6 +219,8 @@ export function assertReplaySafe(url: string, method: string): void {
     'POST https://api-seller.ozon.ru/v1/analytics/product-queries/details',
     'POST https://api-seller.ozon.ru/v1/analytics/product-queries',
     'POST https://api-seller.ozon.ru/v1/seller/info',
+    'POST https://api-seller.ozon.ru/v2/review/count',
+    'POST https://api-seller.ozon.ru/v1/question/count',
     'POST https://api-seller.ozon.ru/v1/finance/accrual/by-day',
     'POST https://api-seller.ozon.ru/v1/finance/cash-flow-statement/list',
     'POST https://api-seller.ozon.ru/v1/finance/accrual/types',

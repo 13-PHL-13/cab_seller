@@ -20,6 +20,7 @@ test('WB order feed separates refusals from cancellations and keeps the original
   t.mock.method(globalThis, 'fetch', async (request: Parameters<typeof fetch>[0], init?: RequestInit) => {
     assert.equal(request, url);
     assert.equal(init?.method, 'POST');
+    assert.equal(new Headers(init?.headers).get('Content-Type'), 'application/json');
     assert.deepEqual(JSON.parse(String(init?.body)).pagination, { offset: 0, limit: 5000 });
     return new Response(JSON.stringify(safe));
   });

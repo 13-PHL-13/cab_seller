@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { crc32 } from 'node:zlib';
 import { loadAttention } from './marketplace-attention.ts';
-import { actionProductCommand, campaignCommand, loadOzonSearchTerms, loadWbCampaignBid, type Action, type ActionProduct, type Campaign } from './marketplace-promotion.ts';
+import { actionProductCommand, campaignCommand, loadOzonSearchTerms, loadWbCampaignBid, loadWbClusterSettings, wbClusterCommand, type Action, type ActionProduct, type Campaign } from './marketplace-promotion.ts';
 import { assertReplaySafe, syncContext } from './sync-context.ts';
-import { loadInventory, loadOzonPickupBarcode, safeInventoryPage } from './marketplace-inventory.ts';
+import { loadInventory, loadOzonPickupBarcode, safeInventoryPage, wbStockSummaryWindow } from './marketplace-inventory.ts';
 import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { inspectOzonRealizationReport, parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
@@ -206,6 +206,42 @@ test('WB pickup returns treats HTTP 204 as a successful empty report', async () 
   });
 });
 
+test('WB stock summary uses platform warehouses and preserves a confirmed zero', async () => {
+  const window = wbStockSummaryWindow(Date.parse('2026-12-04T21:15:00Z'));
+  assert.deepEqual(window, { from: '2026-11-07', to: '2026-12-04' });
+  const result = await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
+    assertReplaySafe(url, init.method!);
+    assert.equal(new URL(url).pathname, '/api/v2/stocks-report/products/products');
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.stockType, 'wb');
+    assert.deepEqual(body.currentPeriod, { start: window.from, end: window.to });
+    return Response.json({ data: { items: [
+      { nmID: 123, name: 'Товар А', metrics: { stockCount: 0, buyoutCount: 28 } },
+      { nmID: 456, name: 'Товар Б', metrics: { buyoutCount: 10 } },
+    ] } });
+  } }, () => loadInventory('wildberries', { apiKey: 'fixture' }, 'wb-stock-summary', window.from, window.to));
+  assert.deepEqual(result.rows.map(row => [row.article, row.available, row.sold]), [['123', 0, 28], ['456', null, 10]]);
+});
+
+test('WB cluster reads filter by the selected pair and writes use the documented units', async () => {
+  const product = { id: '543', settings: [] };
+  const campaign: Campaign = { id: '123', name: 'Тест', type: 'cpm', payment: 'cpm', status: '9', settings: [], placements: ['search'], items: [product] };
+  const result = await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
+    assertReplaySafe(url, init.method!);
+    assert.deepEqual(JSON.parse(String(init.body)), { items: [{ advert_id: 123, nm_id: 543 }] });
+    return url.endsWith('/get-bids') ? Response.json({ bids: [
+      { advert_id: 123, nm_id: 543, norm_query: 'чехол', bid_kopecks: 4500, currency: 'RUB' },
+      { advert_id: 123, nm_id: 999, norm_query: 'чужая', bid_kopecks: 9000 },
+    ] }) : Response.json({ items: [{ advert_id: 123, nm_id: 543, norm_queries: ['ткань'] }] });
+  } }, () => loadWbClusterSettings('fixture', campaign.id, product.id));
+  assert.deepEqual(result.bids, [{ phrase: 'чехол', amount: 45, currency: 'RUB' }]);
+  assert.deepEqual(result.minus, ['ткань']);
+  assert.equal(wbClusterCommand({ command: 'bid', phrase: 'чехол', amount: '12.50' }, campaign, '999'), null);
+  assert.equal(wbClusterCommand({ command: 'bid', phrase: 'чехол', amount: '12.50' }, { ...campaign, payment: 'cpc' }, '543'), null);
+  assert.deepEqual(wbClusterCommand({ command: 'bid', phrase: 'чехол', amount: '12.50' }, campaign, '543')?.body,
+    { bids: [{ advertId: 123, nmId: 543, normQuery: 'чехол', bidMinorUnits: 1250 }] });
+});
+
 test('campaign stock uses available Ozon FBO units and keeps unknown stock distinct from zero', async () => {
   const cursors: unknown[] = [];
   const result = await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
@@ -215,13 +251,13 @@ test('campaign stock uses available Ozon FBO units and keeps unknown stock disti
     return Response.json(request.cursor ? { total_items: 3, items: [
       { offer_id: 'unknown', stocks: [{ type: 'fbo', present: 2 }] },
     ] } : { cursor: 'next-page', total_items: 3, items: [
-      { offer_id: 'fbo', stocks: [{ type: 'fbo', present: 9, reserved: 4 }, { type: 'fbs', present: 10, reserved: 0 }] },
+      { offer_id: 'fbo', stocks: [{ type: 'fbo', sku: 745, present: 9, reserved: 4 }, { type: 'fbs', present: 10, reserved: 0 }] },
       { offer_id: 'fbs-only', stocks: [{ type: 'fbs', present: 3, reserved: 0 }] },
     ] });
   } }, () => loadInventory('ozon', { clientId: 'fixture', apiKey: 'fixture' }, 'ozon-campaign-stock', '', ''));
   assert.deepEqual(cursors, [undefined, 'next-page']);
   assert.deepEqual(result, { rows: [
-    { article: 'fbo', available: 5 }, { article: 'fbs-only', available: 0 }, { article: 'unknown', available: null },
+    { article: 'fbo', sku: '745', available: 5 }, { article: 'fbs-only', sku: null, available: 0 }, { article: 'unknown', sku: null, available: null },
   ], more: false });
 });
 

@@ -33,12 +33,30 @@ export async function getOzonSubscription(credentials:{clientId:string;apiKey:st
   return parseOzonSubscription(await response.json());
 }
 
+export const ozonInboxCounters = {
+  reviews: '/v2/review/count',
+  questions: '/v1/question/count',
+} as const;
+
+export async function loadOzonInboxCounter(credentials: { clientId: string; apiKey: string }, feature: keyof typeof ozonInboxCounters) {
+  const response = await providerFetch('https://api-seller.ozon.ru' + ozonInboxCounters[feature], {
+    method: 'POST', headers: { 'Client-Id': credentials.clientId, 'Api-Key': credentials.apiKey, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  if (!response.ok) throw new Error('Ozon: не удалось проверить доступ (HTTP ' + response.status + ').');
+  const value = record(await response.json());
+  const count = feature === 'reviews' ? value.total : value.all;
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
+    throw new Error('Ozon: площадка вернула неизвестный формат счётчика.');
+  }
+  return { count };
+}
+
 export function metricAccessReason(subscription:OzonSubscription|undefined,existing:string|undefined,explicitSubscriptionError=false):string|undefined {
   if(!existing)return undefined;
   if(subscription?.advancedAnalytics===true && explicitSubscriptionError)return 'Ozon отклонил доступ при активном Премиум. Проверьте права ключа и статус услуги.';
   if(explicitSubscriptionError)return PREMIUM_REQUIRED;
   if(/\b(?:401|403|429)\b|в фоне|загружается|права|ключ|не удалось|не ответ/i.test(existing))return existing;
-  if(subscription?.advancedAnalytics===false)return PREMIUM_REQUIRED;
   // An empty metric or generic permission error alone is not evidence of a missing plan.
   return existing.replace(/: расширенная аналитика API требует Premium Plus или Premium Pro\.?/g,'.');
 }

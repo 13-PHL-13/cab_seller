@@ -20,7 +20,7 @@ test('only subscription fields survive the seller-info privacy boundary',()=>{
 test('subscription labels cannot conceal permissions, rate limits or transport failures',()=>{
   const lite=parseOzonSubscription({subscription:{type:'PREMIUM_LITE',is_premium:true}});
   const plus=parseOzonSubscription({subscription:{type:'PREMIUM_PLUS',is_premium:true}});
-  assert.equal(metricAccessReason(lite,'Ozon не передал показатель «просмотры».'),PREMIUM_REQUIRED);
+  assert.equal(metricAccessReason(lite,'Ozon не передал показатель «просмотры».'),'Ozon не передал показатель «просмотры».');
   for(const message of ['Ошибка HTTP 401','Права API отклонены: 403','Данные загружаются в фоне.','Площадка не ответила.'])assert.equal(metricAccessReason(lite,message),message);
   assert.equal(metricAccessReason(undefined,'subscription gate',true),PREMIUM_REQUIRED);
   assert.notEqual(metricAccessReason(plus,'subscription gate',true),PREMIUM_REQUIRED);

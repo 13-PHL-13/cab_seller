@@ -7,8 +7,8 @@ import { WbSupplyDrafts } from './WbSupplyDrafts';
 import { OzonDirectDraft } from './OzonDirectDraft';
 
 type Row = Record<string, string | number | null>;
-type Shop = { id: number; name: string; marketplace: string; rows?: Row[]; more?: boolean; error?: string; waiting?: boolean;
-  sync?: { state: string; stale: boolean; updatedAt: string | null } };
+type Shop = { id: number; name: string; marketplace: string; rows?: Row[]; more?: boolean; error?: string; waiting?: boolean; aggregate?: boolean; acceptance?: Record<string, number>; acceptanceWaiting?: boolean;
+  sync?: { state: string; stale: boolean; updatedAt: string | null; nextAttemptAt?: string; issue?: string } };
 type Result = { shops: Shop[]; from?: string; to?: string };
 type Column = [string, string];
 const sections = [
@@ -69,6 +69,8 @@ const formatField = (value: string | number | null | undefined) => {
   return typeof value === 'number' ? new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 }).format(value) : value;
 };
 
+const inventoryDate = (value?: string | null) => value ? new Date(value).toLocaleString('ru-RU') : '—';
+
 type Replenishment = {
   article: string; title: string; region: string; available: number; transit: number; demand: number; quantity: number;
   sku: number; clusterId: number;
@@ -111,7 +113,7 @@ function useInventory(source: string, store: string, revision: number) {
         const data = await workspaceRequest<Result>(path + '?' + key, { signal: controller.signal });
         if (controller.signal.aborted) return;
         setState({ key, data });
-        if (data.shops.some(shop => shop.waiting || (shop.sync?.stale && shop.sync.state !== 'blocked'))) {
+        if (data.shops.some(shop => shop.waiting || shop.acceptanceWaiting || (shop.sync?.stale && shop.sync.state !== 'blocked'))) {
           timer = window.setTimeout(load, 30_000);
         }
       } catch (error) {
@@ -216,9 +218,12 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
       return <div className="section-data-action" key={shop.id}>
         <h4>{shop.marketplace === 'ozon' ? 'Ozon' : 'ВБ'} · {shop.name}</h4>
         {shop.error && <p className="card-sub" role="status">{shop.error}</p>}
-        {shop.sync?.stale && <p className="card-sub" role="status">Показана последняя доступная выгрузка. {shop.sync.state === 'blocked' ? 'Обновление недоступно.' : 'Отчёт обновляется.'}</p>}
-        {rows?.length === 0 && <p className="card-sub">Записей по этому отбору нет.</p>}
-        {source === 'ozon-pvz-returns' && Boolean(rows?.length) && (workspace?.role === 'owner' || workspace?.role === 'admin') &&
+        {shop.aggregate && <p className="card-sub">Сводный остаток по всем складам ВБ. Детализация по складам сейчас недоступна.</p>}
+        {shop.sync?.stale && <p className="card-sub" role="status">Последняя успешная выгрузка · {inventoryDate(shop.sync.updatedAt)}. {shop.sync.issue ?? (shop.sync.state === 'blocked' ? 'Обновление недоступно.' : 'Отчёт обновляется.')}</p>}
+        {source === 'ozon-pvz-returns' && shop.sync?.stale && shop.sync.state !== 'blocked' && shop.sync.nextAttemptAt &&
+          <p className="card-sub">Следующая проверка · {inventoryDate(shop.sync.nextAttemptAt)}</p>}
+        {rows?.length === 0 && <p className="card-sub">{shop.sync?.stale ? 'В последней выгрузке записей не было.' : 'Записей по этому отбору нет.'}</p>}
+        {source === 'ozon-pvz-returns' && Boolean(rows?.length || shop.error || shop.sync?.stale) && (workspace?.role === 'owner' || workspace?.role === 'admin') &&
           <PickupBarcode shop={shop} />}
         {rows && rows.length > 0 && <SortableTable label={title + ' · ' + shop.name} rows={rows}
           rowKey={row => rows.indexOf(row)} limit={overview ? 5 : limit}
@@ -241,6 +246,53 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
       </div>;
     })}
     {editing && <StockEdit {...editing} close={() => setEditing(undefined)} refresh={() => setRevision(current => current + 1)} />}
+  </div>;
+}
+
+function WbReplenishment({ store, article }: { store: string; article?: string }) {
+  const result = useInventory('wb-stock-summary', store, 0);
+  const [horizon, setHorizon] = useState('14');
+  const [buffer, setBuffer] = useState('7');
+  const days = Number(horizon) + Number(buffer);
+  const valid = /^\d+$/.test(horizon) && /^\d+$/.test(buffer) && Number(horizon) >= 1 && Number(horizon) <= 90 && Number(buffer) <= 30;
+
+  return <div className="section-data-action">
+    <h3>Планирование пополнения ВБ FBW</h3>
+    <div className="header-actions">
+      <label>Горизонт пополнения, дней<input type="number" min={1} max={90} value={horizon} onChange={event => setHorizon(event.target.value)} /></label>
+      <label>Страховой запас, дней<input type="number" min={0} max={30} value={buffer} onChange={event => setBuffer(event.target.value)} /></label>
+    </div>
+    <p className="card-sub">Расчёт по выкупам за 28 полных дней и доступному остатку на складах ВБ.</p>
+    {!result && <p role="status">Загружаем остатки и выкупы ВБ…</p>}
+    {result?.error && <p role="status">{result.error}</p>}
+    {result?.data?.shops.length === 0 && <p>Выберите магазин ВБ.</p>}
+    {result?.data?.shops.map(shop => {
+      const rows = (shop.rows ?? []).flatMap(row => {
+        if (!valid || (article && String(row.article) !== article) || typeof row.available !== 'number' || row.available < 0
+          || typeof row.sold !== 'number' || row.sold <= 0) return [];
+        const daily = row.sold / 28;
+        const acceptance = shop.acceptance ? shop.acceptance[String(row.article)] ?? 0 : null;
+        const need = Math.max(0, Math.ceil(row.sold * days / 28) - row.available - (acceptance ?? 0));
+        return need ? [{ article: String(row.article ?? ''), title: String(row.title ?? ''), available: row.available, daily, acceptance, need }] : [];
+      }).sort((a, b) => b.need - a.need);
+      return <section key={shop.id} className="section-data-action">
+        <h4>ВБ · {shop.name}</h4>
+        {shop.error && <p role="status">{shop.error}</p>}
+        {shop.sync?.stale && <p className="card-sub">По последней выгрузке · {inventoryDate(shop.sync.updatedAt)}</p>}
+        {shop.more && <p className="card-sub">Показана часть товарных остатков.</p>}
+        {shop.rows && <p className="card-sub">{shop.acceptance ? 'Учтено ещё не принятое количество в поставках на приёмке.'
+          : 'Расчёт без учёта поставок. Полный состав поставок на приёмке пока недоступен.'}</p>}
+        {!!rows.length && <SortableTable label={'Пополнение ВБ · ' + shop.name} rows={rows} rowKey={row => String(row.article)} columns={[
+          { key: 'article', title: 'Артикул ВБ', value: row => row.article },
+          { key: 'title', title: 'Товар', value: row => row.title },
+          { key: 'available', title: 'Доступно, шт.', numeric: true, value: row => row.available },
+          { key: 'acceptance', title: 'На приёмке, шт.', numeric: true, value: row => row.acceptance },
+          { key: 'daily', title: 'Выкупов в день', numeric: true, value: row => row.daily, render: row => formatField(row.daily) },
+          { key: 'need', title: 'Пополнить, шт.', numeric: true, value: row => row.need },
+        ]} />}
+        {shop.rows && !rows.length && <p>{valid ? 'По доступным данным потребность в пополнении не выявлена.' : 'Проверьте количество дней.'}</p>}
+      </section>;
+    })}
   </div>;
 }
 
@@ -322,6 +374,7 @@ export default function Inventory() {
   const section = query.get('section') ?? (region || article ? 'supplies' : window.location.hash.slice(11));
   const selectedSection = sections.find(([id]) => id === 'inventory-' + section)?.[0];
   const [stores, setStores] = useState<{ id: number; storeName: string; marketplace: string }[]>([]);
+  const selectedMarket = stores.find(item => String(item.id) === store)?.marketplace;
   const { workspace } = useCollaboration();
   const me = workspace?.members.find(member => member.userId === workspace.currentUserId);
   const finance = me?.canSeeFinance || workspace?.role === 'owner' || workspace?.role === 'admin';
@@ -367,7 +420,8 @@ export default function Inventory() {
     </section>}
     {selectedSection === "inventory-supplies" && <section className="card" id="inventory-supplies">
       <h2>Поставки</h2>
-      <FboReplenishment store={store} region={region} article={article} />
+      {selectedMarket !== 'wildberries' && <FboReplenishment store={store} region={region} article={article} />}
+      {selectedMarket !== 'ozon' && <WbReplenishment store={store} article={article} />}
       <ExpandReport source="supplies" store={store} />
       <WbSupplyDrafts key={store} stores={stores.filter(item => item.marketplace === 'wildberries' && (!store || String(item.id) === store))}
         canEdit={workspace?.role === 'owner' || workspace?.role === 'admin'} />
