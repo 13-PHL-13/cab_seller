@@ -85,6 +85,12 @@ export async function ensureCollaborationSchema():Promise<void>{
      PRIMARY KEY(connection_id,campaign_id)
    );
    ALTER TABLE ozon_campaign_schedules ADD COLUMN IF NOT EXISTS early_start boolean NOT NULL DEFAULT false;
+   ALTER TABLE ozon_campaign_schedules ADD COLUMN IF NOT EXISTS early_start_minutes smallint CHECK (early_start_minutes IN (0,15,30,45));
+   ALTER TABLE wb_campaign_schedules ADD COLUMN IF NOT EXISTS enabled boolean NOT NULL DEFAULT false;
+   ALTER TABLE wb_campaign_schedules ADD COLUMN IF NOT EXISTS early_start_minutes smallint NOT NULL DEFAULT 0 CHECK (early_start_minutes IN (0,15,30,45));
+   ALTER TABLE wb_campaign_schedules ADD COLUMN IF NOT EXISTS next_at timestamptz NOT NULL DEFAULT now();
+   ALTER TABLE wb_campaign_schedules ADD COLUMN IF NOT EXISTS last_checked_at timestamptz;
+   ALTER TABLE wb_campaign_schedules ADD COLUMN IF NOT EXISTS detail text;
    ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS finished_at timestamptz;
    CREATE TABLE IF NOT EXISTS marketplace_photo_activity (
      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -115,6 +121,7 @@ export async function ensureCollaborationSchema():Promise<void>{
    CREATE INDEX IF NOT EXISTS marketplace_campaign_activity_campaign_idx
      ON marketplace_campaign_activity(connection_id,campaign_id,occurred_at DESC);
    CREATE INDEX IF NOT EXISTS ozon_campaign_schedule_due_idx ON ozon_campaign_schedules(next_at) WHERE enabled;
+   CREATE INDEX IF NOT EXISTS wb_campaign_schedule_due_idx ON wb_campaign_schedules(next_at) WHERE enabled;
    CREATE UNIQUE INDEX IF NOT EXISTS wb_photo_active_idx ON wb_photo_tests (connection_id,nm_id)
      WHERE state IN ('queued','running','review','restoring','applying');
    CREATE INDEX IF NOT EXISTS wb_photo_due_idx ON wb_photo_tests (next_at)

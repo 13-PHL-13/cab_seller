@@ -3,7 +3,8 @@
 .wb-planning h3 { color: #126949; font-weight: 750; padding-top: .35rem; }
 .wb-heat-group { background: #e4f3ea; border: 1px solid #a8d1b9; border-radius: 4px; font: inherit; font-size: .82rem; color: #16543c; }
 .wb-heat-group[aria-pressed="true"] { background: #16634c; color: white; }
-.campaign-start-option { position: relative; width: fit-content; max-width: 100%; }
+.campaign-start-option { position: relative; width: fit-content; max-width: 100%; flex-wrap: wrap; }
+.campaign-start-option select { min-height: 36px; }
 .campaign-start-tooltip {
   position: absolute; z-index: 4; inset-inline-start: 0; top: 100%; padding: 8px 10px;
   width: min(320px, 100%); background: #17392f; color: #fff; border-radius: 8px;

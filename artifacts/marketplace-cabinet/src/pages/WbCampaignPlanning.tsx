@@ -4,13 +4,14 @@ import MarketplaceActivity, { type MarketplaceActivityEvent } from "./Marketplac
 import "./wb-tools.css";
 
 type Plan = { from?: string; to?: string; schedule?: number[] | null; hours?: number[]; updatedAt?: string | null;
-  enabled?: boolean; earlyStart?: boolean; canEnable?: boolean; history?: MarketplaceActivityEvent[]; scheduleDetail?: string | null; lastCheckedAt?: string;
+  enabled?: boolean; earlyMinutes?: number; earlyStart?: boolean; canEnable?: boolean; history?: MarketplaceActivityEvent[]; scheduleDetail?: string | null; lastCheckedAt?: string;
   stale?: boolean; pending?: boolean; detail?: string; missingHours?: number; editable?: boolean; products?: number };
 const days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const hours = Array.from({ length: 24 }, (_, index) => index);
 const everyHour = Array.from({ length: 168 }, (_, index) => index);
 const timeLabel = (hour: number) => String(hour).padStart(2, "0") + ":00";
-const earlyStartHelp = "Для интервала 08:00–09:00 время запуска по расписанию — 07:45 МСК, время остановки — 09:00. Фактическое время зависит от ответа площадки.";
+const startChoices = [{ minutes: 0, label: "По расписанию", example: "08:00" }, { minutes: 15, label: "За 15 минут", example: "07:45" },
+  { minutes: 30, label: "За 30 минут", example: "07:30" }, { minutes: 45, label: "За 45 минут", example: "07:15" }];
 const moscowDateTime = new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short", timeZone: "Europe/Moscow" });
 
 export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }: { storeId: number; campaignId: string; ozon?: boolean }) {
@@ -18,7 +19,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
   const [plan, setPlan] = useState<Plan>();
   const [draft, setDraft] = useState<number[]>();
   const [autoDraft, setAutoDraft] = useState<boolean>();
-  const [earlyDraft, setEarlyDraft] = useState<boolean>();
+  const [earlyDraft, setEarlyDraft] = useState<number>();
   const earlyStartDescription = useId();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -44,7 +45,8 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
   const max = Math.max(1, ...counts ?? []);
   const selected = draft ?? plan?.schedule ?? [];
   const enabled = autoDraft ?? plan?.enabled ?? false;
-  const earlyStart = earlyDraft ?? plan?.earlyStart ?? false;
+  const earlyMinutes = earlyDraft ?? plan?.earlyMinutes ?? (plan?.earlyStart ? 15 : 0);
+  const exampleStart = startChoices.find(choice => choice.minutes === earlyMinutes)?.example ?? "08:00";
   const selectedSet = new Set(selected);
   const toggleSlots = (slots: number[]) => {
     const next = new Set(selectedSet);
@@ -61,10 +63,10 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
     setFeedback("");
     setError("");
     try {
-      const result = await workspaceRequest<Plan>(path, { method: "PUT", body: JSON.stringify({ hours: selected, ...(ozon ? { enabled, earlyStart } : {}) }) });
+      const result = await workspaceRequest<Plan>(path, { method: "PUT", body: JSON.stringify({ hours: selected, enabled, earlyMinutes }) });
       if (!result.schedule) throw new Error(result.detail ?? "Не удалось подтвердить сохранение расписания.");
-      setPlan(previous => ({ ...previous, schedule: result.schedule, updatedAt: result.updatedAt,
-        ...(ozon ? { enabled: result.enabled, earlyStart: result.earlyStart, scheduleDetail: result.scheduleDetail } : {}) }));
+      setPlan(previous => ({ ...previous, schedule: result.schedule, updatedAt: result.updatedAt, earlyMinutes: result.earlyMinutes,
+        enabled: result.enabled, earlyStart: result.earlyStart, scheduleDetail: result.scheduleDetail }));
       setDraft(undefined);
       setAutoDraft(undefined);
       setEarlyDraft(undefined);
@@ -92,20 +94,22 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
     {!!plan?.missingHours && <p className="card-sub">Без указанного часа заказа · {plan.missingHours} шт.</p>}
     {plan && Object.hasOwn(plan, "schedule") && <>
       <h3>Расписание показов</h3>
-      <p className="card-sub">{ozon && plan.canEnable
-        ? "Московское время. Сервис запускает и приостанавливает кампанию по расписанию. После перезапуска он проверяет, должна ли кампания сейчас работать. Ручной запуск или пауза в Навигаторе выключает автоуправление."
-        : "Московское время · Для этой кампании расписание сохраняется как план."}</p>
-      {ozon && <>
-        <p className="card-sub" role="status">{plan.enabled ? "Автоуправление включено" : "Автоуправление выключено"}{plan.scheduleDetail ? " · " + plan.scheduleDetail : ""}</p>
-        {plan.lastCheckedAt && <p className="card-sub">Последняя сверка · {moscowDateTime.format(new Date(plan.lastCheckedAt))} МСК</p>}
-        {plan.editable && <label className="wb-photo-check"><input type="checkbox" checked={enabled}
-          disabled={busy || (!plan.canEnable && !enabled)} onChange={event => setAutoDraft(event.target.checked)} /> Автоматически запускать и приостанавливать кампанию</label>}
-      </>}
-      {ozon && (plan.canEnable || earlyStart) && <label className="wb-photo-check campaign-start-option">
-        <input type="checkbox" checked={earlyStart} aria-describedby={earlyStartDescription}
-          disabled={busy || !plan.editable || !plan.canEnable} onChange={event => setEarlyDraft(event.target.checked)} />
-        <span>Запускать за 15 минут до выбранного времени</span>
-        <span className="campaign-start-tooltip" id={earlyStartDescription} role="tooltip">{earlyStartHelp}</span>
+      <p className="card-sub">{plan.canEnable
+        ? "Московское время. Сервис запускает и приостанавливает кампанию по расписанию. Ручной запуск или пауза в Навигаторе выключает автоуправление."
+        : "Московское время · Для этой кампании расписание сейчас доступно как план."}</p>
+      <p className="card-sub" role="status">{plan.enabled ? "Автоуправление включено" : "Автоуправление выключено"}{plan.scheduleDetail ? " · " + plan.scheduleDetail : ""}</p>
+      {plan.lastCheckedAt && <p className="card-sub">Последняя сверка · {moscowDateTime.format(new Date(plan.lastCheckedAt))} МСК</p>}
+      {plan.editable && <label className="wb-photo-check"><input type="checkbox" checked={enabled}
+        disabled={busy || (!plan.canEnable && !enabled)} onChange={event => setAutoDraft(event.target.checked)} /> Автоматически запускать и приостанавливать кампанию</label>}
+      {(plan.canEnable || earlyMinutes > 0) && <label className="wb-photo-check campaign-start-option">
+        <span>Время запуска</span>
+        <select value={earlyMinutes} aria-describedby={earlyStartDescription} disabled={busy || !plan.editable || !plan.canEnable}
+          onChange={event => setEarlyDraft(Number(event.target.value))}>
+          {startChoices.map(choice => <option key={choice.minutes} value={choice.minutes}>{choice.label}</option>)}
+        </select>
+        <span className="campaign-start-tooltip" id={earlyStartDescription} role="tooltip">
+          Для интервала 08:00–09:00 запуск запланирован на {exampleStart} МСК, пауза — на 09:00. Обе команды зависят от доступности API площадки.
+        </span>
       </label>}
       {plan.editable && <div className="header-actions">
         <button type="button" className="btn btn-outline" onClick={() => setDraft(everyHour)}>Все часы</button>
@@ -127,7 +131,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
       </HeatGrid>
       <div className="header-actions">
         {plan.editable && <button type="button" className="btn btn-primary" onClick={() => void save()}
-          disabled={(!draft && autoDraft === undefined && earlyDraft === undefined) || busy || (ozon && enabled && (!selected.length || !plan.canEnable))}>Сохранить расписание</button>}
+          disabled={(!draft && autoDraft === undefined && earlyDraft === undefined) || busy || (enabled && (!selected.length || !plan.canEnable))}>Сохранить расписание</button>}
         <span className="card-sub">Выбрано {selected.length} ч. из 168</span>
         {counts && <span className="card-sub">
           В выбранные часы · {selected.reduce((sum, cell) => sum + (counts[cell] ?? 0), 0)} из {counts.reduce((sum, value) => sum + value, 0)} заказано, шт.

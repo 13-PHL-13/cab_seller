@@ -709,6 +709,10 @@ export function ozonBudgetMode(campaign: Campaign): 'daily' | 'weekly' {
   return value('Дневной бюджет') > 0 && value('Недельный бюджет') === 0 ? 'daily' : 'weekly';
 }
 
+export function wbCampaignStatusCommand(campaignId: string, command: 'start' | 'pause' | 'stop'): CampaignRequest | null {
+  return wbId(campaignId) === null ? null : { path: '/adv/v0/' + command + '?id=' + campaignId, method: 'GET' };
+}
+
 export function campaignCommand(platform: 'ozon' | 'wildberries', value: unknown, campaign?: Campaign): CampaignRequest | null {
   const input = record(value);
   const command = text(input.command);
@@ -746,7 +750,7 @@ export function campaignCommand(platform: 'ozon' | 'wildberries', value: unknown
     if (command === 'budget' && budget && /^\d{1,12}$/.test(text(input.amount)) && [0, 1, 3].includes(Number(input.funding))) {
       return { path: '/adv/v1/budget/deposit?id=' + id, method: 'POST', body: { sum: budget, type: Number(input.funding), return: true } };
     }
-    if (command === 'start' || command === 'pause' || command === 'stop') return { path: '/adv/v0/' + command + '?id=' + id, method: 'GET' };
+    if (command === 'start' || command === 'pause' || command === 'stop') return wbCampaignStatusCommand(id, command);
     if (command === 'daily-limit') {
       const limit = campaignMoney(input.amount, 100);
       if (input.enabled === 'off') return { path: '/api/advert/v0/daily-limits', method: 'PUT', body: { advertIds: [advertId], enabled: false } };

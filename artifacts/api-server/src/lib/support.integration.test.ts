@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
-test('support registry and temporary screens enforce account access in PostgreSQL', { skip: !process.env.TEST_DATABASE_URL }, async () => {
+test('support registry and temporary screens enforce account access in PostgreSQL', { skip: !process.env.TEST_DATABASE_URL }, async t => {
   const url = new URL(process.env.TEST_DATABASE_URL!);
   assert.ok(['localhost', '127.0.0.1'].includes(url.hostname) && url.pathname === '/marketplace_sync_test');
   const schema = 'support_test_' + randomUUID().replaceAll('-', '');
@@ -19,6 +19,9 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   const { default: workspaceRouter } = await import('../routes/workspace.ts');
   const { ensureCollaborationSchema } = await import('./collaboration-schema.ts');
   const { campaignActivity, observeCampaignActivity, recordCampaignCommand } = await import('./campaign-activity.ts');
+  const { runDueCampaignSchedules } = await import('./campaign-schedule.ts');
+  const { moscowHourSlot } = await import('./wb-campaign-planning.ts');
+  const { encryptCredentials } = await import('./marketplace-credentials.ts');
   const host = express();
   host.use('/api', supportRouter);
   host.use('/api', express.json(), workspaceRouter);
@@ -60,9 +63,11 @@ test('support registry and temporary screens enforce account access in PostgreSQ
         accepted_at timestamptz, revoked_at timestamptz, created_by uuid NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE company_tasks (id uuid PRIMARY KEY, status text);
       CREATE TABLE ai_conversations (id uuid PRIMARY KEY);
-      CREATE TABLE marketplace_connections (id serial PRIMARY KEY, company_id uuid NOT NULL,
-        marketplace text NOT NULL, store_name text NOT NULL, last_sync_at timestamptz);
+      CREATE TABLE marketplace_connections (id serial PRIMARY KEY, company_id uuid NOT NULL, owner_id text NOT NULL DEFAULT 'fixture',
+        marketplace text NOT NULL, store_name text NOT NULL, credentials_ciphertext text NOT NULL DEFAULT '',
+        last_sync_at timestamptz, analytics_retry_at timestamptz, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());
       CREATE TABLE marketplace_sync_jobs (connection_id integer, kind text, state text, last_error text, next_attempt_at timestamptz);
+      CREATE TABLE marketplace_sync_budgets (id text PRIMARY KEY, next_allowed_at timestamptz NOT NULL DEFAULT now());
     `);
     await ensureSupportSchema();
     await ensureSupportSchema();
@@ -257,6 +262,55 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     assert.equal((await patch('client-fixture', { companyId: company, requestId: declinedId, decision: 'declined', resolution: 'Доступ пока не требуется.' })).status, 204);
     assert.equal((await requestsFor('outsider-fixture')).find(item => item.id === declinedId)?.status, 'declined');
     assert.equal((await currentAccess()).canSeeFinance, false);
+
+    await t.test('WB scheduler starts and pauses campaigns under shared request limits', async scheduleTest => {
+      await pool.query('ALTER TABLE marketplace_sync_jobs ADD COLUMN revision text, ADD COLUMN generation timestamptz');
+      const encryptedWb = encryptCredentials({ apiKey: 'schedule-test-fixture' });
+      const { rows: [wbStore] } = await pool.query(`
+        INSERT INTO marketplace_connections(company_id,marketplace,store_name,credentials_ciphertext)
+        VALUES($1,'wildberries','Расписание ВБ',$2) RETURNING id
+      `, [company, encryptedWb]);
+      // Existing plans keep their hours and require an explicit opt-in.
+      await pool.query("INSERT INTO wb_campaign_schedules(connection_id,campaign_id,hours) VALUES($1,'601',ARRAY[8]::smallint[])", [wbStore.id]);
+      const readWbSchedule = async (id: string) => (await pool.query(
+        'SELECT enabled,early_start_minutes,detail FROM wb_campaign_schedules WHERE connection_id=$1 AND campaign_id=$2', [wbStore.id, id])).rows[0];
+      assert.deepEqual(await readWbSchedule('601'), { enabled: false, early_start_minutes: 0, detail: null });
+      await pool.query("UPDATE wb_campaign_schedules SET enabled=true,hours=$2,early_start_minutes=45,next_at=now()-interval '2 seconds' WHERE connection_id=$1 AND campaign_id='601'",
+        [wbStore.id, Array.from({ length: 168 }, (_, index) => index)]);
+      await pool.query("INSERT INTO wb_campaign_schedules(connection_id,campaign_id,hours,enabled,next_at) SELECT $1,'602',hours,true,now()-interval '1 second' FROM wb_campaign_schedules WHERE connection_id=$1 AND campaign_id='601'", [wbStore.id]);
+      const commands: string[] = [];
+      let wbStatus = 11;
+      const wbFetch = scheduleTest.mock.method(globalThis, 'fetch', async (request: string) => {
+        const provider = new URL(request);
+        assert.equal(provider.origin, 'https://advert-api.wildberries.ru');
+        commands.push(provider.pathname + provider.search);
+        if (provider.pathname === '/adv/v1/promotion/count') return Response.json({
+          adverts: [{ status: wbStatus, advert_list: [{ advertId: 601 }] }, { status: 11, advert_list: [{ advertId: 602 }] }],
+        });
+        assert.equal(provider.searchParams.get('id'), '601');
+        if (provider.pathname === '/adv/v0/start') wbStatus = 9;
+        else if (provider.pathname === '/adv/v0/pause') wbStatus = 11;
+        else throw new Error('Unexpected fixture command');
+        return new Response(null, { status: 200 });
+      });
+      try {
+        await runDueCampaignSchedules('wildberries');
+        assert.deepEqual(commands, ['/adv/v1/promotion/count', '/adv/v0/start?id=601']);
+        assert.match((await readWbSchedule('602')).detail, /Ждём доступ/);
+        assert.ok((await campaignActivity(wbStore.id, '601')).some(row => row.kind === 'campaign-command' && row.value === 'start'));
+        await pool.query("UPDATE wb_campaign_schedules SET next_at=now() WHERE connection_id=$1 AND campaign_id='601'", [wbStore.id]);
+        await runDueCampaignSchedules('wildberries');
+        assert.equal(commands.length, 2);
+        await pool.query("UPDATE marketplace_sync_budgets SET next_allowed_at=now()");
+        const outsideHours = (moscowHourSlot(new Date()) + 12) % 168;
+        await pool.query("UPDATE wb_campaign_schedules SET hours=ARRAY[$2::smallint],next_at=now() WHERE connection_id=$1 AND campaign_id='601'", [wbStore.id, outsideHours]);
+        await runDueCampaignSchedules('wildberries');
+        assert.deepEqual(commands.slice(2), ['/adv/v1/promotion/count', '/adv/v0/pause?id=601']);
+        const wbEvents = await campaignActivity(wbStore.id, '601');
+        assert.ok(wbEvents.some(row => row.kind === 'campaign-state' && row.value === 'running'));
+        assert.ok(wbEvents.some(row => row.kind === 'campaign-command' && row.value === 'pause'));
+      } finally { wbFetch.mock.restore(); }
+    });
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
