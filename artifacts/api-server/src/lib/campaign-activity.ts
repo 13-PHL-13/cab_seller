@@ -16,6 +16,15 @@ export async function recordCampaignCommand(connectionId: number, campaignId: st
   `, [connectionId, campaignId, action, result.requestedAt, source, result.accepted]);
 }
 
+export async function lastAcceptedCampaignCommand(connectionId: number, campaignId: string, since: Date) {
+  const { rows: [row] } = await pool.query<{ value: CampaignTimeCommand; source: 'manual' | 'schedule' }>(`
+    SELECT value,source FROM marketplace_campaign_activity
+    WHERE connection_id=$1 AND campaign_id=$2 AND kind='campaign-command' AND accepted AND occurred_at >= $3
+    ORDER BY occurred_at DESC,id DESC LIMIT 1
+  `, [connectionId, campaignId, since]);
+  return row;
+}
+
 export async function observeCampaignActivity(connectionId: number, platform: string, campaigns: CampaignObservation[]) {
   const states = campaigns.flatMap(campaign => {
     const state = campaignActivityState(platform, campaign.status);

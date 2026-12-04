@@ -1,6 +1,6 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { BarChart3, Boxes, MessagesSquare, Wallet } from "lucide-react";
+import { PublicCabinetLanding } from "@/components/PublicCabinetLanding";
 import App from "./App";
 import { BrandLogo } from "@/components/Logo";
 import { ErrorBoundary } from "@/components/error-boundary";
@@ -8,13 +8,6 @@ import "./index.css";
 
 type User = { id: string; email: string };
 type AuthMode = "login" | "register" | "forgot";
-
-const cabinetFeatures = [
-  { title: "Продажи и продвижение", description: "Сравнивайте заказы по магазинам и товарам, смотрите расходы и ДРР рекламных кампаний.", icon: BarChart3 },
-  { title: "Финансы", description: "Смотрите выручку и расходы по магазинам, разбирайте начисления и считайте себестоимость.", icon: Wallet },
-  { title: "Товары и запасы", description: "Работайте с каталогом и ценами, проверяйте остатки и планируйте пополнение.", icon: Boxes },
-  { title: "Покупатели и команда", description: "Открывайте отзывы, вопросы и чаты. Назначайте поручения из рабочих разделов.", icon: MessagesSquare },
-];
 
 function AuthScreen({ onAuthenticated, showOverview }: { onAuthenticated: (user: User) => void; showOverview: boolean }) {
   const [mode, setMode] = useState<AuthMode>("login");
@@ -24,6 +17,7 @@ function AuthScreen({ onAuthenticated, showOverview }: { onAuthenticated: (user:
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [invitingCompany, setInvitingCompany] = useState("");
+  const formRef = useRef<HTMLFormElement>(null);
   useEffect(() => {
     if (window.location.pathname !== "/invitations/accept") return;
     const token = new URLSearchParams(window.location.search).get("token");
@@ -63,15 +57,15 @@ function AuthScreen({ onAuthenticated, showOverview }: { onAuthenticated: (user:
     setMessage("");
   }
 
+  function openForm(next: "login" | "register") {
+    if (busy) return;
+    changeMode(next);
+    formRef.current?.scrollIntoView({ block: "start" });
+    formRef.current?.querySelector("input")?.focus({ preventScroll: true });
+  }
+
   const title = mode === "login" ? "Вход в кабинет" : mode === "register" ? "Регистрация" : "Восстановление пароля";
-  return <main className={showOverview ? "public-cabinet" : "public-cabinet public-cabinet-auth-only"}>
-    <header className="public-cabinet-brand"><BrandLogo width={230} /></header>
-    <div className="public-cabinet-hero">
-      {showOverview && <section className="public-cabinet-intro">
-        <h1>Управляйте магазинами Ozon и Wildberries из одного кабинета</h1>
-        <p>Подключите магазины и смотрите, что заказывают, сколько выручки приносят продажи и какие товары пора пополнить.</p>
-      </section>}
-      <form className="public-cabinet-form" aria-labelledby="cabinet-auth-title" onSubmit={submit}>
+  const form = <form id="cabinet-auth" ref={formRef} className="public-cabinet-form" aria-labelledby="cabinet-auth-title" onSubmit={submit}>
         {showOverview ? <h2 id="cabinet-auth-title">{title}</h2> : <h1 id="cabinet-auth-title">{title}</h1>}
         {invitingCompany && <p>Вас приглашают в компанию «{invitingCompany}». Войдите или зарегистрируйтесь на адрес, на который пришло приглашение.</p>}
         {mode !== "forgot" && <div className="public-cabinet-auth-switch" aria-label="Вход и регистрация" role="group">
@@ -86,16 +80,12 @@ function AuthScreen({ onAuthenticated, showOverview }: { onAuthenticated: (user:
         {message && <p className="public-cabinet-form-success" role="status">{message}</p>}
         <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? "Подождите…" : mode === "login" ? "Войти в кабинет" : mode === "forgot" ? "Отправить инструкцию" : "Создать аккаунт"}</button>
         {mode !== "register" && <button type="button" className="public-cabinet-auth-link" disabled={busy} onClick={() => changeMode(mode === "forgot" ? "login" : "forgot")}>{mode === "forgot" ? "Вернуться ко входу" : "Забыли пароль?"}</button>}
-      </form>
-    </div>
-    {showOverview && <section className="public-cabinet-features" aria-labelledby="cabinet-features-title">
-      <h2 id="cabinet-features-title">Что можно делать в кабинете</h2>
-      <ul>{cabinetFeatures.map(({ title, description, icon: Icon }) => <li key={title}>
-        <Icon size={21} aria-hidden="true" />
-        <h3>{title}</h3>
-        <p>{description}</p>
-      </li>)}</ul>
-    </section>}
+  </form>;
+
+  if (showOverview) return <PublicCabinetLanding authForm={form} authBusy={busy} openForm={openForm} />;
+  return <main className="public-cabinet public-cabinet-auth-only">
+    <header className="public-cabinet-brand"><BrandLogo width={230} /></header>
+    <div className="public-cabinet-hero">{form}</div>
   </main>;
 }
 

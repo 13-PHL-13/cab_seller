@@ -41,15 +41,32 @@ export function campaignEarlyMinutes(value: unknown): CampaignEarlyMinutes | und
 
 export function campaignScheduleTiming(hours: readonly number[], earlyMinutes: CampaignEarlyMinutes, now = Date.now()) {
   const hour = 3_600_000;
-  const nextHour = Math.floor(now / hour) * hour + hour;
-  const active = hours.includes(moscowHourSlot(new Date(now)));
-  const upcoming = hours.includes(moscowHourSlot(new Date(nextHour)));
-  const earlyBoundary = nextHour - earlyMinutes * 60_000;
-  const opensEarly = earlyMinutes > 0 && upcoming && !active;
-  return {
-    scheduled: active || (opensEarly && now >= earlyBoundary),
-    nextAt: opensEarly && now < earlyBoundary ? earlyBoundary : nextHour,
-  };
+  const anchor = Math.floor(now / hour) * hour;
+  const weekSlots = 168;
+  const chosen = new Set(hours.filter(slot => Number.isInteger(slot) && slot >= 0 && slot < weekSlots));
+  if (chosen.size === 0 || chosen.size === weekSlots) {
+    // An uninterrupted weekly schedule has no switching boundary.
+    return { scheduled: chosen.size === weekSlots, since: null, nextAt: anchor + 24 * hour };
+  }
+  const current = moscowHourSlot(new Date(now));
+  const selected = (offset: number) => chosen.has((current + offset + weekSlots) % weekSlots);
+  const early = earlyMinutes * 60_000;
+  const startAt = (offset: number) => anchor + offset * hour - early;
+  const scheduled = selected(0) || (selected(1) && now >= startAt(1));
+
+  if (scheduled) {
+    let first = selected(0) ? 0 : 1;
+    let after = first + 1;
+    while (selected(first - 1)) first--;
+    while (selected(after)) after++;
+    return { scheduled, since: startAt(first), nextAt: anchor + after * hour };
+  }
+
+  let next = 1;
+  let previous = -1;
+  while (!selected(next)) next++;
+  while (!selected(previous)) previous--;
+  return { scheduled, since: anchor + (previous + 1) * hour, nextAt: startAt(next) };
 }
 
 const wbStates: Record<string, string> = { '4': 'ready', '9': 'running', '11': 'paused', '7': 'ended', '8': 'ended', '-1': 'ended' };

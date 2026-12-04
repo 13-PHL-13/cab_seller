@@ -59,38 +59,12 @@ input, select, textarea { font-family: inherit; }
   background: linear-gradient(145deg, #eaf4ee 0%, #f8fbf9 45%, #fff 82%);
 }
 
-.public-cabinet-brand, .public-cabinet-hero, .public-cabinet-features {
-  max-width: 1160px;
+.public-cabinet-auth-only :is(.public-cabinet-brand, .public-cabinet-hero) {
+  max-width: 400px;
   margin-inline: auto;
 }
-
 .public-cabinet-brand img { mix-blend-mode: multiply; }
-
-.public-cabinet-hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
-  align-items: center;
-  gap: clamp(26px, 6vw, 96px);
-  margin-block: clamp(28px, 5vw, 72px);
-}
-
-.public-cabinet-intro h1 {
-  margin: 0;
-  max-width: 17ch;
-  color: #102e26;
-  font-size: clamp(2rem, 4.4vw, 4rem);
-  font-weight: 780;
-  line-height: 1.08;
-  letter-spacing: -.045em;
-  text-wrap: balance;
-}
-
-.public-cabinet-intro > p {
-  max-width: 45ch;
-  margin: 18px 0 0;
-  color: #405951;
-  font-size: clamp(1rem, 1.6vw, 1.2rem);
-}
+.public-cabinet-hero { margin-block: clamp(28px, 5vw, 72px); }
 
 .public-cabinet-form {
   display: grid;
@@ -155,39 +129,6 @@ input, select, textarea { font-family: inherit; }
   color: var(--brand-strong);
   text-decoration: underline;
   text-underline-offset: .18em;
-}
-
-.public-cabinet-features h2 { margin: 0 0 16px; font-size: 1.28rem; font-weight: 750; }
-.public-cabinet-features ul {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.public-cabinet-features li {
-  padding: 18px;
-  border: 1px solid #d6e4dd;
-  border-radius: var(--radius);
-  background: var(--card);
-}
-
-.public-cabinet-features li svg { color: var(--brand); }
-.public-cabinet-features h3 { margin: 9px 0 4px; font-size: 1rem; font-weight: 750; }
-.public-cabinet-features p { margin: 0; color: #405951; }
-.public-cabinet-auth-only :is(.public-cabinet-brand, .public-cabinet-hero) { max-width: 400px; }
-.public-cabinet-auth-only .public-cabinet-hero { grid-template-columns: minmax(0, 1fr); }
-
-@media (max-width: 760px) {
-  .public-cabinet-hero { grid-template-columns: minmax(0, 1fr); }
-  .public-cabinet-form { width: min(100%, 460px); }
-  .public-cabinet-features ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
-@media (max-width: 400px) {
-  .public-cabinet-features ul { grid-template-columns: minmax(0, 1fr); }
 }
 
 .chart-value-label {

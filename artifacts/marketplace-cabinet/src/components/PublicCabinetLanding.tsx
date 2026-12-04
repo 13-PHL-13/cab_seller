@@ -1,0 +1,111 @@
+import { useState, type ReactNode } from "react";
+import { ArrowRight, BarChart3, Boxes, CalendarClock, Image, MessagesSquare, Users } from "lucide-react";
+import { BrandLogo } from "@/components/Logo";
+import "./public-cabinet-landing.css";
+
+const features = [
+  { title: "Продажи и финансы", icon: BarChart3, description: "Сравнивайте заказы, выручку и расходы по магазинам. Смотрите начисления, возвраты и выплаты площадок." },
+  { title: "Реклама по расписанию", icon: CalendarClock, description: "Смотрите, в какие дни и часы заказывают товары кампании. Настраивайте расписание и проверяйте фактические переключения в журнале." },
+  { title: "Тест главного фото", icon: Image, description: "Сравнивайте два варианта главного фото на Ozon и ВБ по показам, переходам и CTR, когда эти данные доступны для товара." },
+  { title: "Товары, цены и остатки", icon: Boxes, description: "Открывайте карточки подключённых магазинов, меняйте цены продавца и следите за остатками и минимальными ценами." },
+  { title: "Отзывы и чаты", icon: MessagesSquare, description: "Читайте отзывы и сообщения покупателей. Для отзывов с оценкой 5 на ВБ можно настроить автоответы." },
+  { title: "Доступ и поручения", icon: Users, description: "Приглашайте сотрудников, выдавайте доступ к нужным разделам и ставьте поручения прямо из кабинета." },
+];
+
+const leadOptions = [
+  { minutes: 0, label: "Вовремя", start: "08:00" },
+  { minutes: 15, label: "За 15 мин", start: "07:45" },
+  { minutes: 30, label: "За 30 мин", start: "07:30" },
+  { minutes: 45, label: "За 45 мин", start: "07:15" },
+];
+
+function SchedulePreview() {
+  const [lead, setLead] = useState(leadOptions[2]);
+
+  return (
+    <section className="landing-schedule" aria-labelledby="landing-schedule-title">
+      <header className="landing-schedule-head">
+        <div>
+          <p>Пример · время Москвы</p>
+          <h2 id="landing-schedule-title">Расписание рекламы</h2>
+        </div>
+        <CalendarClock size={24} aria-hidden="true" />
+      </header>
+      <div className="landing-schedule-controls" role="group" aria-label="Когда запустить рекламу">
+        {leadOptions.map(option => (
+          <button key={option.minutes} type="button" aria-pressed={option.minutes === lead.minutes} onClick={() => setLead(option)}>
+            {option.label}
+          </button>
+        ))}
+      </div>
+      <div className="landing-schedule-track">
+        <div className="landing-schedule-slots" aria-label="Выбранные часы с 08:00 до 11:00">
+          <span>08–09</span><span>09–10</span><span>10–11</span>
+        </div>
+      </div>
+      <dl className="landing-schedule-summary" aria-live="polite">
+        <div><dt>Запуск</dt><dd>{lead.start}</dd></div>
+        <div><dt>Пауза</dt><dd>11:00</dd></div>
+      </dl>
+      <p className="landing-schedule-note">Один запуск на все три часа.</p>
+    </section>
+  );
+}
+
+export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
+  authForm: ReactNode;
+  authBusy: boolean;
+  openForm: (mode: "login" | "register") => void;
+}) {
+  return (
+    <main className="cabinet-landing">
+      <header className="landing-wrap landing-nav">
+        <a href="/" className="landing-brand"><BrandLogo width={218} /></a>
+        <nav aria-label="Главная страница">
+          <a href="#cabinet-features">Возможности</a>
+          <a href="#cabinet-connect">Как подключиться</a>
+        </nav>
+        <button type="button" className="landing-sign-in" aria-controls="cabinet-auth" disabled={authBusy} onClick={() => openForm("login")}>Войти</button>
+      </header>
+      <div className="landing-wrap">
+        <section className="cabinet-landing-hero" aria-labelledby="landing-hero-title">
+          <div className="landing-hero-copy">
+            <h1 id="landing-hero-title">Магазины Ozon и Wildberries в одном кабинете</h1>
+            <p>Сравнивайте продажи и расходы, управляйте рекламой по расписанию и следите за товарами и остатками.</p>
+            <div className="landing-hero-actions">
+              <button type="button" aria-controls="cabinet-auth" disabled={authBusy} onClick={() => openForm("register")}>
+                Создать аккаунт <ArrowRight size={18} aria-hidden="true" />
+              </button>
+              <a href="#cabinet-features">Посмотреть возможности</a>
+            </div>
+          </div>
+          <SchedulePreview />
+        </section>
+        <section className="landing-features" id="cabinet-features" aria-labelledby="landing-features-title">
+          <h2 id="landing-features-title">Что можно делать в кабинете</h2>
+          <div className="landing-feature-grid">
+            {features.map(({ title, icon: Icon, description }) => (
+              <article key={title}>
+                <Icon size={24} strokeWidth={1.75} aria-hidden="true" />
+                <h3>{title}</h3>
+                <p>{description}</p>
+              </article>
+            ))}
+          </div>
+          <p className="landing-availability">Расписание доступно для кампаний, которые площадка позволяет запускать и останавливать через API.</p>
+        </section>
+        <section className="landing-connect" id="cabinet-connect" aria-labelledby="landing-connect-title">
+          <div>
+            <h2 id="landing-connect-title">Как подключить магазин</h2>
+            <ol>
+              <li>Создайте аккаунт и подтвердите почту.</li>
+              <li>Добавьте магазин в разделе «Подключения API».</li>
+              <li>Откройте дашборд после первой загрузки данных.</li>
+            </ol>
+          </div>
+          {authForm}
+        </section>
+      </div>
+    </main>
+  );
+}

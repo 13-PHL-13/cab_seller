@@ -147,17 +147,39 @@ test('early-start choices retain the end of the slot and work across midnight', 
   const time = (value: string) => Date.parse('2026-12-07T' + value + ':00+03:00');
   for (const [minutes, before, start] of [[15, '07:44', '07:45'], [30, '07:29', '07:30'], [45, '07:14', '07:15']] as const) {
     assert.equal(campaignEarlyMinutes(minutes), minutes);
-    assert.deepEqual(campaignScheduleTiming([8], minutes, time(before)), { scheduled: false, nextAt: time(start) });
-    assert.deepEqual(campaignScheduleTiming([8], minutes, time(start)), { scheduled: true, nextAt: time('08:00') });
+    assert.equal(campaignScheduleTiming([8], minutes, time(before)).nextAt, time(start));
+    assert.equal(campaignScheduleTiming([8], minutes, time(before)).scheduled, false);
+    assert.deepEqual(campaignScheduleTiming([8], minutes, time(start)), { scheduled: true, since: time(start), nextAt: time('09:00') });
     assert.equal(campaignScheduleTiming([8], minutes, time('08:59')).scheduled, true);
     assert.equal(campaignScheduleTiming([8], minutes, time('09:00')).scheduled, false);
   }
   for (const value of [-15, 20, 60, '15', null, true]) assert.equal(campaignEarlyMinutes(value), undefined);
   assert.equal(campaignEarlyMinutes(0), 0);
-  assert.deepEqual(campaignScheduleTiming([8], 0, time('07:45')), { scheduled: false, nextAt: time('08:00') });
-  assert.deepEqual(campaignScheduleTiming([8, 9], 45, time('08:44')), { scheduled: true, nextAt: time('09:00') });
+  assert.equal(campaignScheduleTiming([8], 0, time('07:45')).nextAt, time('08:00'));
+  assert.deepEqual(campaignScheduleTiming([8, 9], 45, time('08:44')), { scheduled: true, since: time('07:15'), nextAt: time('10:00') });
   assert.equal(campaignScheduleTiming([0], 45, Date.parse('2026-12-06T23:15:00+03:00')).scheduled, true);
   assert.equal(campaignScheduleTiming([], 45, time('07:45')).scheduled, false);
+});
+
+test('touching slots form one campaign interval with a single start and a single pause', () => {
+  const time = (value: string) => Date.parse('2026-12-07T' + value + ':00+03:00');
+  for (const current of ['07:30', '08:00', '08:30', '09:00', '09:30', '10:00', '10:30', '10:59']) {
+    assert.deepEqual(campaignScheduleTiming([8, 9, 10], 30, time(current)), {
+      scheduled: true, since: time('07:30'), nextAt: time('11:00'),
+    });
+  }
+  assert.equal(campaignScheduleTiming([8, 9, 10], 30, time('07:29')).nextAt, time('07:30'));
+  assert.equal(campaignScheduleTiming([8, 9, 10], 30, time('11:00')).scheduled, false);
+  assert.deepEqual(campaignScheduleTiming([8, 10], 30, time('09:00')), {
+    scheduled: false, since: time('09:00'), nextAt: time('09:30'),
+  });
+  const wrap = campaignScheduleTiming([167, 0, 1], 15, time('00:00'));
+  assert.equal(wrap.since, Date.parse('2026-12-06T22:45:00+03:00'));
+  assert.equal(wrap.nextAt, time('02:00'));
+  const all = campaignScheduleTiming(Array.from({ length: 168 }, (_, slot) => slot), 45, time('08:00'));
+  assert.equal(all.scheduled, true);
+  assert.equal(all.since, null);
+  assert.ok(all.nextAt > time('11:00'));
 });
 
 test('WB starts ready or paused campaigns and pauses active campaigns', () => {
