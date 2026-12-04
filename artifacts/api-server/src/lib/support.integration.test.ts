@@ -45,7 +45,8 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     await pool.query(`
       CREATE TABLE users (id uuid PRIMARY KEY, email text NOT NULL, status text NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now(), email_verified_at timestamptz, last_login_at timestamptz);
-      CREATE TABLE companies (id uuid PRIMARY KEY, name text NOT NULL);
+      CREATE TABLE companies (id uuid PRIMARY KEY, name text NOT NULL, owner_user_id uuid,
+        created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE sessions (id uuid PRIMARY KEY, user_id uuid NOT NULL, active_company_id uuid,
         token_hash text NOT NULL, expires_at timestamptz NOT NULL, last_seen_at timestamptz DEFAULT now(), created_at timestamptz DEFAULT now());
       CREATE TABLE company_memberships (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, company_id uuid NOT NULL,
@@ -66,7 +67,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     await ensureSupportSchema();
     await ensureCollaborationSchema();
     await ensureCollaborationSchema();
-    await pool.query('INSERT INTO companies VALUES($1,$3),($2,$4)', [company, otherCompany, 'Компания клиента', 'Другая компания']);
+    await pool.query('INSERT INTO companies(id,name) VALUES($1,$3),($2,$4)', [company, otherCompany, 'Компания клиента', 'Другая компания']);
     for (const [id, token, companyId] of [
       [operator, 'operator-fixture', otherCompany],
       [reporter, 'client-fixture', company],
@@ -151,26 +152,75 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     const invite = randomUUID();
     await pool.query(`
       INSERT INTO company_invitations(id,company_id,email,role,sections,store_access,token_hash,expires_at,created_by)
-      VALUES($1,$2,'outsider-fixture@example.invalid','employee','["products"]','["37"]',$3,now()+interval '1 day',$4)
-    `, [invite, company, hashToken('unused-email-link-fixture'), reporter]);
+      VALUES($1,$2,'outsider-fixture@example.invalid','employee','["products"]',$5, $3,now()+interval '1 day',$4)
+    `, [invite, company, hashToken('unused-email-link-fixture'), reporter, JSON.stringify([String(store.id)])]);
     const inboxPath = '/workspace/invitation-inbox';
     const inbox = async (token: string) => await (await request(inboxPath, token)).json() as {
       received: Array<{ id: string }>; notices: Array<{ id: string; memberId: string }>;
     };
     assert.deepEqual((await inbox('operator-fixture')).received, []);
     assert.equal((await inbox('outsider-fixture')).received[0]?.id, invite);
+    const previewPath = inboxPath + '/' + invite + '/access';
+    assert.equal((await request(previewPath, 'operator-fixture')).status, 404);
+    const previewResponse = await request(previewPath, 'outsider-fixture');
+    assert.equal(previewResponse.status, 200);
+    const preview = await previewResponse.json() as { sections: string[]; stores: { id: number }[] };
+    assert.deepEqual(preview.sections, ['products']);
+    assert.deepEqual(preview.stores.map(shop => shop.id), [store.id]);
     assert.equal((await request(inboxPath + '/' + invite + '/accept', 'operator-fixture', { method: 'POST' })).status, 404);
     const attempts = await Promise.all([1, 2].map(() => request(inboxPath + '/' + invite + '/accept', 'outsider-fixture', { method: 'POST' })));
     assert.ok(attempts.every(result => result.status === 200));
     assert.deepEqual((await pool.query(
       'SELECT role,sections,store_access FROM company_memberships WHERE user_id=$1 AND company_id=$2',
-      [outsider, company])).rows, [{ role: 'employee', sections: ['products'], store_access: ['37'] }]);
+      [outsider, company])).rows, [{ role: 'employee', sections: ['products'], store_access: [String(store.id)] }]);
     assert.deepEqual((await inbox('outsider-fixture')).received, []);
     assert.equal((await inbox('client-fixture')).notices[0]?.memberId, outsider);
     assert.equal((await request(inboxPath + '/' + invite + '/seen', 'outsider-fixture', { method: 'POST' })).status, 204);
     assert.equal((await inbox('client-fixture')).notices[0]?.id, invite);
     assert.equal((await request(inboxPath + '/' + invite + '/seen', 'client-fixture', { method: 'POST' })).status, 204);
     assert.deepEqual((await inbox('client-fixture')).notices, []);
+
+    const queue = '/workspace/access-requests';
+    const editor = `/workspace/members/${outsider}/access`;
+    const ask = { method: 'POST', body: JSON.stringify({ companyId: company, reason: 'Нужен доступ к финансовому отчёту.' }) };
+    const created = await request(queue, 'outsider-fixture', ask);
+    assert.equal(created.status, 201);
+    const { id: accessRequestId } = await created.json() as { id: string };
+    assert.equal((await request(queue, 'outsider-fixture', ask)).status, 409);
+    const requestsFor = async (token: string) => (await (await request(queue, token)).json() as {
+      requests: Array<{ id: string; status: string }>;
+    }).requests;
+    assert.deepEqual(await requestsFor('operator-fixture'), []);
+    assert.equal((await requestsFor('client-fixture'))[0]?.id, accessRequestId);
+
+    const currentAccess = async () => {
+      const response = await request('/workspace', 'client-fixture');
+      assert.equal(response.status, 200);
+      const workspace = await response.json() as { members: Array<{ userId: string; accessRevision?: string; canSeeFinance: boolean }> };
+      return workspace.members.find(member => member.userId === outsider)!;
+    };
+    const permissions = { sections: ['products', 'finance'], storeAccess: [String(store.id)], canSeeFinance: true,
+      canEditCogs: false, canApprovePrices: false, canIssueTasks: false };
+    const grant = { companyId: company, revision: (await currentAccess()).accessRevision, requestId: accessRequestId, role: 'employee', permissions };
+    const patch = (token: string, data: object) => request(editor, token, { method: 'PATCH', body: JSON.stringify(data) });
+    assert.equal((await patch('outsider-fixture', grant)).status, 403);
+    assert.equal((await patch('client-fixture', { ...grant, permissions: { ...permissions, storeAccess: ['2147483647'] } })).status, 400);
+    assert.equal((await requestsFor('outsider-fixture'))[0]?.status, 'pending');
+    const decisions = await Promise.all([patch('client-fixture', grant), patch('client-fixture', grant)]);
+    assert.deepEqual(decisions.map(item => item.status).sort(), [204, 409]);
+    assert.equal((await requestsFor('outsider-fixture'))[0]?.status, 'approved');
+    assert.equal((await currentAccess()).canSeeFinance, true);
+    const reduction = { companyId: company, revision: (await currentAccess()).accessRevision, role: 'employee',
+      permissions: { ...permissions, sections: ['products'], canSeeFinance: false } };
+    assert.equal((await patch('client-fixture', reduction)).status, 204);
+    assert.equal((await currentAccess()).canSeeFinance, false);
+
+    const newRequest = await request(queue, 'outsider-fixture', ask);
+    assert.equal(newRequest.status, 201);
+    const { id: declinedId } = await newRequest.json() as { id: string };
+    assert.equal((await patch('client-fixture', { companyId: company, requestId: declinedId, decision: 'declined', resolution: 'Доступ пока не требуется.' })).status, 204);
+    assert.equal((await requestsFor('outsider-fixture')).find(item => item.id === declinedId)?.status, 'declined');
+    assert.equal((await currentAccess()).canSeeFinance, false);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);

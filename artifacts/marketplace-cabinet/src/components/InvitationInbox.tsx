@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { Link } from "wouter";
-import { acceptInboxInvitation, acknowledgeInvitation, getInvitationInbox, switchCompany, type InvitationInbox } from "@/lib/workspace-api";
+import { acceptInboxInvitation, acknowledgeInvitation, getInvitationInbox, getInboxInvitationAccess, switchCompany,
+  type InvitationInbox, type WorkspaceInviteDetails } from "@/lib/workspace-api";
+import { AccessOverview } from "@/components/TeamAccess";
 import "./invitation-inbox.css";
 
 const Inbox = createContext<{ inbox: InvitationInbox | null; loadError: string }>({ inbox: null, loadError: "" });
@@ -70,6 +72,20 @@ export function InvitationLink() {
   return <Link href="/invitations" className="btn">Приглашения{count > 0 ? " · " + count : ""}</Link>;
 }
 
+function InvitationAccess({ id }: { id: string }) {
+  const [access, setAccess] = useState<WorkspaceInviteDetails>();
+  const [error, setError] = useState("");
+  return <details onToggle={event => {
+    if (!event.currentTarget.open || access) return;
+    setError("");
+    void getInboxInvitationAccess(id).then(setAccess).catch(reason => setError(reason.message));
+  }}>
+    <summary>Какой доступ вы получите</summary>
+    {access ? <AccessOverview access={access} stores={access.stores} compact /> :
+      <p role={error ? "alert" : "status"}>{error || "Проверяем права из приглашения…"}</p>}
+  </details>;
+}
+
 export function ReceivedInvitations({ compact = false }: { compact?: boolean }) {
   const { inbox, loadError } = useContext(Inbox);
   const [working, setWorking] = useState<string>();
@@ -81,7 +97,7 @@ export function ReceivedInvitations({ compact = false }: { compact?: boolean }) 
     try {
       await acceptInboxInvitation(id);
       localStorage.removeItem("navigator-active-store-id");
-      window.location.assign("/");
+      window.location.assign("/team?section=access");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не удалось принять приглашение.");
       setWorking(undefined);
@@ -96,6 +112,7 @@ export function ReceivedInvitations({ compact = false }: { compact?: boolean }) 
     {inbox?.received.map(item => <article className="invitation-inbox-item" key={item.id}>
       <strong>Вас приглашают в компанию «{item.companyName}»</strong>
       <p>{roles[item.role]} · До {new Date(item.expiresAt).toLocaleDateString("ru-RU")}</p>
+      <InvitationAccess id={item.id} />
       <button type="button" className="btn btn-primary" disabled={!!working} onClick={() => void accept(item.id)}>
         {working === item.id ? "Открываем доступ…" : "Принять приглашение"}
       </button>
