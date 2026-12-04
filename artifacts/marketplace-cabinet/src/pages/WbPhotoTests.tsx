@@ -56,13 +56,16 @@ function PhotoTestPicker() {
     if (ozon) {
       try { sku = String(JSON.parse(card.marketplaceData).ozonSku ?? ""); } catch { sku = ""; }
     }
-    const units = stock?.amounts["sku:" + sku] ?? (ozon ? stock?.amounts["offer:" + card.sellerSku] : null) ?? null;
+    const saleUnits = ozon ? stock?.inSale?.["offer:" + card.sellerSku] : undefined;
+    const units = saleUnits ?? stock?.amounts["sku:" + sku] ?? (ozon ? stock?.amounts["offer:" + card.sellerSku] : null) ?? null;
+    const confirmed = typeof saleUnits === "number" || Boolean(stock?.confirmed);
     const reason = card.archived ? "Карточка в архиве" : !/^[1-9]\d{0,15}$/.test(card.externalId) || !sku ? "Площадка пока не передала код товара" :
-      !stock?.confirmed || units === null ? stock?.detail ?? "Остаток пока не подтверждён" : units === 0 ? "Товара нет на складе площадки" :
-      ozon && !stock.saleChecked ? "Проверяем, есть ли товар в продаже" :
-      ozon && !Object.hasOwn(stock.inSale ?? {}, "offer:" + card.sellerSku) ? "Карточка Ozon вне продажи" : null;
+      confirmed && units === 0 ? "Товара нет на складе площадки" :
+      ozon && stock?.saleChecked && !Object.hasOwn(stock.inSale ?? {}, "offer:" + card.sellerSku) ? "Карточка Ozon вне продажи" :
+      !confirmed || units === null ? stock?.detail ?? "Остаток пока не подтверждён" :
+      ozon && !stock?.saleChecked ? "Проверяем, есть ли товар в продаже" : null;
     return { card, reason, stockLabel: (ozon ? "Ozon FBO" : "ВБ FBW") + " · " + (shop?.name ?? "Магазин") + " · " +
-      (units === null ? "Остаток неизвестен" : number.format(units) + " шт." + (stock?.confirmed ? "" : " по последней выгрузке")) };
+      (units === null ? "Остаток неизвестен" : number.format(units) + " шт." + (confirmed ? "" : " по последней выгрузке")) };
   });
   const products = evaluated.filter(item => item.reason === null);
   const unavailable = evaluated.filter(item => item.reason !== null);
