@@ -1,5 +1,6 @@
 import { providerFetch, SyncDeferred, SyncRejected, syncContext } from './sync-context.ts';
 import { createHash } from "node:crypto";
+import { moscowDate } from "./dashboard-layout.ts";
 import type {OzonSubscription} from './ozon-subscription';
 type OzonCredentials = { clientId: string; apiKey: string };
 type WildberriesCredentials = { apiKey: string };
@@ -77,12 +78,12 @@ function dateRange(period: "7d" | "30d" | "90d"): {
   from: string;
   to: string;
 } {
-  const to = new Date();
+  const to = moscowDate();
   const from = new Date(to);
   from.setUTCDate(from.getUTCDate() - (Number.parseInt(period, 10) - 1));
   return {
     from: from.toISOString().slice(0, 10),
-    to: to.toISOString().slice(0, 10),
+    to,
   };
 }
 
