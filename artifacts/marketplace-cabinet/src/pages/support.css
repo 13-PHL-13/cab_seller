@@ -1,3 +1,9 @@
+.support-engagement-period{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap}
+.support-engagement-period select{width:auto}
+.support-engagement-totals{display:flex;flex-wrap:wrap;gap:.75rem 2rem;margin-block:.75rem}
+.support-engagement-totals p{display:grid;gap:.25rem;margin:0}
+.support-engagement-totals small{color:var(--text-muted,#526962)}
+.support-engagement-totals strong{font-size:1.25rem}
 .support-page { display: grid; gap: 16px; color: var(--text); }
 .support-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .support-heading h1 { margin: 0; font-size: clamp(1.35rem, 3vw, 1.85rem); font-weight: 750; overflow-wrap: anywhere; }

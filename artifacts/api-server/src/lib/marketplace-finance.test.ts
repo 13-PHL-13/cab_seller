@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { aggregateWildberriesFinance, wbFinanceDays } from "./marketplace-finance.ts";
+import { aggregateWildberriesFinance, matchedFinanceAmounts, wbFinanceDays } from "./marketplace-finance.ts";
 import { financeOverviewDays, historicalProductCosts } from "./finance-overview.ts";
+
+test("minimum-price inputs use matching days and account for losses on returns", () => {
+  assert.deepEqual(matchedFinanceAmounts([
+    { revenue: 1000.25, expenses: 325.10 },
+    { revenue: -80, expenses: 20 },
+    { revenue: 50, expenses: null },
+    { revenue: null, expenses: 15 },
+  ]), { revenueCents: 92025, payoutCents: 57515, coveredDays: 2 });
+});
 
 test("aggregates finance report amounts from numeric and string fields", () => {
   const result = aggregateWildberriesFinance([

@@ -4,7 +4,7 @@ import { Link, useSearch } from "wouter";
 import { LabelList, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { chartNumber, useChartValueLabels } from "@/components/chart-value-labels";
 import { CostsPage } from "@/pages/Commerce";
-import { getCogsMinPrices, getStoreCatalog, setStoreCatalogLink, setStoreCatalogVisibility, setStoreMinimum, type StoreCatalog as Catalog, type StoreCatalogCard } from "@/lib/cogs-api";
+import { catalogBarcodes, getCogsMinPrices, getStoreCatalog, setStoreCatalogLink, setStoreCatalogVisibility, setStoreMinimum, type StoreCatalog as Catalog, type StoreCatalogCard } from "@/lib/cogs-api";
 import PriceEditor from "./PriceEditor";
 import WholesaleEditor from "./WholesaleEditor";
 import "./section-data.css";
@@ -66,7 +66,8 @@ function StoreMinimumForm({ card, store }: { card: StoreCatalogCard; store: Cata
   const [error, setError] = useState("");
   const [margin, setMargin] = useState("0");
   const [calculating, setCalculating] = useState(false);
-  const [estimate, setEstimate] = useState<{ from: string; to: string; minimumPrice: number | null; error: string | null }>();
+  const [estimate, setEstimate] = useState<{ from: string; to: string; minimumPrice: number | null; error: string | null; revenue: number | null;
+    payout: number | null; coveredDays: number; totalDays: number }>();
   const [calculationError, setCalculationError] = useState("");
 
   async function calculate() {
@@ -83,7 +84,9 @@ function StoreMinimumForm({ card, store }: { card: StoreCatalogCard; store: Cata
       const result = await getCogsMinPrices(marginValue, { storeId: card.storeId, productId: card.productId });
       const selected = result.rows.find(row => row.productId === card.productId)
         ?.marketplaces.find(row => row.marketplace === store.marketplace);
-      setEstimate({ from: result.from, to: result.to,
+      const source = result.sources[store.marketplace];
+      setEstimate({ from: result.from, to: result.to, revenue: source?.revenue ?? null, payout: source?.payout ?? null,
+        coveredDays: source?.coveredStoreDays ?? 0, totalDays: source?.totalStoreDays ?? 0,
         minimumPrice: selected?.minimumPrice ?? null,
         error: selected?.error ?? (selected ? null : "Расчёт для магазина недоступен."),
       });
@@ -128,6 +131,10 @@ function StoreMinimumForm({ card, store }: { card: StoreCatalogCard; store: Cata
     {calculationError && <p role="alert">{calculationError}</p>}
     {estimate && <div role="status">
       <p>Период {date.format(new Date(estimate.from + "T12:00:00"))} — {date.format(new Date(estimate.to + "T12:00:00"))}</p>
+      {(estimate.revenue !== null || estimate.payout !== null) && <p>
+        Выручка {estimate.revenue === null ? "—" : rubles.format(estimate.revenue)} ·
+        К перечислению {estimate.payout === null ? "—" : rubles.format(estimate.payout)} · Данные за {estimate.coveredDays} из {estimate.totalDays} дн.
+      </p>}
       {estimate.minimumPrice !== null ? <div className="header-actions">
         <strong>{rubles.format(estimate.minimumPrice)}</strong>
         <button className="btn btn-outline" type="button" onClick={() => setValue(String(estimate.minimumPrice))}>Подставить в поле</button>
@@ -243,10 +250,12 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
     const location = shopMap.get(card.storeId);
     if (!location) return null;
     const url = storefront(card, location.marketplace);
+    const codes = location.marketplace === "ozon" ? catalogBarcodes(card.marketplaceData) : [];
     return <li key={cardKey(card)} className="catalog-store-card">
       <CatalogPhoto image={card.image} />
       <span>{platformName(location.marketplace)} · {location.name}</span>
       <span>{card.sellerSku} {card.manual && <small>Связь задана вручную</small>}</span>
+      {location.marketplace === "ozon" && <small>{codes.length ? "Штрихкоды Ozon · " + codes.join(" · ") : "Ozon пока не передал штрихкод"}</small>}
       {withStock && <span>Доступно {card.availableStock == null ? "—" : card.availableStock + " шт."}{card.stockPartial && card.availableStock != null && " · по доступным складам"}</span>}
       {url && <a href={url} target="_blank" rel="noopener noreferrer">Открыть на витрине ↗</a>}
       {!card.archived && <Link className="btn btn-outline btn-sm" href={"/products/barcodes?" +
@@ -266,7 +275,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
     const branches = [
       { title: "A/B-тест главного фото", path: "/products/photo-tests", detail: "Выберите товар и сравните два варианта по кликам и показам" },
       { title: "Каталог", path: "/products/catalog", detail: data ? groups.size + " товаров с карточками в магазинах" : "Карточки товаров и связи с каталогом" },
-      { title: "Генератор штрихкодов ВБ и Ozon", path: "/products/barcodes", detail: "Загрузка, выгрузка и печать этикеток" },
+      { title: "Штрихкоды товаров", path: "/products/barcodes", detail: "Генерация ВБ, выгрузка кодов Ozon и печать этикеток" },
       ...(data?.canSeeFinance ? [{ title: "Цены", path: "/products/prices", detail: visible.filter(card => Number(card.sellerPrice) > 0).length + " карточек с ценой продавца" }] : []),
       ...(data?.canSeeFinance ? [{ title: "Себестоимость и минимальные цены", path: "/products/minimum", detail: data.products.length + " товаров во внутреннем каталоге" }] : []),
       { title: "Архив и корзина", path: "/products/archive", detail: data ? data.cards.filter(card => card.archived).length + " скрытых карточек" : "Архив Ozon и корзина ВБ" },

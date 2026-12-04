@@ -8,6 +8,8 @@
 .wb-heat-heading, .wb-heat-cell { display: grid; place-items: center; min-height: 30px; font-size: .82rem; }
 .wb-heat-cell { border-radius: 4px; color: #102d25; border: 0; background: #edf5f0; padding: 3px; }
 button.wb-heat-cell { cursor: pointer; }
+.wb-heat-cell[data-has-orders] { box-shadow: inset 0 0 0 1px #377a67; font-weight: 650; }
+.wb-heat-cell[data-has-orders][aria-pressed="true"] { box-shadow: inset 0 0 0 1px #0e493a; }
 .wb-heat-cell[aria-pressed="true"] { background: #237662; color: #fff; }
 .wb-heat-cell:disabled { cursor: default; }
 .wb-heat-cell:focus-visible { outline: 2px solid #105c4a; outline-offset: 1px; }

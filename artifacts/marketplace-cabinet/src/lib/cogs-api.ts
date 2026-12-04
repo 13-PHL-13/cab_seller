@@ -49,6 +49,8 @@ export interface CogsHistoryEntry {
 
 export interface CogsMinPriceResult {
   from: string; to: string; targetMarginPercent: number; formula: string;
+  sources: Record<"ozon" | "wildberries", { revenue: number | null; payout: number | null;
+    coveredStoreDays: number; totalStoreDays: number; pending: boolean } | null>;
   rows: Array<{ productId: string; sellerSku: string; productName: string; unitCost: number; salePrice: number; marketplaces: Array<{ marketplace: "ozon" | "wildberries"; payoutRate: number | null; minimumPrice: number | null; error: string | null }> }>;
 }
 
@@ -297,6 +299,14 @@ export function uploadProductImages(id: string, files: File[]): Promise<CogsProd
     method: "POST",
     body: formData,
   });
+}
+
+export function catalogBarcodes(raw: string): string[] {
+  try {
+    const data = JSON.parse(raw);
+    const codes: unknown[] = Array.isArray(data.barcodes) ? data.barcodes : [data.barcode];
+    return [...new Set(codes.flatMap(code => typeof code === "string" && code.trim() ? [code.trim()] : []))];
+  } catch { return []; }
 }
 
 export function uploadProductVideo(id: string, file: File): Promise<CogsProduct> {

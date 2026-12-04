@@ -40,7 +40,8 @@ const datasetTtl = (kind: DatasetKind, params: Params = {}) => {
 };
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const jobId = (connection: MarketplaceConnection, revision: string, kind: DatasetKind, params: Params) =>
-  hash(`${connection.companyId}:${connection.id}:${revision}:${kind}:${JSON.stringify(params)}`);
+  hash(`${connection.companyId}:${connection.id}:${revision}:${kind}:${JSON.stringify(
+    kind === "catalog" && connection.marketplace === "ozon" ? { ...params, sourceVersion: 2 } : params)}`);
 const wbToday = () => new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
 
 type DayFunnel = { orders: number; views: number; cartAdds: number; orderAmount: number | null };

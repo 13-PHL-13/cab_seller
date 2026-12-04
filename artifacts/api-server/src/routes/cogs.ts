@@ -8,7 +8,7 @@ import { writeFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { db, pool, cogsCostHistoryTable, cogsProductsTable, marketplaceConnectionsTable } from "@workspace/db";
 import { cogsProductMarketplacesTable } from "@workspace/db/schema";
-import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
+import { getWildberriesFinanceReport, matchedFinanceAmounts } from "../lib/marketplace-finance";
 import { getOzonFinanceReport } from "../lib/marketplace-finance-ozon";
 import { requireUser } from "../middlewares/requireUser";
 import { requireSameOrigin } from "./auth";
@@ -59,9 +59,9 @@ router.post("/cogs/label-codes", requireSameOrigin, async (req, res, next) => {
   const codes: unknown = req.body?.codes;
   if (!Array.isArray(codes) || !codes.length || codes.length > 1000 ||
       codes.some((item) => !item || typeof item.productId !== "string" || !validProductId(item.productId) ||
-        !["ozon", "wildberries"].includes(item.marketplace) ||
+        item.marketplace !== "wildberries" ||
         typeof item.barcode !== "string" || !/^[A-Za-z0-9 .\-+$%/]{1,48}$/.test(item.barcode) || !item.barcode.trim())) {
-    res.status(400).json({ error: "Проверьте товары, площадки и штрихкоды. За раз можно загрузить до 1000 строк." });
+    res.status(400).json({ error: "Укажите товары и штрихкоды ВБ. За раз можно загрузить до 1000 строк." });
     return;
   }
   try {
@@ -93,15 +93,15 @@ router.post("/cogs/label-codes", requireSameOrigin, async (req, res, next) => {
 router.post("/cogs/label-codes/generate", requireSameOrigin, async (req, res) => {
   const marketplace = req.body?.marketplace;
   const productId = req.body?.productId;
-  if ((marketplace !== "ozon" && marketplace !== "wildberries") ||
-      typeof productId !== "string" || !validProductId(productId) || typeof req.query.storeId !== "string") {
-    res.status(400).json({ error: "Выберите товар, площадку и магазин." }); return;
+  if (marketplace !== "wildberries" || typeof productId !== "string" ||
+      !validProductId(productId) || typeof req.query.storeId !== "string") {
+    res.status(400).json({ error: "Выберите товар и магазин ВБ. Штрихкоды Ozon загружаются из каталога." }); return;
   }
   const connection = await findMarketplaceConnection(req, marketplace);
   if (!connection) { res.status(404).json({ error: "Магазин недоступен." }); return; }
   const allowed = req.companyPermissions?.storeAccess;
-  const { rows: [product] } = await pool.query<{ ozonId: string | null }>(`
-    SELECT (l.item->>'marketplaceData')::jsonb->>'productId' AS "ozonId"
+  const { rows: [product] } = await pool.query(`
+    SELECT 1
     FROM cogs_products p LEFT JOIN marketplace_product_links l
       ON l.product_id=p.id AND l.connection_id=$2 AND l.item->>'archived' IS DISTINCT FROM 'true'
     WHERE p.id=$1 AND p.company_id=$3 AND p.marketplace IN ('both',$4)
@@ -110,25 +110,10 @@ router.post("/cogs/label-codes/generate", requireSameOrigin, async (req, res) =>
   if (!product) { res.status(404).json({ error: "Товар недоступен в выбранном магазине." }); return; }
   try {
     const credentials = decryptCredentials<Record<string, string>>(connection.credentialsCiphertext);
-    if (marketplace === "wildberries") {
-      const result = await marketplaceJson("https://content-api.wildberries.ru/content/v2/barcodes", credentials, { count: 1 });
-      const barcode = array(result["data"]).find((value): value is string => typeof value === "string" && value.length > 0);
-      if (!barcode) throw Error("ВБ не вернул штрихкод.");
-      res.json({ barcode });
-      return;
-    }
-    if (!product.ozonId || !/^[1-9]\d*$/.test(product.ozonId)) {
-      res.status(409).json({ error: "Для генерации Ozon нужна опубликованная карточка, связанная с товаром." }); return;
-    }
-    const readCodes = async () => {
-      const result = await marketplaceJson("https://api-seller.ozon.ru/v3/product/info/list", credentials, { product_id: [product.ozonId] });
-      return array(record(array(result["items"])[0])["barcodes"]).find((value): value is string => typeof value === "string" && value.length > 0);
-    };
-    const existing = await readCodes();
-    if (existing) { res.json({ barcode: existing }); return; }
-    if (req.body?.lookupOnly) { res.json({ pending: true }); return; }
-    await marketplaceJson("https://api-seller.ozon.ru/v1/barcode/generate", credentials, { product_ids: [product.ozonId] });
-    res.json({ pending: true });
+    const result = await marketplaceJson("https://content-api.wildberries.ru/content/v2/barcodes", credentials, { count: 1 });
+    const barcode = array(result["data"]).find((value): value is string => typeof value === "string" && Boolean(value.trim()));
+    if (!barcode) throw Error("ВБ не вернул штрихкод.");
+    res.json({ barcode });
   } catch (error) {
     res.status(502).json({ error: error instanceof Error ? error.message : "Не удалось получить штрихкод." });
   }
@@ -460,7 +445,10 @@ async function marketplaceJson(url: string, credentials: Record<string, string>,
 }
 
 const ozonCategoryCache = new Map<string, { expiresAt: number; categories: Array<Record<string, unknown>> }>();
-type MinPriceSource = { revenue: number; payout: number; payoutRate: number } | null | { error: string };
+type MinPriceSource = {
+  revenue: number | null; payout: number | null; payoutRate: number | null;
+  coveredStoreDays: number; totalStoreDays: number; pending: boolean; error?: string;
+} | null;
 
 async function findMarketplaceConnection(req: import("express").Request, marketplace: "ozon" | "wildberries") {
   const value = typeof req.query.storeId === "string" ? Number(req.query.storeId) : null;
@@ -517,26 +505,41 @@ async function getMinPriceSource(req: import("express").Request, marketplace: "o
     ...(storeId ? [eq(marketplaceConnectionsTable.id, storeId)] : []),
     ...(!storeId && Array.isArray(allowed) ? [inArray(marketplaceConnectionsTable.id, allowed.map(Number))] : []),
   ));
-  let revenue = 0;
-  let payout = 0;
+  if (!connections.length) return null;
+  const totals = { revenueCents: 0, payoutCents: 0 };
+  let coveredStoreDays = 0;
+  let pending = false;
+  const errors: string[] = [];
   for (const connection of connections) {
-    if (marketplace === "wildberries") {
-      const report = await sharedDataset<Awaited<ReturnType<typeof getWildberriesFinanceReport>>>(connection, "finance", { from, to, sourceVersion: 2 });
-      if (report.incomplete) throw new Error('Финансовый период ВБ загружен не полностью.');
-      if (report.rowsCount === 0) throw new Error('ВБ пока не вернул строки финансового отчёта за выбранные 30 дней.');
-      revenue += report.totals.retailAmount;
-      payout += report.totals.sellerPayout;
-    } else {
-      const report = await sharedDataset<Awaited<ReturnType<typeof getOzonFinanceReport>>>(connection, "finance", { from, to });
-      const realized = report.dashboard?.revenue;
-      if (realized == null || report.totals.missingAmountRows > 0 || (report.coveredThrough && report.coveredThrough < to)) {
-        throw new Error('В начислениях Ozon за выбранные 30 дней есть пропуски.');
+    try {
+      const report = marketplace === "wildberries"
+        ? await sharedDataset<Awaited<ReturnType<typeof getWildberriesFinanceReport>>>(connection, "finance", { from, to, sourceVersion: 2 })
+        : await sharedDataset<Awaited<ReturnType<typeof getOzonFinanceReport>>>(connection, "finance", { from, to });
+      if (report.currency && !["RUB", "RUR", "643", "₽"].includes(report.currency.toUpperCase())) {
+        errors.push(connection.storeName + " · отчёт в другой валюте");
+        continue;
       }
-      revenue += realized;
-      payout += report.totals.accrued;
+      pending ||= ["queued", "running", "waiting"].includes(report.sync.state);
+      const days = report.marketplace === "wildberries" ? report.dashboardDaily : report.dailyDashboard;
+      const amounts = matchedFinanceAmounts((days ?? []).filter(day => day.date >= from && day.date <= to));
+      totals.revenueCents += amounts.revenueCents;
+      totals.payoutCents += amounts.payoutCents;
+      coveredStoreDays += amounts.coveredDays;
+    } catch (error) {
+      if (error instanceof SyncDeferred) pending = true;
+      else errors.push(connection.storeName + " · " + (error instanceof Error ? error.message : "отчёт недоступен"));
     }
   }
-  return connections.length && revenue > 0 ? { revenue, payout, payoutRate: payout / revenue } : null;
+  const totalStoreDays = connections.length * (1 + (Date.parse(to) - Date.parse(from)) / 86_400_000);
+  const revenue = coveredStoreDays ? totals.revenueCents / 100 : null;
+  const payout = coveredStoreDays ? totals.payoutCents / 100 : null;
+  const payoutRate = revenue !== null && payout !== null && revenue > 0 && payout > 0 && payout <= revenue ? payout / revenue : null;
+  const error = payoutRate === null ? [
+    coveredStoreDays ? "Для расчёта нужен положительный остаток к перечислению в пределах выручки."
+      : pending ? "Финансовый отчёт загружается в фоне." : "Нет дат с подтверждёнными начислениями.",
+    ...errors,
+  ].join(" ") : undefined;
+  return { revenue, payout, payoutRate, coveredStoreDays, totalStoreDays, pending, error };
 }
 
 router.get("/cogs/min-prices", requireCompanyFinance, async (req, res): Promise<void> => {
@@ -568,8 +571,7 @@ router.get("/cogs/min-prices", requireCompanyFinance, async (req, res): Promise<
     ]);
     if (productId && !products.length) { res.status(404).json({ error: "Товар недоступен." }); return; }
     const sources: Array<["ozon" | "wildberries", MinPriceSource]> = await Promise.all(((["ozon", "wildberries"] as const).map(async (marketplace) => {
-      try { return [marketplace, await getMinPriceSource(req, marketplace, from, to)] as [typeof marketplace, MinPriceSource]; }
-      catch (error) { return [marketplace, { error: error instanceof Error ? error.message : "Не удалось получить финансовые данные." }] as [typeof marketplace, MinPriceSource]; }
+      return [marketplace, await getMinPriceSource(req, marketplace, from, to)] as [typeof marketplace, MinPriceSource];
     })));
     const sourceByMarketplace = new Map(sources);
     const linkedByProduct = new Map<string, typeof links>();
@@ -585,7 +587,7 @@ router.get("/cogs/min-prices", requireCompanyFinance, async (req, res): Promise<
         marketplaces: [...new Set(marketplaces)].map((marketplace) => {
           const source = sourceByMarketplace.get(marketplace);
           if (!source) return { marketplace, payoutRate: null, minimumPrice: null, error: "За выбранный период нет данных о реализации." };
-          if ("error" in source) return { marketplace, payoutRate: null, minimumPrice: null, error: source.error };
+          if (source.payoutRate === null) return { marketplace, payoutRate: null, minimumPrice: null, error: source.error };
           if (Number(product.unitCost) <= 0) return { marketplace, payoutRate: source.payoutRate, minimumPrice: null, error: "Укажите себестоимость товара." };
           const effectiveRate = source.payoutRate - targetMargin;
           return { marketplace, payoutRate: source.payoutRate, minimumPrice: effectiveRate > 0 ? Math.ceil((Number(product.unitCost) / effectiveRate) * 100) / 100 : null, error: effectiveRate > 0 ? null : "Доля выплаты ниже заданной целевой маржи." };
@@ -593,7 +595,7 @@ router.get("/cogs/min-prices", requireCompanyFinance, async (req, res): Promise<
       };
     });
     res.json({ from, to, targetMarginPercent, formula: "unitCost / (выплата / выручка за выбранный период − целевая маржа)", rows,
-      sources: Object.fromEntries(sources.map(([marketplace, value]) => [marketplace, value && "error" in value ? { error: value.error } : value])) });
+      sources: Object.fromEntries(sources) });
   } catch (error) {
     res.status(502).json({ error: error instanceof Error ? error.message : "Не удалось рассчитать минимальные цены." });
   }
@@ -981,8 +983,8 @@ async function handleWbWholesale(req: Request, res: Response): Promise<void> {
     const fingerprint = JSON.stringify([base, tiers, minimum]);
     if (!write) {
       const dates = completedFinanceWindows().current;
-      const history = cost && await getMinPriceSource(req, 'wildberries', dates.from, dates.to, storeId).catch(() => null);
-      const payoutRate = history && history.payoutRate > 0 ? history.payoutRate : null;
+      const history = cost ? await getMinPriceSource(req, 'wildberries', dates.from, dates.to, storeId).catch(() => null) : null;
+      const payoutRate = history?.payoutRate ?? null;
       res.json({ base, tiers, minimum, cost, payoutRate, dates, fingerprint, canSend: canSend && !result.sync.stale && !!base && !!tiers,
         detail: tiers === undefined ? 'ВБ не передал действующие оптовые уровни. Сверьте их в кабинете или укажите ключ с правами на цены и скидки.'
           : result.sync.stale ? 'Список цен обновляется. Дождитесь свежих данных перед отправкой.' : undefined });

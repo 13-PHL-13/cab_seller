@@ -115,6 +115,25 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     assert.deepEqual(activity.days, [
       { date: activity.startedOn, active: 1 }, { date: activity.today, active: 2 },
     ]);
+    const sampleEnd = Math.floor(Date.now() / 1000) - 2;
+    const sample = (section: string, from: number, to: number) => ({
+      method: 'POST', body: JSON.stringify({ section, from, to }),
+    });
+    assert.equal((await request('/engagement', undefined, sample('sales', sampleEnd - 20, sampleEnd))).status, 401);
+    assert.equal((await request('/engagement', 'client-fixture', sample('/sales/secret', sampleEnd - 20, sampleEnd))).status, 400);
+    assert.equal((await request('/users/engagement', 'client-fixture')).status, 403);
+    assert.equal((await request('/engagement', 'client-fixture', sample('sales', sampleEnd - 20, sampleEnd))).status, 204);
+    assert.equal((await request('/engagement', 'client-fixture', sample('finance', sampleEnd - 25, sampleEnd - 10))).status, 204);
+    assert.equal((await request('/engagement', 'client-fixture', sample('sales', sampleEnd - 20, sampleEnd))).status, 204);
+    assert.equal((await request('/engagement', 'outsider-fixture', sample('sales', sampleEnd - 8, sampleEnd))).status, 204);
+    const engagement = await (await request('/users/engagement?period=7', 'operator-fixture')).json() as {
+      total: number; users: number; sections: Array<{ section: string; seconds: number }>;
+    };
+    assert.equal(engagement.total, 33);
+    assert.equal(engagement.users, 2);
+    assert.deepEqual(engagement.sections.map(({ section, seconds }) => [section, seconds]), [['sales', 28], ['finance', 5]]);
+    const person = await (await request('/users/engagement?period=7&user=' + reporter, 'operator-fixture')).json() as { total: number };
+    assert.equal(person.total, 25);
     const upload = (consent: boolean) => request('/screenshots', 'client-fixture', { method: 'POST', body: JSON.stringify({ section: 'Продажи', description: 'Ошибка в графике', screenshot: png, consent }) });
     assert.equal((await upload(false)).status, 400);
     const sent = await upload(true);

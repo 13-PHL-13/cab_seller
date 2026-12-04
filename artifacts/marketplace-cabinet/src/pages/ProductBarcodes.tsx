@@ -1,7 +1,7 @@
 import { useEffect, useState, type DragEvent, type FormEvent } from "react";
 import { Link, useSearch } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
-import { getStoreCatalog, type ProductPlatform, type StoreCatalog } from "@/lib/cogs-api";
+import { catalogBarcodes as cardCodes, getStoreCatalog, type ProductPlatform, type StoreCatalog } from "@/lib/cogs-api";
 import { labelModules, type LabelFormat } from "@/lib/label-barcode";
 import { readTabularFile } from "@/commerce/costs-file.js";
 import { downloadCostTemplate } from "@/commerce/costs-controls.js";
@@ -14,19 +14,11 @@ type SavedCode = { productId: string; sku: string; name: string; barcode: string
   marketplace: ProductPlatform | null; productMarketplace: ProductPlatform | "both" };
 type CodeEntry = { productId: string; marketplace: ProductPlatform; barcode: string };
 type LabelRow = { id: string; productId: string; marketplace: ProductPlatform; barcode: string; sku: string;
-  name: string; seller: string; color: string; size: string; quantity: number; extra: string; pending?: boolean };
+  name: string; seller: string; color: string; size: string; quantity: number; extra: string; ozonShop: string };
 type PrintSettings = { format: LabelFormat; paper: string; width: number; height: number; position: string; align: string; font: number };
-const newRow = (): LabelRow => ({ id: crypto.randomUUID(), productId: "", marketplace: "ozon", barcode: "", sku: "",
-  name: "", seller: "", color: "", size: "", quantity: 1, extra: "" });
+const newRow = (): LabelRow => ({ id: crypto.randomUUID(), productId: "", marketplace: "wildberries", barcode: "", sku: "",
+  name: "", seller: "", color: "", size: "", quantity: 1, extra: "", ozonShop: "" });
 const escape = (value: string) => value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
-
-function cardCodes(raw: string): string[] {
-  try {
-    const data = JSON.parse(raw);
-    const codes: unknown[] = Array.isArray(data.barcodes) ? data.barcodes : [data.barcode];
-    return [...new Set(codes.filter((code): code is string => typeof code === "string" && Boolean(code.trim())))];
-  } catch { return []; }
-}
 
 function printLabels(rows: LabelRow[], settings: PrintSettings, repeat: boolean) {
   const side = settings.position === "left" || settings.position === "right";
@@ -99,13 +91,14 @@ export default function ProductBarcodes() {
         const card = catalog.cards.find(item => !item.archived && String(item.storeId) === params.get("store") && item.sellerSku === params.get("sku"));
         if (card) {
           const shop = catalog.shops.find(item => item.id === card.storeId);
-          setStore(String(card.storeId));
+          if (shop?.marketplace === "wildberries") setStore(String(card.storeId));
           setRows([{ ...newRow(), productId: card.productId ?? "", name: card.productName ?? card.cardName,
-            sku: card.sellerSku, marketplace: shop?.marketplace ?? "ozon", barcode: cardCodes(card.marketplaceData)[0] ?? "" }]);
+            sku: card.sellerSku, marketplace: shop?.marketplace ?? "ozon", barcode: cardCodes(card.marketplaceData)[0] ?? "",
+            ozonShop: shop?.marketplace === "ozon" ? String(card.storeId) : "" }]);
         } else if (selected) {
           const product = response.rows.find(item => item.productId === selected);
           if (product) setRows([{ ...newRow(), productId: selected, name: product.name, sku: product.sku,
-            barcode: product.barcode ?? "", marketplace: product.marketplace ?? (product.productMarketplace === "wildberries" ? "wildberries" : "ozon") }]);
+            barcode: product.marketplace === "wildberries" ? product.barcode ?? "" : "", marketplace: product.productMarketplace === "ozon" ? "ozon" : "wildberries" }]);
         }
       }).catch(reason => { if (!controller.signal.aborted) setError(reason.message); });
     return () => controller.abort();
@@ -113,14 +106,22 @@ export default function ProductBarcodes() {
   const products = [...new Map(saved.map(row => [row.productId, row])).values()];
   const update = (id: string, fields: Partial<LabelRow>) => setRows(current => current.map(row => row.id === id ? { ...row, ...fields } : row));
   const rowsForPrint = rows.map(row => ({ ...row, seller: commonSeller ? rows[0].seller : row.seller }));
+  const ozonShops = (row: LabelRow) => data?.shops.filter(shop => shop.marketplace === "ozon" &&
+    (String(shop.id) === row.ozonShop || data.cards.some(card => !card.archived &&
+      card.storeId === shop.id && card.productId === row.productId))) ?? [];
+  const codesForOzon = (id: string, ozonShop: string) => !id || !ozonShop ? [] : [...new Set(data?.cards
+    .filter(card => !card.archived && card.productId === id && String(card.storeId) === ozonShop)
+    .flatMap(card => cardCodes(card.marketplaceData)) ?? [])];
   const selectProduct = (row: LabelRow, id: string) => {
     const product = products.find(item => item.productId === id);
-    if (!product) { update(row.id, { productId: "", sku: "", name: "", barcode: "", pending: false }); return; }
+    if (!product) { update(row.id, { productId: "", sku: "", name: "", barcode: "", ozonShop: "" }); return; }
     const marketplace = product.productMarketplace === "both" ? row.marketplace : product.productMarketplace;
     const card = data?.cards.find(item => !item.archived && item.productId === id && data.shops.some(shop => shop.id === item.storeId && shop.marketplace === marketplace && (!store || String(shop.id) === store)));
-    const barcode = saved.find(item => item.productId === id && item.marketplace === marketplace)?.barcode ??
-      (card ? cardCodes(card.marketplaceData)[0] : "") ?? "";
-    update(row.id, { productId: id, marketplace, sku: product.sku, name: product.name, barcode, pending: false });
+    const shops = ozonShops({ ...row, productId: id, ozonShop: "" });
+    const ozonShop = shops.length === 1 ? String(shops[0].id) : "";
+    const barcode = marketplace === "ozon" ? codesForOzon(id, ozonShop)[0] : saved.find(item => item.productId === id && item.marketplace === marketplace)?.barcode ??
+      (card ? cardCodes(card.marketplaceData)[0] : "");
+    update(row.id, { productId: id, marketplace, sku: product.sku, name: product.name, barcode: barcode ?? "", ozonShop });
   };
   function showPrint(repeat: boolean) {
     try { setError(""); printLabels(rowsForPrint, settings, repeat); } catch (reason) { setError((reason as Error).message); }
@@ -137,12 +138,13 @@ export default function ProductBarcodes() {
     finally { setBusy(false); }
   }
   async function generate(row: LabelRow) {
+    if (row.marketplace !== "wildberries") return;
     setBusy(true); setError(""); setMessage("");
     try {
-      const result = await workspaceRequest<{ barcode?: string; pending?: boolean }>(endpoint + "/generate?storeId=" + encodeURIComponent(store),
-        { method: "POST", body: JSON.stringify({ marketplace: row.marketplace, productId: row.productId, lookupOnly: row.pending }) });
-      if (result.barcode) { update(row.id, { barcode: result.barcode, pending: false }); setMessage("Штрихкод получен. Его можно сохранить в карточке."); }
-      else { update(row.id, { pending: true }); setMessage("Ozon готовит штрихкод. Нажмите «Проверить готовность» позже."); }
+      const result = await workspaceRequest<{ barcode: string }>(endpoint + "/generate?storeId=" + encodeURIComponent(store),
+        { method: "POST", body: JSON.stringify({ marketplace: row.marketplace, productId: row.productId }) });
+      update(row.id, { barcode: result.barcode });
+      setMessage("Штрихкод ВБ получен. Его можно сохранить в карточке.");
     } catch (reason) { setError((reason as Error).message); }
     finally { setBusy(false); }
   }
@@ -167,11 +169,11 @@ export default function ProductBarcodes() {
       const codes: CodeEntry[] = [];
       for (const [index, row] of entries.entries()) {
         if (!row[2]?.trim()) continue;
-        const marketplace = row[1]?.trim().toLowerCase() === "ozon" ? "ozon" : /^(вб|wildberries|wb)$/i.test(row[1]?.trim() ?? "") ? "wildberries" : null;
+        const marketplace = /^(вб|wildberries|wb)$/i.test(row[1]?.trim() ?? "") ? "wildberries" : null;
         const matches = products.filter(item => item.sku === row[0]?.trim() && (item.productMarketplace === "both" || item.productMarketplace === marketplace));
         const barcode = row[2].trim();
         if (!marketplace || matches.length !== 1 || !/^[A-Za-z0-9 .\-+$%/]{1,48}$/.test(barcode))
-          throw Error("Строка " + (index + 2) + ". Проверьте артикул, площадку и штрихкод.");
+          throw Error("Строка " + (index + 2) + ". Проверьте артикул и штрихкод ВБ. Коды Ozon загружаются из магазина.");
         codes.push({ marketplace, productId: matches[0].productId, barcode });
       }
       if (!codes.length || codes.length > 1000) throw Error("Заполните от 1 до 1000 штрихкодов.");
@@ -184,17 +186,18 @@ export default function ProductBarcodes() {
   }
   const saveRows = (event: FormEvent) => {
     event.preventDefault();
-    void persist(rows.filter(row => row.productId && row.barcode.trim()).map(({ productId, marketplace, barcode }) => ({ productId, marketplace, barcode: barcode.trim() })));
+    void persist(rows.filter(row => row.marketplace === "wildberries" && row.productId && row.barcode.trim()).map(({ productId, marketplace, barcode }) => ({ productId, marketplace, barcode: barcode.trim() })));
   };
   return <div className="section-data-page">
-    <header className="page-header"><h1>Генератор штрихкодов ВБ и Ozon</h1><Link className="btn btn-outline" href="/products/catalog">К каталогу</Link></header>
+    <header className="page-header"><h1>Штрихкоды товаров</h1><Link className="btn btn-outline" href="/products/catalog">К каталогу</Link></header>
     {error && <p role="alert" className="info-banner">{error}</p>}
     {message && <p role="status" className="info-banner">{message}</p>}
     <section className="card label-tools">
       <h2>Товары для печати</h2>
+      <p className="card-sub">Генерация доступна для ВБ. Для Ozon можно выбрать код из карточки магазина.</p>
       <div className="header-actions">
-        <label>Магазин для генерации <select value={store} onChange={event => setStore(event.target.value)}>
-          <option value="">Выберите магазин</option>{data?.shops.map(shop => <option key={shop.id} value={shop.id}>{marketplaceLabel[shop.marketplace]} · {shop.name}</option>)}
+        <label>Магазин ВБ для генерации <select value={store} onChange={event => setStore(event.target.value)}>
+          <option value="">Выберите магазин</option>{data?.shops.filter(shop => shop.marketplace === "wildberries").map(shop => <option key={shop.id} value={shop.id}>{marketplaceLabel[shop.marketplace]} · {shop.name}</option>)}
         </select></label>
         <label><input type="checkbox" checked={commonSeller} onChange={event => setCommonSeller(event.target.checked)} /> Один продавец для всех этикеток</label>
         <button className="btn btn-outline" type="button" onClick={() => setRows([{ ...newRow(), barcode: "4601234567893", sku: "DEMO-07", name: "Органайзер для проводов", seller: "Учебный магазин", color: "Шалфей", size: "S" }])}>Заполнить пример</button>
@@ -205,10 +208,25 @@ export default function ProductBarcodes() {
           <label>Карточка из каталога <select value={row.productId} onChange={event => selectProduct(row, event.target.value)}>
             <option value="">Заполнить вручную</option>{products.map(product => <option key={product.productId} value={product.productId}>{product.name} · {product.sku}</option>)}
           </select></label>
-          <label>Площадка <select value={row.marketplace} onChange={event => update(row.id, { marketplace: event.target.value as ProductPlatform, pending: false })}>
+          <label>Площадка <select value={row.marketplace} onChange={event => {
+            const marketplace = event.target.value as ProductPlatform;
+            const barcode = marketplace === "ozon" ? codesForOzon(row.productId, row.ozonShop)[0] :
+              saved.find(item => item.productId === row.productId && item.marketplace === "wildberries")?.barcode;
+            update(row.id, { marketplace, barcode: barcode ?? "" });
+          }}>
             <option value="ozon">Ozon</option><option value="wildberries">ВБ</option>
           </select></label>
-          <label>Штрихкод <input value={row.barcode} maxLength={48} onChange={event => update(row.id, { barcode: event.target.value })} /></label>
+          {row.marketplace === "ozon" && <label>Магазин Ozon <select value={row.ozonShop} onChange={event => {
+            const ozonShop = event.target.value;
+            update(row.id, { ozonShop, barcode: codesForOzon(row.productId, ozonShop)[0] ?? "" });
+          }}>
+            <option value="">Выберите магазин</option>
+            {ozonShops(row).map(shop => <option value={shop.id} key={shop.id}>{shop.name}</option>)}
+          </select></label>}
+          <label>Штрихкод {row.marketplace === "ozon" ? <select value={row.barcode} onChange={event => update(row.id, { barcode: event.target.value })}>
+            <option value="">{!row.productId ? "Выберите карточку Ozon" : !row.ozonShop ? "Выберите магазин Ozon" : "Выберите код из магазина"}</option>
+            {[...new Set([row.barcode, ...codesForOzon(row.productId, row.ozonShop)].filter(Boolean))].map(code => <option key={code}>{code}</option>)}
+          </select> : <input value={row.barcode} maxLength={48} onChange={event => update(row.id, { barcode: event.target.value })} />}</label>
           <label>Артикул <input value={row.sku} maxLength={120} onChange={event => update(row.id, { sku: event.target.value })} /></label>
           <label>Наименование товара <input value={row.name} maxLength={160} onChange={event => update(row.id, { name: event.target.value })} /></label>
           {(!commonSeller || index === 0) && <label>Продавец <input value={row.seller} maxLength={80} onChange={event => update(row.id, { seller: event.target.value })} /></label>}
@@ -217,14 +235,14 @@ export default function ProductBarcodes() {
           <label>Количество <input type="number" min={1} max={500} value={row.quantity || ""} onChange={event => update(row.id, { quantity: Number(event.target.value) })} /></label>
           <label>Дополнительный текст <input value={row.extra} maxLength={100} onChange={event => update(row.id, { extra: event.target.value })} /></label>
           <div className="header-actions">
-            {data?.canEdit && row.productId && <button className="btn btn-outline" type="button" disabled={busy || !data.shops.some(shop => String(shop.id) === store && shop.marketplace === row.marketplace)}
-              onClick={() => void generate(row)}>{row.pending ? "Проверить готовность" : "Получить код площадки"}</button>}
+            {data?.canEdit && row.marketplace === "wildberries" && row.productId && <button className="btn btn-outline" type="button" disabled={busy || !store}
+              onClick={() => void generate(row)}>Сгенерировать штрихкод ВБ</button>}
             {rows.length > 1 && <button className="btn btn-outline" type="button" onClick={() => setRows(current => current.filter(item => item.id !== row.id))}>Удалить строку</button>}
           </div>
         </fieldset>)}
         <div className="header-actions">
           <button className="btn btn-outline" type="button" disabled={rows.length >= 100} onClick={() => setRows(current => [...current, newRow()])}>Добавить товар</button>
-          {data?.canEdit && <button className="btn btn-primary" type="submit" disabled={busy || !rows.some(row => row.productId && row.barcode)}>Сохранить штрихкоды в карточках</button>}
+          {data?.canEdit && <button className="btn btn-primary" type="submit" disabled={busy || !rows.some(row => row.marketplace === "wildberries" && row.productId && row.barcode)}>Сохранить штрихкоды в карточках</button>}
         </div>
       </form>
     </section>
@@ -247,13 +265,12 @@ export default function ProductBarcodes() {
       <div className="header-actions">
         <button className="btn btn-outline" type="button" disabled={!data} onClick={exportOzon}>Выгрузить активные товары Ozon в XLSX</button>
         {data?.canEdit && <button className="btn btn-outline" type="button" onClick={() => downloadCostTemplate([
-          headings, ...products.flatMap(product => (product.productMarketplace === "both" ? ["Ozon", "ВБ"] : [marketplaceLabel[product.productMarketplace]])
-            .map(market => [product.sku, market, ""])),
+          headings, ...products.filter(product => product.productMarketplace !== "ozon").map(product => [product.sku, "ВБ", ""]),
         ], "Шаблон штрихкодов.xlsx")}>Скачать шаблон загрузки</button>}
       </div>
       {data?.canEdit && <label className={"label-file" + (dragging ? " is-dragging" : "")}
         onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={drop}>
-        Перетащите файл со штрихкодами или выберите XLSX или CSV
+        Перетащите файл со штрихкодами ВБ или выберите XLSX или CSV
         <input type="file" accept=".xlsx,.csv" disabled={busy} onChange={event => { void previewImport(event.target.files?.[0]); event.target.value = ""; }} />
       </label>}
       {!!imported.length && <div className="header-actions"><span>Строк готовы к сохранению: {imported.length}</span>

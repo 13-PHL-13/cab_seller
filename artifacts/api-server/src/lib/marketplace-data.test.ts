@@ -2,6 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getWildberriesSnapshot, getOzonSnapshot } from './marketplace-data.ts';
 import { dashboardStoreData } from './dashboard-layout.ts';
+import { loadProductsForImport, ozonCatalogImages } from './marketplace-catalog.ts';
+
+test('Ozon catalog uses the explicit primary photo and retains the existing barcodes', async t => {
+  const primary = 'https://example.invalid/main.jpg';
+  const secondary = 'https://example.invalid/extra.jpg';
+  t.mock.method(globalThis, 'fetch', async (request: string) => {
+    const path = new URL(request).pathname;
+    const response = path === '/v3/product/list'
+      ? { result: { items: [{ product_id: 123 }] } }
+      : { items: [{ offer_id: 'fixture', product_id: 123, primary_image: [primary],
+        images: [secondary, primary], barcodes: ['0123456789', '0987654321'] }] };
+    return new Response(JSON.stringify(response));
+  });
+  const [product] = await loadProductsForImport('ozon', { clientId: 'test', apiKey: 'test' });
+  assert.deepEqual(product.images, [primary, secondary]);
+  assert.deepEqual(JSON.parse(product.marketplaceData).barcodes, ['0123456789', '0987654321']);
+  assert.deepEqual(ozonCatalogImages({ primary_image: primary, images: [secondary] }), [primary, secondary]);
+  assert.deepEqual(ozonCatalogImages({ primary_image: [], images: [secondary] }), [secondary]);
+});
+
 
 const today=new Date().toISOString().slice(0,10);
 const yesterday=new Date(Date.now()-86400000).toISOString().slice(0,10);

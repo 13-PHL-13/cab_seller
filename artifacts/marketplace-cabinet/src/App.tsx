@@ -12,6 +12,7 @@ import MarketplaceDetailPage from '@/pages/MarketplaceDetail';
 import ProductsPage from '@/pages/Products';
 import Promotion from '@/pages/Promotion';
 import Inbox from '@/pages/Inbox';
+import { useSupportEngagement } from '@/lib/support-engagement';
 import Inventory from '@/pages/Inventory';
 import InventorySupply from '@/pages/InventorySupply';
 import Finance from '@/pages/Finance';
@@ -104,6 +105,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   const collaboration = useCollaboration();
   const receivedCount = collaboration.tasks.filter(task => task.assigneeUserId === collaboration.workspace?.currentUserId && !['completed','archived'].includes(task.status)).length;
   const [location] = useLocation();
+  useSupportEngagement(location);
   const search = useSearch();
   const backLink = parentPage(location, search);
   const pageParams = new URLSearchParams(search);
@@ -348,6 +350,7 @@ export default function App({ onLogout }: { onLogout: () => void }) {
     <Route path="/sales/report/:name">{({ name }) => <SalesReportPage key={name} name={name} />}</Route>
     <Route path="/inbox"><Inbox /></Route>
     <Route path="/inbox/feedbacks"><Inbox tab="feedbacks" /></Route>
+    <Route path="/inbox/wb-auto-replies"><Inbox replies /></Route>
     <Route path="/inbox/questions"><Inbox tab="questions" /></Route>
     <Route path="/inbox/chats"><Inbox tab="chats" /></Route>
     <Route path="/inbox/ozon-reviews"><Inbox ozon="reviews" /></Route>
