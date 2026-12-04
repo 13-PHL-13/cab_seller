@@ -1,5 +1,5 @@
 import { SyncDeferred, SyncRejected, mergeSyncStatuses } from '../lib/sync-context';
-import { ozonOrdersToday, sharedPlatformStock, sharedDataset, sharedPromotion, sharedSnapshot, savedFinanceWindows, savedWbCampaignBidRecommendations, datasetStatuses, reserveMarketplaceRequest, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, queueWbClusterRefresh, type SyncStatus } from '../lib/marketplace-sync';
+import { ozonOrdersToday, sharedSalesOrders, sharedPlatformStock, sharedDataset, sharedPromotion, sharedSnapshot, savedFinanceWindows, savedWbCampaignBidRecommendations, datasetStatuses, reserveMarketplaceRequest, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, queueWbClusterRefresh, type SyncStatus } from '../lib/marketplace-sync';
 import { getOzonFinanceReport, getOzonMarketplaceBuyoutCsv, ozonBuyoutReportUrl } from "../lib/marketplace-finance-ozon";
 import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
 import {
@@ -490,7 +490,7 @@ router.get('/marketplace/sales', async (req, res): Promise<void> => {
       const sourceFrom = connection.marketplace === 'wildberries' && from < minimumWbDate ? minimumWbDate : from;
       if (sourceFrom > to) return { ...store, error: 'Даты за пределами доступной истории заказов ВБ.', sources: [] };
       const [report, feed, live] = await Promise.allSettled([
-        sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from: sourceFrom, to }),
+        sharedSalesOrders(connection, sourceFrom, to),
         connection.marketplace === 'wildberries' && to >= feedWindow.from
           ? sharedDataset<Awaited<ReturnType<typeof loadWbOrderFeed>>>(connection, 'wb-order-feed', { ...feedWindow, sourceVersion: 2 })
           : Promise.resolve(null),
