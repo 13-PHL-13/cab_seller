@@ -224,7 +224,7 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
       const date = (offset: number) => new Date(Date.parse(dashboardWindow('current').to) + offset * 86400000).toISOString().slice(0, 10);
       const oldRange = { from: date(-4), to: date(-1) };
       const currentRange = { from: date(-3), to: date(0) };
-      const knownDay = date(-2), zeroDay = date(-1);
+      const knownDay = date(-2), zeroDay = date(-3), yesterday = date(-1);
       const campaign = { id: '1', name: 'Тестовая кампания', type: 'SKU', status: 'CAMPAIGN_STATE_RUNNING', settings: [] };
       const promo = (orders: number) => ({
         campaigns: [campaign], actions: [], errors: [], campaignReportVersion: 3,
@@ -241,10 +241,14 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
       assert.deepEqual(fresh.days.map(point => point.orders), [0]);
       assert.equal(fresh.sync.stale, false);
 
+      await assert.rejects(sharedDataset(ozon, 'orders', { from: yesterday, to: yesterday, sourceVersion: 4 }), SyncDeferred);
+      const line = { source: 'Ozon FBO', category: 'order', date: yesterday, id: 'yesterday', units: 4, amount: 600 };
+      await workOne({ ...handlers, orders: async () => ({ sources: [{ source: 'Ozon FBO', lines: [line] }] }) });
       await assert.rejects(sharedDataset(ozon, 'snapshot', oldRange), SyncDeferred);
       const point = { date: knownDay, revenue: 700, orders: 4, units: 0, views: 0, cartAdds: 0, missing: { views: true, carts: true } };
       await workOne({ ...handlers, snapshot: async () => ({
-        daily: new Map([[knownDay, point], [zeroDay, { ...point, date: zeroDay, revenue: 0, orders: 0 }]]),
+        daily: new Map([[knownDay, point], [zeroDay, { ...point, date: zeroDay, revenue: 0, orders: 0 }],
+          [yesterday, { ...point, date: yesterday, revenue: 0, orders: 0 }]]),
         funnel: { orders: 4, units: 0, views: 0, cartAdds: 0 }, metricSchemaVersion: 2,
       }) });
       const snapshot = await sharedSnapshot(ozon, currentRange.from, currentRange.to);
@@ -252,6 +256,9 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
       assert.equal(snapshot.sync.state, 'waiting');
       assert.equal(restored.daily.find(p => p.date === knownDay)?.orders, 4);
       assert.equal(restored.daily.find(p => p.date === zeroDay)?.orders, 0);
+      assert.equal(restored.daily.find(p => p.date === yesterday)?.orders, 4);
+      assert.equal(restored.daily.find(p => p.date === yesterday)?.orderAmount, 600);
+      assert.deepEqual(snapshot.operationalOrdersDays, [yesterday]);
       assert.equal(restored.daily.find(p => p.date === currentRange.to)?.orders, null);
       assert.equal(restored.totals.orders, null);
     }
