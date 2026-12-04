@@ -132,7 +132,7 @@ export async function loadProductsForImport(marketplace: "ozon" | "wildberries",
           .filter((image): image is string => typeof image === "string" && /^https?:\/\//i.test(image))
           .slice(0, 5);
         const price = String(record(item["price"])["price"] ?? item["price"] ?? "0").replace(/[^\d.]/g, "");
-        result.push({ catalogSku, marketplaceSku: sku, externalProductId: String(item["sku"] ?? item["id"] ?? item["product_id"] ?? ""), productName: String(item["name"] ?? sku), brand: String(item["brand"] ?? ""), description: String(item["description"] ?? ""), images, price: /^\d{1,12}(?:\.\d{1,2})?$/.test(price) && (!item["currency_code"] || item["currency_code"] === "RUB") ? Number(price).toFixed(2) : "0.00", archived: item["is_archived"] === true || item["is_autoarchived"] === true, marketplaceData: JSON.stringify({ offerId: sku, ozonSku: item["sku"] ?? "", productId: item["id"] ?? item["product_id"] ?? "", barcode: catalogSku !== sku ? catalogSku : "", attributes: item["attributes"] ?? [] }) });
+        result.push({ catalogSku, marketplaceSku: sku, externalProductId: String(item["sku"] ?? item["id"] ?? item["product_id"] ?? ""), productName: String(item["name"] ?? sku), brand: String(item["brand"] ?? ""), description: String(item["description"] ?? ""), images, price: /^\d{1,12}(?:\.\d{1,2})?$/.test(price) && (!item["currency_code"] || item["currency_code"] === "RUB") ? Number(price).toFixed(2) : "0.00", archived: item["is_archived"] === true || item["is_autoarchived"] === true, marketplaceData: JSON.stringify({ offerId: sku, ozonSku: item["sku"] ?? "", productId: item["id"] ?? item["product_id"] ?? "", barcode: catalogSku !== sku ? catalogSku : "", barcodes: array(item["barcodes"]).filter((value) => typeof value === "string" && value.trim()), attributes: item["attributes"] ?? [] }) });
       }
       const nextId = String(listingResult["last_id"] ?? "");
       if (nextId && nextId === lastId) throw new Error("Ozon: повторный курсор каталога.");
@@ -159,7 +159,11 @@ export async function loadProductsForImport(marketplace: "ozon" | "wildberries",
       const catalogSku = String(array(firstSize["skus"])[0] ?? sku).trim().slice(0, 120) || sku;
       const photos = array(card["photos"]).map(record).map((photo) => photo["big"] ?? photo["c246x328"])
         .filter((image): image is string => typeof image === "string" && /^https?:\/\//i.test(image)).slice(0, 5);
-      result.push({ catalogSku, marketplaceSku: sku, externalProductId: String(card["nmID"] ?? ""), productName: String(card["title"] ?? sku), brand: String(card["brand"] ?? ""), description: String(card["description"] ?? ""), images: photos, price: "0.00", archived, marketplaceData: JSON.stringify({ nmId: card["nmID"] ?? "", subjectId: card["subjectID"] ?? "", barcode: catalogSku !== sku ? catalogSku : "", characteristics: card["characteristics"] ?? [] }) });
+      const barcodeSizes = array(card["sizes"]).map(record).map(size => ({
+        size: String(size["techSize"] ?? ""),
+        codes: array(size["skus"]).filter((value) => typeof value === "string" && value.trim()),
+      }));
+      result.push({ catalogSku, marketplaceSku: sku, externalProductId: String(card["nmID"] ?? ""), productName: String(card["title"] ?? sku), brand: String(card["brand"] ?? ""), description: String(card["description"] ?? ""), images: photos, price: "0.00", archived, marketplaceData: JSON.stringify({ nmId: card["nmID"] ?? "", subjectId: card["subjectID"] ?? "", barcode: catalogSku !== sku ? catalogSku : "", barcodes: barcodeSizes.flatMap(size => size.codes), barcodeSizes, characteristics: card["characteristics"] ?? [] }) });
     }
     const nextCursor = record(response["cursor"]);
     if (cards.length >= 100 && cursor[cursorDate] === nextCursor[cursorDate] && cursor.nmID === nextCursor.nmID) throw new Error("ВБ: повторный курсор каталога.");

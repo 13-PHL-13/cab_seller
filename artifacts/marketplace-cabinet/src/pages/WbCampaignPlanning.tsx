@@ -101,17 +101,21 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
       <HeatGrid label={ozon ? "Дни и часы работы кампании Ozon" : "Дни и часы работы кампании ВБ"}
         onGroupToggle={plan.editable && !busy ? toggleSlots : undefined} selected={selectedSet}>
         {(cell, day, hour) => <button type="button" className="wb-heat-cell" key={cell}
-          aria-label={day + " " + timeLabel(hour)} aria-pressed={selectedSet.has(cell)} disabled={busy || !plan.editable}
+          aria-label={day + " " + timeLabel(hour) + (counts ? ", заказано " + (counts[cell] ?? 0) + " шт." : "")}
+          aria-pressed={selectedSet.has(cell)} disabled={busy || !plan.editable}
           title={counts ? `${day} ${timeLabel(hour)} · заказано ${counts[cell] ?? 0} шт.` : undefined}
           style={!selectedSet.has(cell) && counts?.[cell] ? { backgroundColor: `rgba(25, 161, 105, ${0.12 + 0.24 * counts[cell]! / max})` } : undefined}
           onClick={() => toggleSlots([cell])}>
-          {selectedSet.has(cell) ? "✓" : counts?.[cell] || "·"}
+          {counts ? counts[cell] ?? 0 : selectedSet.has(cell) ? "✓" : "·"}
         </button>}
       </HeatGrid>
       <div className="header-actions">
         {plan.editable && <button type="button" className="btn btn-primary" onClick={() => void save()}
           disabled={(!draft && autoDraft === undefined) || busy || (ozon && enabled && (!selected.length || !plan.canEnable))}>Сохранить расписание</button>}
         <span className="card-sub">Выбрано {selected.length} ч. из 168</span>
+        {counts && <span className="card-sub">
+          В выбранные часы · {selected.reduce((sum, cell) => sum + (counts[cell] ?? 0), 0)} из {counts.reduce((sum, value) => sum + value, 0)} заказано, шт.
+        </span>}
       </div>
     </>}
     {feedback && <p role="status">{feedback}</p>}

@@ -20,6 +20,7 @@ import StoreEvents, { IntegrationStatus } from '@/pages/StoreEvents';
 import { UnitPage } from '@/pages/Commerce';
 import StoreCatalog from '@/pages/StoreCatalog';
 import WbPhotoTests from '@/pages/WbPhotoTests';
+import ProductBarcodes from '@/pages/ProductBarcodes';
 import OzonPlacement from '@/pages/OzonPlacement';
 import { SalesAbcXyzPage, SalesProductPage, SalesReportPage } from '@/pages/SalesDetails';
 import ProductDocuments from '@/pages/ProductDocuments';
@@ -51,7 +52,7 @@ const MAIN_NAV: NavItem[] = [
   { href: '/sales', label: 'Продажи', icon: BarChart3, sections: ['analytics'] },
   { href: '/promotion', label: 'Продвижение и акции', icon: Megaphone, sections: ['funnel'] },
   { href: '/inbox', label: 'Отзывы и чаты', icon: MessagesSquare, sections: ['inbox'] },
-  { href: '/products', label: 'Товары', icon: Package, sections: ['products'] },
+  { href: '/products', label: 'Товары и цены', icon: Package, sections: ['products'] },
   { href: '/inventory', label: 'Запасы и поставки', icon: Boxes, sections: ['inventory'] },
   { href: '/finance', label: 'Финансы', icon: Wallet, sections: ['finance'] },
   { href: '/quality', label: 'Качество и штрафы', icon: ShieldCheck, sections: ['quality'] },
@@ -361,6 +362,7 @@ export default function App({ onLogout }: { onLogout: () => void }) {
     <Route path="/marketplace/:id" component={MarketplaceDetailPage} />
     <Route path="/products"><StoreCatalog key="overview" view="overview" /></Route>
     <Route path="/products/catalog"><StoreCatalog key="catalog" /></Route>
+    <Route path="/products/barcodes" component={ProductBarcodes} />
     <Route path="/products/photo-tests" component={WbPhotoTests} />
     <Route path="/inventory" component={Inventory} />
     <Route path="/inventory/supply/:id">{({ id }) => <InventorySupply key={id} id={id} />}</Route>

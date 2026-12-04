@@ -6,6 +6,7 @@ export interface CommerceBootstrap {
   records: State[];
   stores: Array<{ id: string; name: string; platform: string }>;
   listings: State[];
+  catalog: Array<{ sku: string; name: string; markets: string[]; wb: string[]; ozon: string[] }>;
   updatedAt: string;
   permissions: { edit: boolean; approve: boolean; allStores: boolean };
   notice: string;
@@ -15,14 +16,16 @@ export interface CommerceRuntime {
   readScoped: (key: string) => string | null;
   currentCompany: () => { id: string; name: string };
   sessionStores: () => CommerceBootstrap["stores"];
+  costCatalog: () => CommerceBootstrap["catalog"];
   permitted: (name: string) => boolean;
   hasFinance: () => boolean;
   permission: (name: string) => boolean;
   persist: (kind: string, state: State) => void;
+  persistConfirmed: (kind: string, state: State) => Promise<void>;
   getPreviousDashboardFinance: (market: string) => State;
   getUnitSnapshot: () => State;
   dispose: () => void;
-  loadFinance: () => Promise<void>;
+  loadFinance: (period?: { from: string; to: string }) => Promise<void>;
 }
 export function makeRuntime(
   boot: CommerceBootstrap,
@@ -56,19 +59,32 @@ export function makeRuntime(
     costs: boot.states.costs?.revision ?? 0,
     unit: boot.states.unit?.revision ?? 0,
   };
-  const pending = new Map<string, State>();
+  type Waiter = { resolve: () => void; reject: (error: unknown) => void };
+  const pending = new Map<string, { state: State; waiters: Waiter[] }>();
   let running = false,
     failed = false,
     disposed = false;
   const notify = (text: string, error = false) => {
     if (!disposed) onStatus(text, error);
   };
+  function enqueue(kind: string, state: State, waiter?: Waiter) {
+    if (failed) throw Error("Сохранение остановлено после ошибки. Сохраните введённые значения и обновите страницу.");
+    values[kind] = structuredClone(state);
+    if (kind === "unit" && !boot.permissions.edit) return;
+    const waiters = pending.get(kind)?.waiters ?? [];
+    if (waiter) waiters.push(waiter);
+    pending.set(kind, { state: values[kind], waiters });
+    notify("Сохраняем изменения…");
+    void flush();
+  }
   async function flush() {
     if (running || failed) return;
     running = true;
+    let active: Waiter[] = [];
     try {
       while (pending.size) {
-        const [kind, state] = pending.entries().next().value!;
+        const [kind, { state, waiters }] = pending.entries().next().value!;
+        active = waiters;
         pending.delete(kind);
         const result = await request<{ revision: number }>(
           `/api/commerce/${kind}`,
@@ -78,10 +94,15 @@ export function makeRuntime(
           },
         );
         revisions[kind] = result.revision;
+        active.forEach((waiter) => waiter.resolve());
+        active = [];
       }
       notify("Изменения сохранены на сервере");
     } catch (e) {
       failed = true;
+      active.forEach((waiter) => waiter.reject(e));
+      pending.forEach(({ waiters }) => waiters.forEach((waiter) => waiter.reject(e)));
+      pending.clear();
       notify((e as Error).message, true);
     } finally {
       running = false;
@@ -102,27 +123,20 @@ export function makeRuntime(
       },
     ]),
   );
+  let financeRequest = 0;
   return {
     scopedKey: (k) => k,
     readScoped: (k) =>
       JSON.stringify(values[k.includes("unit-economics") ? "unit" : "costs"]),
     currentCompany: () => ({ id: boot.companyId, name: companyName }),
     sessionStores: () => boot.stores,
+    costCatalog: () => boot.catalog ?? [],
     permitted: () => true,
     hasFinance: () => true,
     permission: (n) =>
       n === "approvePrices" ? boot.permissions.approve : boot.permissions.edit,
-    persist: (kind, state) => {
-      if (failed)
-        throw Error(
-          "Сохранение остановлено после ошибки. Сохраните введённые значения и обновите страницу.",
-        );
-      values[kind] = structuredClone(state);
-      if (kind === "unit" && !boot.permissions.edit) return;
-      pending.set(kind, values[kind]);
-      notify("Сохраняем изменения…");
-      void flush();
-    },
+    persist: (kind, state) => enqueue(kind, state),
+    persistConfirmed: (kind, state) => new Promise((resolve, reject) => enqueue(kind, state, { resolve, reject })),
     getPreviousDashboardFinance: (m) => finance[m],
     getUnitSnapshot: () => ({
       listings: boot.listings,
@@ -135,7 +149,8 @@ export function makeRuntime(
     dispose: () => {
       disposed = true;
     },
-    loadFinance: async () => {
+    loadFinance: async (period) => {
+      const requestId = ++financeRequest;
       try {
         const response = await request<{
           from: string;
@@ -144,7 +159,8 @@ export function makeRuntime(
             string,
             { revenue?: number; payout?: number; error?: string } | null
           >;
-        }>("/api/cogs/min-prices");
+        }>("/api/cogs/min-prices" + (period ? "?" + new URLSearchParams(period) : ""));
+        if (requestId !== financeRequest || disposed) return;
         for (const [m, target] of [
           ["wb", "wildberries"],
           ["ozon", "ozon"],
@@ -160,7 +176,9 @@ export function makeRuntime(
             s.payout <= s.revenue;
           finance[m] = {
             ...finance[m],
-            period: response.from.slice(0, 7),
+            period: response.from + "/" + response.to,
+            from: response.from,
+            to: response.to,
             periodLabel: `${formatDate(response.from)} — ${formatDate(response.to)}`,
             ready,
             payouts: ready ? s!.payout : null,
@@ -175,7 +193,7 @@ export function makeRuntime(
         if (!disposed)
           document.dispatchEvent(new CustomEvent("dashboard-finance-updated"));
       } catch (e) {
-        if (!disposed) notify((e as Error).message, true);
+        if (!disposed && requestId === financeRequest) notify((e as Error).message, true);
       }
     },
   };

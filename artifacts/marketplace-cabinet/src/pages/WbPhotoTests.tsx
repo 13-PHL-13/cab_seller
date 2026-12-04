@@ -24,20 +24,36 @@ const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 
 function PhotoTestPicker() {
   const [catalog, setCatalog] = useState<StoreCatalog>();
+  const [eligibility, setEligibility] = useState<{ id: number; eligible: string[]; detail?: string }[]>();
   const [query, setQuery] = useState("");
   const [store, setStore] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
-    void getStoreCatalog(controller.signal, false, true).then(setCatalog).catch(reason => {
+    void Promise.all([getStoreCatalog(controller.signal, false, true),
+      workspaceRequest<{ shops: { id: number; eligible: string[]; detail?: string }[] }>(path + "?picker=1", { signal: controller.signal }),
+    ]).then(([data, status]) => { setCatalog(data); setEligibility(status.shops); }).catch(reason => {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Не удалось открыть список товаров.");
     });
     return () => controller.abort();
   }, []);
   const needle = query.trim().toLocaleLowerCase("ru");
-  const products = (catalog?.cards ?? []).filter(card => !card.archived && /^[1-9]\d{0,15}$/.test(card.externalId) &&
-    (!store || String(card.storeId) === store) &&
+  const cards = (catalog?.cards ?? []).filter(card => (!store || String(card.storeId) === store) &&
     (!needle || [card.cardName, card.productName ?? "", card.sellerSku, card.externalId].some(word => word.toLocaleLowerCase("ru").includes(needle))));
+  const evaluated = cards.map(card => {
+    const marketplace = catalog?.shops.find(shop => shop.id === card.storeId)?.marketplace;
+    const storeInfo = eligibility?.find(entry => entry.id === card.storeId);
+    let sku = card.externalId;
+    if (marketplace === "ozon") {
+      try { sku = String(JSON.parse(card.marketplaceData).ozonSku ?? ""); } catch { sku = ""; }
+    }
+    const reason = card.archived ? "Карточка в архиве" : !/^[1-9]\d{0,15}$/.test(card.externalId) || !sku ? "Площадка пока не передала код товара" :
+      card.availableStock === 0 && !card.stockPartial ? "Товара нет в наличии" : storeInfo?.eligible.includes(sku) ? null :
+      storeInfo?.detail ?? (marketplace === "ozon" ? "Товар не найден в активной кампании с оплатой за клик" : "Товар не найден в активной рекламной кампании");
+    return { card, reason };
+  });
+  const products = evaluated.filter(item => item.reason === null);
+  const unavailable = evaluated.filter(item => item.reason !== null);
   return <section className="card">
     <h2>Выберите товар для теста</h2>
     <p className="card-sub">Товар должен быть в наличии, а активная рекламная кампания должна показывать его покупателям. Сервис сравнивает кликабельность двух фото.</p>
@@ -49,21 +65,24 @@ function PhotoTestPicker() {
           {catalog.shops.map(shop => <option key={shop.id} value={shop.id}>{shop.marketplace === "ozon" ? "Ozon" : "ВБ"} · {shop.name}</option>)}
         </select></label>
       </div>
-      {!products.length && <p>Товары по этим фильтрам не найдены.</p>}
+      {!products.length && <p>По этим фильтрам пока нет товаров, доступных для теста.</p>}
       <ul className="photo-picker-list">
-        {products.slice(0, 20).map(card => {
+        {products.map(({ card }) => {
           const shop = catalog.shops.find(item => item.id === card.storeId);
           return <li key={card.storeId + ":" + card.externalId}>
             <div><strong>{card.productName ?? card.cardName}</strong>
               <small>{card.sellerSku} · {shop?.marketplace === "ozon" ? "Ozon" : "ВБ"} · {shop?.name}
                 {card.availableStock != null && !card.stockPartial && " · доступно " + card.availableStock + " шт."}</small></div>
-            {card.availableStock === 0 && !card.stockPartial ? <span className="card-sub">Товара нет в наличии</span>
-              : <Link className="btn btn-outline" href={"/products/photo-tests?" +
-                new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId })}>Выбрать</Link>}
+            <Link className="btn btn-outline" href={"/products/photo-tests?" +
+              new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId })}>Выбрать</Link>
           </li>;
         })}
       </ul>
-      {products.length > 20 && <p className="card-sub">Уточните поиск, чтобы увидеть остальные товары.</p>}
+      {!!unavailable.length && <details>
+        <summary>Товары, которые пока не могут участвовать в A/B-тестах · {unavailable.length}</summary>
+        <ul className="photo-picker-list">{unavailable.map(({ card, reason }) =>
+          <li key={card.storeId + ":" + card.sellerSku}><strong>{card.productName ?? card.cardName} · {card.sellerSku}</strong><span>{reason}</span></li>)}</ul>
+      </details>}
     </>}
   </section>;
 }

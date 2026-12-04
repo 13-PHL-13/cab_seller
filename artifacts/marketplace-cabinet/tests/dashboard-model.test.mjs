@@ -18,6 +18,18 @@ test('finance margin pairs revenue and expenses and discloses omitted costs', ()
   assert.equal(alignedFinanceResult(data, 10).margin, -10);
 });
 
+test('known product costs lower the provisional result without marking costs as complete', () => {
+  const date = '2026-11-01';
+  const day = { date, revenue: 100, expenses: 50, cost: null, partialCost: 25,
+    missingCost: [{ sku: 'X', date, quantity: 1 }] };
+  const data = { current: { from: date, to: date }, shops: [{ current: { days: [day] } }] };
+  const result = alignedFinanceResult(data);
+  assert.equal(result.knownCost, 25);
+  assert.equal(result.cost, null);
+  assert.equal(result.margin, 25);
+  assert.equal(result.missingCosts, 1);
+});
+
 test('orders margin uses covered dates and only the selected stores', () => {
   const data = {
     current: { from: '2026-11-01', to: '2026-11-03' },

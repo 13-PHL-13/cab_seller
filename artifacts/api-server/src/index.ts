@@ -9,6 +9,7 @@ import { ensureGeneratedReportsSchema } from './lib/ozon-generated-reports';
 import { ensureSupportSchema, purgeExpiredSupportScreenshots } from './lib/support-store';
 import { startWbPhotoTests } from './lib/wb-photo-tests';
 import { startOzonCampaignSchedules } from './lib/ozon-campaign-schedule';
+import { ensureWbReviewReplySchema, startWbReviewReplies } from './lib/wb-review-replies';
 
 const workerOnly = process.argv.includes('--marketplace-worker');
 const rawPort = process.env["PORT"];
@@ -30,11 +31,13 @@ await ensureCommerceSchema();
 await ensureMarketplaceSyncSchema();
 await ensureStoreCatalogSchema();
 await ensureGeneratedReportsSchema();
+await ensureWbReviewReplySchema();
 if (workerOnly || process.env.MARKETPLACE_SYNC_EXTERNAL !== '1') {
   const stopMarketplaceSync = startMarketplaceSync(syncHandlers, workerOnly);
   process.once('SIGTERM', stopMarketplaceSync);
   process.once('SIGTERM', startWbPhotoTests());
   process.once('SIGTERM', startOzonCampaignSchedules());
+  process.once('SIGTERM', startWbReviewReplies());
 }
 
 if (workerOnly) logger.info('Marketplace background worker started');

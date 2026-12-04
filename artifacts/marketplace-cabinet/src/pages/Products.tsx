@@ -1,6 +1,6 @@
 import SortableTable from "@/components/SortableTable";
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
-import { useLocation } from "wouter";
+import { Link, useLocation } from "wouter";
 import UpdateMarketplaceCards from "./UpdateMarketplaceCards";
 import ProductPlatformFields, { requiredAttribute } from "./ProductPlatformFields";
 import { ArrowLeft, Clock3, Download, ExternalLink, ImagePlus, PackagePlus, Pencil, Plus, Save, Search, Trash2, Video } from "lucide-react";
@@ -426,6 +426,7 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
           {selected && !editing && <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button className="btn btn-outline btn-sm" onClick={() => void showHistory(selected)}><Clock3 size={14}/> История себестоимости</button><button className="btn btn-outline btn-sm" onClick={() => startEdit(selected)}><Pencil size={14}/> Изменить</button><button className="btn btn-danger btn-sm" onClick={() => void remove(selected)}><Trash2 size={14}/> Удалить</button></div>}
         </div>
         {historyOpen && <div style={{padding:12,background:"var(--bg)",borderRadius:10,marginBottom:16}}><strong>История себестоимости</strong>{history.map(item => <div key={item.id} style={{display:"flex",justifyContent:"space-between",padding:"7px 0"}}><span>{new Date(item.effectiveAt).toLocaleString("ru-RU")}</span><b>{money(item.unitCost)}</b></div>)}{!history.length && <p>История пока пуста.</p>}</div>}
+        {selected && !editing && <Link className="btn btn-card-action" href={"/products/barcodes?productId=" + encodeURIComponent(selected.id)}>Подготовить этикетку или получить штрихкод →</Link>}
         {editing || !selected ? <form onSubmit={submit} style={{display:"grid",gap:16}}>
           <section><h3>Основная информация</h3><div className="grid-2-even">
             {field("Наименование товара", "productName", "Например, коврик для ванной")}

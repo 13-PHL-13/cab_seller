@@ -1,10 +1,10 @@
 // Preserved from the approved Dashboard-node-v1 prototype.
 export const COST_KEY='navigator-demo-costs-v1';
 export const SCENARIOS=[5,8,10,15,20,25,30,35,40];
-export const COMPONENTS=[{id:'purchase',label:'Стоимость закупки (производства)'},{id:'labels',label:'Этикетки'},{id:'bags',label:'Пакеты'},{id:'fulfillment',label:'Фулфилмент'},{id:'delivery',label:'Доставка'}];
+export const COMPONENTS=[{id:'purchase',label:'Стоимость закупки (производства)'},{id:'labels',label:'Этикетки'},{id:'bags',label:'Упаковка (пакеты, коробки)'},{id:'fulfillment',label:'Фулфилмент'},{id:'delivery',label:'Доставка'}];
 export const AVITO_COMPONENTS=[...COMPONENTS.slice(0,4),{id:'toff',label:'Доставка до ФФ'},{id:'manager',label:'Менеджер продвижения'},{id:'storage',label:'Хранение'},COMPONENTS.at(-1)];
 export const scopes=['all','wb','ozon'];
-export const round=n=>Math.round((n+Number.EPSILON)*100)/100;
+export const round=n=>Math.round(n*100+Number.EPSILON*Math.max(1,Math.abs(n*100)))/100;
 export function number(value){
  if(typeof value==='number')return Number.isFinite(value)?value:NaN;
  const s=String(value??'').trim().replace(/[\s\u00a0\u202f]/g,'').replace(',','.');
@@ -57,14 +57,24 @@ export function calculateAllocatedBatch(rows,columns,pools){
  if(new Set(data.map(r=>r.row.sku.trim())).size!==data.length)throw Error('Артикулы в расчёте не должны повторяться.');
  const allocations={};
  for(const col of columns.filter(c=>c.id!=='purchase')){
-  const pool=pools[col.id]||{total:0,mode:'quantity'},total=number(pool.total);
+  const pool=pools[col.id]||{total:0,mode:'quantity'};
+  const total=String(pool.total??'').trim()===''?0:number(pool.total);
   if(!['quantity','value'].includes(pool.mode)||!Number.isFinite(total)||total<0)throw Error(`Проверьте общую стоимость и распределение: ${col.label}.`);
   if(!data.length){if(total)throw Error('Добавьте товары для распределения общих расходов.');allocations[col.id]=[];continue;}
   const weights=data.map(r=>pool.mode==='value'?r.purchase*r.qty:r.qty);
   if(total>0&&!weights.some(v=>v>0))throw Error(`Для распределения «${col.label}» по стоимости укажите стоимость закупки товаров.`);
   allocations[col.id]=allocateDelivery(total,weights);
  }
- return data.map((r,i)=>{const shares={},unitShares={};for(const col of columns.filter(c=>c.id!=='purchase')){shares[col.id]=allocations[col.id][i];unitShares[col.id]=round(shares[col.id]/r.qty);}const expenses=round(Object.values(shares).reduce((a,b)=>a+b,0));return {id:r.row.id,sku:r.row.sku.trim(),qty:r.qty,purchase:r.purchase,shares,unitShares,expenses,unitCost:round(r.purchase+expenses/r.qty),batchCost:round(r.purchase*r.qty+expenses)};});
+ return data.map((r,i)=>{
+  const shares={},unitShares={};
+  for(const col of columns.filter(c=>c.id!=='purchase')){
+   shares[col.id]=allocations[col.id][i];
+   unitShares[col.id]=round(shares[col.id]/r.qty);
+  }
+  const expenses=round(Object.values(shares).reduce((sum,value)=>sum+value,0));
+  const unitCost=round(round(r.purchase)+Object.values(unitShares).reduce((sum,value)=>sum+value,0));
+  return {id:r.row.id,sku:r.row.sku.trim(),qty:r.qty,purchase:r.purchase,shares,unitShares,expenses,unitCost,batchCost:round(r.purchase*r.qty+expenses)};
+ });
 }
 export function scenario(cost,markup,payouts,revenue){
  if(![cost,markup,payouts,revenue].every(Number.isFinite)||cost<0||markup<0||revenue<=0||payouts<=0||payouts>revenue)return null;

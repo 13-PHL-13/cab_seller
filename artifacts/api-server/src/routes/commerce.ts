@@ -43,6 +43,12 @@ export async function ensureCommerceSchema() {
  company_id uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
  kind text NOT NULL, state jsonb NOT NULL, revision integer NOT NULL DEFAULT 0,
  updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(company_id,kind))`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS product_label_codes (
+    product_id uuid NOT NULL REFERENCES cogs_products(id) ON DELETE CASCADE,
+    marketplace text NOT NULL CHECK (marketplace IN ('ozon','wildberries')),
+    barcode text NOT NULL,
+    PRIMARY KEY(product_id,marketplace,barcode)
+  )`);
 }
 router.get("/commerce/bootstrap", async (req, res, next) => {
   try {
@@ -147,12 +153,27 @@ router.get("/commerce/bootstrap", async (req, res, next) => {
         });
       }
     }
+    const catalog = products.filter((product) => product.publicationStatus !== "archived").map((product) => {
+      const identities = links.filter((link) => link.productId === product.id && link.publicationStatus !== "archived");
+      const markets = identities.length ? identities.map((link) => link.marketplace) :
+        product.marketplace === "both" ? ["wildberries", "ozon"] : [product.marketplace];
+      const codes = (market: string) => identities.filter((link) => link.marketplace === market)
+        .flatMap((link) => [link.externalProductId, link.marketplaceSku]).filter(Boolean);
+      return {
+        sku: product.sellerSku,
+        name: product.productName,
+        markets: [...new Set(markets.map((market) => market === "wildberries" ? "wb" : market))],
+        wb: [...new Set(codes("wildberries"))],
+        ozon: [...new Set(codes("ozon"))],
+      };
+    });
     res.json({
       companyId,
       states: state,
       records,
       stores,
       listings,
+      catalog,
       updatedAt: new Date().toISOString(),
       permissions: commercePermissions(req.companyRole, req.companyPermissions),
       notice:

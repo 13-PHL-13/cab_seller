@@ -9,6 +9,7 @@ import { initCosts } from "@/commerce/costs.js";
 import { initUnitEconomics } from "@/commerce/unit.js";
 import { commerceContext } from "@/commerce/context";
 import "@/commerce/costs.css";
+import "@/commerce/costs-flow.css";
 import "@/commerce/unit.css";
 import "./commerce-prototype.css";
 
@@ -79,7 +80,7 @@ function CommercePage({ kind }: { kind: "costs" | "unit" }) {
           for (const control of element.querySelectorAll<
             HTMLInputElement | HTMLSelectElement | HTMLButtonElement
           >(
-            "[data-row-field],[data-component],[data-pool-total],[data-pool-mode],#cost-file,#cost-manual-file,#cost-save-manual,#cost-add-row,#cost-add-column,[data-remove-cost-row]",
+            "[data-row-field],[data-component],[data-pool-total],[data-pool-mode],#cost-file,#cost-manual-file,#cost-save-manual,#cost-save-pools,#cost-add-row,#cost-add-column,[data-remove-cost-row],#cost-direct-form input,#cost-direct-form select,#cost-direct-form button,#cost-copy-form input,#cost-copy-form select,#cost-copy-form button",
           ))
             if (!boot.permissions.edit) control.disabled = true;
           for (const control of element.querySelectorAll<HTMLInputElement>(

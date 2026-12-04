@@ -5,6 +5,8 @@ import { workspaceRequest } from '@/lib/collaboration-api';
 import { ChevronDown, CircleHelp, ExternalLink, MessagesSquare, Star } from 'lucide-react';
 import './inbox.css';
 
+import WbReviewReplies from './WbReviewReplies';
+
 const tabs = { feedbacks: 'Отзывы ВБ', questions: 'Вопросы ВБ', chats: 'Чаты ВБ' } as const;
 type Tab = keyof typeof tabs;
 type OzonTab = 'reviews' | 'questions';
@@ -260,6 +262,7 @@ export default function Inbox({ tab, ozon }: { tab?: Tab; ozon?: OzonTab }) {
         </select>
       </label>}
     </div>
+    {tab === 'feedbacks' && <WbReviewReplies stores={available} />}
     {ozon ? <section className="card">
       <h2>Базовый тариф магазина на площадке Ozon</h2>
       <p>{ozonEntries[ozon].access}</p>

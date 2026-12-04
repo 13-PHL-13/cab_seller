@@ -11,6 +11,7 @@ import { cogsProductMarketplacesTable } from "@workspace/db/schema";
 import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
 import { getOzonFinanceReport } from "../lib/marketplace-finance-ozon";
 import { requireUser } from "../middlewares/requireUser";
+import { requireSameOrigin } from "./auth";
 import { requireCompanySection, requireCogsEditor, requireCompanyFinance } from "../middlewares/requireCompanyAccess";
 import { decryptCredentials } from "../lib/marketplace-credentials";
 import { applyCatalogSnapshot } from "../lib/store-catalog";
@@ -38,6 +39,100 @@ import {
 const router: IRouter = Router();
 router.use("/cogs", requireUser, requireCompanySection("products"), requireCogsEditor);
 const receiveCertificate = multer({ storage: multer.memoryStorage(), limits: { files: 1, fileSize: 10 * 1024 * 1024, fields: 10, fieldSize: 2000 } }).single("file");
+
+router.get("/cogs/label-codes", async (req, res, next) => {
+  try {
+    const allowed = req.companyPermissions?.storeAccess;
+    const { rows } = await pool.query(`
+      SELECT p.id AS "productId",p.seller_sku AS sku,p.product_name AS name,
+        p.marketplace AS "productMarketplace",c.marketplace,c.barcode
+      FROM cogs_products p LEFT JOIN product_label_codes c ON c.product_id=p.id
+      WHERE p.company_id=$1 AND ($2::boolean OR EXISTS (
+        SELECT 1 FROM marketplace_product_links l WHERE l.product_id=p.id AND l.connection_id=ANY($3::int[])
+      )) ORDER BY p.product_name,c.barcode
+    `, [companyId(req), !Array.isArray(allowed), Array.isArray(allowed) ? allowed : []]);
+    res.setHeader("Cache-Control", "private, no-store").json({ rows });
+  } catch (error) { next(error); }
+});
+
+router.post("/cogs/label-codes", requireSameOrigin, async (req, res, next) => {
+  const codes: unknown = req.body?.codes;
+  if (!Array.isArray(codes) || !codes.length || codes.length > 1000 ||
+      codes.some((item) => !item || typeof item.productId !== "string" || !validProductId(item.productId) ||
+        !["ozon", "wildberries"].includes(item.marketplace) ||
+        typeof item.barcode !== "string" || !/^[A-Za-z0-9 .\-+$%/]{1,48}$/.test(item.barcode) || !item.barcode.trim())) {
+    res.status(400).json({ error: "Проверьте товары, площадки и штрихкоды. За раз можно загрузить до 1000 строк." });
+    return;
+  }
+  try {
+    const allowed = req.companyPermissions?.storeAccess;
+    const { rows: [result] } = await pool.query<{ forbidden: boolean; inserted: number }>(`
+      WITH input AS (
+        SELECT DISTINCT "productId"::uuid AS product_id,marketplace,trim(barcode) AS barcode
+        FROM jsonb_to_recordset($2::jsonb) AS x("productId" text,marketplace text,barcode text)
+      ), valid AS (
+        SELECT i.* FROM input i JOIN cogs_products p ON p.id=i.product_id
+        WHERE p.company_id=$1 AND p.marketplace IN ('both',i.marketplace)
+        AND ($3::boolean OR EXISTS (
+          SELECT 1 FROM marketplace_product_links l JOIN marketplace_connections c ON c.id=l.connection_id
+          WHERE l.product_id=p.id AND l.connection_id=ANY($4::int[]) AND c.marketplace=i.marketplace
+        ))
+      ), inserted AS (
+        INSERT INTO product_label_codes(product_id,marketplace,barcode)
+        SELECT v.* FROM valid v WHERE (SELECT count(*) FROM valid)=(SELECT count(*) FROM input)
+        ON CONFLICT DO NOTHING RETURNING product_id
+      )
+      SELECT (SELECT count(*) FROM valid)<>(SELECT count(*) FROM input) AS forbidden,
+        (SELECT count(*)::int FROM inserted) AS inserted
+    `, [companyId(req), JSON.stringify(codes), !Array.isArray(allowed), Array.isArray(allowed) ? allowed : []]);
+    if (result?.forbidden) { res.status(403).json({ error: "Некоторые товары недоступны на выбранной площадке." }); return; }
+    res.json({ inserted: result?.inserted ?? 0 });
+  } catch (error) { next(error); }
+});
+
+router.post("/cogs/label-codes/generate", requireSameOrigin, async (req, res) => {
+  const marketplace = req.body?.marketplace;
+  const productId = req.body?.productId;
+  if ((marketplace !== "ozon" && marketplace !== "wildberries") ||
+      typeof productId !== "string" || !validProductId(productId) || typeof req.query.storeId !== "string") {
+    res.status(400).json({ error: "Выберите товар, площадку и магазин." }); return;
+  }
+  const connection = await findMarketplaceConnection(req, marketplace);
+  if (!connection) { res.status(404).json({ error: "Магазин недоступен." }); return; }
+  const allowed = req.companyPermissions?.storeAccess;
+  const { rows: [product] } = await pool.query<{ ozonId: string | null }>(`
+    SELECT (l.item->>'marketplaceData')::jsonb->>'productId' AS "ozonId"
+    FROM cogs_products p LEFT JOIN marketplace_product_links l
+      ON l.product_id=p.id AND l.connection_id=$2 AND l.item->>'archived' IS DISTINCT FROM 'true'
+    WHERE p.id=$1 AND p.company_id=$3 AND p.marketplace IN ('both',$4)
+      AND ($5::boolean OR l.product_id IS NOT NULL)
+  `, [productId, connection.id, companyId(req), marketplace, !Array.isArray(allowed)]);
+  if (!product) { res.status(404).json({ error: "Товар недоступен в выбранном магазине." }); return; }
+  try {
+    const credentials = decryptCredentials<Record<string, string>>(connection.credentialsCiphertext);
+    if (marketplace === "wildberries") {
+      const result = await marketplaceJson("https://content-api.wildberries.ru/content/v2/barcodes", credentials, { count: 1 });
+      const barcode = array(result["data"]).find((value): value is string => typeof value === "string" && value.length > 0);
+      if (!barcode) throw Error("ВБ не вернул штрихкод.");
+      res.json({ barcode });
+      return;
+    }
+    if (!product.ozonId || !/^[1-9]\d*$/.test(product.ozonId)) {
+      res.status(409).json({ error: "Для генерации Ozon нужна опубликованная карточка, связанная с товаром." }); return;
+    }
+    const readCodes = async () => {
+      const result = await marketplaceJson("https://api-seller.ozon.ru/v3/product/info/list", credentials, { product_id: [product.ozonId] });
+      return array(record(array(result["items"])[0])["barcodes"]).find((value): value is string => typeof value === "string" && value.length > 0);
+    };
+    const existing = await readCodes();
+    if (existing) { res.json({ barcode: existing }); return; }
+    if (req.body?.lookupOnly) { res.json({ pending: true }); return; }
+    await marketplaceJson("https://api-seller.ozon.ru/v1/barcode/generate", credentials, { product_ids: [product.ozonId] });
+    res.json({ pending: true });
+  } catch (error) {
+    res.status(502).json({ error: error instanceof Error ? error.message : "Не удалось получить штрихкод." });
+  }
+});
 
 type Marketplace = "ozon" | "wildberries" | "both";
 type Product = typeof cogsProductsTable.$inferSelect;
@@ -445,7 +540,19 @@ async function getMinPriceSource(req: import("express").Request, marketplace: "o
 }
 
 router.get("/cogs/min-prices", requireCompanyFinance, async (req, res): Promise<void> => {
-  const { from, to } = completedFinanceWindows().current;
+  const defaults = completedFinanceWindows().current;
+  const from = req.query.from ?? defaults.from;
+  const to = req.query.to ?? defaults.to;
+  const validDate = (value: unknown): value is string => {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const date = new Date(value + "T00:00:00Z");
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+  };
+  if (!validDate(from) || !validDate(to) || from > to || to > defaults.to ||
+      Date.parse(to) - Date.parse(from) >= 30 * 86_400_000) {
+    res.status(400).json({ error: "Выберите до 30 завершённых дней включительно." });
+    return;
+  }
   const targetMarginPercent = typeof req.query.targetMarginPercent === "string" ? Number(req.query.targetMarginPercent) : 0;
   if (!Number.isFinite(targetMarginPercent) || targetMarginPercent < 0 || targetMarginPercent > 60) {
     res.status(400).json({ error: "Целевая маржа должна быть от 0 до 60%." }); return;
@@ -477,7 +584,7 @@ router.get("/cogs/min-prices", requireCompanyFinance, async (req, res): Promise<
         unitCost: Number(product.unitCost), salePrice: Number(product.salePrice),
         marketplaces: [...new Set(marketplaces)].map((marketplace) => {
           const source = sourceByMarketplace.get(marketplace);
-          if (!source) return { marketplace, payoutRate: null, minimumPrice: null, error: "Нет данных о реализации за последние 30 завершённых дней." };
+          if (!source) return { marketplace, payoutRate: null, minimumPrice: null, error: "За выбранный период нет данных о реализации." };
           if ("error" in source) return { marketplace, payoutRate: null, minimumPrice: null, error: source.error };
           if (Number(product.unitCost) <= 0) return { marketplace, payoutRate: source.payoutRate, minimumPrice: null, error: "Укажите себестоимость товара." };
           const effectiveRate = source.payoutRate - targetMargin;
@@ -485,7 +592,7 @@ router.get("/cogs/min-prices", requireCompanyFinance, async (req, res): Promise<
         }),
       };
     });
-    res.json({ from, to, targetMarginPercent, formula: "unitCost / (выплата / выручка за 30 завершённых дней − целевая маржа)", rows,
+    res.json({ from, to, targetMarginPercent, formula: "unitCost / (выплата / выручка за выбранный период − целевая маржа)", rows,
       sources: Object.fromEntries(sources.map(([marketplace, value]) => [marketplace, value && "error" in value ? { error: value.error } : value])) });
   } catch (error) {
     res.status(502).json({ error: error instanceof Error ? error.message : "Не удалось рассчитать минимальные цены." });

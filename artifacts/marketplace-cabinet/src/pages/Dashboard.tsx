@@ -276,7 +276,7 @@ function Summary({
           </div>
           <div><span>Сегодня</span><strong>{money(marginToday?.margin ?? null)}</strong></div>
         </div>
-        {result?.margin != null && result.cost === null && <small className="cost-warning">Без учёта себестоимости товаров</small>}
+        {result?.margin != null && result.cost === null && <small className="cost-warning"><CostCoverage result={result} /></small>}
       </div>}
     </div>
   );
@@ -1374,7 +1374,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                   </div>
                   {key === "cost" && totalMargin?.cost == null && <CostWarning />}
                   {(key === "margin" || key === "profitability") && totalMargin?.margin != null && totalMargin.cost === null &&
-                    <p className="cost-warning">Без учёта себестоимости товаров</p>}
+                    <p className="cost-warning"><CostCoverage result={totalMargin} /></p>}
                   {key === "extra" && <p className="card-sub">Расходы, внесённые в сервис. Начисления Ozon за услуги FBO показаны в карточке магазина.</p>}
                   {financeOpen.has(key) && (
                     <div className="finance-breakdown">
@@ -1389,7 +1389,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                           <div className="finance-market-values">
                             <FinanceValue value={value} percent={key === "profitability"} />
                             <Change value={value} previous={financeBaseline(own,key)} inverse={['expenses','cost','ads','extra'].includes(key)} title={financeComparisonTitle} />
-                            {balance?.margin != null && balance.cost === null && <p className="cost-warning">Без учёта себестоимости товаров</p>}
+                            {balance?.margin != null && balance.cost === null && <p className="cost-warning"><CostCoverage result={balance} /></p>}
                           </div>
                         </div>
                         );
@@ -1420,7 +1420,9 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                   isOzon = s.marketplace === "ozon",
                   ozonBreakdown = ozonReports[s.id]?.expenseBreakdown,
                   comparison = shopExpenseComparison(financeOverview, shopFinance),
-                  storeMargin = marginFor([s]);
+                  storeMargin = marginFor([s]),
+                  marginValue = storeMargin?.margin ?? finance.margin,
+                  costValue = storeMargin?.knownCost ?? null;
                 return (
                   <article className="store" key={s.id}>
                     <div className="store-title">
@@ -1442,8 +1444,8 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                         small
                       >
                         <p className="card-sub finance-period-label">{financePeriodTitle}</p>
-                        <p className={"store-revenue store-margin" + ((finance.margin ?? 0) < 0 ? " store-balance-deficit" : "")}>
-                          Маржа <FinanceValue value={finance.margin} />
+                        <p className={"store-revenue store-margin" + ((marginValue ?? 0) < 0 ? " store-balance-deficit" : "")}>
+                          {storeMargin?.cost == null ? "Оценка маржи" : "Маржа"} <FinanceValue value={marginValue} />
                         </p>
                         <p className="store-revenue">
                           Выручка: <FinanceValue value={finance.revenue} />
@@ -1454,16 +1456,16 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                           Оценка маржи по дате начисления · {money(comparison.costEstimate.margin)}.
                           Себестоимость {money(comparison.costEstimate.cost)} · учтено {comparison.costEstimate.days} из {comparison.totalDays} дн.
                         </p>}
-                        <Waterfall finance={{ ...finance, cost: storeMargin?.cost ?? null }} name={s.storeName} isOzon={isOzon} breakdown={ozonBreakdown} />
-                        {isOzon && finance.margin === null && finance.revenue !== null && <p className="store-finance-note">
+                        <Waterfall finance={{ ...finance, cost: costValue, margin: marginValue }} name={s.storeName} isOzon={isOzon} breakdown={ozonBreakdown} />
+                        {isOzon && marginValue === null && finance.revenue !== null && <p className="store-finance-note">
                           Для маржи нужны подтверждённые продажи по товарам и их себестоимость на дату продажи.
                         </p>}
                         {storeMargin?.cost == null && <CostWarning />}
                         <div className="profitability">
                           <span>Рентабельность</span>
-                          {finance.profitability === null ? <strong>Не рассчитана</strong> : <FinanceValue value={finance.profitability} percent />}
+                          {storeMargin?.profitability == null && finance.profitability === null ? <strong>Не рассчитана</strong> : <FinanceValue value={storeMargin?.profitability ?? finance.profitability} percent />}
                         </div>
-                        {finance.margin !== null && storeMargin?.cost == null && <p className="cost-warning">Без учёта себестоимости товаров</p>}
+                        {marginValue !== null && storeMargin?.cost == null && <p className="cost-warning"><CostCoverage result={storeMargin} /></p>}
                       </Block>
                       <Block
                         id={"store-" + s.id + "-expenses"}
@@ -1512,16 +1514,11 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                               {share !== null && <div className="expense-progress">
                                 <span style={{ width: Math.max(0, Math.min(100, share)) + "%", background: platformColor(s.marketplace) }} />
                               </div>}
-                              {key === "ads" && <DeferredExpenseDetail title="Расходы по кампаниям">
-                                <ExpenseSource storeId={s.id} kind="campaigns" />
-                              </DeferredExpenseDetail>}
                             </div>
                           );
                         })}
-                        {!comparison.rows.some(row => row.key === "ads") && <DeferredExpenseDetail title="Расходы по кампаниям">
-                          <ExpenseSource storeId={s.id} kind="campaigns" />
-                        </DeferredExpenseDetail>}
                         </>}
+                        <section><h3>Расходы по кампаниям</h3><ExpenseSource storeId={s.id} kind="campaigns" /></section>
                       </Block>
                     </div>
                   </article>
@@ -1556,7 +1553,14 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
   );
 }
 function CostWarning() {
-  return <p className="cost-warning"><CircleAlert size={15} aria-hidden="true" /> <Link href="/products/minimum">Укажите себестоимость товара</Link></p>;
+  return <p className="cost-warning"><CircleAlert size={15} aria-hidden="true" /> <Link href="/products/minimum?tab=upload">Укажите себестоимость товара</Link></p>;
+}
+
+function CostCoverage({ result }: { result: ReturnType<typeof financeMarginForRange> }) {
+  return <Link href="/products/minimum?tab=upload">
+    {result?.knownCost == null ? "Без учёта себестоимости товаров" :
+      result.missingCosts ? "Оценка · себестоимость загружена не для всех товаров" : "Оценка по доступной себестоимости"}
+  </Link>;
 }
 
 type ExpenseDetailsResult = { from?: string; to?: string; rows?: { id?: string; name?: string; sku?: string; sellerSku?: string; amount: number }[];
@@ -1668,7 +1672,6 @@ function OzonExpenseDetails({ breakdown, current, previous, from, to, comparison
         {!!article.details.length && <ul className="ozon-expense-items">
           {[...article.details].sort((a, b) => b.amount - a.amount).map(item => <li key={item.label}><span>{item.label}</span><FinanceValue value={item.amount} /></li>)}
         </ul>}
-        {article.key === "ads" && <DeferredExpenseDetail title="Расходы по кампаниям"><ExpenseSource storeId={storeId} kind="campaigns" /></DeferredExpenseDetail>}
         {article.key === "fbo" && <DeferredExpenseDetail title="Из них размещение по товарам"><ExpenseSource storeId={storeId} kind="placement" /></DeferredExpenseDetail>}
       </details>;
     })}
@@ -1707,6 +1710,8 @@ function Waterfall({ finance, name, isOzon, breakdown }: {
   const showExpenseTotal = isOzon || wbSplit;
   const otherExpenseLabel = showExpenseTotal ? ["Прочие", "расходы"] : ["Расходы", "площадки"];
   const totals = storeFinanceBars([finance.revenue, finance.cost, total, finance.margin]);
+  const marginBridge = finance.margin !== null && finance.revenue !== null
+    ? { value: finance.margin, from: finance.revenue - finance.margin, to: finance.revenue } : null;
   const rows = [
     { label: ["Выручка"], ...totals[0], tone: "revenue" },
     { label: ["Себестои-", "мость"], ...totals[1], tone: "cost" },
@@ -1715,7 +1720,7 @@ function Waterfall({ finance, name, isOzon, breakdown }: {
       ...bar, tone: "expense",
     })),
     ...(showExpenseTotal ? [{ label: ["Расходы", isOzon ? "по статьям" : "итого"], ...totals[2], tone: "total" }] : []),
-    { label: ["Маржа"], ...totals[3], tone: "margin" },
+    { label: ["Маржа"], ...(marginBridge ?? totals[3]), tone: "margin" },
   ];
   const low = Math.min(0, ...rows.map(bar => Math.min(bar.from, bar.to)));
   const high = Math.max(0, ...rows.map(bar => Math.max(bar.from, bar.to)));
@@ -1755,16 +1760,21 @@ function Waterfall({ finance, name, isOzon, breakdown }: {
             <title>{bar.tone === "cost" ? "Себестоимость" : bar.label.join(" ")}: {bar.value === null ? "сумма неизвестна" : money(bar.value)}</title>
             {bar.tone === "expense" && bar.value !== null && next?.value != null && ["expense", "total"].includes(next.tone) &&
               <line x1={x + barWidth / 2} x2={x + step - barWidth / 2} y1={y(bar.to)} y2={y(bar.to)} stroke="#ad8269" strokeDasharray="3 3" />}
-            {bar.value !== null && <rect x={x - barWidth / 2} y={yTop} width={barWidth} height={Math.abs(y(bar.from) - y(bar.to))} rx={3} fill={fill(bar.tone, bar.value)} />}
-            <text x={x} y={bar.value === null ? y(bar.from) - 8 : yTop - 8} textAnchor="middle" className="waterfall-value">{bar.value === null ? "—" : money(bar.value)}</text>
+            {bar.tone === "margin" && marginBridge && <g>
+              <line x1={72 + step / 2} x2={633} y1={y(bar.to)} y2={y(bar.to)} stroke="#2f7a6a" strokeDasharray="4 4" />
+              <line x1={x - step / 2} x2={633} y1={y(bar.from)} y2={y(bar.from)} stroke="#80543b" strokeDasharray="4 4" />
+              <line x1={633} x2={633} y1={y(bar.to)} y2={y(bar.from)} stroke={fill(bar.tone, bar.value)} strokeWidth={2} />
+            </g>}
+            {bar.value !== null && !(bar.tone === "margin" && marginBridge) && (bar.tone === "total" ?
+              <line x1={x - barWidth / 2} x2={x + barWidth / 2} y1={y(bar.to)} y2={y(bar.to)} stroke="#80543b" strokeWidth={2} /> :
+              <rect x={x - barWidth / 2} y={yTop} width={barWidth} height={Math.abs(y(bar.from) - y(bar.to))} rx={3} fill={fill(bar.tone, bar.value)} />)}
+            <text x={x} y={bar.tone === "margin" && marginBridge ?
+              (y(bar.from) + y(bar.to)) / 2 + 4 : bar.value === null ? y(bar.from) - 8 : yTop - 8}
+              style={bar.tone === "margin" && marginBridge ? { paintOrder: "stroke", stroke: "white", strokeWidth: 4 } : undefined}
+              textAnchor="middle" className="waterfall-value">{bar.value === null ? "—" : money(bar.value)}</text>
             {bar.label.map((line, row) => <text key={line} x={x} y={186 + row * 13} textAnchor="middle" className="waterfall-label">{line}</text>)}
           </g>;
         })}
-        {finance.revenue !== null && total !== null && <>
-          {[finance.revenue, total].map((value, index) => <line key={index} x1={index === 0 ? 72 + step / 2 : 72 + step * (rows.length - 1.5)}
-            x2={616} y1={y(value)} y2={y(value)} stroke={index === 0 ? "#2f7a6a" : "#ae6843"} strokeDasharray="4 4" />)}
-          <line x1={616} x2={616} y1={y(finance.revenue)} y2={y(total)} stroke={total > finance.revenue ? "#ad4141" : "#2f7a6a"} strokeWidth={2} />
-        </>}
       </svg>
     </div>
   </>;

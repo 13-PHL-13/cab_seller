@@ -3,7 +3,8 @@ import type { OzonFinanceResult } from './marketplace-finance-ozon';
 import { providerFetch } from './sync-context.ts';
 
 type CostEntry = { productId: string; effectiveAt: Date; unitCost: string };
-type ProductLink = { id: string; sku: string; externalId: string };
+type ProductLink = { id: string; sku: string; externalId: string; costSku?: string };
+type ReferenceCosts = ReadonlyMap<string, number>;
 type DateWindow = { from: string; to: string };
 type FinanceArticle = { key: string; title: string; amount: number };
 export type FinanceOverviewDay = {
@@ -13,6 +14,8 @@ export type FinanceOverviewDay = {
   revenue: number | null;
   expenses: number | null;
   cost: number | null;
+  partialCost?: number;
+  referenceCost?: boolean;
   estimatedCost?: number;
   articles: FinanceArticle[];
   missingCost: Array<{ sku: string; date: string; quantity: number }>;
@@ -21,10 +24,11 @@ const round = (value: number) => Math.round(value * 100) / 100;
 const clean = (text: string) => text.trim().toLocaleLowerCase('ru-RU');
 const validCurrency = (value: unknown) => typeof value === 'string' && ['RUB', 'RUR', '643'].includes(value.toUpperCase());
 
-export function historicalProductCosts(day: Pick<WbFinanceDay, 'items' | 'itemsComplete'>, links: ProductLink[], history: CostEntry[]) {
+export function historicalProductCosts(day: Pick<WbFinanceDay, 'items' | 'itemsComplete'>, links: ProductLink[], history: CostEntry[], reference?: ReferenceCosts) {
   const bySku = new Map<string, Set<string>>();
   const byExternalId = new Map<string, Set<string>>();
   const byProduct = new Map<string, CostEntry[]>();
+  const sellerSku = new Map(links.filter((link) => link.costSku).map((link) => [link.id, link.costSku!]));
   for (const { id, sku, externalId } of links) {
     if (sku) bySku.set(clean(sku), new Set([...(bySku.get(clean(sku)) ?? []), id]));
     if (externalId) byExternalId.set(externalId, new Set([...(byExternalId.get(externalId) ?? []), id]));
@@ -35,6 +39,8 @@ export function historicalProductCosts(day: Pick<WbFinanceDay, 'items' | 'itemsC
     byProduct.set(entry.productId, list);
   }
   let total = 0;
+  let covered = 0;
+  let referenceCost = false;
   const missingCost: FinanceOverviewDay['missingCost'] = [];
   for (const item of day.items) {
     const ids = new Set([...(bySku.get(clean(item.sellerSku)) ?? []), ...(byExternalId.get(item.externalProductId) ?? [])]);
@@ -44,12 +50,21 @@ export function historicalProductCosts(day: Pick<WbFinanceDay, 'items' | 'itemsC
     for (const entry of candidates) {
       if (entry.effectiveAt.getTime() <= end && (!found || entry.effectiveAt > found.effectiveAt)) found = entry;
     }
-    const cost = found ? Number(found.unitCost) : 0;
-    if (!Number.isFinite(cost) || cost <= 0) missingCost.push({ sku: item.sellerSku || item.externalProductId,
+    const id = ids.size === 1 ? [...ids][0] : undefined;
+    const historyCost = found && Number(found.unitCost) > 0 ? Number(found.unitCost) : undefined;
+    const currentCost = ids.size > 1 ? undefined : reference?.get(clean((id && sellerSku.get(id)) || item.sellerSku));
+    const cost = historyCost ?? currentCost;
+    if (cost === undefined || !Number.isFinite(cost)) missingCost.push({ sku: item.sellerSku || item.externalProductId,
       date: item.purchasedOn, quantity: item.quantity });
-    else total += Math.round(cost * 100) * item.quantity;
+    else {
+      covered++;
+      referenceCost ||= historyCost === undefined;
+      total += Math.round(cost * 100) * item.quantity;
+    }
   }
-  return { cost: day.itemsComplete && missingCost.length === 0 ? total / 100 : null, missingCost };
+  return { cost: day.itemsComplete && missingCost.length === 0 && !referenceCost ? total / 100 : null, missingCost,
+    ...(covered && (referenceCost || missingCost.length || !day.itemsComplete) ? { partialCost: total / 100 } : {}),
+    ...(referenceCost ? { referenceCost } : {}) };
 }
 
 function wbArticles(day: WbFinanceDay): FinanceArticle[] {
@@ -63,19 +78,20 @@ function wbArticles(day: WbFinanceDay): FinanceArticle[] {
   return values.flatMap(([key, title, amount]) => amount != null && amount !== 0 ? [{ key, title, amount: round(amount) }] : []);
 }
 
-export function financeOverviewDays(report: WildberriesFinanceResult | OzonFinanceResult, links: ProductLink[], history: CostEntry[]): FinanceOverviewDay[] {
+export function financeOverviewDays(report: WildberriesFinanceResult | OzonFinanceResult, links: ProductLink[], history: CostEntry[], reference?: ReferenceCosts): FinanceOverviewDay[] {
   if (report.currency && !validCurrency(report.currency)) return [];
   if (report.marketplace === 'wildberries') return report.dashboardDaily?.map(day => ({
     date: day.date, sales: day.sales, returns: day.returns, revenue: day.revenue, expenses: day.expenses,
-    ...historicalProductCosts(day, links, history), articles: wbArticles(day),
+    ...historicalProductCosts(day, links, history, reference), articles: wbArticles(day),
   })) ?? [];
   return report.dailyDashboard?.map(day => {
-    const estimate = day.accruedSales ? historicalProductCosts(day.accruedSales, links, history) : undefined;
+    const estimate = day.accruedSales ? historicalProductCosts(day.accruedSales, links, history, reference) : undefined;
     return {
       date: day.date, sales: day.sales ?? null, returns: day.returns ?? null, revenue: day.revenue,
       expenses: day.expenses,
       cost: day.revenue === 0 && day.sales === 0 && day.returns === 0 && day.accruedSales?.itemsComplete !== false ? 0 : null,
       ...(estimate?.cost != null && { estimatedCost: estimate.cost }),
+      ...(estimate?.partialCost != null && { partialCost: estimate.partialCost, referenceCost: estimate.referenceCost }),
       missingCost: estimate?.missingCost ?? [],
       articles: day.expenseBreakdown?.articles.map(article => ({ key: article.key, title: article.label, amount: article.amount })) ?? [],
     };

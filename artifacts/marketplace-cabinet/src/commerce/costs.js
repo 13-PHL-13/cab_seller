@@ -1,7 +1,9 @@
 // Approved prototype UI, with server persistence and scoped lifecycle.
-import {COST_KEY,COMPONENTS,AVITO_COMPONENTS,SCENARIOS,round,number,validateImport,effectiveCost,mergeCosts,calculateAllocatedBatch,scenario,validApproval,demoCostState,loadCostState} from './costs-model.js';
-import {readCostFile,readTabularFile} from './costs-file.js';
-import {validateManualImport,priceCosts} from './costs-manual.js';
+import {COST_KEY,COMPONENTS,AVITO_COMPONENTS,SCENARIOS,round,number,effectiveCost,mergeCosts,calculateAllocatedBatch,scenario,validApproval,demoCostState,loadCostState} from './costs-model.js';
+import {readTabularFile} from './costs-file.js';
+import {MANUAL_HEADERS,validateManualImport,priceCosts} from './costs-manual.js';
+import {costProducts,costTemplateRows,findCostProduct,validateCatalogCostImport} from './costs-catalog.js';
+import {costDiagram,costDatalist,directCostForm,downloadCostTemplate,missingCostProducts} from './costs-controls.js';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>Number(n).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' ₽';
 const names={all:'Все площадки — общая себестоимость',wb:'ВБ',ozon:'Ozon'};
@@ -14,10 +16,26 @@ export function initCosts(root,runtime){
  try{state=loadCostState(readScoped(COST_KEY));}catch{state=demoCostState();}
  if(!readScoped(COST_KEY)&&currentCompany()?.id!=='demo-main'){state.rows=[];for(const pool of Object.values(state.costPools))pool.total=0;}
  let tab='minimum',scope='all',minimumMarket='wb',minimumQuery='',draft=null,draftScope='all',notice='',addCount='1',manualDraft=null,minimumRecords=[],marketRecords={},marketQueries={},openMarkets=new Set(['wb']);
+ const catalog=()=>costProducts(runtime.costCatalog(),scope);
+ let saving=false, uploadSequence=0;
  const $=s=>root.querySelector(s),columns=()=>[...(scope==='avito'?AVITO_COMPONENTS:COMPONENTS),...state.customColumns];
  function inform(text,error=false){const status=$('#cost-status');status.textContent=text;status.classList.toggle('is-error',error);}
  function save(){try{runtime.persist('costs',state);return true;}catch{inform('Не удалось сохранить расчёт на сервере. Сохраните введённые значения и повторите.',true);return false;}}
- function shell(){root.innerHTML=`<header class="cost-page-head"><div><h1>Минимальные цены / Себестоимость</h1><p>От затрат на товар — к цене с нужной прибылью</p></div><span class="cost-local-badge">Расчёты компании</span></header><nav class="cost-tabs" aria-label="Разделы себестоимости">${[['minimum','Минимальные цены'],['upload','Загрузить себестоимость товаров'],['manual','Рассчитать себестоимость вручную']].map(([id,label])=>`<button type="button" data-cost-tab="${id}" aria-current="${tab===id?'page':'false'}">${label}</button>`).join('')}</nav><p class="cost-demo-note">Себестоимость и выбранные цены сохраняются на сервере компании. Выплаты и выручка берутся за последние 30 завершённых дней, включая вчера. Выбор цены не отправляет её на маркетплейс.</p><p id="cost-status" class="cost-status" role="status" aria-live="polite">${esc(notice)}</p><div id="cost-content"></div><dialog id="cost-column-dialog" class="cost-column-dialog" aria-labelledby="cost-column-title"><form id="cost-column-form" autocomplete="off"><h2 id="cost-column-title">Добавить расход</h2><p>Столбец появится в таблице, а общая сумма и способ распределения — над ней.</p><label>Название столбца<input name="columnName" id="cost-column-name" required maxlength="60" autocomplete="off" placeholder="Например, Упаковка"></label><p id="cost-column-error" class="cost-status is-error" role="alert"></p><div class="cost-actions"><button type="button" class="cost-secondary" id="cost-column-cancel">Отменить</button><button type="submit" class="cost-primary">Добавить столбец</button></div></form></dialog>`;renderContent();}
+ async function saveChanges(change, message, afterSave) {
+  if(saving)return;
+  const original=structuredClone(state);
+  change();
+  saving=true;
+  inform('Сохраняем изменения…');
+  try {
+   await runtime.persistConfirmed('costs',state);
+   if(!abort.signal.aborted){afterSave?.();inform(message);$('#cost-status').scrollIntoView({block:'nearest'});}
+  } catch(error) {
+   state=original;
+   if(!abort.signal.aborted){renderContent();inform(error.message,true);}
+  } finally {saving=false;}
+ }
+ function shell(){root.innerHTML=`<header class="cost-page-head"><div><h1>Себестоимость и минимальные цены</h1><p>От затрат на товар — к цене с нужной прибылью</p></div><span class="cost-local-badge">Расчёты компании</span></header><nav class="cost-tabs" aria-label="Разделы себестоимости">${[['minimum','Минимальные цены'],['upload','Загрузить себестоимость товаров'],['manual','Рассчитать себестоимость вручную']].map(([id,label])=>`<button type="button" data-cost-tab="${id}" aria-current="${tab===id?'page':'false'}">${label}</button>`).join('')}</nav><p class="cost-demo-note">Себестоимость и выбранные цены сохраняются на сервере компании. Период выплат и выручки можно выбрать в минимальных ценах. Выбор цены не отправляет её на маркетплейс.</p><p id="cost-status" class="cost-status" role="status" aria-live="polite">${esc(notice)}</p><div id="cost-content"></div><dialog id="cost-column-dialog" class="cost-column-dialog" aria-labelledby="cost-column-title"><form id="cost-column-form" autocomplete="off"><h2 id="cost-column-title">Добавить расход</h2><p>Столбец появится в таблице, а общая сумма и способ распределения — над ней.</p><label>Название столбца<input name="columnName" id="cost-column-name" required maxlength="60" autocomplete="off" placeholder="Например, Упаковка"></label><p id="cost-column-error" class="cost-status is-error" role="alert"></p><div class="cost-actions"><button type="button" class="cost-secondary" id="cost-column-cancel">Отменить</button><button type="submit" class="cost-primary">Добавить столбец</button></div></form></dialog>`;renderContent();}
  function renderContent(){for(const b of root.querySelectorAll('[data-cost-tab]'))b.setAttribute('aria-current',b.dataset.costTab===tab?'page':'false');if(tab==='upload')uploadView();else if(tab==='manual')manualView();else minimumView();}
  function scopeControl(id='cost-scope'){return `<label>Куда сохранить себестоимость<select id="${id}">${options(scope)}</select></label><p class="cost-hint">Общая применяется ко всем площадкам. Отдельная себестоимость площадки имеет приоритет; общая загрузка её не перезаписывает.</p>`;}
  const tableSorts = new Map();
@@ -43,13 +61,13 @@ export function initCosts(root,runtime){
  }
  function uploadView(){
   const records=state.records.filter(r=>r.scope===scope);
-  $('#cost-content').innerHTML=`<section class="cost-panel" data-task-block data-cost-context><div class="cost-section-title" data-task-heading><div><h2>Загрузить себестоимость</h2><p>Одна строка — один артикул продавца. Стоимость за единицу, в рублях.</p></div><a class="cost-secondary" href="/assets/cost-template.xlsx" download="Образец себестоимости.xlsx">Скачать образец XLSX</a></div><div class="cost-upload-settings">${scopeControl()}</div><label class="cost-file-zone"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg><strong>Выберите файл с себестоимостью</strong><span>XLSX или CSV · до 5 МБ · первые два столбца первого листа</span><input id="cost-file" type="file" accept=".xlsx,.csv"></label><div class="cost-template-columns"><span>Артикул продавца</span><span>Себестоимость</span></div><div id="cost-import-preview"></div></section><section class="cost-panel" data-task-block data-cost-context><div class="cost-section-title" data-task-heading><div><h2>Сохранённая себестоимость <span class="cost-count">${records.length}</span></h2><p>${esc(names[scope])}</p></div><button type="button" class="cost-secondary" data-cost-tab="manual">Рассчитать вручную</button></div>${records.length?`<div class="cost-table-wrap"><table class="cost-table"><thead><tr>${sortHeader('records','sku','Артикул продавца')}${sortHeader('records','cost','Себестоимость / шт.',{numeric:true})}${sortHeader('records','source','Источник')}${sortHeader('records','at','Обновлено')}</tr></thead><tbody>${sortedRows('records',records,(row,key)=>row[key]).slice(0,300).map(r=>`<tr><th>${esc(r.sku)}</th><td>${money(r.cost)}</td><td>${esc(r.source)}</td><td>${esc(new Date(r.at).toLocaleString('ru-RU'))}</td></tr>`).join('')}</tbody></table></div>${records.length>300?'<p class="cost-hint">Показаны первые 300 записей; все загруженные данные сохранены.</p>':''}`:'<p class="cost-empty">Здесь появятся загруженные или рассчитанные вами значения.</p>'}</section>`;
+  $('#cost-content').innerHTML=`<section class="cost-panel" data-task-block data-cost-context><div class="cost-section-title" data-task-heading><div><h2>Загрузить себестоимость</h2><p>Скачайте таблицу своих товаров и заполните себестоимость за единицу в рублях.</p></div><button type="button" class="cost-secondary" id="cost-download-template">Скачать шаблон XLSX</button></div>${costDiagram("upload",esc)}<div class="cost-upload-settings">${scopeControl()}</div><label class="cost-file-zone" data-cost-drop="upload"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg><strong>Перетащите файл сюда или выберите его</strong><span>XLSX или CSV · до 5 МБ</span><input id="cost-file" type="file" accept=".xlsx,.csv"></label><div id="cost-import-preview"></div></section>${directCostForm(catalog(),esc,money,state.records,scope)}${costDatalist(catalog(),esc)}<section class="cost-panel" data-task-block data-cost-context><div class="cost-section-title" data-task-heading><div><h2>Сохранённая себестоимость <span class="cost-count">${records.length}</span></h2><p>${esc(names[scope])}</p></div><button type="button" class="cost-secondary" data-cost-tab="manual">Рассчитать вручную</button></div>${records.length?`<div class="cost-table-wrap"><table class="cost-table"><thead><tr>${sortHeader('records','sku','Артикул продавца')}${sortHeader('records','cost','Себестоимость / шт.',{numeric:true})}${sortHeader('records','source','Источник')}${sortHeader('records','at','Обновлено')}</tr></thead><tbody>${sortedRows('records',records,(row,key)=>row[key]).slice(0,300).map(r=>`<tr><th>${esc(r.sku)}</th><td>${money(r.cost)}</td><td>${esc(r.source)}</td><td>${esc(new Date(r.at).toLocaleString('ru-RU'))}</td></tr>`).join('')}</tbody></table></div>${records.length>300?'<p class="cost-hint">Показаны первые 300 записей; все загруженные данные сохранены.</p>':''}`:'<p class="cost-empty">Здесь появятся загруженные или рассчитанные вами значения.</p>'}</section>`;
   if(draft)importPreview();
  }
- function importPreview(){const d=draft;$('#cost-import-preview').innerHTML=`<div class="cost-import-summary"><strong>Проверка файла: ${d.items.length} строк готовы · ошибок ${d.errors.length}</strong><span>Назначение: ${esc(names[draftScope])}</span><p>Изменения пока не сохранены. Совпадающие артикулы обновятся только для выбранной области.</p></div>${d.errors.length?`<ul class="cost-errors">${d.errors.slice(0,30).map(e=>`<li>Строка ${e.row}, ${esc(e.sku||'без артикула')}: ${esc(e.error)}</li>`).join('')}</ul><p class="cost-hint">Исправьте ошибки и загрузите файл снова. Данные с ошибками не применяются.</p>`:''}<div class="cost-table-wrap"><table class="cost-table"><thead><tr>${sortHeader('upload','sku','Артикул продавца')}${sortHeader('upload','cost','Себестоимость',{numeric:true})}${sortHeader('upload','change','Изменение')}</tr></thead><tbody>${sortedRows('upload',d.items,(row,key)=>key==='change'?state.records.some(old=>old.scope===draftScope&&old.sku===row.sku)?'Обновление':'Новая запись':row[key]).slice(0,50).map(r=>`<tr><th>${esc(r.sku)}</th><td>${money(r.cost)}</td><td>${state.records.some(old=>old.scope===draftScope&&old.sku===r.sku)?'Обновление':'Новая запись'}</td></tr>`).join('')}</tbody></table></div>${d.items.length>50?'<p class="cost-hint">Первые 50 строк предпросмотра; применятся все проверенные строки.</p>':''}<div class="cost-actions"><button type="button" class="cost-primary" id="cost-apply-import"${d.errors.length?' disabled':''}>Применить ${d.items.length} строк</button><button type="button" class="cost-secondary" id="cost-cancel-import">Отменить</button></div>`;}
+ function importPreview(){const d=draft;$('#cost-import-preview').innerHTML=`<div class="cost-import-summary"><strong>Проверка файла: ${d.items.length} строк готовы · ошибок ${d.errors.length}</strong><span>Назначение: ${esc(names[draftScope])}</span><p>Сохраните проверенные значения для выбранной области. Для готовой себестоимости общие расходы заполнять отдельно не требуется.</p></div>${d.errors.length?`<ul class="cost-errors">${d.errors.slice(0,30).map(e=>`<li>Строка ${e.row}, ${esc(e.sku||'без артикула')}: ${esc(e.error)}</li>`).join('')}</ul><p class="cost-hint">Исправьте ошибки и загрузите файл снова. Данные с ошибками не применяются.</p>`:''}<div class="cost-table-wrap"><table class="cost-table"><thead><tr>${sortHeader('upload','sku','Артикул продавца')}${sortHeader('upload','cost','Себестоимость',{numeric:true})}${sortHeader('upload','change','Изменение')}</tr></thead><tbody>${sortedRows('upload',d.items,(row,key)=>key==='change'?state.records.some(old=>old.scope===draftScope&&old.sku===row.sku)?'Обновление':'Новая запись':row[key]).slice(0,50).map(r=>`<tr><th>${esc(r.sku)}</th><td>${money(r.cost)}</td><td>${state.records.some(old=>old.scope===draftScope&&old.sku===r.sku)?'Обновление':'Новая запись'}</td></tr>`).join('')}</tbody></table></div>${d.items.length>50?'<p class="cost-hint">Первые 50 строк предпросмотра; применятся все проверенные строки.</p>':''}<div class="cost-actions"><button type="button" class="cost-primary" id="cost-apply-import"${d.errors.length?' disabled':''}>Сохранить себестоимость (${d.items.length})</button><button type="button" class="cost-secondary" id="cost-cancel-import">Отменить</button></div>`;}
  function poolRows(cols){return cols.filter(c=>c.id!=='purchase').map(c=>{
   const pool=state.costPools[c.id]||{total:0,mode:'quantity'};
-  return `<div class="cost-pool-row"><strong>${esc(c.label)}</strong><label>Общая стоимость, ₽<input type="number" min="0" step="0.01" value="${esc(pool.total)}" data-pool-total="${esc(c.id)}" aria-label="${esc(c.label)} — общая стоимость"></label><label>Распределить<select data-pool-mode="${esc(c.id)}" aria-label="${esc(c.label)} — способ распределения"><option value="quantity"${pool.mode==='quantity'?' selected':''}>По количеству</option><option value="value"${pool.mode==='value'?' selected':''}>По стоимости товара</option></select></label></div>`;
+  return `<div class="cost-pool-row"><strong>${esc(c.label)}</strong><label>Общая стоимость, ₽<input type="number" min="0" step="0.01" value="${esc(Number(pool.total)===0?'':pool.total)}" placeholder="0" data-pool-total="${esc(c.id)}" aria-label="${esc(c.label)} — общая стоимость"></label><label>Распределить<select data-pool-mode="${esc(c.id)}" aria-label="${esc(c.label)} — способ распределения"><option value="quantity"${pool.mode==='quantity'?' selected':''}>По количеству</option><option value="value"${pool.mode==='value'?' selected':''}>По стоимости товара</option></select></label></div>`;
  }).join('');}
  function manualView(){
  const cols=columns(), expenses=cols.filter(c=>c.id!=='purchase');
@@ -66,18 +84,74 @@ export function initCosts(root,runtime){
   const total=calculated.get(row.id);
   return key.startsWith('cost:')?total?.unitShares[key.slice(5)]:total?.[key];
  });
- $('#cost-content').innerHTML=`<section class="cost-panel" data-task-block data-cost-context><div class="cost-section-title" data-task-heading><div><h2>Рассчитать себестоимость вручную</h2><p>Заполните артикул поставщика, стоимость за единицу и закупленное количество. Количество используется для распределения общих расходов на поставку.</p></div></div><div class="cost-manual-scope">${scopeControl()}</div>${state.needsAllocationReview?'<p class="cost-migration-note">Старый черновик переведён в общие расходы. Проверьте суммы и способы распределения перед сохранением. Сохранённая себестоимость товаров не изменена.</p>':''}<section class="cost-pools" aria-label="Распределение общих расходов"><div class="cost-pools-head"><h3>Общие расходы на поставку</h3><p>По стоимости товара — пропорционально закупочной стоимости × количеству. По количеству — одинаковая доля на каждую единицу.</p></div>${poolRows(cols)}</section><div class="cost-table-wrap"><table class="cost-table cost-manual-table"><thead><tr>${sortHeader('manual','sku','Артикул поставщика',{rowspan:2,extra:'<span class="cost-required-mark">*</span>'})}${sortHeader('manual','purchase','Стоимость за единицу, ₽',{rowspan:2,numeric:true,extra:'<span class="cost-required-mark">*</span>'})}${sortHeader('manual','qty','Закупленное количество, шт.',{rowspan:2,numeric:true,extra:'<span class="cost-required-mark">*</span><small>Для распределения общих расходов на поставку</small>'})}<th colspan="${expenses.length}" scope="colgroup" class="cost-expense-group">Общие расходы на поставку</th>${sortHeader('manual','unitCost','Себестоимость, ₽ / шт.',{rowspan:2,numeric:true})}${sortHeader('manual','batchCost','Затраты по строке, ₽',{rowspan:2,numeric:true})}<th rowspan="2"><span class="cost-sr">Удалить строку</span></th></tr><tr>${expenses.map(c=>sortHeader('manual','cost:'+c.id,c.label+', ₽ / шт.',{numeric:true})).join('')}</tr></thead><tbody>${rows.map(row=>`<tr data-cost-row="${esc(row.id)}"><td><input aria-label="Артикул поставщика" required data-row-field="sku" value="${esc(row.sku)}" maxlength="160"></td><td><input aria-label="Стоимость за единицу" required type="number" min="0" step="0.01" data-component="purchase" value="${esc(row.values.purchase??'')}"></td><td><input aria-label="Закупленное количество" required type="number" min="1" step="1" data-row-field="qty" value="${esc(row.qty)}"></td>${expenses.map(c=>`<td data-allocation="${esc(c.id)}">—</td>`).join('')}<td class="cost-result" data-result="unitCost">—</td><td data-result="batchCost">—</td><td><button type="button" class="cost-delete" data-remove-cost-row="${esc(row.id)}" aria-label="Удалить строку ${esc(row.sku)}">×</button></td></tr>`).join('')}</tbody></table></div><div class="cost-row-tools"><div class="cost-add-rows"><label>Добавить строк<select id="cost-row-count">${[1,5,10,20].map(n=>`<option value="${n}"${String(n)===addCount?' selected':''}>${n}</option>`).join('')}</select></label><button type="button" class="cost-secondary" id="cost-add-row">Добавить строки</button><label class="cost-secondary cost-manual-upload">Загрузить из Excel<input id="cost-manual-file" type="file" accept=".xlsx,.csv" aria-label="Загрузить товары из Excel"></label><a class="cost-secondary" href="/assets/cost-manual-template.xlsx" download="Шаблон ручного расчёта.xlsx">Скачать шаблон</a></div><button type="button" class="cost-secondary" id="cost-add-column">Добавить столбец</button></div><div id="cost-manual-import-preview"></div><div class="cost-manual-total" id="cost-batch-total"></div><aside class="cost-save-summary" id="cost-save-summary"></aside><p class="cost-hint">В столбцах расходов показаны распределённые затраты на единицу. Пустые добавленные строки не участвуют в расчёте. Итог единицы округляется до копеек.</p><button type="button" class="cost-primary" id="cost-save-manual">Сохранить себестоимость →</button></section>`;recalculate();if(manualDraft)manualImportPreview();}
+ $('#cost-content').innerHTML=`<section class="cost-panel" data-task-block data-cost-context><div class="cost-section-title" data-task-heading><div><h2>Рассчитать себестоимость вручную</h2><p>Заполните артикул поставщика, стоимость за единицу и закупленное количество. Количество используется для распределения общих расходов на поставку.</p></div></div>${costDiagram("manual",esc)}<div class="cost-manual-scope">${scopeControl()}</div>${costDatalist(catalog(),esc)}${state.needsAllocationReview?'<p class="cost-migration-note">Старый черновик переведён в общие расходы. Проверьте суммы и способы распределения перед сохранением. Сохранённая себестоимость товаров не изменена.</p>':''}<section class="cost-pools" aria-label="Распределение общих расходов"><div class="cost-pools-head"><h3>Общие расходы на поставку</h3><p>По стоимости товара — пропорционально закупочной стоимости × количеству. По количеству — одинаковая доля на каждую единицу.</p></div>${poolRows(cols)}<div class="cost-actions"><button type="button" class="cost-secondary" id="cost-save-pools">Сохранить общие расходы</button></div></section><div class="cost-table-wrap"><table class="cost-table cost-manual-table"><thead><tr>${sortHeader('manual','sku','Артикул поставщика',{rowspan:2,extra:'<span class="cost-required-mark">*</span>'})}${sortHeader('manual','purchase','Стоимость за единицу, ₽',{rowspan:2,numeric:true,extra:'<span class="cost-required-mark">*</span>'})}${sortHeader('manual','qty','Закупленное количество, шт.',{rowspan:2,numeric:true,extra:'<span class="cost-required-mark">*</span><small>Для распределения общих расходов на поставку</small>'})}<th colspan="${expenses.length}" scope="colgroup" class="cost-expense-group">Общие расходы на поставку</th>${sortHeader('manual','unitCost','Себестоимость, ₽ / шт.',{rowspan:2,numeric:true})}${sortHeader('manual','batchCost','Затраты по строке, ₽',{rowspan:2,numeric:true})}<th rowspan="2"><span class="cost-sr">Удалить строку</span></th></tr><tr>${expenses.map(c=>sortHeader('manual','cost:'+c.id,c.label+', ₽ / шт.',{numeric:true})).join('')}</tr></thead><tbody>${rows.map(row=>`<tr data-cost-row="${esc(row.id)}"><td><input aria-label="Артикул поставщика" list="cost-catalog-options" required data-row-field="sku" value="${esc(row.sku)}" maxlength="160"></td><td><input aria-label="Стоимость за единицу" required type="number" min="0" step="0.01" data-component="purchase" value="${esc(row.values.purchase??'')}"></td><td><input aria-label="Закупленное количество" required type="number" min="1" step="1" data-row-field="qty" value="${esc(row.qty)}"></td>${expenses.map(c=>`<td data-allocation="${esc(c.id)}">—</td>`).join('')}<td class="cost-result" data-result="unitCost">—</td><td data-result="batchCost">—</td><td><button type="button" class="cost-delete" data-remove-cost-row="${esc(row.id)}" aria-label="Удалить строку ${esc(row.sku)}">×</button></td></tr>`).join('')}</tbody></table></div><div class="cost-row-tools"><div class="cost-add-rows"><label>Добавить строк<select id="cost-row-count">${[1,5,10,20].map(n=>`<option value="${n}"${String(n)===addCount?' selected':''}>${n}</option>`).join('')}</select></label><button type="button" class="cost-secondary" id="cost-add-row">Добавить строки</button><button type="button" class="cost-secondary" id="cost-download-manual-template">Скачать шаблон</button></div><button type="button" class="cost-secondary" id="cost-add-column">Добавить столбец</button></div><label class="cost-file-zone" data-cost-drop="manual"><strong>Перетащите таблицу закупки или выберите файл</strong><span>XLSX или CSV · до 5 МБ</span><input id="cost-manual-file" type="file" accept=".xlsx,.csv" aria-label="Загрузить товары из Excel"></label><div id="cost-manual-import-preview"></div><div class="cost-manual-total" id="cost-batch-total"></div><aside class="cost-save-summary" id="cost-save-summary"></aside><p class="cost-hint">В столбцах расходов показаны распределённые затраты на единицу. Пустые добавленные строки не участвуют в расчёте. Себестоимость за единицу складывается из показанных сумм. Итог партии рассчитывается по фактическим расходам.</p><button type="button" class="cost-primary" id="cost-save-manual">Сохранить себестоимость →</button></section>`;recalculate();if(manualDraft)manualImportPreview();}
  function recalculate(){try{
   const result=calculateAllocatedBatch(state.rows,columns(),state.costPools),byId=new Map(result.map(r=>[r.id,r]));
   for(const tr of root.querySelectorAll('[data-cost-row]')){const r=byId.get(tr.dataset.costRow);for(const cell of tr.querySelectorAll('[data-result]'))cell.textContent=r?money(r[cell.dataset.result]):'—';for(const cell of tr.querySelectorAll('[data-allocation]'))cell.textContent=r?money(r.unitShares[cell.dataset.allocation]):'—';}
   $('#cost-batch-total').textContent=`Товаров: ${result.reduce((n,r)=>n+r.qty,0)} шт. · Общие расходы распределены: ${money(result.reduce((n,r)=>n+r.expenses,0))} · Затраты партии: ${money(result.reduce((n,r)=>n+r.batchCost,0))}`;$('#cost-save-manual').disabled=!result.length;$('#cost-save-summary').innerHTML=saveSummary(result);return result;
  }catch(error){for(const e of root.querySelectorAll('[data-result],[data-allocation]'))e.textContent='—';$('#cost-batch-total').textContent=error.message;$('#cost-save-manual').disabled=true;$('#cost-save-summary').innerHTML='<p>Исправьте данные, чтобы увидеть итог по площадкам.</p>';return null;}}
- function manualImportPreview(){const d=manualDraft;$('#cost-manual-import-preview').innerHTML=`<div class="cost-import-summary"><strong>Проверка файла: ${d.items.length} товаров · ошибок ${d.errors.length}</strong><p>Применение заменит строки ручной таблицы. Общие суммы расходов и способы распределения сохранятся.</p></div>${d.errors.length?'<ul class="cost-errors">'+d.errors.slice(0,30).map(e=>'<li>Строка '+e.row+': '+esc(e.error)+'</li>').join('')+'</ul>':''}<div class="cost-table-wrap"><table class="cost-table"><thead><tr>${sortHeader('manual-upload','sku','Артикул поставщика')}${sortHeader('manual-upload','purchase','Стоимость за единицу',{numeric:true})}${sortHeader('manual-upload','qty','Закупленное количество',{numeric:true})}</tr></thead><tbody>${sortedRows('manual-upload',d.items,(row,key)=>key==='purchase'?row.values.purchase:row[key]).slice(0,50).map(r=>'<tr><th>'+esc(r.sku)+'</th><td>'+money(r.values.purchase)+'</td><td>'+r.qty+'</td></tr>').join('')}</tbody></table></div><div class="cost-actions"><button type="button" class="cost-primary" id="cost-apply-manual-import"${d.errors.length?' disabled':''}>Применить ${d.items.length} строк</button><button type="button" class="cost-secondary" id="cost-cancel-manual-import">Отменить</button></div>`;}
+ function manualImportPreview(){const d=manualDraft;$('#cost-manual-import-preview').innerHTML=`<div class="cost-import-summary"><strong>Проверка файла: ${d.items.length} товаров · ошибок ${d.errors.length}</strong><p>Применение заменит строки ручной таблицы. Общие суммы расходов и способы распределения сохранятся.</p></div>${d.errors.length?'<ul class="cost-errors">'+d.errors.slice(0,30).map(e=>'<li>Строка '+e.row+': '+esc(e.error)+'</li>').join('')+'</ul>':''}<div class="cost-table-wrap"><table class="cost-table"><thead><tr>${sortHeader('manual-upload','sku','Артикул поставщика')}${sortHeader('manual-upload','purchase','Стоимость за единицу',{numeric:true})}${sortHeader('manual-upload','qty','Закупленное количество',{numeric:true})}</tr></thead><tbody>${sortedRows('manual-upload',d.items,(row,key)=>key==='purchase'?row.values.purchase:row[key]).slice(0,50).map(r=>'<tr><th>'+esc(r.sku)+'</th><td>'+money(r.values.purchase)+'</td><td>'+r.qty+'</td></tr>').join('')}</tbody></table></div><div class="cost-actions"><button type="button" class="cost-primary" id="cost-apply-manual-import"${d.errors.length?' disabled':''}>Перенести в таблицу расчёта (${d.items.length})</button><button type="button" class="cost-secondary" id="cost-cancel-manual-import">Отменить</button></div>`;}
  function marketSkus(market){const records=marketRecords[market]||[];return [...new Set(records.map(r=>r.sku))].filter(sku=>effectiveCost(records,sku,market)&&sku.toLowerCase().includes((marketQueries[market]||'').toLowerCase()));}
+ let pricePeriod;
+ function pricePeriodControls(){
+  const values=pricePeriod??getPreviousDashboardFinance('ozon');
+  return '<form id="cost-period-form" class="cost-entry-form"><label>Период для расчёта<select id="cost-period-preset">'+
+   '<option value="">Свой период</option><option value="7">7 завершённых дней</option><option value="14">14 завершённых дней</option><option value="30">30 завершённых дней</option></select></label>'+
+   '<label>Начало<input name="from" type="date" required value="'+esc(values.from)+'"></label>'+
+   '<label>Конец<input name="to" type="date" required value="'+esc(values.to)+'"></label>'+
+   '<button type="submit" class="cost-secondary">Показать расчёт за период</button></form>';
+ }
+ async function submitPricePeriod(form){
+  const fields=new FormData(form);
+  const from=fields.get('from'),to=fields.get('to');
+  if(from>to||Date.parse(to)-Date.parse(from)>=30*86400000){
+   inform('Выберите до 30 завершённых дней включительно.',true);return;
+  }
+  pricePeriod={from,to};
+  await runtime.loadFinance(pricePeriod);
+ }
+ function manualPriceControls(sku, market){
+  const fast=!sku;
+  const catalogMap=fast?new Map(costProducts(runtime.costCatalog(),market).map(product=>[product.sku,product.name])):null;
+  const pick=fast?'<label>Товар<select name="sku" required><option value="">Выберите артикул</option>'+
+   marketSkus(market).map((value)=>'<option value="'+esc(value)+'">'+esc(value+(catalogMap.has(value)?' · '+catalogMap.get(value):''))+'</option>').join('')+
+   '</select></label>':'';
+  const saved=state.approvals.filter((price)=>price.sku===sku&&price.market===market&&price.source==='manual');
+  return '<details class="cost-formula"><summary>Назначить цену вручную</summary>'+
+   (saved.length?'<ul>'+saved.map((price)=>'<li>'+money(price.price)+' · '+esc(price.from||'без даты начала')+
+    ' — '+esc(price.to||'без даты окончания')+
+    (permission('approvePrices')?' <button type="button" class="cost-secondary" data-edit-minimum="'+esc(sku)+
+     '" data-price="'+esc(price.price)+'" data-from="'+esc(price.from)+'" data-to="'+esc(price.to)+'">Изменить</button>':'')+
+    '</li>').join('')+'</ul>':'')+
+   '<form class="cost-direct-price" data-direct-price="'+esc(sku)+'" data-market="'+esc(market)+'">'+
+   pick+'<label>Минимальная цена, ₽<input type="number" name="price" min="0.01" max="1000000000" step="0.01" required></label>'+
+   '<label>Действует с<input type="date" name="from"></label><label>Действует по<input type="date" name="to"></label>'+
+   '<button class="cost-primary" type="submit"'+(permission('approvePrices')?'':' disabled')+'>Сохранить цену</button></form></details>';
+ }
+ async function saveManualMinimum(form){
+  if(saving||!permission('approvePrices'))return;
+  const market=form.dataset.market,sku=form.dataset.directPrice||form.elements.sku.value;
+  const cost=effectiveCost(marketRecords[market],sku,market);
+  const fields=new FormData(form);
+  const price=number(fields.get('price')),from=fields.get('from'),to=fields.get('to');
+  if(!cost||!Number.isFinite(price)||price<=0||price>1e9||from&&to&&from>to){
+   inform('Проверьте цену и даты действия.',true);return;
+  }
+  const same=(entry)=>entry.source==='manual'&&entry.market===market&&entry.sku===sku;
+  const samePeriod=(entry)=>entry.from===(form.dataset.previousFrom??from)&&entry.to===(form.dataset.previousTo??to);
+  const other=state.approvals.filter((entry)=>same(entry)&&!samePeriod(entry));
+  if(other.some((entry)=>(entry.from||'0000')<=(to||'9999')&&(from||'0000')<=(entry.to||'9999'))){
+   inform('Период пересекается с сохранённой ценой. Выберите свободные даты или тот же период для обновления.',true);return;
+  }
+  await saveChanges(()=>{
+   state.approvals=state.approvals.filter((entry)=>!same(entry)||!samePeriod(entry));
+   state.approvals.push({sku,market,cost:cost.cost,price:round(price),source:'manual',from,to});
+  }, 'Минимальная цена сохранена для '+sku+'.',minimumView);
+ }
  function minimumView(){
-  $('#cost-content').innerHTML=`<h2 class="cost-minimum-heading">Минимальные цены по площадкам</h2><p class="cost-hint">Раскройте площадку. Выберите цену для каждого товара или отметьте весь столбец. Поиск ограничивает массовый выбор найденными товарами.</p>${Object.keys(names).filter(k=>k!=='all').map(market=>{
+  $('#cost-content').innerHTML=`<h2 class="cost-minimum-heading">Минимальные цены по площадкам</h2>${costDiagram("minimum",esc)}${pricePeriodControls()}<p class="cost-hint">Раскройте площадку. Выберите цену для каждого товара или отметьте весь столбец. Поиск ограничивает массовый выбор найденными товарами.</p>${Object.keys(names).filter(k=>k!=='all').map(market=>{
    const data=priceCosts(state,scope,market);marketRecords[market]=data.records;const f=getPreviousDashboardFinance(market),skus=marketSkus(market),valid=scenario(1,0,number(f.payouts),number(f.revenue)),ratio=valid?number(f.payouts)/number(f.revenue):NaN;
-   return `<section class="cost-panel cost-market-panel" data-task-block data-cost-context data-price-market="${market}"><details class="cost-market" data-market-details="${market}"${openMarkets.has(market)?' open':''}><summary><strong>${esc(names[market])}</strong><span>Товаров: ${skus.length}</span></summary><div class="cost-market-body"><div class="cost-section-title" data-task-heading><div><h2>Минимальные цены · ${esc(names[market])}</h2><p>Себестоимость — затраты на единицу. Остальные суммы — цены продажи на площадке. Процент прибыли считается от себестоимости.</p></div></div><div class="cost-finance-grid">${[['revenue','Выручка, ₽'],['payouts','Выплаты, ₽'],['period','Период финансовых данных']].map(([key,label])=>`<label>${label}<input data-finance-key="${key}" data-market="${market}" readonly${key==='period'?' maxlength="60"':' type="number" min="0" step="0.01"'} value="${esc((key==='period'?f.periodLabel:f[key])??'')}"></label>`).join('')}<div class="cost-ratio"><span>Выплаты / Выручка</span><strong>${Number.isFinite(ratio)?(ratio*100).toLocaleString('ru-RU',{maximumFractionDigits:2})+'%':'—'}</strong></div></div><p class="cost-hint">${esc(f.source)} · ${esc(f.periodLabel)}. ${esc(f.message)}${f.updatedAt?' Обновлено: '+esc(new Date(f.updatedAt).toLocaleString('ru-RU')):''}</p><details class="cost-formula"><summary>Как рассчитываются цены и прибыль</summary><p>Коэффициент = выплаты ÷ выручка. Цена = себестоимость × (1 + процент ÷ 100) ÷ коэффициент. Прибыль = цена × коэффициент − себестоимость. Цена округляется вверх до копеек.</p></details><p class="cost-hint">Текущий ручной расчёт применяется автоматически. Отдельная себестоимость площадки имеет приоритет над общей.</p>${data.error?`<p class="cost-status is-error">Исправьте ручной расчёт: ${esc(data.error)}</p>`:''}<label class="cost-search-label">Найти артикул<input data-minimum-search="${market}" value="${esc(marketQueries[market]||'')}" placeholder="Артикул продавца" type="search"></label><div data-minimum-table="${market}">${skus.length?minimumTable(skus,market,f):'<p class="cost-empty">Добавьте товары или загрузите себестоимость для этой площадки либо общую для всех.</p>'}</div></div></details></section>`;
+   return `<section class="cost-panel cost-market-panel" data-task-block data-cost-context data-price-market="${market}"><details class="cost-market" data-market-details="${market}"${openMarkets.has(market)?' open':''}><summary><strong>${esc(names[market])}</strong><span>Товаров: ${skus.length}</span></summary><div class="cost-market-body"><div class="cost-section-title" data-task-heading><div><h2>Минимальные цены · ${esc(names[market])}</h2><p>Себестоимость — затраты на единицу. Остальные суммы — цены продажи на площадке. Процент прибыли считается от себестоимости.</p></div></div><div class="cost-finance-grid">${[['revenue','Выручка, ₽'],['payouts','Выплаты, ₽'],['period','Период финансовых данных']].map(([key,label])=>`<label>${label}<input data-finance-key="${key}" data-market="${market}" readonly${key==='period'?' maxlength="60"':' type="number" min="0" step="0.01"'} value="${esc((key==='period'?f.periodLabel:f[key])??'')}"></label>`).join('')}<div class="cost-ratio"><span>Выплаты / Выручка</span><strong>${Number.isFinite(ratio)?(ratio*100).toLocaleString('ru-RU',{maximumFractionDigits:2})+'%':'—'}</strong></div></div><p class="cost-hint">${esc(f.source)} · ${esc(f.periodLabel)}. ${esc(f.message)}${f.updatedAt?' Обновлено: '+esc(new Date(f.updatedAt).toLocaleString('ru-RU')):''}</p><details class="cost-formula"><summary>Как рассчитываются цены и прибыль</summary><p>Коэффициент = выплаты ÷ выручка. Цена = себестоимость × (1 + процент ÷ 100) ÷ коэффициент. Прибыль = цена × коэффициент − себестоимость. Цена округляется вверх до копеек.</p></details><p class="cost-hint">Текущий ручной расчёт применяется автоматически. Отдельная себестоимость площадки имеет приоритет над общей.</p>${data.error?`<p class="cost-status is-error">Исправьте ручной расчёт: ${esc(data.error)}</p>`:''}<label class="cost-search-label">Найти артикул<input data-minimum-search="${market}" value="${esc(marketQueries[market]||'')}" placeholder="Артикул продавца" type="search"></label>${skus.length?manualPriceControls("",market):""}<div data-minimum-table="${market}">${skus.length?minimumTable(skus,market,f):'<p class="cost-empty">Добавьте товары или загрузите себестоимость для этой площадки либо общую для всех.</p>'}</div></div></details></section>`;
   }).join('')}`;syncBulkStates();
  }
  function minimumTable(skus,market,f){const records=marketRecords[market]||[],validFinance=!!scenario(1,0,number(f.payouts),number(f.revenue));return `<div class="cost-table-wrap"><table class="cost-table cost-price-table"><thead><tr>${sortHeader(market,'sku','Артикул продавца',{className:'cost-sticky'})}${sortHeader(market,'cost','Себестоимость',{numeric:true,extra:'<small>Затраты на единицу</small>'})}${sortHeader(market,'0','Цена без убытка',{numeric:true})}${SCENARIOS.map(p=>`${sortHeader(market,String(p),'Цена с прибылью '+p+'%',{numeric:true,extra:`<small>На площадке · прибыль от себестоимости</small><label class="cost-bulk-choice"><input type="checkbox" data-bulk-markup="${p}" data-market="${market}"${validFinance?'':' disabled'} aria-label="Выбрать ${p}% для всех ${skus.length} товаров ${esc(names[market])}">Выбрать все (${skus.length})</label>`})}`).join('')}${sortHeader(market,'approved','Выбранная минимальная цена',{numeric:true})}</tr></thead><tbody>${sortedRows(market,skus,(sku,key)=>{
@@ -85,22 +159,22 @@ export function initCosts(root,runtime){
   if(key==='approved')return state.approvals.find(item=>item.sku===sku&&item.market===market)?.price;
   const cost=effectiveCost(records,sku,market)?.cost;
   return key==='cost'?cost:scenario(cost,Number(key),number(f.payouts),number(f.revenue))?.price;
- }).slice(0,200).map((sku,index)=>{const cost=effectiveCost(records,sku,market),base=scenario(cost.cost,0,number(f.payouts),number(f.revenue)),approval=state.approvals.find(a=>a.sku===sku&&a.market===market),valid=validApproval(approval,cost.cost,f);return `<tr data-minimum-sku="${esc(sku)}"><th class="cost-sticky">${esc(sku)}</th><td><strong>${money(cost.cost)}</strong><small>${cost.scope==='all'?'Общая себестоимость':esc(names[cost.scope])}</small></td><td>${base?money(base.breakeven):'Ожидаем данные дашборда'}</td>${SCENARIOS.map(p=>{const value=scenario(cost.cost,p,number(f.payouts),number(f.revenue)),checked=valid&&approval.markup===p;return `<td><label class="cost-scenario${checked?' is-approved':''}"><input type="radio" name="minimum-${market}-${index}" data-approve-sku="${esc(sku)}" data-market="${market}" data-markup="${p}"${checked?' checked':''}${value?'':' disabled'} aria-label="${esc(names[market])}: выбрать ${p}% для ${esc(sku)}"><strong>${value?money(value.price):'—'}</strong><span>Прибыль / шт.: ${value?money(value.profit):'—'}</span><em>${checked?'Минимальная цена':'Выбрать минимальную'}</em></label></td>`;}).join('')}<td>${approval?`<strong>${money(approval.price)}</strong><small class="${valid?'cost-ok':'cost-stale'}">${valid?'Выбрана':'Данные изменились — выберите заново'}</small>`:'<small>Не выбрана</small>'}</td></tr>`;}).join('')}</tbody></table></div>${skus.length>200?`<p class="cost-hint">Показаны первые 200 строк. Выбор столбца применяется ко всем ${skus.length} найденным товарам, включая остальные строки.</p>`:''}<p class="cost-hint">Одна галочка в строке. Цены пока не отправляются на площадку.</p>`;}
- function syncBulkStates(){for(const input of root.querySelectorAll('[data-bulk-markup]')){const market=input.dataset.market,markup=Number(input.dataset.bulkMarkup),skus=marketSkus(market),f=getPreviousDashboardFinance(market),records=marketRecords[market];const count=skus.filter(sku=>{const a=state.approvals.find(a=>a.sku===sku&&a.market===market),cost=effectiveCost(records,sku,market);return a?.markup===markup&&validApproval(a,cost.cost,f);}).length;input.checked=!!skus.length&&count===skus.length;input.indeterminate=count>0&&count<skus.length;}}
+ }).slice(0,200).map((sku,index)=>{const cost=effectiveCost(records,sku,market),base=scenario(cost.cost,0,number(f.payouts),number(f.revenue)),approval=state.approvals.find(a=>a.sku===sku&&a.market===market&&a.source!=='manual'),valid=validApproval(approval,cost.cost,f);return `<tr data-minimum-sku="${esc(sku)}"><th class="cost-sticky">${esc(sku)}</th><td><strong>${money(cost.cost)}</strong><small>${cost.scope==='all'?'Общая себестоимость':esc(names[cost.scope])}</small></td><td>${base?money(base.breakeven):'Нет данных для авторасчёта'}</td>${SCENARIOS.map(p=>{const value=scenario(cost.cost,p,number(f.payouts),number(f.revenue)),checked=valid&&approval.markup===p;return `<td><label class="cost-scenario${checked?' is-approved':''}"><input type="radio" name="minimum-${market}-${index}" data-approve-sku="${esc(sku)}" data-market="${market}" data-markup="${p}"${checked?' checked':''}${value?'':' disabled'} aria-label="${esc(names[market])}: выбрать ${p}% для ${esc(sku)}"><strong>${value?money(value.price):'—'}</strong><span>Прибыль / шт.: ${value?money(value.profit):'—'}</span><em>${checked?'Минимальная цена':'Выбрать минимальную'}</em></label></td>`;}).join('')}<td>${approval?`<strong>${money(approval.price)}</strong><small class="${valid?'cost-ok':'cost-stale'}">${valid?'Выбрана':'Данные изменились — выберите заново'}</small>`:'<small>Автоцена не выбрана</small>'}${manualPriceControls(sku,market)}</td></tr>`;}).join('')}</tbody></table></div>${skus.length>200?`<p class="cost-hint">Показаны первые 200 строк. Выбор столбца применяется ко всем ${skus.length} найденным товарам, включая остальные строки.</p>`:''}<p class="cost-hint">Одна галочка в строке. Цены пока не отправляются на площадку.</p>`;}
+ function syncBulkStates(){for(const input of root.querySelectorAll('[data-bulk-markup]')){const market=input.dataset.market,markup=Number(input.dataset.bulkMarkup),skus=marketSkus(market),f=getPreviousDashboardFinance(market),records=marketRecords[market];const count=skus.filter(sku=>{const a=state.approvals.find(a=>a.sku===sku&&a.market===market&&a.source!=='manual'),cost=effectiveCost(records,sku,market);return a?.markup===markup&&validApproval(a,cost.cost,f);}).length;input.checked=!!skus.length&&count===skus.length;input.indeterminate=count>0&&count<skus.length;}}
  function approveMinimum(input){const market=input.dataset.market,sku=input.dataset.approveSku;choosePrices(market,[sku],Number(input.dataset.markup),true);}
  function choosePrices(market,skus,markup,selected){if(!permission('approvePrices'))return;
   const records=priceCosts(state,scope,market).records,f=getPreviousDashboardFinance(market);if(!scenario(1,0,number(f.payouts),number(f.revenue)))return;
   const choices=[];for(const sku of skus){const cost=effectiveCost(records,sku,market),value=scenario(cost?.cost,markup,number(f.payouts),number(f.revenue));if(!value)return;choices.push({sku,market,cost:cost.cost,markup,price:value.price,profit:value.profit,payouts:f.payouts,revenue:f.revenue,period:f.period,at:new Date().toISOString()});}
-  const chosen=new Set(skus);state.approvals=state.approvals.filter(a=>!(a.market===market&&chosen.has(a.sku)&&(selected||a.markup===markup)));if(selected)state.approvals.push(...choices);if(save()){minimumMarket=market;minimumView();inform(`${names[market]}: ${selected?'выбрана минимальная цена':'снят выбор'} для ${skus.length} товаров.`);}
+  const chosen=new Set(skus);state.approvals=state.approvals.filter(a=>!(a.source!=='manual'&&a.market===market&&chosen.has(a.sku)&&(selected||a.markup===markup)));if(selected)state.approvals.push(...choices);if(save()){minimumMarket=market;minimumView();inform(`${names[market]}: ${selected?'выбрана минимальная цена':'снят выбор'} для ${skus.length} товаров.`);}
  }
  function saveSummary(result){const skus=result.map(r=>r.sku);return `<h3>Куда сохраняется себестоимость</h3><p>${scope==='all'?'Общая себестоимость — для всех площадок. Отдельные значения площадок сохранятся.':`${esc(names[scope])}: сохранится рассчитанная себестоимость ${skus.length} товаров. Остальные площадки не изменятся.`}</p><ul>${Object.keys(names).filter(k=>k!=='all').map(market=>{if(scope===market)return `<li><strong>${esc(names[market])}</strong><span>Текущий расчёт · ${skus.length} товаров</span></li>`;let separate=0,common=0,missing=0;for(const sku of skus){const r=effectiveCost(state.records,sku,market);if(r&&r.scope!=='all')separate++;else if(scope==='all'||r)common++;else missing++;}return `<li><strong>${esc(names[market])}</strong><span>${[separate?`Свои значения: ${separate} арт.`:'',common?`Общая себестоимость: ${common} арт.`:'',missing?`Не задана: ${missing} арт.`:''].filter(Boolean).join(' · ')||'Нет товаров'}</span></li>`;}).join('')}</ul>`;}
 
  listen(root,'click',e=>{const panel=e.target.closest('[data-price-market]');if(panel){minimumMarket=panel.dataset.priceMarket;minimumRecords=marketRecords[minimumMarket]||[];}},true);
  listen(root,'toggle',e=>{const market=e.target.dataset.marketDetails;if(market){if(e.target.open)openMarkets.add(market);else openMarkets.delete(market);}},true);
- listen(root,'click',e=>{
+ listen(root,'click',async e=>{
   const target=e.target.closest('button');if(!target||target.disabled)return;
-  if(!permitted('costs'))return;if(target.dataset.removeCostRow&&!permission('editCosts'))return;
-  if(['cost-save-manual','cost-apply-import','cost-apply-manual-import','cost-add-row','cost-add-column'].includes(target.id)&&!permission('editCosts'))return;
+  if(!permitted('costs')||saving)return;if(target.dataset.removeCostRow&&!permission('editCosts'))return;
+  if(['cost-save-manual','cost-save-pools','cost-apply-import','cost-apply-manual-import','cost-add-row','cost-add-column'].includes(target.id)&&!permission('editCosts'))return;
   if(target.dataset.sortTable){
    const { sortTable:table, sortKey:key, sortNumeric:numeric } = target.dataset;
    const previous = tableSorts.get(table);
@@ -114,31 +188,142 @@ export function initCosts(root,runtime){
    return;
   }
   if(target.dataset.costTab){tab=target.dataset.costTab;notice='';inform('');renderContent();return;}
+  if(target.dataset.editMinimum&&permission('approvePrices')){
+   const form=target.closest('details').querySelector('form');
+   const {price,from,to}=target.dataset;
+   form.dataset.previousFrom=from;
+   form.dataset.previousTo=to;
+   form.elements.price.value=price;
+   form.elements.from.value=from;
+   form.elements.to.value=to;
+   form.elements.price.focus();
+   return;
+  }
+  if(target.id==='cost-download-template'){
+   downloadCostTemplate(costTemplateRows(catalog()),'Себестоимость товаров.xlsx',true);
+   return;
+  }
+  if(target.id==='cost-download-manual-template'){
+   const skus=[...new Set(catalog().map((product)=>product.sku))];
+   downloadCostTemplate([MANUAL_HEADERS,...skus.map((sku)=>[sku,'',''])],'Ручной расчёт себестоимости.xlsx',true);
+   return;
+  }
+  if(target.id==='cost-save-pools'){
+   const totals=Object.values(state.costPools).map((pool)=>String(pool.total??'').trim()?number(pool.total):0);
+   if(totals.some((value)=>!Number.isFinite(value)||value<0)){inform('Проверьте суммы расходов.',true);return;}
+   await saveChanges(()=>{},'Общие расходы сохранены. Проверьте расчёт и сохраните себестоимость товаров.');
+   return;
+  }
   if(target.id==='cost-cancel-import'){draft=null;uploadView();return;}
-  if(target.id==='cost-apply-import'&&draft&&!draft.errors.length){state.records=mergeCosts(state.records,draft.items,draftScope);if(save()){notice=`Сохранено ${draft.items.length} строк: ${names[draftScope]}.`;draft=null;uploadView();inform(notice);}return;}
+  if(target.id==='cost-apply-import'&&draft&&!draft.errors.length){
+   await saveChanges(()=>{state.records=mergeCosts(state.records,draft.items,draftScope);},
+    'Себестоимость сохранена в разделе «Сохранённая себестоимость». Товаров: '+draft.items.length+'.',
+    ()=>{draft=null;uploadView();});
+   return;
+  }
   if(target.id==='cost-cancel-manual-import'){manualDraft=null;manualView();return;}
   if(target.id==='cost-apply-manual-import'&&manualDraft&&!manualDraft.errors.length){state.rows=manualDraft.items.map(r=>({...r,id:'r'+crypto.randomUUID()}));manualDraft=null;save();manualView();inform('Товары загружены. Общие расходы сохранены, себестоимость пересчитана.');return;}
   if(target.id==='cost-add-row'){const count=Number(addCount);if(![1,5,10,20].includes(count)||state.rows.length+count>1000){inform('В ручном расчёте допускается до 1000 строк.',true);return;}for(let i=0;i<count;i++)state.rows.push({id:'r'+crypto.randomUUID(),sku:'',color:'',size:'',qty:1,values:{purchase:''}});manualView();save();return;}
   if(target.dataset.removeCostRow){state.rows=state.rows.filter(r=>r.id!==target.dataset.removeCostRow);manualView();save();return;}
   if(target.id==='cost-add-column'){if(state.customColumns.length>=15){inform('Можно добавить до 15 столбцов.',true);return;}$('#cost-column-name').value='';$('#cost-column-error').textContent='';$('#cost-column-dialog').showModal();$('#cost-column-name').focus();return;}
   if(target.id==='cost-column-cancel'){$('#cost-column-dialog').close();$('#cost-add-column')?.focus({preventScroll:true});return;}
-  if(target.id==='cost-save-manual'){const result=recalculate();if(result?.length){state.records=mergeCosts(state.records,result.map(r=>({sku:r.sku,cost:r.unitCost})),scope,'Ручной расчёт');state.needsAllocationReview=false;if(save()){inform(`Сохранена себестоимость ${result.length} артикулов: ${names[scope]}.`);$('#cost-save-summary').innerHTML=saveSummary(result);}}return;}
+  if(target.id==='cost-save-manual'){
+   const result=recalculate();
+   if(result?.length) await saveChanges(()=>{
+    state.records=mergeCosts(state.records,result.map(r=>({sku:r.sku,cost:r.unitCost})),scope,'Ручной расчёт');
+    state.needsAllocationReview=false;
+   }, 'Себестоимость сохранена. Товаров: '+result.length+'.',()=>{tab='upload';renderContent();});
+   return;
+  }
  });
- listen(root,'input',e=>{if(!permitted('costs')||!hasFinance())return;if(!permission('editCosts')&&!e.target.dataset.minimumSearch)return;
+ listen(root,'input',e=>{if(!permitted('costs')||!hasFinance()||saving)return;if(!permission('editCosts')&&!e.target.dataset.minimumSearch)return;
   const el=e.target;if(el.dataset.minimumSearch){const market=el.dataset.minimumSearch;marketQueries[market]=el.value;const skus=marketSkus(market);root.querySelector('[data-minimum-table='+market+']').innerHTML=skus.length?minimumTable(skus,market,getPreviousDashboardFinance(market)):'<p class=cost-empty>Артикул не найден.</p>';syncBulkStates();return;}const tr=el.closest('[data-cost-row]');if(tr){const row=state.rows.find(r=>r.id===tr.dataset.costRow);if(el.dataset.rowField)row[el.dataset.rowField]=el.value;if(el.dataset.component)row.values[el.dataset.component]=el.value;recalculate();save();}
   if(el.dataset.poolTotal){const id=el.dataset.poolTotal;state.costPools[id]={...(state.costPools[id]||{mode:'quantity'}),total:el.value};recalculate();save();}
  });
- listen(root,'change',async e=>{if(!permitted('costs')||!hasFinance())return;if(!permission('editCosts')&&!e.target.matches('[data-approve-sku],[data-bulk-markup]'))return;
-  const el=e.target;if(el.id==='cost-manual-file'&&el.files[0]){inform('Проверяю товары из файла…');try{manualDraft=validateManualImport(await readTabularFile(el.files[0]));manualImportPreview();inform(manualDraft.errors.length?'Есть ошибки. Исправьте файл перед применением.':'Файл проверен. Проверьте товары и нажмите «Применить».',!!manualDraft.errors.length);}catch(error){manualDraft=null;$('#cost-manual-import-preview').innerHTML='';inform(error.message,true);}return;}
+ listen(root,'change',async e=>{
+  if(e.target.id==='cost-period-preset'&&e.target.value){
+   const end=new Date(Date.now()+5*3600000);
+   const yesterday=Date.UTC(end.getUTCFullYear(),end.getUTCMonth(),end.getUTCDate()-1);
+   const form=e.target.form;
+   form.elements.to.value=new Date(yesterday).toISOString().slice(0,10);
+   form.elements.from.value=new Date(yesterday-(Number(e.target.value)-1)*86400000).toISOString().slice(0,10);
+   return;
+  }
+  if(!permitted('costs')||!hasFinance()||saving)return;if(!permission('editCosts')&&!e.target.matches('[data-approve-sku],[data-bulk-markup]'))return;
+  const el=e.target;
+  if(el.name==='key'&&el.form?.id==='cost-direct-form'){
+   el.form.elements.identifier.value='';
+   el.form.elements.identifier.setAttribute('list',el.value==='sku'?'cost-catalog-options':'cost-options-'+el.value);
+   return;
+  }
+  if(el.id==='cost-manual-file'&&el.files[0]){await prepareFile(el.files[0],'manual');return;}
   if(el.id==='cost-scope'){scope=el.value;state.scope=scope;draft=null;manualDraft=null;save();renderContent();return;}
   if(el.id==='cost-row-count'){addCount=el.value;return;}
   if(el.dataset.poolMode){const id=el.dataset.poolMode;state.costPools[id]={...(state.costPools[id]||{total:0}),mode:el.value};recalculate();save();return;}
   if(el.matches('[data-approve-sku]')){approveMinimum(el);return;}
   if(el.dataset.bulkMarkup){choosePrices(el.dataset.market,marketSkus(el.dataset.market),Number(el.dataset.bulkMarkup),el.checked);return;}
-  if(el.id==='cost-file'&&el.files[0]){inform('Проверяю файл…');try{draftScope=scope;draft=await readCostFile(el.files[0]);importPreview();inform(draft.errors.length?'Есть ошибки. Исправьте файл перед применением.':'Файл проверен. Проверьте значения и нажмите «Применить».',!!draft.errors.length);}catch(error){draft=null;$('#cost-import-preview').innerHTML='';inform(error.message,true);}}
+  if(el.id==='cost-file'&&el.files[0])await prepareFile(el.files[0],'upload');
  });
 
- root.costContext=()=>({section:tab==='minimum'?'Минимальные цены':tab==='manual'?'Ручной расчёт себестоимости':'Себестоимость',stores:names[tab==='minimum'?minimumMarket:scope],period:tab==='minimum'?getPreviousDashboardFinance(minimumMarket).periodLabel:'Текущие значения',reference:{kind:'costs',tab,scope:tab==='minimum'?minimumMarket:scope},data:structuredClone({scope:tab==='minimum'?minimumMarket:scope,totalRecords:tab==='minimum'?(marketRecords[minimumMarket]||[]).length:state.records.length,records:(tab==='minimum'?(marketRecords[minimumMarket]||[]):state.records).slice(0,200),manual:{rows:state.rows.slice(0,200),columns:columns(),costPools:state.costPools},finance:Object.fromEntries(Object.keys(names).filter(k=>k!=='all').map(k=>[k,getPreviousDashboardFinance(k)])),approvals:state.approvals.slice(0,200),note:'В контексте первые 200 строк; Выплаты и выручка за последние 30 завершённых дней; источник и полнота указаны в finance. Прибыль в процентах от себестоимости.'})});
+ async function prepareFile(file, kind) {
+  if(saving||!permission('editCosts'))return;
+  const sequence=++uploadSequence, currentScope=scope;
+  inform('Проверяем файл…');
+  try {
+   const rows=await readTabularFile(file);
+   if(sequence!==uploadSequence||tab!==kind||scope!==currentScope)return;
+   if(kind==='manual'){manualDraft=validateManualImport(rows);manualImportPreview();}
+   else {draft=validateCatalogCostImport(rows,catalog());draftScope=currentScope;importPreview();}
+   const errors=(kind==='manual'?manualDraft:draft).errors;
+   inform(errors.length?'Исправьте отмеченные строки и загрузите файл снова.':'Файл проверен. Проверьте значения перед сохранением.',!!errors.length);
+  }catch(error){
+   if(sequence!==uploadSequence||tab!==kind||scope!==currentScope)return;
+   if(kind==='manual'){manualDraft=null;$('#cost-manual-import-preview').innerHTML='';}
+   else {draft=null;$('#cost-import-preview').innerHTML='';}
+   inform(error.message,true);
+  }
+ }
+ listen(root,'dragover',event=>{
+  const zone=event.target.closest('[data-cost-drop]');
+  if(zone&&permission('editCosts')){event.preventDefault();zone.classList.add('is-dragging');}
+ });
+ listen(root,'dragleave',event=>event.target.closest('[data-cost-drop]')?.classList.remove('is-dragging'));
+ listen(root,'drop',event=>{
+  const zone=event.target.closest('[data-cost-drop]');
+  if(!zone)return;
+  event.preventDefault();zone.classList.remove('is-dragging');
+  const file=event.dataTransfer.files[0];
+  if(file)void prepareFile(file,zone.dataset.costDrop);
+ });
+ listen(root,'submit',async event=>{
+  const form=event.target;
+  if(form.matches('[data-direct-price]')){event.preventDefault();await saveManualMinimum(form);return;}
+  if(!['cost-direct-form','cost-copy-form','cost-period-form'].includes(form.id))return;
+  event.preventDefault();
+  if(form.id==='cost-period-form'){await submitPricePeriod(form);return;}
+  if(saving||!permission('editCosts'))return;
+  const fields=new FormData(form);
+  try {
+   if(form.id==='cost-direct-form'){
+    const value=fields.get('identifier');
+    const key=fields.get('key');
+    const sku=key==='sku'&&!catalog().length?String(value).trim():findCostProduct(catalog(),{[key]:value});
+    const cost=number(fields.get('amount'));
+    if(!sku||sku.length>160||!Number.isFinite(cost)||cost<0||cost>1e9)throw Error('Проверьте товар и себестоимость.');
+    await saveChanges(()=>{state.records=mergeCosts(state.records,[{sku,cost}],scope,'Ручной ввод');},
+      'Себестоимость сохранена для артикула '+sku+'.',uploadView);
+   } else {
+    const source=effectiveCost(state.records,fields.get('source'),scope);
+    const missing=new Set(missingCostProducts(catalog(),state.records,scope).map((product)=>product.sku));
+    const targets=fields.getAll('target').filter((sku)=>missing.has(sku));
+    if(!source||!targets.length)throw Error('Выберите товар-источник и товары без себестоимости.');
+    await saveChanges(()=>{state.records=mergeCosts(state.records,targets.map((sku)=>({sku,cost:source.cost})),scope,'Скопировано из '+source.sku);},
+      'Себестоимость скопирована. Товаров: '+targets.length+'.',uploadView);
+   }
+  }catch(error){inform(error.message,true);}
+ });
+
+ root.costContext=()=>({section:tab==='minimum'?'Минимальные цены':tab==='manual'?'Ручной расчёт себестоимости':'Себестоимость',stores:names[tab==='minimum'?minimumMarket:scope],period:tab==='minimum'?getPreviousDashboardFinance(minimumMarket).periodLabel:'Текущие значения',reference:{kind:'costs',tab,scope:tab==='minimum'?minimumMarket:scope},data:structuredClone({scope:tab==='minimum'?minimumMarket:scope,totalRecords:tab==='minimum'?(marketRecords[minimumMarket]||[]).length:state.records.length,records:(tab==='minimum'?(marketRecords[minimumMarket]||[]):state.records).slice(0,200),manual:{rows:state.rows.slice(0,200),columns:columns(),costPools:state.costPools},finance:Object.fromEntries(Object.keys(names).filter(k=>k!=='all').map(k=>[k,getPreviousDashboardFinance(k)])),approvals:state.approvals.slice(0,200),note:'В контексте первые 200 строк; Выплаты и выручка за выбранный период; источник и полнота указаны в finance. Прибыль в процентах от себестоимости.'})});
  listen(document,'cost-source-open',e=>{const ref=e.detail;if(!ref||!['upload','manual','minimum'].includes(ref.tab))return;tab=ref.tab;if(Object.hasOwn(names,ref.scope)){if(tab==='minimum'&&ref.scope!=='all'){minimumMarket=ref.scope;openMarkets.add(ref.scope);}else scope=ref.scope;}renderContent();root.scrollIntoView({block:'start',behavior:'instant'});});
  listen(document,'dashboard-finance-updated',()=>{if(tab==='minimum')minimumView();});
  listen(document,'dashboard-finance-error',e=>inform(e.detail.message,true));

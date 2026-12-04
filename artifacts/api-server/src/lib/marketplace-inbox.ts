@@ -10,6 +10,7 @@ const string = (value: unknown) => typeof value === 'string' || typeof value ===
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 const rows = (value: unknown) => Array.isArray(value) ? value.map(record) : null;
 export type InboxTab = 'feedbacks' | 'questions' | 'chats';
+export type ReplyRule = { storeId: number | null; article: string; text: string };
 export const isInboxTab = (value: unknown): value is InboxTab => value === 'feedbacks' || value === 'questions' || value === 'chats';
 
 export function safeInboxPage(path: string, payload: unknown) {
@@ -39,6 +40,9 @@ export function safeInboxPage(path: string, payload: unknown) {
       return { id: string(item.id), article: string(product.supplierArticle) || string(product.nmId),
         title: string(product.productName), text: string(item.text), pros: string(item.pros), cons: string(item.cons),
         rating: count(item.productValuation), date: string(item.createdDate), answer: string(answer.text),
+        ...(path.endsWith('/feedbacks') && {
+          firstName: string(item.userName).trim().match(/^[\p{L}][\p{L}-]{0,39}(?=\s|$)/u)?.[0] ?? '',
+        }),
         editable: answer.editable === true || answer.isEditable === true };
     }).filter(row => row.id) ?? null };
 }
@@ -84,4 +88,16 @@ export function wbReply(tab: InboxTab, id: string, message: string, editing: boo
   return tab === 'questions'
     ? { url: feedbackHost + '/api/v1/questions', method: 'PATCH', body: JSON.stringify({ id, answer: { text: message }, state: 'wbRu' }) }
     : { url: feedbackHost + '/api/v1/feedbacks/answer', method: editing ? 'PATCH' : 'POST', body: JSON.stringify({ id, text: message }) };
+}
+
+export function replyForReview(rules: ReplyRule[], storeId: number, review: {
+  article: string; rating: number | null; answer: string; firstName?: string;
+}) {
+  if (review.answer || review.rating !== 5) return null;
+  const article = review.article.trim().toLocaleLowerCase("ru-RU");
+  const priority = (rule: ReplyRule) => (rule.article ? 2 : 0) + (rule.storeId === null ? 0 : 1);
+  const matching = rules.filter(rule => (rule.storeId === null || rule.storeId === storeId) &&
+    (!rule.article || rule.article.toLocaleLowerCase("ru-RU") === article))
+    .sort((a, b) => priority(b) - priority(a));
+  return matching[0]?.text.replaceAll("{имя}", review.firstName || "Дорогой клиент") ?? null;
 }
