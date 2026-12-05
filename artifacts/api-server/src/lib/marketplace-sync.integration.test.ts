@@ -48,12 +48,13 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
   const { encryptCredentials } = await import('./marketplace-credentials.ts');
   const { ensureMarketplaceSyncSchema, sharedDataset, sharedPromotion, sharedSnapshot, startMarketplaceSync, workOne } = await import('./marketplace-sync.ts');
   const { providerFetch, SyncDeferred } = await import('./sync-context.ts');
-  const { isOzonReportFile } = await import('./ozon-generated-reports.ts');
+  const { ensureGeneratedReportsSchema, isOzonReportFile } = await import('./ozon-generated-reports.ts');
   assert.ok(isOzonReportFile('https://ir.ozone.ru/s3/item-picture-6/example.csv'));
   assert.ok(!isOzonReportFile('https://ir.ozone.ru.example.invalid/example.csv'));
   assert.ok(!isOzonReportFile('https://user@ir.ozone.ru/example.csv'));
   await pool.query(`CREATE TABLE marketplace_connections(id serial PRIMARY KEY,company_id uuid NOT NULL,marketplace text NOT NULL,store_name text NOT NULL,credentials_ciphertext text NOT NULL,last_sync_at timestamptz)`);
   await ensureMarketplaceSyncSchema();
+  await ensureGeneratedReportsSchema();
   const companyId = '00000000-0000-0000-0000-000000000001';
   const ciphertext = encryptCredentials({ apiKey: 'fixture-basic-opaque' });
   const inserted = await pool.query(`INSERT INTO marketplace_connections(company_id,marketplace,store_name,credentials_ciphertext) VALUES($1,'wildberries','fixture',$2) RETURNING id`, [companyId,ciphertext]);
@@ -139,18 +140,39 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     assert.deepEqual(resumed.pages, [{ cursor: 'first' }, { cursor: 'second' }]);
     await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');
     const crashWindow = { from: 'process-restart', to: 'process-restart' };
+    const ozonCiphertext = encryptCredentials({ apiKey: 'ozon-restart-fixture', clientId: '99' });
+    const ozonId = (await pool.query(`INSERT INTO marketplace_connections(company_id,marketplace,store_name,credentials_ciphertext)
+      VALUES($1,'ozon','restart-report-fixture',$2) RETURNING id`, [companyId, ozonCiphertext])).rows[0].id;
     await assert.rejects(sharedDataset(connection, 'snapshot', crashWindow), SyncDeferred);
     const startProcess = (mode: 'stop-after-first' | 'resume') => spawn(process.execPath, [
       '--experimental-strip-types', '--import', './scripts/test-ts-loader.mjs', '--input-type=module', '--eval', `
         import { workOne } from './src/lib/marketplace-sync.ts';
-        import { providerFetch } from './src/lib/sync-context.ts';
+        import { providerFetch, SyncDeferred } from './src/lib/sync-context.ts';
+        import { loadOzonPlacementFile } from './src/lib/ozon-generated-reports.ts';
         import { pool } from '@workspace/db';
         const mode = ${JSON.stringify(mode)};
+        const ozon = (await pool.query('SELECT * FROM marketplace_connections WHERE id=$1', [${JSON.stringify(ozonId)}])).rows[0];
+        const reportStore = { id: ozon.id, companyId: ozon.company_id, marketplace: 'ozon', credentialsCiphertext: ozon.credentials_ciphertext };
         globalThis.fetch = async url => {
-          const cursor = new URL(url).searchParams.get('dateFrom');
+          const endpoint = new URL(url);
+          if (endpoint.pathname.endsWith('/create')) {
+            process.stdout.write('REPORT:CREATE\\n');
+            return Response.json({ code: 'fixture-report-5608' });
+          }
+          if (endpoint.pathname.endsWith('/info')) return Response.json({ result: mode === 'stop-after-first'
+            ? { status: 'processing' } : { status: 'success', report_type: 'seller_placement_by_products', file: 'https://s3.ozone.ru/fixture.csv' } });
+          if (endpoint.pathname.endsWith('fixture.csv')) return new Response('Артикул;Стоимость\\nFIXTURE;12');
+          const cursor = endpoint.searchParams.get('dateFrom');
           process.stdout.write('REQUEST:' + cursor + '\\n');
           return Response.json({ cursor });
         };
+        try {
+          const report = await loadOzonPlacementFile(reportStore, false, { from: '2026-12-01', to: '2026-12-04' });
+          if (mode === 'stop-after-first') throw new Error('Expected processing report');
+          process.stdout.write('REPORT:DOWNLOADED:' + report.toString('utf8').includes('FIXTURE') + '\\n');
+        } catch (error) {
+          if (mode !== 'stop-after-first' || !(error instanceof SyncDeferred)) throw error;
+        }
         const page = async cursor => (await providerFetch(
           'https://statistics-api.wildberries.ru/api/v1/supplier/sales?dateFrom=' + cursor, {}
         )).json();
@@ -178,6 +200,9 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
         firstWorker.once('exit', code => { clearTimeout(timeout); reject(new Error('Initial worker stopped: ' + code)); });
       });
       assert.match(phaseOne, /REQUEST:first-process/);
+      assert.match(phaseOne, /REPORT:CREATE/);
+      assert.equal((await pool.query('SELECT code FROM marketplace_generated_reports WHERE connection_id=$1', [ozonId])).rows[0].code,
+        'fixture-report-5608');
       assert.equal((await pool.query("SELECT count(*)::int AS count FROM marketplace_sync_pages")).rows[0].count, 1);
     } finally {
       if (firstWorker.exitCode === null) firstWorker.kill('SIGKILL');
@@ -193,9 +218,12 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     const [exitCode] = await once(restartedWorker, 'close');
     assert.equal(exitCode, 0, workerError);
     assert.doesNotMatch(phaseTwo, /REQUEST:first-process/);
+    assert.doesNotMatch(phaseTwo, /REPORT:CREATE/);
+    assert.match(phaseTwo, /REPORT:DOWNLOADED:true/);
     assert.match(phaseTwo, /REQUEST:second-process/);
     const recoveredProcess = await sharedDataset<{ pages: { cursor: string }[] }>(connection, 'snapshot', crashWindow);
     assert.deepEqual(recoveredProcess.pages, [{ cursor: 'first-process' }, { cursor: 'second-process' }]);
+    await pool.query('DELETE FROM marketplace_connections WHERE id=$1', [ozonId]);
     // A terminal failure in one source must not stop good sources refreshing,
     // and its HTTP request must never be automatically replayed.
     await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');
