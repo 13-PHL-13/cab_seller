@@ -99,6 +99,41 @@ router.post("/auth/invitation-preview", rateLimit, requireSameOrigin, async (req
   } catch (error) { next(error); }
 });
 
+router.post("/auth/resend-verification", rateLimit, requireSameOrigin, async (req, res, next) => {
+  try {
+    const email = typeof req.body?.email === "string" ? normalizeEmail(req.body.email) : "";
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    if (!validEmail(email) || password.length < 12 || password.length > 128) {
+      res.status(400).json({ error: "Укажите электронную почту и пароль от 12 до 128 символов." });
+      return;
+    }
+    const [user] = await db.select().from(usersTable).where(eq(usersTable.email, email)).limit(1);
+    const matches = await verifyPassword(password, user?.passwordHash ?? dummyHash).catch(() => false);
+    if (user && !user.emailVerifiedAt && matches && user.status === "active") {
+      const token = createOpaqueToken();
+      const tokenHash = hashToken(token);
+      const sent = await db.transaction(async tx => {
+        const [current] = await tx.select().from(usersTable).where(eq(usersTable.id, user.id)).for("update");
+        if (current?.emailVerifiedAt || current?.status !== "active" || current.passwordHash !== user.passwordHash) return false;
+        const [recent] = await tx.select({ id: emailVerificationTokensTable.id }).from(emailVerificationTokensTable)
+          .where(and(eq(emailVerificationTokensTable.userId, user.id), gt(emailVerificationTokensTable.createdAt, new Date(Date.now() - 60_000)))).limit(1);
+        if (recent) return false;
+        await tx.insert(emailVerificationTokensTable).values({ userId: user.id, tokenHash, expiresAt: new Date(Date.now() + 30 * 60_000) });
+        return true;
+      });
+      if (sent) {
+        void sendVerificationEmail(email, token).catch(async () => {
+          req.log.warn("Verification email resend failed");
+          await db.delete(emailVerificationTokensTable).where(eq(emailVerificationTokensTable.tokenHash, tokenHash));
+        }).catch(() => req.log.warn("Could not remove undelivered verification token"));
+      }
+    }
+    res.status(202).json({ message: "Если данные верны и почта ещё не подтверждена, письмо придёт в течение нескольких минут. Проверьте папку «Спам»." });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.post("/auth/verify-email", rateLimit, requireSameOrigin, async (req, res, next) => {
   try {
     const token = typeof req.body?.token === "string" ? req.body.token : "";
