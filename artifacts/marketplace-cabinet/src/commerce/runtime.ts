@@ -9,6 +9,7 @@ export interface CommerceBootstrap {
   catalog: Array<{ sku: string; name: string; markets: string[]; wb: string[]; ozon: string[] }>;
   updatedAt: string;
   permissions: { edit: boolean; approve: boolean; allStores: boolean };
+  operationNotice?: string;
   notice: string;
 }
 export interface CommerceRuntime {
@@ -145,6 +146,7 @@ export function makeRuntime(
       source: "api",
       complete: false,
       updatedAt: boot.updatedAt,
+      operationNotice: boot.operationNotice,
       notice: boot.notice,
     }),
     dispose: () => {

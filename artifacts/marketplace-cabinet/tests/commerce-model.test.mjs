@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateImport,parseCsv,effectiveCost,mergeCosts,allocateDelivery,calculateAllocatedBatch,scenario,validApproval,demoCostState,COMPONENTS} from '../src/commerce/costs-model.js';
 import {validateManualImport,MANUAL_HEADERS,priceCosts} from '../src/commerce/costs-manual.js';
-import {unitRows,summarize,groupKey,setMatch,detachMatch,dateRange,exportRows} from '../src/commerce/unit-model.js';
+import {unitRows,summarize,groupKey,setMatch,detachMatch,dateRange,exportRows,unitReportStatus,unitRowStatus} from '../src/commerce/unit-model.js';
 import {xlsxBytes} from '../src/commerce/unit-xlsx.js';
 import {costTemplateRows, validateCatalogCostImport} from '../src/commerce/costs-catalog.js';
 import {minimumPriceDates} from '../src/commerce/costs-controls.js';
@@ -105,6 +105,28 @@ test('Excel export keeps SKU text and never converts a cell to an executable for
  const rows=exportRows(unitRows(base));assert.equal(rows[1][1],'001');
  const bytes=xlsxBytes([['001','=HYPERLINK("x")','<unsafe>']]),text=new TextDecoder().decode(bytes);
  assert.equal(new DataView(bytes.buffer).getUint32(0,true),0x04034b50);assert.ok(text.includes('t="inlineStr"'));assert.ok(!text.includes('<f>'));assert.ok(text.includes('&lt;unsafe&gt;'));
+});
+
+test('unit economics shares reasons with Excel while preserving numeric zero and blank unknown values', () => {
+  const report = { source: 'api', complete: false, operations: [], operationNotice: 'Операции ожидают подтверждения.' };
+  const scope = { connected: 2, selected: 2, matched: 1, filtered: false };
+  const availability = unitReportStatus(report, scope);
+  const unknownGroups = unitRows({ ...base, ...report });
+  const unknownRow = exportRows(unknownGroups, { availability })[1];
+  assert.equal(unknownRow[6], null);
+  assert.deepEqual(unknownRow.slice(-2), [availability.label, availability.reason]);
+  assert.deepEqual(unitRowStatus(unknownGroups[0].total, { availability }), availability);
+  const zero = exportRows(unitRows({ ...base, ...report, complete: true }))[1];
+  assert.equal(zero[6], 0);
+  assert.equal(zero[7], 0);
+  assert.match(zero.at(-1), /Выкупов за период нет/);
+  assert.equal(unitReportStatus(report, { ...scope, connected: 0 }).label, 'Нет подключённых магазинов');
+  assert.equal(unitReportStatus(report, { ...scope, matched: 0, filtered: true }).label, 'Пустой отбор');
+  assert.equal(unitReportStatus(report, { ...scope, matched: 0, filtered: true, filterNeedsOperations: true }).label,
+    'Операции недоступны');
+  const missingInputs = exportRows(unitRows({ ...base, source: 'api', settings: {}, costFor: () => null }))[1];
+  assert.equal(missingInputs[10], null);
+  assert.match(missingInputs.at(-1), /себестоимость.*налоговая ставка/);
 });
 
 test('unit margin remains visible without cost while net profit requires complete cost', () => {

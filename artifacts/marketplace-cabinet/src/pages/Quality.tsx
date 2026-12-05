@@ -1,9 +1,12 @@
 import SortableTable, { type SortColumn } from '@/components/SortableTable';
+import DataNotice from '@/components/DataNotice';
+import ReportRefreshError from '@/components/ReportRefreshError';
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import { useCollaboration } from '@/components/CollaborationProvider';
 import { workspaceRequest } from '@/lib/collaboration-api';
 import { getMarketplaceStores, type MarketplaceStore } from '@/lib/marketplace-api';
+import { useSavedReport } from '@/lib/use-saved-report';
 
 const reports = [
   { id: 'rating', label: 'Рейтинги Ozon', platform: 'ozon' },
@@ -24,6 +27,8 @@ type Result = { from: string; to: string; shops: {
   id: number; name: string; rows?: Row[]; truncated?: boolean; error?: string; waiting?: boolean;
   sync?: { stale: boolean; updatedAt: string | null; state: string };
 }[] };
+const qualityWaiting = (report: Result) =>
+  report.shops.some(shop => shop.waiting || (shop.sync?.stale && shop.sync.state !== 'blocked'));
 
 const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
 function formatDate(value: string) {
@@ -67,50 +72,38 @@ function CorrectDimensions({ storeId, row }: { storeId: number; row: Row }) {
 }
 
 function QualityReport({ source, store, preview }: { source: typeof reports[number]; store: string; preview?: string }) {
-  const [result, setResult] = useState<Result>();
-  const [error, setError] = useState('');
+  const report = useSavedReport<Result>('/api/marketplace/quality?' + new URLSearchParams({
+    source: source.id, ...(store ? { storeId: store } : {}),
+  }), qualityWaiting);
+  const result = report?.data;
   const [limit, setLimit] = useState(30);
   const { canCreate, createTask, workspace } = useCollaboration();
   const member = workspace?.members.find(item => item.userId === workspace.currentUserId);
   const elevated = workspace?.role === 'owner' || workspace?.role === 'admin';
   const canOpenProduct = elevated || member?.sections.includes('products');
-  useEffect(() => {
-    const abort = new AbortController();
-    let retry: number | undefined;
-    const params = new URLSearchParams({ source: source.id, ...(store ? { storeId: store } : {}) });
-    async function load() {
-      try {
-        const response = await workspaceRequest<Result>('/api/marketplace/quality?' + params, { signal: abort.signal });
-        if (abort.signal.aborted) return;
-        setResult(response);
-        setError('');
-        if (response.shops.some(shop => shop.waiting || (shop.sync?.stale && shop.sync.state !== 'blocked'))) {
-          retry = window.setTimeout(load, 30_000);
-        }
-      } catch (failure) {
-        if (!abort.signal.aborted) setError(failure instanceof Error ? failure.message : 'Не удалось загрузить отчёт.');
-      }
-    }
-    void load();
-    return () => { abort.abort(); window.clearTimeout(retry); };
-  }, [source, store]);
-
   const displayMoney = (value: number, currency?: string) => number.format(value) + (currency === 'RUB' || currency === 'RUR' ? ' ₽' : currency ? ' ' + currency : '');
   const violations = source.id === 'postings' || source.id === 'penalties' || source.id === 'blocked';
   return <section className="card" aria-label={source.label}>
     <h2>{source.label}</h2>
     {result && 'period' in source && <p className="card-sub">{formatDate(result.from)} — {formatDate(result.to)}</p>}
-    {!result && !error && <p role="status">Загружаем отчёт…</p>}
-    {error && <p role="status">{error}</p>}
-    {result?.shops.length === 0 && <p>Подключите магазин {source.platform === 'ozon' ? 'Ozon' : 'ВБ'}, чтобы увидеть отчёт.</p>}
+    {!report && <DataNotice state="loading" />}
+    <ReportRefreshError report={report} />
+    {result?.shops.length === 0 && (store
+      ? <DataNotice state="filtered" text="Для выбранного магазина этот отчёт недоступен." />
+      : <DataNotice state="disconnected" text={'Подключите магазин ' + (source.platform === 'ozon' ? 'Ozon' : 'ВБ') + ', чтобы увидеть отчёт.'} />)}
     {result?.shops.map(shop => <div key={shop.id} className="section-data-action">
       <h3>{source.platform === 'ozon' ? 'Ozon' : 'ВБ'} · {shop.name}</h3>
       {shop.error && <p role="status">{shop.error}</p>}
       {shop.sync?.updatedAt && <p className="card-sub">Последняя загрузка {new Date(shop.sync.updatedAt)
         .toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' })} МСК{shop.sync.stale && ' · Сохранённая выгрузка'}</p>}
-      {violations && shop.rows && <p className="card-sub"><strong>Записей с нарушениями · {number.format(shop.rows.length)}</strong>
-        {shop.truncated && ' на загруженной странице'}</p>}
-      {shop.rows?.length === 0 && <p>В отчёте нет записей.</p>}
+      {violations && shop.rows && (shop.rows.length > 0 || !shop.error && !shop.waiting && !shop.sync?.stale && !shop.truncated && !report?.error) &&
+        <p className="card-sub"><strong>Записей с нарушениями · {number.format(shop.rows.length)}</strong>
+          {shop.truncated && ' на загруженной странице'}</p>}
+      {shop.rows?.length === 0 && !shop.error && !report?.error && (
+        shop.sync?.state === 'blocked' ? <DataNotice state="unavailable" text="Обновление отчёта остановлено. Проверьте подключение магазина." />
+          : shop.waiting || shop.sync?.stale || shop.truncated ? <DataNotice state="partial"
+            text={shop.sync?.updatedAt ? 'В сохранённой выгрузке записей не было.' : 'Ждём подтверждённую выгрузку.'} />
+          : <DataNotice state="empty" text="В отчёте нет записей." />)}
       {!!shop.rows?.length && (preview ? <ul>{shop.rows.slice(0, 3).map((row, index) =>
         <li key={row.id + ':' + index}>{row.title}{row.value !== undefined && ' · ' + number.format(row.value) + (row.unit ? ' ' + row.unit : '')}</li>)}</ul>
         : <SortableTable label={source.label + ' · ' + shop.name} rows={shop.rows} limit={limit} sticky

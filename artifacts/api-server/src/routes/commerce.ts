@@ -192,8 +192,9 @@ router.get("/commerce/bootstrap", async (req, res, next) => {
       catalog,
       updatedAt: new Date().toISOString(),
       permissions: commercePermissions(req.companyRole, req.companyPermissions),
+      operationNotice: "Операции продаж и расходов по каждому товару пока недоступны.",
       notice:
-        "Операции продаж и расходов по каждому товару пока не доступны. Недостающие показатели отмечены «Нет данных». Каталог привязан к магазину только при единственном подключении площадки.",
+        "Каталог привязан к магазину только при единственном подключении площадки.",
     });
   } catch (e) {
     next(e);

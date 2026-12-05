@@ -32,7 +32,7 @@ export function dateRange(from,to){
  if((end-start)/86400000>365)throw Error('Выберите период не длиннее года.');
  return Array.from({length:(end-start)/86400000+1},(_,i)=>new Date(start+i*86400000).toISOString().slice(0,10));
 }
-export function unitRows({listings,operations,stores,links={},costFor,settings={},from,to,basis='sales',storeIds,platform='all',source='demo'}){
+export function unitRows({listings,operations,stores,links={},costFor,settings={},from,to,basis='sales',storeIds,platform='all',source='demo',complete=false}){
  dateRange(from,to);
  const allowed=new Map(stores.filter(s=>(platform==='all'||s.platform===platform)&&(!storeIds||storeIds.includes(s.id))).map(s=>[s.id,s]));
  const ls=new Map(listings.filter(l=>allowed.has(l.storeId)).map(l=>[listingKey(l),l]));
@@ -50,7 +50,15 @@ export function unitRows({listings,operations,stores,links={},costFor,settings={
   const taxRate=config.taxRate??(source==='demo'?6:null);
   all.push({...o,orders:basis==='sales'?0:o.orders,date,listing:l,store:s,groupId:groupKey(l,links),cost:cost===null?0:moneyRound(cost*o.bought),missingCost:cost===null?o.bought:0,missingTax:taxRate===null&&o.revenue?1:0,tax:moneyRound(o.revenue*Number(taxRate)/100),extra:allocatedExtra.get(o.id)||0});
  }
- if(source==='api')for(const l of ls.values())if(!all.some(o=>o.storeId===l.storeId&&o.listing.id===l.id)){const s=allowed.get(l.storeId);all.push({...Object.fromEntries(fields.map(k=>[k,null])),id:'missing:'+listingKey(l),date:from,listing:l,store:s,storeId:l.storeId,groupId:groupKey(l,links),unknown:true,missingCost:0});}
+ if(source==='api'&&!complete){
+  const reported=new Set(all.map(row=>listingKey(row.listing)));
+  for(const l of ls.values()){
+   const key=listingKey(l);
+   if(reported.has(key))continue;
+   all.push({...Object.fromEntries(fields.map(k=>[k,null])),id:'missing:'+key,date:from,listing:l,
+    store:allowed.get(l.storeId),storeId:l.storeId,groupId:groupKey(l,links),unknown:true,missingCost:0});
+  }
+ }
  // Даже товары без операций в периоде остаются в таблице.
  const groups=new Map();
  for(const l of ls.values()){const id=groupKey(l,links);if(!groups.has(id))groups.set(id,{id,sku:id.startsWith('sku:')?id.slice(4):l.sku,name:l.name,listings:[],rows:[]});groups.get(id).listings.push(l);}
@@ -64,8 +72,37 @@ export function setMatch(links,listing,target){
  return {...links,[listingKey(listing)]:target};
 }
 export function detachMatch(links,listing){return setMatch(links,listing,'listing:'+listingKey(listing));}
-export function exportRows(groups,{unit=false}={}){
- const header=['Уровень','Артикул продавца','Товар','Площадка','Магазин','Заказы, шт.','Выкупы, шт.','Выручка, ₽','Себестоимость, ₽','Расходы, ₽','Прибыль, ₽','Прибыль / шт., ₽','Рентабельность, %'];
- const row=(level,g,t,market='',store='')=>{const d=unit?(t.bought||null):1,n=v=>v===null||d===null?null:moneyRound(v/d);return [level,g.sku,g.name,market,store,t.orders,t.bought,n(t.revenue),t.missingCost?null:n(t.cost),n(t.expenses),n(t.profit),t.unitProfit,t.profitRate===null?null:moneyRound(t.profitRate)];};
+const missingOperations = 'Не получены операции продаж и расходов по товарам.';
+
+export function unitReportStatus(dataset, { connected, selected, matched, filtered, filterNeedsOperations = false }) {
+ if (!connected) return { label: 'Нет подключённых магазинов', reason: 'Подключите магазин, чтобы получить отчёт.' };
+ if (!selected) return { label: 'Пустой отбор', reason: 'Выберите хотя бы один магазин.' };
+ if (!matched && filtered && !filterNeedsOperations) return { label: 'Пустой отбор', reason: 'По выбранным фильтрам товары не найдены.' };
+ if (dataset.complete !== true && dataset.source !== 'demo') return {
+  label: dataset.operations.length ? 'Неполная выгрузка' : 'Операции недоступны',
+  reason: dataset.operationNotice || missingOperations,
+ };
+ if (!matched) return { label: 'Пустой отчёт', reason: 'За выбранный период товаров в отчёте нет.' };
+ return { label: 'Данные доступны', reason: '' };
+}
+
+export function unitRowStatus(total, { availability, unit = false } = {}) {
+ if (total.bought === null) return availability?.reason ? availability : { label: 'Операции недоступны', reason: missingOperations };
+ const reasons = [];
+ if (total.missingCost) reasons.push('Не задана себестоимость части выкупленных товаров.');
+ if (total.missingTax) reasons.push('Не задана налоговая ставка магазина.');
+ if (!total.bought) reasons.push('Выкупов за период нет, показатели на единицу не рассчитываются.');
+ if (!total.revenue && total.profit !== null) reasons.push('При нулевой выручке рентабельность не рассчитывается.');
+ return { label: total.missingCost || total.missingTax ? 'Неполный расчёт' : !total.bought && unit ? 'Нет выкупов' : 'Данные доступны',
+  reason: reasons.join(' ') };
+}
+
+export function exportRows(groups,{unit=false,availability}={}){
+ const header=['Уровень','Артикул продавца','Товар','Площадка','Магазин','Заказы, шт.','Выкупы, шт.','Выручка, ₽','Себестоимость, ₽','Расходы, ₽','Прибыль, ₽','Прибыль / шт., ₽','Рентабельность, %','Состояние','Причина'];
+ const row=(level,g,t,market='',store='')=>{
+  const d=unit?(t.bought||null):1,n=v=>v===null||d===null?null:moneyRound(v/d);
+  const state=unitRowStatus(t,{availability,unit});
+  return [level,g.sku,g.name,market,store,t.orders,t.bought,n(t.revenue),t.missingCost?null:n(t.cost),n(t.expenses),n(t.profit),t.unitProfit,t.profitRate===null?null:moneyRound(t.profitRate),state.label,state.reason];
+ };
  return [header,...groups.flatMap(g=>[row('Товар',g,g.total),...g.markets.flatMap(m=>[row('Площадка',g,m.total,m.platform),...m.stores.map(s=>row('Магазин',g,s.total,m.platform,s.store.name))])])];
 }
