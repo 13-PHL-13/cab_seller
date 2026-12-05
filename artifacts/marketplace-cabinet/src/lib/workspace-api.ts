@@ -20,6 +20,8 @@ export type AccessRequest = {
   id: string; userId: string; email: string; reason: string; status: "pending" | "approved" | "declined";
   resolution: string | null; createdAt: string; resolvedAt: string | null;
 };
+export type AccessChange = { id: string; changedAt: string; actorRole: CompanyRole;
+  before: WorkspacePermissions & { role: CompanyRole }; after: WorkspacePermissions & { role: CompanyRole } };
 export type InvitationInbox = {
   received: Array<{ id: string; companyName: string; role: Exclude<CompanyRole, "owner">; expiresAt: string }>;
   notices: Array<{ id: string; email: string; companyId: string; companyName: string; acceptedAt: string; memberId: string | null }>;
@@ -49,6 +51,8 @@ type InvitationDelivery = { id: string; email: string; link: string; emailSent: 
 export const inviteMember = (input: { companyId: string; email: string; role: EditableRole; permissions: WorkspacePermissions }) =>
   request<InvitationDelivery>("/api/workspace/invitations", { method: "POST", body: JSON.stringify(input) });
 export const getAccessRequests = () => request<{ requests: AccessRequest[] }>("/api/workspace/access-requests");
+export const getAccessHistory = (userId: string, signal?: AbortSignal) =>
+  request<{ changes: AccessChange[] }>(`/api/workspace/members/${encodeURIComponent(userId)}/access-history`, { signal });
 export const askForAccess = (companyId: string, reason: string) =>
   request<{ id: string }>("/api/workspace/access-requests", { method: "POST", body: JSON.stringify({ companyId, reason }) });
 export const changeMemberAccess = (userId: string, input: { companyId: string; revision: string; role: EditableRole; permissions: WorkspacePermissions;

@@ -64,6 +64,11 @@ export async function ensureSupportSchema(): Promise<void> {
       CREATE INDEX IF NOT EXISTS support_visit_activity_expiry_idx ON support_visit_activity(bucket);
       CREATE UNIQUE INDEX IF NOT EXISTS support_visit_first_report_idx
         ON support_visit_activity(user_id) WHERE kind='first-report';
+      CREATE TABLE IF NOT EXISTS support_page_speed (
+        day date NOT NULL, section text NOT NULL,
+        samples integer NOT NULL DEFAULT 0, total_ms bigint NOT NULL DEFAULT 0, over_two_seconds integer NOT NULL DEFAULT 0,
+        PRIMARY KEY (day,section)
+      );
     `);
     await client.query('COMMIT');
   } catch (error) {
@@ -77,6 +82,7 @@ export async function ensureSupportSchema(): Promise<void> {
 export async function purgeExpiredSupportScreenshots(): Promise<void> {
   await pool.query("UPDATE support_screenshots SET image=NULL, description='' WHERE image IS NOT NULL AND expires_at<=now()");
   await pool.query("DELETE FROM support_visit_activity WHERE kind<>'first-report' AND bucket<extract(epoch FROM now()-interval '90 days')::bigint / 60");
+  await pool.query("DELETE FROM support_page_speed WHERE day < current_date - 30");
 }
 
 export const supportActivityTimezone = 'Asia/Yekaterinburg';
@@ -143,6 +149,14 @@ export const supportEventSections = {
   'prices-submitted': 'prices',
   'first-report': 'dashboard',
 } as const;
+
+export async function recordPageSpeed(section: string, milliseconds: number) {
+  await pool.query(`
+    INSERT INTO support_page_speed AS speed(day,section,samples,total_ms,over_two_seconds)
+    VALUES((now() AT TIME ZONE 'Europe/Moscow')::date,$1,1,$2,($2::int>2000)::int)
+    ON CONFLICT (day,section) DO UPDATE SET samples=speed.samples+1,
+      total_ms=speed.total_ms+excluded.total_ms, over_two_seconds=speed.over_two_seconds+excluded.over_two_seconds`, [section, milliseconds]);
+}
 
 export async function recordSupportEvent(userId: string, event: keyof typeof supportEventSections) {
   await pool.query(`

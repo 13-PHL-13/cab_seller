@@ -2,10 +2,10 @@ import SortableTable from "@/components/SortableTable";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { Building2, Copy, Plus, RefreshCw, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
-import { acceptInvitation, askForAccess, changeMemberAccess, createCompany, declineAccessRequest, getAccessRequests, getInvitation, getWorkspace,
-  inviteMember, removeMember, resendInvitation, revokeInvitation, switchCompany, type AccessRequest, type Workspace, type WorkspaceInvitation,
+import { acceptInvitation, askForAccess, changeMemberAccess, createCompany, declineAccessRequest, getAccessHistory, getAccessRequests, getInvitation, getWorkspace,
+  inviteMember, removeMember, resendInvitation, revokeInvitation, switchCompany, type AccessChange, type AccessRequest, type Workspace, type WorkspaceInvitation,
   type WorkspaceInviteDetails, type WorkspaceMember } from "@/lib/workspace-api";
-import { AccessEditor, AccessOverview, accessSectionLabels, REQUEST_STATUS, ROLE_LABEL, storesLabel } from "@/components/TeamAccess";
+import { AccessChanges, AccessEditor, AccessOverview, accessSectionLabels, REQUEST_STATUS, ROLE_LABEL, storesLabel } from "@/components/TeamAccess";
 import { useCurrentSubsection } from "@/components/sidebar-navigation";
 const statusLabel = (item: WorkspaceInvitation) => item.acceptedAt ? "Принято" : item.revokedAt ? "Отозвано"
   : new Date(item.expiresAt).getTime() <= Date.now() ? "Истекло" : "Ожидает принятия";
@@ -18,6 +18,31 @@ const overviewLinks = [
   ["#team-preview-invitations", "Приглашения", UserPlus],
 ] as const;
 const memberOverviewLinks = overviewLinks.slice(0, 3);
+
+function AccessHistory({ userId, stores }: { userId: string; stores: NonNullable<Workspace["stores"]> }) {
+  const [open, setOpen] = useState(false);
+  const [rows, setRows] = useState<AccessChange[]>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    setRows(undefined);
+    setError("");
+    void getAccessHistory(userId, controller.signal).then(result => {
+      if (!controller.signal.aborted) setRows(result.changes);
+    }).catch((reason: Error) => { if (!controller.signal.aborted) setError(reason.message); });
+    return () => controller.abort();
+  }, [open, userId]);
+  return <details className="team-access-history" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>История изменений доступа</summary>
+    {open && (error ? <p role="alert">{error}</p> : !rows ? <p role="status">Получаем историю…</p>
+      : !rows.length ? <p className="card-sub">Зафиксированных изменений пока нет.</p>
+        : rows.map(row => <div className="section-data-action" key={row.id}>
+          <p className="card-sub">{ROLE_LABEL[row.actorRole]} · <time dateTime={row.changedAt}>{inviteDates.format(new Date(row.changedAt))}</time></p>
+          <AccessChanges before={row.before} after={row.after} stores={stores} applied />
+        </div>))}
+  </details>;
+}
 
 function TeamOverview({ workspace, canManage, storeOptions, companyName, self, pendingCount }: {
   workspace: Workspace | null; canManage: boolean; storeOptions: NonNullable<Workspace["stores"]>;
@@ -160,6 +185,7 @@ export default function TeamPage() {
       <h2>Мой доступ</h2>
       <p className="card-sub">{companyName}</p>
       <AccessOverview access={self} stores={storeOptions} />
+      <AccessHistory key={workspace?.activeCompanyId + ':' + self.userId} userId={self.userId} stores={storeOptions} />
       {canManage && <Link className="btn btn-card-action" href="/team?section=members">Управление доступом участников →</Link>}
       {self.role !== "owner" && <div className="team-access-history">
           <h3>Запросы на расширение доступа</h3>
@@ -203,6 +229,8 @@ export default function TeamPage() {
       {selectedMember && <section className="team-access-history" aria-label="Доступ участника">
         <h3>{selectedMember.email}</h3>
         <AccessOverview access={selectedMember} stores={storeOptions} />
+        {canManage && <AccessHistory key={workspace.activeCompanyId + ':' + selectedMember.userId + ':' + selectedMember.accessRevision}
+          userId={selectedMember.userId} stores={storeOptions} />}
         <div className="header-actions">
           {selectedMember.canEditAccess && <button className="btn btn-outline" type="button" onClick={() => setEditor({ member: selectedMember })}>Изменить доступ</button>}
           <Link className="btn" href="/team?section=members">К списку участников</Link>

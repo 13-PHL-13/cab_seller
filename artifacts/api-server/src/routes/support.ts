@@ -3,7 +3,7 @@ import { pool } from '@workspace/db';
 import { json, Router, type IRouter, type Request } from 'express';
 import { requireUser } from '../middlewares/requireUser';
 import { isSupportId, isSupportOperator, readSupportScreenshot, SUPPORT_SCREENSHOT_HOURS } from '../lib/support-policy';
-import { engagementSections, loadSupportActivation, loadSupportActivity, loadSupportEngagement, loadSupportVisits, recordSupportActivity,
+import { engagementSections, loadSupportActivation, loadSupportActivity, loadSupportEngagement, loadSupportVisits, recordPageSpeed, recordSupportActivity,
   recordSupportEngagement, recordSupportEvent, supportActivityTimezone, supportEventSections } from '../lib/support-store';
 import { requireSameOrigin } from './auth';
 
@@ -50,6 +50,16 @@ router.post('/support/events', requireSameOrigin, json({ limit: '1kb' }), async 
   const { event } = req.body ?? {};
   if (typeof event !== 'string' || !Object.hasOwn(supportEventSections, event)) { res.sendStatus(400); return; }
   await recordSupportEvent(req.userId!, event as keyof typeof supportEventSections);
+  res.sendStatus(204);
+});
+
+router.post('/support/page-speed', requireSameOrigin, json({ limit: '1kb' }), async (req, res) => {
+  const { section, milliseconds } = req.body ?? {};
+  if (!engagementSections.some(key => key === section) || !Number.isInteger(milliseconds) || milliseconds < 1 || milliseconds > 30_000) {
+    res.sendStatus(400);
+    return;
+  }
+  await recordPageSpeed(section, milliseconds);
   res.sendStatus(204);
 });
 
@@ -116,7 +126,7 @@ router.get('/support/users/:userId/visits', async (req, res) => {
 });
 
 router.get('/support/users/health', async (_req, res) => {
-  const [queue, sources] = await Promise.all([
+  const [queue, sources, speed] = await Promise.all([
     pool.query(`
       SELECT count(*) FILTER (WHERE state='queued')::int AS queued,
         count(*) FILTER (WHERE state='running')::int AS running,
@@ -143,8 +153,12 @@ router.get('/support/users/health', async (_req, res) => {
       FROM jobs j JOIN marketplace_connections c ON c.id=j.connection_id
       LEFT JOIN rates r ON r.connection_id=c.id AND r.kind=j.kind
       ORDER BY j.issues DESC,j."lastResult" DESC NULLS LAST,c.id,j.kind LIMIT 120`),
+    pool.query(`SELECT section,sum(samples)::int AS samples,sum(over_two_seconds)::int AS slow,
+      round(sum(total_ms)::numeric/sum(samples))::int AS "averageMs"
+      FROM support_page_speed WHERE day >= (now() AT TIME ZONE 'Europe/Moscow')::date - 6
+      GROUP BY section ORDER BY "averageMs" DESC,section`),
   ]);
-  res.json({ queue: queue.rows[0], sources: sources.rows, checkedAt: new Date().toISOString() });
+  res.json({ queue: queue.rows[0], sources: sources.rows, speed: speed.rows, checkedAt: new Date().toISOString() });
 });
 
 router.get('/support/users', async (req, res) => {

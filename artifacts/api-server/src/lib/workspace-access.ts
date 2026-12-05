@@ -25,6 +25,15 @@ export function accessRevision(member: Membership): string {
   ])).digest("hex");
 }
 
+export function accessSnapshot(member: Membership): Access & { role: AccessRole } {
+  return {
+    role: member.role, sections: [...member.sections].sort(),
+    storeAccess: member.storeAccess === 'all' ? 'all' : [...member.storeAccess].sort(),
+    canSeeFinance: member.canSeeFinance, canEditCogs: member.canEditCogs,
+    canApprovePrices: member.canApprovePrices, canIssueTasks: member.canIssueTasks,
+  };
+}
+
 export function accessValues(
   raw: unknown, actor: Membership, companyStores: string[], current?: Access,
 ): Access | null {

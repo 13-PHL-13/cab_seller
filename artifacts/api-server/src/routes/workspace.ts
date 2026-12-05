@@ -8,7 +8,7 @@ import { createOpaqueToken, hashToken, normalizeEmail } from "../lib/auth";
 import { sendCompanyInvitationEmail } from "../lib/mailer";
 import { requireUser } from "../middlewares/requireUser";
 import { requireSameOrigin } from "./auth";
-import { accessRevision, accessValues, canChangeAccess, isAccessManager } from "../lib/workspace-access";
+import { accessRevision, accessSnapshot, accessValues, canChangeAccess, isAccessManager, type AccessRole } from "../lib/workspace-access";
 
 const router: IRouter = Router();
 router.use("/workspace", requireUser);
@@ -102,6 +102,23 @@ router.post("/workspace/access-requests", requireSameOrigin, async (req, res, ne
   } catch (error) { next(error); }
 });
 
+router.get("/workspace/members/:userId/access-history", async (req, res, next) => {
+  try {
+    const target = String(req.params.userId);
+    if (!invitationId(target)) { res.sendStatus(404); return; }
+    if (target !== userId(req) && !isAdmin(req)) { res.sendStatus(403); return; }
+    res.set("Cache-Control", "private, no-store");
+    const { rows } = await pool.query(`
+      SELECT h.id::text,h.changed_at AS "changedAt",h.actor_role AS "actorRole",
+        h.previous_access AS "before",h.applied_access AS "after"
+      FROM company_access_changes h JOIN company_memberships m ON m.id=h.membership_id
+      WHERE m.company_id=$1 AND m.user_id=$2
+        AND (m.user_id=$3 OR $4::text='owner' OR h.actor_user_id=$3)
+      ORDER BY h.changed_at DESC,h.id DESC LIMIT 30`, [companyId(req), target, userId(req), req.companyRole]);
+    res.json({ changes: rows });
+  } catch (error) { next(error); }
+});
+
 router.patch("/workspace/members/:userId/access", requireSameOrigin, async (req, res, next) => {
   try {
     if (!isAdmin(req)) { res.status(403).json({ error: "Изменять доступ могут владелец и администратор." }); return; }
@@ -139,7 +156,16 @@ router.patch("/workspace/members/:userId/access", requireSameOrigin, async (req,
         `);
         if (!resolved.rows.length) return { status: 409, error: "Запрос уже рассмотрен. Обновите список." };
       }
-      if (values) await tx.update(companyMembershipsTable).set({ ...values, role: raw.role }).where(eq(companyMembershipsTable.id, target.id));
+      if (values) {
+        const role: AccessRole = raw.role;
+        const previous = JSON.stringify(accessSnapshot(target));
+        const applied = JSON.stringify(accessSnapshot({ id: target.id, ...values, role }));
+        await tx.update(companyMembershipsTable).set({ ...values, role }).where(eq(companyMembershipsTable.id, target.id));
+        if (previous !== applied) await tx.execute(sql`
+          INSERT INTO company_access_changes(membership_id,actor_user_id,actor_role,previous_access,applied_access)
+          VALUES(${target.id},${userId(req)},${actor.role},${previous}::jsonb,${applied}::jsonb)
+        `);
+      }
       return { status: 204 };
     });
     if (result.error) res.status(result.status).json({ error: result.error });

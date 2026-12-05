@@ -96,6 +96,7 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
   }, [source, store]);
 
   const displayMoney = (value: number, currency?: string) => number.format(value) + (currency === 'RUB' || currency === 'RUR' ? ' ₽' : currency ? ' ' + currency : '');
+  const violations = source.id === 'postings' || source.id === 'penalties' || source.id === 'blocked';
   return <section className="card" aria-label={source.label}>
     <h2>{source.label}</h2>
     {result && 'period' in source && <p className="card-sub">{formatDate(result.from)} — {formatDate(result.to)}</p>}
@@ -105,7 +106,10 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
     {result?.shops.map(shop => <div key={shop.id} className="section-data-action">
       <h3>{source.platform === 'ozon' ? 'Ozon' : 'ВБ'} · {shop.name}</h3>
       {shop.error && <p role="status">{shop.error}</p>}
-      {shop.sync?.stale && shop.sync.updatedAt && <p className="card-sub">Последняя загрузка {new Date(shop.sync.updatedAt).toLocaleString('ru-RU')}</p>}
+      {shop.sync?.updatedAt && <p className="card-sub">Последняя загрузка {new Date(shop.sync.updatedAt)
+        .toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' })} МСК{shop.sync.stale && ' · Сохранённая выгрузка'}</p>}
+      {violations && shop.rows && <p className="card-sub"><strong>Записей с нарушениями · {number.format(shop.rows.length)}</strong>
+        {shop.truncated && ' на загруженной странице'}</p>}
       {shop.rows?.length === 0 && <p>В отчёте нет записей.</p>}
       {!!shop.rows?.length && (preview ? <ul>{shop.rows.slice(0, 3).map((row, index) =>
         <li key={row.id + ':' + index}>{row.title}{row.value !== undefined && ' · ' + number.format(row.value) + (row.unit ? ' ' + row.unit : '')}</li>)}</ul>
@@ -132,6 +136,9 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
           ] satisfies SortColumn<Row>[]).filter(column => column.key === 'title' || column.key === 'detail' || shop.rows!.some(row => column.value(row) != null))}
         />)}
       {shop.truncated && <p className="card-sub">Площадка передала первую страницу. Полный отчёт доступен в кабинете продавца.</p>}
+      {violations && shop.sync?.state === 'blocked' && <Link className="btn btn-card-action" href={'/settings/integrations?storeId=' + shop.id}>
+        Проверить загрузку магазина →
+      </Link>}
     </div>)}
     {preview && <Link className="btn btn-card-action" href={preview}>Открыть «{source.label}» →</Link>}
     {!preview && result?.shops.some(shop => (shop.rows?.length ?? 0) > limit)

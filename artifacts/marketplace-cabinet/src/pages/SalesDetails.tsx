@@ -275,7 +275,9 @@ const orderView = [
 ] as const;
 
 function OrdersTable({ items, finance, preview }: { items: Row[]; finance: boolean; preview?: boolean }) {
-  const [status, setStatus] = useState<(typeof orderView)[number]["id"]>("all");
+  const search = useSearch();
+  const [status, setStatus] = useState<(typeof orderView)[number]["id"]>(() =>
+    orderView.find(item => item.id === new URLSearchParams(search).get("status"))?.id ?? "all");
   const [query, setQuery] = useProductSearch();
   const [limit, setLimit] = useState(50);
   const filtered = items.filter(row => (status === "all" ? row.category !== "return"

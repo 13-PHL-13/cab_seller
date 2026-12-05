@@ -151,7 +151,9 @@ export function AccessOverview({ access, stores, summaryOnly = false }: { access
   </div>;
 }
 
-function Changes({ before, after, stores }: { before: WorkspaceMember; after: MemberAccess; stores: WorkspaceStore[] }) {
+export function AccessChanges({ before, after, stores, applied = false }: {
+  before: MemberAccess; after: MemberAccess; stores: WorkspaceStore[]; applied?: boolean;
+}) {
   const names = (access: MemberAccess) => [
     ...visibleSections(access).map(([, label]) => label), ...visibleActions(access).map(([, label]) => label),
   ];
@@ -166,8 +168,8 @@ function Changes({ before, after, stores }: { before: WorkspaceMember; after: Me
   return <dl className="team-access-facts team-access-diff">
     {roleChanged && <div><dt>Роль</dt><dd>{ROLE_LABEL[before.role]} → {ROLE_LABEL[after.role]}</dd></div>}
     {scopeChanged && <div><dt>Магазины</dt><dd>{storesLabel(before.storeAccess, stores)} → {storesLabel(after.storeAccess, stores)}</dd></div>}
-    {added.length > 0 && <div><dt>Откроется доступ</dt><dd>{added.join(", ")}</dd></div>}
-    {removed.length > 0 && <div><dt>Закроется доступ</dt><dd>{removed.join(", ")}</dd></div>}
+    {added.length > 0 && <div><dt>{applied ? "Доступ открыт" : "Откроется доступ"}</dt><dd>{added.join(", ")}</dd></div>}
+    {removed.length > 0 && <div><dt>{applied ? "Доступ закрыт" : "Закроется доступ"}</dt><dd>{removed.join(", ")}</dd></div>}
     {delegationChanged && <div><dt>Администратор сможет выдавать</dt><dd>{actions.filter(([key]) => after[key]).map(([,title]) => title).join(", ") || "Дополнительные действия недоступны для выдачи."}</dd></div>}
   </dl>;
 }
@@ -282,7 +284,7 @@ export function AccessEditor({ actor, stores, companyName, member, review, onClo
         </div> : <>
           {stage === "confirm" && <>
             {!member && <p>Приглашение для <strong>{email}</strong></p>}
-            {member && <Changes before={member} after={draft} stores={stores} />}
+            {member && <AccessChanges before={member} after={draft} stores={stores} />}
             <AccessOverview access={draft} stores={stores} />
           </>}
           {stage === "decline" && <p>Сотрудник увидит статус запроса и ваш ответ. Текущий доступ сохранится.</p>}

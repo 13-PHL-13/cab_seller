@@ -24,7 +24,7 @@ type Action = "stop" | "apply" | "restore" | "close";
 const path = "/api/marketplace/wb-photo-tests";
 const status: Record<string, string> = { queued: "Ожидает запуска", running: "Идёт тест", restoring: "Возвращаем исходное фото",
   report: "Собираем результаты", applying: "Меняем главное фото", review: "Требуется проверка", done: "Завершён" };
-const actionLabels: Record<Action, string> = { stop: "Остановить и вернуть исходное фото", apply: "Поставить фото с лучшим результатом",
+const actionLabels: Record<Action, string> = { stop: "Остановить и вернуть исходное фото", apply: "Применить фото с более высоким показателем",
   restore: "Вернуть исходное фото", close: "Завершить после ручной проверки" };
 const label = { a: "Фото А", b: "Фото Б", original: "Исходное фото" };
 const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
@@ -388,6 +388,7 @@ export default function WbPhotoTests() {
     {tests.map(test => <details className="card wb-photo-test" key={test.id}>
       <summary><strong>{test.title} · {test.sku}</strong><span>{status[test.state] ?? test.state}</span></summary>
       <p>{test.marketplace === "ozon" ? "Ozon" : "ВБ"} · {test.campaign_name} · Старт {test.start_day}</p>
+      <p className="card-sub">Метрика теста · {test.by_orders || test.report?.mode === "orders" ? "Заказанные штуки" : "CTR рекламы"}</p>
       {test.variant && <p>Последнее подтверждённое фото · {label[test.variant]}</p>}
       {test.detail && <p role="status">{test.detail}</p>}
       <div className="wb-photo-grid">{(["a", "b"] as const).map(variant => <figure key={variant}>
@@ -401,13 +402,20 @@ export default function WbPhotoTests() {
             <dt>CTR</dt><dd>{test.report[variant].ctr === null ? "—" : number.format(test.report[variant].ctr) + "%"}</dd>
           </>}
         </dl>}
+        {!!test.report?.[variant].dates.length && <details>
+          <summary>Даты в расчёте</summary>
+          <ul>{test.report[variant].dates.map(date => <li key={date}>{date.split("-").reverse().join(".")}</li>)}</ul>
+        </details>}
       </figure>)}</div>
       {test.history && <MarketplaceActivity events={test.history} photoTest />}
       {!test.report && <p className="card-sub">Подтверждённых полных дней · {Object.keys(test.samples).length}</p>}
       {test.report && <p>{test.report.mode === "orders" ? test.report.higher ? "Заказано больше за сопоставимые дни · " + label[test.report.higher]
-        : !test.report.a.dates.length ? "Пока недостаточно сопоставимых дней." : test.report.a.units === test.report.b.units ? "Количество заказанных штук совпало." : "Победитель не определён."
+        : !test.report.a.dates.length ? "Пока недостаточно сопоставимых дней." : test.report.a.units === test.report.b.units ? "Количество заказанных штук совпало." : "Для вывода не хватает подтверждённых заказов."
         : test.report.higher ? "Выше CTR за сопоставимые дни · " + label[test.report.higher]
         : test.report.a.ctr === null ? "Пока недостаточно сопоставимых показов." : "CTR вариантов совпал."}</p>}
+      {!!test.report?.a.dates.length && test.report.a.dates.length < 7 && <p className="card-sub">
+        Сопоставили {test.report.a.dates.length} из 7 пар дней недели. Пока результат предварительный.
+      </p>}
       <div className="header-actions">
         {test.has_original && <a className="btn btn-outline" href={path + "/" + test.id + "/image/original"} download>Скачать исходное фото</a>}
         {data?.editable && (["queued", "running", "restoring"].includes(test.state) ? ["stop"]

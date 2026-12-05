@@ -3,8 +3,9 @@ import type { SortColumn } from '@/components/SortableTable';
 import { useEffect, useState } from 'react';
 import { Link, useSearch } from 'wouter';
 import { workspaceRequest } from '@/lib/collaboration-api';
+import { getMarketplaceStores, type MarketplaceStore } from '@/lib/marketplace-api';
 
-type Notice = { id: string; title: string; body: string; date: string };
+type Notice = { id: string; title: string; body: string; date: string; orderNumber?: string; category?: string; action?: string };
 type Shop = { id: number; name: string; marketplace: string; error?: string; waiting?: boolean; notices?: Notice[];
   sync?: { updatedAt: string | null; stale: boolean; state: string } };
 type Dataset = { storeId: number; storeName: string; marketplace: string; kind: string; source?: string | null; state: string;
@@ -129,22 +130,29 @@ function useStoreReport<T>(path: string, shouldRetry?: (value: T) => boolean, st
 
 const pending = (result: { shops: Shop[] }) => result.shops.some(shop => shop.waiting || (shop.sync?.stale && shop.sync.state !== 'blocked'));
 
-function NoticeList({ path, label, details }: { path: string; label: string; details?: string }) {
-  const result = useStoreReport<{ shops: Shop[] }>(path, pending);
+function NoticeList({ path, label, details, storeId, platform }: {
+  path: string; label: string; details?: string; storeId?: string; platform?: string;
+}) {
+  const result = useStoreReport<{ shops: Shop[] }>(path, pending, storeId);
   return <section className="card" aria-label={label}>
     <h2>{label}</h2>
     {!result && <p role="status">Загружаем сообщения…</p>}
     {result?.error && <p role="status">{result.error}</p>}
     {result?.value?.shops.length === 0 && <p>Подключите магазин, чтобы увидеть сообщения.</p>}
-    {result?.value?.shops.map(shop => <section key={shop.id} className="section-data-action">
+    {result?.value?.shops.filter(shop => !platform || shop.marketplace === platform).map(shop => <section key={shop.id} className="section-data-action">
       <h3>{nameOf(shop.marketplace)} · {shop.name}</h3>
       {shop.error && <p role="status">{shop.error}</p>}
       {shop.sync?.updatedAt && <p className="card-sub">Последняя загрузка {readDate(shop.sync.updatedAt)}</p>}
       {shop.notices?.length === 0 && !shop.error && <p>За этот период сообщений нет.</p>}
       {details ? <ul>{shop.notices?.slice(0, 3).map(notice => <li key={notice.id}>{notice.title} · {readDate(notice.date)}</li>)}</ul>
-        : shop.notices?.map(notice => <details key={notice.id}>
-        <summary>{notice.title} · {readDate(notice.date)}</summary>
+        : shop.notices?.map(notice => <details key={notice.id + ':' + notice.category}>
+        <summary>{notice.title} · {readDate(notice.date)} · {notice.action ? 'Нужно действие' : 'Информация'}</summary>
+        {notice.action && <p><strong>{notice.action}</strong></p>}
         <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{notice.body}</p>
+        {notice.orderNumber && <Link className="btn btn-card-action" href={'/sales/report/orders?' + new URLSearchParams({
+          from: notice.date, to: notice.date, store: String(shop.id), platform: shop.marketplace, q: notice.orderNumber,
+          ...(notice.category === 'return' ? { status: 'return' } : {}),
+        })}>Открыть заказ →</Link>}
       </details>)}
     </section>)}
     {details && <Link className="btn btn-card-action" href={details}>Открыть «{label}» →</Link>}
@@ -157,12 +165,28 @@ const eventReports = [
 ];
 
 export default function StoreEvents() {
-  const tab = new URLSearchParams(useSearch()).get('tab');
+  const params = new URLSearchParams(useSearch());
+  const tab = params.get('tab');
   const selected = eventReports.find(report => report.tab === tab);
+  const [stores, setStores] = useState<MarketplaceStore[]>([]);
+  const [platform, setPlatform] = useState(params.get('platform') ?? '');
+  const [storeId, setStoreId] = useState(params.get('storeId') ?? localStorage.getItem('navigator-active-store-id') ?? '');
+  useEffect(() => { void getMarketplaceStores().then(response => setStores(response.stores)).catch(() => undefined); }, []);
   return <>
     <div className="page-header"><h1>{selected?.label ?? 'События магазинов'}</h1></div>
+    <div className="header-actions">
+      <label>Площадка <select value={platform} onChange={event => { setPlatform(event.target.value); setStoreId(''); }}>
+        <option value="">Все площадки</option><option value="ozon">Ozon</option><option value="wildberries">ВБ</option>
+      </select></label>
+      <label>Магазин <select value={storeId} onChange={event => setStoreId(event.target.value)}>
+        <option value="">Все магазины</option>{stores.filter(store => !platform || store.marketplace === platform)
+          .map(store => <option value={store.id} key={store.id}>{nameOf(store.marketplace)} · {store.storeName}</option>)}
+      </select></label>
+    </div>
     {(selected ? [selected] : eventReports).map(report => <NoticeList key={report.tab} path={report.path} label={report.label}
-      details={selected ? undefined : '/events?tab=' + report.tab} />)}
+      storeId={storeId} platform={platform} details={selected ? undefined : '/events?' + new URLSearchParams({
+        tab: report.tab, platform, storeId,
+      })} />)}
   </>;
 }
 

@@ -1337,8 +1337,13 @@ router.get('/marketplace/notices/orders', async (req, res): Promise<void> => {
         const key = row.source + ':' + row.orderNumber + ':' + row.category;
         if (!unique.has(key)) unique.set(key, row);
       }
+      const sellerActions: Record<string, string> = {
+        awaiting_packaging: 'Соберите отправление', awaiting_deliver: 'Подготовьте отправление к отгрузке',
+      };
       const notices = [...unique.values()].slice(0, 100).map(row => ({
-        id: row.id, date: row.date, title: row.orderNumber, body: [row.source, row.status, row.reason].filter(Boolean).join(' · '),
+        id: row.id, date: row.date, title: row.orderNumber, orderNumber: row.orderNumber, category: row.category,
+        body: [row.source, row.status, row.reason].filter(Boolean).join(' · '),
+        ...(row.source === 'Ozon FBS' && Object.hasOwn(sellerActions, row.status) ? { action: sellerActions[row.status] } : {}),
       }));
       return { ...shop, sync: result.sync, notices, error: errors.join(' / ') };
     } catch (error) {

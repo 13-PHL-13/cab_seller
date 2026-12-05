@@ -342,7 +342,8 @@ export function SupportHealth() {
   type Source = { storeId: number; storeName: string; marketplace: string; kind: string; issues: number; saved: number;
     lastResult: string | null; nextAttempt: string | null; completed: number | null; incomplete: number | null };
   type Health = { checkedAt: string; queue: { queued: number; running: number; waiting: number; blocked: number;
-    due: number; oldestDue: string | null }; sources: Source[] };
+    due: number; oldestDue: string | null }; sources: Source[];
+    speed: { section: string; samples: number; slow: number; averageMs: number }[] };
   const [data, setData] = useState<Health>();
   const [error, setError] = useState('');
   useEffect(() => {
@@ -393,6 +394,18 @@ export function SupportHealth() {
             { key: 'next', title: 'Следующий повтор', value: source => source.nextAttempt, render: source => formatSupportDate(source.nextAttempt) },
           ]} />
         <Link className="btn btn-card-action" href="/settings/integrations">Открыть журнал текущей компании →</Link>
+      </section>
+      <section className="card support-card">
+        <h2>Скорость открытия разделов</h2>
+        <p className="support-muted">За 7 дней. Время от перехода до появления интерфейса. Загрузка данных площадок измеряется в очереди выше.</p>
+        {data.speed?.length ? <SortableTable label="Скорость открытия разделов" rows={data.speed} rowKey={row => row.section} columns={[
+          { key: 'section', title: 'Раздел', value: row => sectionNames[row.section] ?? row.section },
+          { key: 'count', title: 'Замеров', numeric: true, value: row => row.samples },
+          { key: 'average', title: 'В среднем', numeric: true, value: row => row.averageMs,
+            render: row => counts.format(row.averageMs) + ' мс' },
+          { key: 'slow', title: 'Дольше 2 секунд', numeric: true, value: row => row.slow / row.samples,
+            render: row => hourFormat.format(100 * row.slow / row.samples) + '% · ' + row.slow + ' из ' + row.samples },
+        ]} /> : <p className="support-muted">Замеры появятся после открытия разделов пользователями.</p>}
       </section>
     </>}
   </div>;

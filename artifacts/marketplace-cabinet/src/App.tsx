@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, Fragment, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Switch, useLocation, useSearch } from 'wouter';
 import CollaborationProvider, { useCollaboration } from '@/components/CollaborationProvider';
 import { InvitationLink, InvitationProvider, ReceivedInvitations } from "@/components/InvitationInbox";
@@ -7,7 +7,7 @@ import { ArrowLeft, BarChart3, ChevronDown, CircleUserRound, LayoutGrid, LifeBuo
 import type { LucideIcon } from 'lucide-react';
 import { BrandLogo } from '@/components/Logo';
 import DashboardPage from '@/pages/Dashboard';
-import { useSupportEngagement } from '@/lib/support-engagement';
+import { sectionForEngagement, useSupportEngagement } from '@/lib/support-engagement';
 import Inventory from '@/pages/Inventory';
 import { SalesAbcXyzPage, SalesProductPage, SalesReportPage } from '@/pages/SalesDetails';
 import NotFoundPage from '@/pages/NotFound';
@@ -105,6 +105,26 @@ function AccountMenu({ onLogout }: { onLogout: () => void }) {
   </details>;
 }
 
+const PageSpeedContext = createContext<{ start: number; section: string | null } | null>(null);
+
+function ReportPageSpeed() {
+  const page = useContext(PageSpeedContext);
+  useEffect(() => {
+    if (!page?.section || document.hidden) return;
+    let paint = 0;
+    const beforePaint = requestAnimationFrame(() => {
+      paint = requestAnimationFrame(() => {
+        const milliseconds = Math.round(performance.now() - page.start);
+        if (!document.hidden && milliseconds > 0 && milliseconds <= 30_000) void supportRequest('/page-speed', {
+          method: 'POST', keepalive: true, body: JSON.stringify({ section: page.section, milliseconds }),
+        }).catch(() => undefined);
+      });
+    });
+    return () => { cancelAnimationFrame(beforePaint); cancelAnimationFrame(paint); };
+  }, [page]);
+  return null;
+}
+
 function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout: () => void }) {
   const collaboration = useCollaboration();
   const receivedCount = collaboration.tasks.filter(task => task.assigneeUserId === collaboration.workspace?.currentUserId && !['completed','archived'].includes(task.status)).length;
@@ -117,6 +137,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
     : location === '/inventory' || location === '/finance' || location === '/settings' || location === '/team' ? pageParams.get('section')
     : location === '/tasks' ? pageParams.get('view') : undefined;
   const pageKey = location + (pageQuery ? ':' + pageQuery : '');
+  const pageSpeed = useMemo(() => ({ start: performance.now(), section: sectionForEngagement(location) }), [pageKey, location]);
   const previousPath = useRef(pageKey);
   const browserBack = useRef(false);
   const [mobile, setMobile] = useState(() => window.matchMedia(MOBILE_NAVIGATION).matches);
@@ -349,7 +370,9 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
           </div>
         </div>
         {location === "/" && <ReceivedInvitations compact />}
-        <Fragment key={showGlobalStore ? activeStoreId : ''}>{children}</Fragment>
+        <Fragment key={showGlobalStore ? activeStoreId : ''}><PageSpeedContext.Provider value={pageSpeed}>
+          {children}
+        </PageSpeedContext.Provider></Fragment>
       </main>
       <AiPanel mobileOpen={activePanel === 'assistant'} onClose={closePanel} />
     </div>
@@ -432,5 +455,5 @@ export default function App({ onLogout }: { onLogout: () => void }) {
     <Route path="/invitations/accept" component={TeamPage} />
     <Route path="/invitations"><ReceivedInvitations /></Route>
     <Route component={NotFoundPage} />
-  </Switch></Suspense></Workspace></AiProvider></InvitationProvider></CollaborationProvider></ErrorBoundary>;
+  </Switch><ReportPageSpeed /></Suspense></Workspace></AiProvider></InvitationProvider></CollaborationProvider></ErrorBoundary>;
 }

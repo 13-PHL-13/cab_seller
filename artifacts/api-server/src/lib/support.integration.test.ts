@@ -121,10 +121,18 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     assert.equal(activation.connected, 1);
     assert.equal(activation.openedReport, 1);
     assert.equal((await request('/users/health', 'client-fixture')).status, 403);
+    const timing = (section: string, milliseconds: number) => request('/page-speed', 'client-fixture', {
+      method: 'POST', body: JSON.stringify({ section, milliseconds }),
+    });
+    assert.equal((await timing('arbitrary-url', 100)).status, 400);
+    assert.equal((await timing('products', 1200)).status, 204);
+    assert.equal((await timing('products', 2800)).status, 204);
     const health = await (await request('/users/health', 'operator-fixture')).json() as {
       sources: Array<{ saved: number; completed: number; incomplete: number }>;
+      speed: Array<{ section: string; averageMs: number; samples: number; slow: number }>;
     };
     assert.deepEqual([health.sources[0].saved, health.sources[0].completed, health.sources[0].incomplete], [1, 3, 1]);
+    assert.deepEqual(health.speed, [{ section: 'products', averageMs: 2000, samples: 2, slow: 1 }]);
     const result = await (await request('/users?search=client&period=7', 'operator-fixture')).json() as {
       totals: unknown; users: Array<{ id: string; passwordHash?: string }>;
     };
@@ -294,6 +302,16 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     assert.equal((await patch('client-fixture', { companyId: company, requestId: declinedId, decision: 'declined', resolution: 'Доступ пока не требуется.' })).status, 204);
     assert.equal((await requestsFor('outsider-fixture')).find(item => item.id === declinedId)?.status, 'declined');
     assert.equal((await currentAccess()).canSeeFinance, false);
+    const historyPath = editor + '-history';
+    const accessHistory = async (token: string) => {
+      const response = await request(historyPath, token);
+      assert.equal(response.status, 200);
+      return (await response.json() as { changes: Array<{ before: { canSeeFinance: boolean }; after: { canSeeFinance: boolean } }> }).changes;
+    };
+    assert.deepEqual((await accessHistory('outsider-fixture')).map(change => [change.before.canSeeFinance, change.after.canSeeFinance]),
+      [[true, false], [false, true]]);
+    assert.deepEqual(await accessHistory('client-fixture'), await accessHistory('outsider-fixture'));
+    assert.deepEqual(await accessHistory('operator-fixture'), []);
 
     await t.test('Ozon schedule persists the lead time and updates a saved plan', async () => {
       const read = async () => (await pool.query(`

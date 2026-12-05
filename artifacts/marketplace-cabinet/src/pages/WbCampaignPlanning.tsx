@@ -53,6 +53,12 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
   const nextWindow = nextSchedule.scheduled ? nextSchedule
     : campaignScheduleTiming(selected, campaignEarlyMinutes(earlyMinutes) ?? 0, nextSchedule.nextAt);
   const nextStart = nextSchedule.scheduled ? nextWindow.since : nextSchedule.nextAt;
+  const savedHours = plan?.schedule ?? [];
+  const savedEarly = plan?.earlyMinutes ?? (plan?.earlyStart ? 15 : 0);
+  const savedTiming = campaignScheduleTiming(savedHours, campaignEarlyMinutes(savedEarly) ?? 0);
+  const savedWindow = savedTiming.scheduled ? savedTiming
+    : campaignScheduleTiming(savedHours, campaignEarlyMinutes(savedEarly) ?? 0, savedTiming.nextAt);
+  const hasChanges = !!draft || autoDraft !== undefined || earlyDraft !== undefined;
   const lastConfirmation = plan?.history?.find(event => event.kind === "campaign-state");
   const toggleSlots = (slots: number[]) => {
     const next = new Set(selectedSet);
@@ -144,17 +150,26 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
           </button>;
         }}
       </HeatGrid>
+      {hasChanges && <div className="campaign-schedule-status" aria-label="Сохранённое расписание">
+        <strong>Сейчас сохранено</strong>
+        {!plan.enabled || !savedHours.length ? <span>Автоуправление выключено</span> : savedHours.length === 168
+          ? <span>Показы все часы недели</span> : savedWindow.since !== null && <span>
+            {moscowDateTime.format(savedWindow.since)} · пауза {moscowDateTime.format(savedWindow.nextAt)} МСК
+          </span>}
+      </div>}
       {!!selected.length && <div className="campaign-schedule-status" aria-label="Расчёт расписания">
-        <strong>{enabled ? "Ближайший интервал по расписанию" : "Предпросмотр. Автоуправление выключено"}</strong>
+        <strong>{enabled ? (hasChanges ? "После сохранения" : "Ближайший интервал по расписанию")
+          : (hasChanges ? "После сохранения автоуправление будет выключено" : "Предпросмотр. Автоуправление выключено")}</strong>
         {selected.length === 168 ? <span>Показы все часы недели, без запланированной паузы.</span>
           : nextStart !== null && <span>{nextSchedule.scheduled ? "Текущий интервал с " : "Ближайший запуск "}
             {moscowDateTime.format(nextStart)} · пауза {moscowDateTime.format(nextWindow.nextAt)} МСК</span>}
       </div>}
+      {hasChanges && !selected.length && <p className="card-sub">После сохранения у расписания не будет выбранных часов.</p>}
       {lastConfirmation && <p className="card-sub">Последнее подтверждённое состояние площадки · {moscowDateTime.format(new Date(lastConfirmation.at))} МСК. Подробности в журнале кампании.</p>}
       {feedback && <p className="campaign-schedule-feedback" role="status">{feedback}</p>}
       <div className="header-actions">
         {plan.editable && <button type="button" className="btn btn-primary" onClick={() => void save()}
-          disabled={(!draft && autoDraft === undefined && earlyDraft === undefined) || busy || (enabled && (!selected.length || !plan.canEnable))}>Сохранить расписание</button>}
+          disabled={!hasChanges || busy || (enabled && (!selected.length || !plan.canEnable))}>Сохранить расписание</button>}
         <span className="card-sub">Выбрано {selected.length} ч. из 168</span>
         {counts && <span className="card-sub">
           В выбранные часы · {selected.reduce((sum, cell) => sum + (counts[cell] ?? 0), 0)} из {counts.reduce((sum, value) => sum + value, 0)} заказано, шт.
