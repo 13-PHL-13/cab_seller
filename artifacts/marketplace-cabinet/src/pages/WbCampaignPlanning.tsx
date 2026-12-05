@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { workspaceRequest } from "@/lib/collaboration-api";
+import { trackSupportAction } from "@/lib/support-engagement";
 import MarketplaceActivity, { type MarketplaceActivityEvent } from "./MarketplaceActivity";
 import { campaignEarlyMinutes, campaignScheduleTiming } from "../../../api-server/src/lib/campaign-schedule-timing";
 import "./wb-tools.css";
@@ -70,6 +71,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
     try {
       const result = await workspaceRequest<Plan>(path, { method: "PUT", body: JSON.stringify({ hours: selected, enabled, earlyMinutes }) });
       if (!result.schedule) throw new Error(result.detail ?? "Не удалось подтвердить сохранение расписания.");
+      trackSupportAction("schedule-saved");
       setPlan(previous => ({ ...previous, schedule: result.schedule, updatedAt: result.updatedAt, earlyMinutes: result.earlyMinutes,
         enabled: result.enabled, earlyStart: result.earlyStart, scheduleDetail: result.scheduleDetail }));
       setDraft(undefined);

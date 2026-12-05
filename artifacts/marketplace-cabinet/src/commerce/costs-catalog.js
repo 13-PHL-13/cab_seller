@@ -36,7 +36,9 @@ export function validateCatalogCostImport(rows, catalog) {
   const headings = rows[0]?.map(normalized) ?? [];
   if (headings.length === 2 && headings[0] === normalized(costIdentifiers.sku) &&
       headings[1] === "себестоимость") {
-    return validateImport([rows[0], ...rows.slice(1).filter((row) => String(row[1] ?? "").trim())]);
+    const filled = rows.slice(1).flatMap((row, index) => String(row[1] ?? "").trim() ? [{ row, index: index + 2 }] : []);
+    const checked = validateImport([rows[0], ...filled.map(item => item.row)]);
+    return { items: checked.items, errors: checked.errors.map(item => ({ ...item, row: filled[item.row - 2]?.index ?? item.row })) };
   }
   const columns = Object.entries(costIdentifiers).map(([key, label]) => [key, headings.indexOf(normalized(label))])
     .filter(([, index]) => index >= 0);

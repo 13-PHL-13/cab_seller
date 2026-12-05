@@ -514,6 +514,19 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
   const [allExpanded, setAllExpanded] = useState(false);
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const isOzon = shop.marketplace === "ozon";
+  const listKey = 'navigator-campaigns:' + shop.id;
+  const [query, setQuery] = useState(() => sessionStorage.getItem(listKey + ':query') ?? '');
+  const [scheduledOnly, setScheduledOnly] = useState(() => sessionStorage.getItem(listKey + ':scheduled') === '1');
+  const restored = useRef(false);
+  useEffect(() => {
+    if (restored.current || !shop.campaigns.length) return;
+    restored.current = true;
+    const top = Number(sessionStorage.getItem(listKey + ':scroll'));
+    if (!(top > 0)) return;
+    const frame = requestAnimationFrame(() => window.scrollTo(0, top));
+    return () => cancelAnimationFrame(frame);
+  }, [listKey, shop.campaigns.length]);
+  const remember = () => sessionStorage.setItem(listKey + ':scroll', String(window.scrollY));
   const renderCampaign = (campaign: Campaign) => {
     const open = overrides[campaign.id] ?? allExpanded;
     const current = shop.days.filter(day => day.id === campaign.id);
@@ -533,7 +546,7 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
     const rows = [["orders", "Заказы"], ...(finance ? [["amount", "Сумма заказов"], ["expense", "Расходы"], ["drr", "ДРР"]] : [])] as [keyof typeof values, string][];
     return <article className="card campaign-overview" key={campaign.id}>
         <div className="card-head">
-          <h3>{campaign.name}</h3>
+          <h3>{isOzonUntitledCampaign(campaign) ? "Кампания #" + campaign.id : campaign.name}</h3>
           <div className="campaign-statuses">
             <span>{states[campaign.status] ?? "Статус " + campaign.status}</span>
             {campaign.scheduleEnabled && <span className="campaign-schedule-badge">Показы по времени</span>}
@@ -549,7 +562,8 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
           onClick={() => setOverrides((state) => ({ ...state, [campaign.id]: !open }))}>{open ? "Свернуть графики" : "Развернуть графики"}</button>
         {open && <CampaignDetails shop={shop} previous={previous} campaign={campaign} full={false} embedded
           finance={finance} dates={dates} previousDates={previousDates} period={period} />}
-        <Link className="btn btn-card-action" href={promotionLink(`/promotion/campaigns/${shop.id}/${campaign.id}`, period)}>Открыть настройки кампании →</Link>
+        <Link className="btn btn-card-action" href={promotionLink(`/promotion/campaigns/${shop.id}/${campaign.id}`, period)}
+          onClick={remember}>Открыть настройки кампании →</Link>
       </article>;
   };
   const renderTypes = (campaigns: Campaign[]) => {
@@ -567,14 +581,32 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
     </section>);
   };
   if (!shop.campaigns.length) return <p>Нет доступных кампаний.</p>;
-  const archived = shop.campaigns.filter(isPastCampaign);
-  const active = shop.campaigns.filter(campaign => !isPastCampaign(campaign));
+  const search = query.trim().toLocaleLowerCase("ru-RU");
+  const matching = shop.campaigns.filter(campaign => (!scheduledOnly || campaign.scheduleEnabled)
+    && (!search || [campaign.name, campaign.id, ...(campaign.details?.items ?? []).flatMap(item => [item.sellerSku ?? "", item.id])]
+      .some(value => value.toLocaleLowerCase("ru-RU").includes(search))));
+  const archived = matching.filter(isPastCampaign);
+  const active = matching.filter(campaign => !isPastCampaign(campaign));
   const userCampaigns = active.filter(campaign => !isOzonReferralCampaign(campaign) && !isOzonUntitledCampaign(campaign))
     .sort((first, second) => campaignOrder(first) - campaignOrder(second));
   const referralCampaigns = active.filter(isOzonReferralCampaign);
   const untitledCampaigns = active.filter(campaign => !isOzonReferralCampaign(campaign) && isOzonUntitledCampaign(campaign));
 
   return <>
+    <div className="header-actions">
+      <label>Найти кампанию<input className="input" type="search" value={query} placeholder="Название, ID или известный артикул"
+        onChange={event => {
+          setQuery(event.target.value);
+          sessionStorage.setItem(listKey + ':query', event.target.value);
+          sessionStorage.removeItem(listKey + ':scroll');
+        }} /></label>
+      <label><input type="checkbox" checked={scheduledOnly} onChange={event => {
+        setScheduledOnly(event.target.checked);
+        sessionStorage.setItem(listKey + ':scheduled', event.target.checked ? '1' : '0');
+        sessionStorage.removeItem(listKey + ':scroll');
+      }} /> Только с расписанием</label>
+    </div>
+    {!matching.length && <p className="card-sub">По этому фильтру кампаний нет.</p>}
     <button className="btn btn-outline section-data-collapse" aria-expanded={allExpanded}
       onClick={() => { setAllExpanded(value => !value); setOverrides({}); }}>{allExpanded ? "Свернуть всё" : "Развернуть всё"}</button>
     {isOzon ? <>
@@ -824,6 +856,10 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     {view === "overview" && data && SECTIONS.map(([id, label, graphTitle]) => {
       const actionShops = id === "actions" ? shops.filter(shop => shop.actions.length > 0 || (shop.sync && !shop.errors.some(note => note.startsWith("Акции")))) : [];
       return <article className="card" id={"promotion-" + id} key={id}><h2>{label}</h2>
+        {id === "campaigns" && shops.length > 0 && <nav className="header-actions" aria-label="Кампании магазинов">
+          {shops.map(shop => <Link className="btn btn-outline" key={shop.id}
+            href={promotionLink(`/promotion/campaigns/${shop.id}`, period)}>{shopLabel(shop)}</Link>)}
+        </nav>}
         {id === "search" ? shops.map(shop => <div key={shop.id}><p className="card-sub">{shopLabel(shop)}</p>{impressions(shop)}</div>)
           : id === "campaigns" && overviewOrders ? <>
             {overviewOrders.dates.length > 0 && overviewOrders.dates.length < dates.length && <p className="card-sub">Показаны данные за {overviewOrders.dates[0].slice(5).split("-").reverse().join(".")} — {overviewOrders.dates.at(-1)?.slice(5).split("-").reverse().join(".")}. Последние дни ещё загружаются.</p>}

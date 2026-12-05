@@ -198,17 +198,18 @@ export function SupportRegistry() {
   const [query, setQuery] = useState('');
   const [period, setPeriod] = useState('30');
   const [page, setPage] = useState(0);
+  const [today, setToday] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
     setData(null);
     setError('');
-    const params = new URLSearchParams({ search: query, period, page: String(page) });
+    const params = new URLSearchParams({ search: query, period, page: String(page), today: today ? '1' : '0' });
     supportRequest<Registry>(`/users?${params}`, { signal: controller.signal }).then(setData)
       .catch((failure: Error) => { if (!controller.signal.aborted) setError(failure.message); });
     return () => controller.abort();
-  }, [query, page, period]);
+  }, [query, page, period, today]);
 
   function find(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -235,6 +236,9 @@ export function SupportRegistry() {
     <SupportEngagement key={period} period={period} />
     <section className="card support-card">
       <div className="support-filters">
+        <label><input type="checkbox" checked={today} onChange={event => {
+          setToday(event.target.checked); setPage(0);
+        }} /> Вошли сегодня</label>
         <form onSubmit={find}><label>Поиск по email<input className="input" type="search" maxLength={254} value={search} onChange={event => setSearch(event.target.value)} /></label>
           <button className="btn">Найти</button>
           {query && <button className="btn" type="button" onClick={() => { setSearch(''); setQuery(''); setPage(0); }}>Сбросить</button>}
@@ -258,6 +262,40 @@ export function SupportRegistry() {
       </>}
     </section>
   </div>;
+}
+
+const visitEventNames: Record<string, string> = {
+  'photo-ready': 'Подготовил фото для теста',
+  'photo-queued': 'Поставил тест фото в очередь',
+  'schedule-saved': 'Сохранил расписание',
+  'price-previewed': 'Проверил изменения цен',
+  'prices-submitted': 'Отправил цены на площадку',
+};
+
+function SupportVisits({ userId, period }: { userId: string; period: string }) {
+  type Visit = { startedAt: string; lastAt: string; seconds: number; sections: string[]; events: { kind: string; at: string }[] };
+  const [visits, setVisits] = useState<Visit[]>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    supportRequest<{ visits: Visit[] }>(`/users/${userId}/visits?period=${period}`, { signal: controller.signal })
+      .then(value => { if (!controller.signal.aborted) setVisits(value.visits); })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [userId, period]);
+  return <section className="card support-card">
+    <h2>История визитов</h2>
+    <p className="support-muted">Начало и последняя активность по данным посещений. После 30 минут перерыва начинается новый визит.</p>
+    {failed ? <p role="alert">Не удалось загрузить визиты.</p> : !visits ? <p role="status">Загружаем визиты…</p>
+      : !visits.length ? <p className="support-muted">За выбранный период визитов нет.</p>
+        : visits.map(visit => <details key={visit.startedAt} className="section-data-action">
+          <summary>{formatSupportDate(visit.startedAt)} — {formatSupportDate(visit.lastAt)} · {Math.round(visit.seconds / 60)} мин. активности</summary>
+          <p>{visit.sections.map(section => sectionNames[section] ?? section).join(' · ')}</p>
+          {visit.events.length > 0 && <ul className="support-history">{visit.events.map(event =>
+            <li key={event.kind + event.at}><span>{visitEventNames[event.kind] ?? event.kind}</span>
+              <time dateTime={event.at}>{formatSupportDate(event.at)}</time></li>)}</ul>}
+        </details>)}
+  </section>;
 }
 
 export function SupportUserPage({ userId }: { userId: string }) {
@@ -326,6 +364,7 @@ export function SupportUserPage({ userId }: { userId: string }) {
         {periodOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select></label>
       <SupportEngagement key={period} period={period} userId={userId} />
+      <SupportVisits key={userId + ':' + period} userId={userId} period={period} />
       <section className="card support-card"><h2>Подключения магазинов</h2>
         {data.connections.length === 0 ? <p className="support-muted">Доступных магазинов нет.</p> :
           <SortableTable label="Подключения магазинов" rows={data.connections} rowKey={item => item.id}

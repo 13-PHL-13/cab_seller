@@ -75,3 +75,7 @@ button.wb-heat-cell { cursor: pointer; }
 .wb-photo-test summary span { margin-left: .65rem; color: #486b60; }
 .wb-photo-confirm { margin-top: 1rem; padding: .8rem; background: #f1f6f3; border-radius: .75rem; }
 @media (max-width: 520px) { .wb-photo-form .wb-photo-grid { grid-template-columns: 1fr; } }
+.photo-test-variant { display: grid; gap: 8px; align-content: start; min-width: 0; }
+.photo-test-drop { display: grid; gap: 8px; padding: 14px; border: 1px dashed #8eb4a4; border-radius: 10px; background: #f2f8f5; }
+.photo-test-drop span { color: #426256; font-size: .88rem; }
+.photo-test-drop input { width: 100%; min-width: 0; }

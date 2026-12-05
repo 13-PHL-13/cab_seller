@@ -1,6 +1,10 @@
 import { useEffect } from 'react';
 import { supportRequest } from './support-api';
 
+export function trackSupportAction(event: 'photo-ready' | 'photo-queued' | 'schedule-saved' | 'price-previewed' | 'prices-submitted') {
+  void supportRequest('/events', { method: 'POST', keepalive: true, body: JSON.stringify({ event }) }).catch(() => undefined);
+}
+
 export const sectionNames: Record<string, string> = {
   dashboard: 'Дашборд', sales: 'Продажи', 'abc-xyz': 'ABC/XYZ-анализ',
   promotion: 'Продвижение и акции', campaigns: 'Рекламные кампании', actions: 'Акции', search: 'Поисковые запросы',

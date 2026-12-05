@@ -138,6 +138,49 @@ export function shopExpenseComparison(data: FinanceOverview | undefined, shop: F
   return { rows, breakdownTotal, previousBreakdownTotal, revenue, expenses, days: days.length, totalDays: currentDates.length, costEstimate };
 }
 
+export function shopRevenueAndSpend(data: FinanceOverview | undefined, shop: FinanceShop | undefined) {
+  if (!data || !shop) return null;
+  const current = new Map(shop.current.days.map(day => [day.date, day]));
+  const previous = new Map(shop.previous.days.map(day => [day.date, day]));
+  const dates = calendarDays(data.current.from, data.current.to);
+  const priorDates = calendarDays(data.previous.from, data.previous.to);
+  const entries = dates.flatMap((date, index) => {
+    const day = current.get(date);
+    return day?.revenue != null && day.expenses != null
+      ? [{ day, revenue: day.revenue, expenses: day.expenses, prior: previous.get(priorDates[index] ?? '') }]
+      : [];
+  });
+  if (!entries.length) return null;
+  const availableCosts = entries.flatMap(({ day }) => {
+    const amount = day.cost ?? day.partialCost ?? day.estimatedCost;
+    return amount == null ? [] : [amount];
+  });
+  const hasCost = availableCosts.length > 0;
+  const completeCost = entries.every(({ day }) => day.cost != null && !day.referenceCost);
+  const cost = hasCost ? sumAmounts(availableCosts) : null;
+  const revenue = sumAmounts(entries.map(entry => entry.revenue));
+  const platformSpend = sumAmounts(entries.map(entry => entry.expenses));
+  const spend = sumAmounts([platformSpend, cost ?? 0]);
+  const priorPairs = entries.flatMap(({ prior }) => prior?.revenue != null && prior.expenses != null
+    ? [{ revenue: prior.revenue, expenses: prior.expenses,
+        cost: prior.referenceCost ? null : prior.cost,
+        anyCost: (prior.cost ?? prior.partialCost ?? prior.estimatedCost) != null }]
+    : []);
+  const priorRevenue = priorPairs.length === entries.length ? sumAmounts(priorPairs.map(row => row.revenue)) : null;
+  const priorSpend = priorRevenue === null ||
+    (hasCost ? !completeCost || priorPairs.some(row => row.cost === null) : priorPairs.some(row => row.anyCost))
+    ? null
+    : sumAmounts(priorPairs.flatMap(row => [row.expenses, row.cost ?? 0]));
+  return {
+    revenue, spend, platformSpend, cost, priorRevenue, priorSpend,
+    result: sumAmounts([revenue, -spend]),
+    days: entries.length,
+    totalDays: dates.length,
+    costDays: availableCosts.length,
+    completeCost,
+  };
+}
+
 export function bankStatement(text: string) {
   const [header, ...lines] = text.replace(/^\uFEFF/, '').trim().split(/\r?\n/);
   if (!/^(дата|date);(сумма|amount)$/i.test(header?.trim() ?? '')) throw new Error('Первая строка CSV должна содержать «Дата;Сумма».');

@@ -1,7 +1,8 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearch } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { getStoreCatalog, type StoreCatalog } from "@/lib/cogs-api";
+import { trackSupportAction } from "@/lib/support-engagement";
 import MarketplaceActivity, { type MarketplaceActivityEvent } from "./MarketplaceActivity";
 import "./wb-tools.css";
 
@@ -34,6 +35,7 @@ function PhotoTestPicker() {
   const [eligibility, setEligibility] = useState<Stock[]>();
   const [query, setQuery] = useState("");
   const [store, setStore] = useState("");
+  const [marketplace, setMarketplace] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
@@ -48,7 +50,8 @@ function PhotoTestPicker() {
     return () => { controller.abort(); window.clearInterval(timer); };
   }, []);
   const needle = query.trim().toLocaleLowerCase("ru");
-  const cards = (catalog?.cards ?? []).filter(card => (!store || String(card.storeId) === store) &&
+  const visibleShops = (catalog?.shops ?? []).filter(shop => !marketplace || shop.marketplace === marketplace);
+  const cards = (catalog?.cards ?? []).filter(card => visibleShops.some(shop => shop.id === card.storeId) && (!store || String(card.storeId) === store) &&
     (!needle || [card.cardName, card.productName ?? "", card.sellerSku, card.externalId].some(word => word.toLocaleLowerCase("ru").includes(needle))));
   const evaluated = cards.map(card => {
     const shop = catalog?.shops.find(shop => shop.id === card.storeId);
@@ -79,9 +82,12 @@ function PhotoTestPicker() {
     {error ? <p role="alert">{error}</p> : !catalog || !eligibility ? <p role="status">Загружаем товары и остатки…</p> : <>
       <div className="header-actions">
         <label>Товар <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название, артикул или SKU" /></label>
+        <label>Площадка <select value={marketplace} onChange={event => { setMarketplace(event.target.value); setStore(""); }}>
+          <option value="">Все площадки</option><option value="ozon">Ozon</option><option value="wildberries">ВБ</option>
+        </select></label>
         <label>Магазин <select value={store} onChange={event => setStore(event.target.value)}>
           <option value="">Все магазины</option>
-          {catalog.shops.map(shop => <option key={shop.id} value={shop.id}>{shop.marketplace === "ozon" ? "Ozon" : "ВБ"} · {shop.name}</option>)}
+          {visibleShops.map(shop => <option key={shop.id} value={shop.id}>{shop.marketplace === "ozon" ? "Ozon" : "ВБ"} · {shop.name}</option>)}
         </select></label>
       </div>
       {!products.length && <p>По этим фильтрам пока нет товаров, доступных для теста.</p>}
@@ -117,6 +123,25 @@ function FilePreview({ file, title }: { file?: File; title: string }) {
   return src ? <img src={src} alt={title} /> : null;
 }
 
+function PhotoInput({ title, formats, file, onChoose, children }: {
+  title: string; formats: string; file?: File; onChoose: (file: File) => void; children?: ReactNode;
+}) {
+  return <div className="photo-test-variant">
+    <label className="photo-test-drop" onDragOver={event => event.preventDefault()}
+      onDrop={event => { event.preventDefault(); if (event.dataTransfer.files[0]) onChoose(event.dataTransfer.files[0]); }}>
+      <strong>{title}</strong>
+      <span>Перетащите фото сюда или выберите файл</span>
+      <input aria-label={title} type="file" accept={formats}
+        onChange={event => {
+          if (event.currentTarget.files?.[0]) onChoose(event.currentTarget.files[0]);
+          event.currentTarget.value = "";
+        }} />
+    </label>
+    {children}
+    <FilePreview file={file} title={"Предпросмотр " + title} />
+  </div>;
+}
+
 export default function WbPhotoTests() {
   const query = new URLSearchParams(useSearch());
   const nmId = query.get("nmId"), storeId = query.get("storeId");
@@ -130,9 +155,20 @@ export default function WbPhotoTests() {
   const [feedback, setFeedback] = useState("");
   const [confirm, setConfirm] = useState<{ id: string; action: Action }>();
   const [ready, setReady] = useState(false);
+  const [primary, setPrimary] = useState<{ file: File; hash: string }>();
+  const [primaryState, setPrimaryState] = useState<"loading" | "failed">();
+  const [primaryRetry, setPrimaryRetry] = useState(0);
+  const selectedA = a ?? primary?.file;
+  const permitted = Boolean(cardMode && data?.editable && data.card?.sale && data.card.confirmed && (data.card.quantity ?? 0) > 0 &&
+    !(data.tests.some(test => !["done", "report"].includes(test.state))));
 
   useEffect(() => {
     setData(undefined);
+    setA(undefined);
+    setB(undefined);
+    setPrimary(undefined);
+    setPrimaryState(undefined);
+    setReady(false);
     const controller = new AbortController();
     const refresh = () => void workspaceRequest<Screen>(url, { signal: controller.signal }).then(setData)
       .catch(reason => { if (!controller.signal.aborted) setError(reason.message); });
@@ -141,20 +177,44 @@ export default function WbPhotoTests() {
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [url]);
 
+  useEffect(() => {
+    if (!permitted || !nmId || !storeId) return;
+    const controller = new AbortController();
+    setPrimaryState("loading");
+    void (async () => {
+      try {
+        const response = await fetch(path + "/primary?" + new URLSearchParams({ storeId, nmId }),
+          { credentials: "same-origin", signal: controller.signal });
+        const hash = response.headers.get("X-Photo-Hash");
+        if (!response.ok || !hash) throw new Error();
+        const image = await response.blob();
+        if (controller.signal.aborted) return;
+        setPrimary({ file: new File([image], "Главное фото карточки", { type: image.type }), hash });
+        setPrimaryState(undefined);
+        setReady(false);
+      } catch {
+        if (!controller.signal.aborted) setPrimaryState("failed");
+      }
+    })();
+    return () => controller.abort();
+  }, [permitted, nmId, storeId, primaryRetry]);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!a || !b || !nmId || !ready || !data?.card?.sale || !data.card.confirmed || !(Number(data.card.quantity) > 0)) return;
+    if (!selectedA || !b || !nmId || !ready || !permitted) return;
     setBusy(true);
     setError("");
     setFeedback("");
     try {
       const form = new FormData();
-      form.append("a", a);
+      form.append("a", selectedA);
       form.append("b", b);
       form.append("nmId", nmId);
+      if (!a && primary) form.append("originalHash", primary.hash);
       const response = await fetch(url, { method: "POST", credentials: "include", body: form });
       const reply = await response.json().catch(() => null);
       if (!response.ok) throw new Error(reply?.error ?? "Не удалось поставить тест в очередь.");
+      trackSupportAction("photo-queued");
       setData(await workspaceRequest<Screen>(url));
       setFeedback("Тест поставлен в очередь. Перед заменой сохраним исходное фото.");
       setReady(false);
@@ -200,16 +260,27 @@ export default function WbPhotoTests() {
       {active ? <p>У этой карточки уже идёт тест.</p>
         : data.editable && (data.card.sale && data.card.confirmed && (data.card.quantity ?? 0) > 0 ? <form className="wb-photo-form" onSubmit={submit}>
           <div className="wb-photo-grid">
-            <label>Фото А <input required type="file" accept={formats} onChange={event => { setA(event.target.files?.[0]); setReady(false); }} />
-              <FilePreview file={a} title="Предпросмотр фото А" /></label>
-            <label>Фото Б <input required type="file" accept={formats} onChange={event => { setB(event.target.files?.[0]); setReady(false); }} />
-              <FilePreview file={b} title="Предпросмотр фото Б" /></label>
+            <PhotoInput title="Фото А" formats={formats} file={selectedA} onChoose={file => { setA(file); setReady(false); }}>
+              {!a && primaryState === "loading" && <p className="card-sub" role="status">Загружаем главное фото карточки…</p>}
+              {!a && primaryState === "failed" && <div>
+                <p className="card-sub">Главное фото пока недоступно. Можно выбрать новое фото А.</p>
+                <button className="btn btn-outline btn-sm" type="button" onClick={() => setPrimaryRetry(value => value + 1)}>Проверить ещё раз</button>
+              </div>}
+              {!a && primary && <p className="card-sub">Текущее главное фото этой карточки</p>}
+              {a && primary && <button className="btn btn-outline btn-sm" type="button" onClick={() => { setA(undefined); setReady(false); }}>
+                Вернуть текущее фото в вариант А
+              </button>}
+            </PhotoInput>
+            <PhotoInput title="Фото Б" formats={formats} file={b} onChoose={file => { setB(file); setReady(false); }} />
           </div>
           <p className="card-sub">{ozon ? "JPG или PNG, до 10 МБ на файл."
             : "JPG, PNG или WebP, от 700 × 900 пикселей, до 10 МБ на файл."} Тест длится 28 дней. По завершении вернём исходное фото.</p>
-          <label className="wb-photo-check"><input type="checkbox" checked={ready} onChange={event => setReady(event.target.checked)} />
+          <label className="wb-photo-check"><input type="checkbox" checked={ready} onChange={event => {
+            setReady(event.target.checked);
+            if (event.target.checked && selectedA && b) trackSupportAction("photo-ready");
+          }} />
             Разрешаю менять первое фото этой карточки {platform} во время теста</label>
-          <button className="btn btn-primary" type="submit" disabled={busy || !ready || !a || !b}>Запустить тест</button>
+          <button className="btn btn-primary" type="submit" disabled={busy || !ready || !selectedA || !b}>Запустить тест</button>
         </form> : <p>{!data.card.confirmed || data.card.quantity === null ? "Ждём подтверждения остатка на складе площадки."
           : data.card.quantity === 0 ? "Товара нет на складе площадки." : data.card.sale === false ? "Карточка Ozon вне продажи."
           : "Проверяем, есть ли товар в продаже."}</p>)}

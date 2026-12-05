@@ -52,6 +52,16 @@ export async function ensureSupportSchema(): Promise<void> {
       );
       CREATE INDEX IF NOT EXISTS support_engagement_sections_user_idx
         ON support_engagement_sections(user_id, activity_day);
+      CREATE TABLE IF NOT EXISTS support_visit_activity (
+        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        section text NOT NULL,
+        kind text NOT NULL,
+        bucket bigint NOT NULL,
+        active int8multirange NOT NULL DEFAULT '{}'::int8multirange,
+        PRIMARY KEY (user_id, section, kind, bucket)
+      );
+      CREATE INDEX IF NOT EXISTS support_visit_activity_recent_idx ON support_visit_activity(user_id, bucket DESC);
+      CREATE INDEX IF NOT EXISTS support_visit_activity_expiry_idx ON support_visit_activity(bucket);
     `);
     await client.query('COMMIT');
   } catch (error) {
@@ -64,6 +74,7 @@ export async function ensureSupportSchema(): Promise<void> {
 
 export async function purgeExpiredSupportScreenshots(): Promise<void> {
   await pool.query("UPDATE support_screenshots SET image=NULL, description='' WHERE image IS NOT NULL AND expires_at<=now()");
+  await pool.query("DELETE FROM support_visit_activity WHERE bucket<extract(epoch FROM now()-interval '90 days')::bigint / 60");
 }
 
 export const supportActivityTimezone = 'Asia/Yekaterinburg';
@@ -122,6 +133,49 @@ export const engagementSections = [
   'inventory', 'finance', 'unit', 'quality', 'events', 'settings', 'team', 'tasks',
   'support', 'chats', 'marketplaces', 'invitations',
 ] as const;
+export const supportEventSections = {
+  'photo-ready': 'photo-tests',
+  'photo-queued': 'photo-tests',
+  'schedule-saved': 'campaigns',
+  'price-previewed': 'prices',
+  'prices-submitted': 'prices',
+} as const;
+
+export async function recordSupportEvent(userId: string, event: keyof typeof supportEventSections) {
+  await pool.query(`
+    INSERT INTO support_visit_activity(user_id,section,kind,bucket)
+    VALUES($1,$2,$3,extract(epoch FROM statement_timestamp())::bigint / 60)
+    ON CONFLICT DO NOTHING`, [userId, supportEventSections[event], event]);
+}
+
+export async function loadSupportVisits(userId: string, period: number) {
+  const { rows } = await pool.query(`
+    WITH entries AS (
+      SELECT section,kind,bucket,active,
+        coalesce(lower(active), bucket*60) AS started,
+        coalesce(upper(active), bucket*60) AS finished
+      FROM support_visit_activity
+      WHERE user_id=$1 AND bucket>=extract(epoch FROM now()-$2*interval '1 day')::bigint / 60
+    ), next_entries AS (
+      SELECT *, max(finished) OVER (ORDER BY started,section,kind,bucket ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS preceding
+      FROM entries
+    ), numbered AS (
+      SELECT *, sum(CASE WHEN preceding IS NULL OR started-preceding>1800 THEN 1 ELSE 0 END)
+        OVER (ORDER BY started,section,kind,bucket) AS visit
+      FROM next_entries
+    ), visits AS (
+      SELECT visit,min(started) AS started,max(finished) AS finished,range_agg(active) AS ranges,
+        array_agg(DISTINCT section ORDER BY section) AS sections
+      FROM numbered GROUP BY visit ORDER BY finished DESC LIMIT 50
+    )
+    SELECT to_timestamp(v.started) AS "startedAt",to_timestamp(v.finished) AS "lastAt",
+      (SELECT coalesce(sum(upper(part)-lower(part)),0)::int FROM unnest(v.ranges) AS bounds(part)) AS seconds,
+      v.sections, coalesce((SELECT json_agg(e ORDER BY e.at)
+        FROM (SELECT kind,to_timestamp(n.started) AS at FROM numbered n
+          WHERE n.visit=v.visit AND n.kind<>'engagement' ORDER BY n.started LIMIT 50) e), '[]') AS events
+    FROM visits v ORDER BY v.finished DESC`, [userId, period]);
+  return rows;
+}
 
 export async function recordSupportEngagement(userId: string, section: string, from: number, to: number) {
   const client = await pool.connect();
@@ -154,6 +208,11 @@ export async function recordSupportEngagement(userId: string, section: string, f
         ON CONFLICT(activity_day,user_id,section) DO UPDATE SET seconds=support_engagement_sections.seconds+EXCLUDED.seconds`,
       [window.day, userId, section, added.seconds]);
     }
+    await client.query(`
+      INSERT INTO support_visit_activity(user_id,section,kind,bucket,active)
+      VALUES($1,$2,'engagement',$3::bigint / 60,int8multirange(int8range($3::bigint,$4::bigint)))
+      ON CONFLICT(user_id,section,kind,bucket) DO UPDATE SET active =
+        support_visit_activity.active + EXCLUDED.active`, [userId, section, from, to]);
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');

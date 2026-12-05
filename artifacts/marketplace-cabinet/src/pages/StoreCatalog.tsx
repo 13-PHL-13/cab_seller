@@ -6,6 +6,7 @@ import { chartNumber, useChartValueLabels } from "@/components/chart-value-label
 import { CostsPage } from "@/pages/Commerce";
 import { catalogBarcodes, getCogsMinPrices, getStoreCatalog, setStoreCatalogLink, setStoreCatalogVisibility, setStoreMinimum, type StoreCatalog as Catalog, type StoreCatalogCard } from "@/lib/cogs-api";
 import PriceEditor from "./PriceEditor";
+import BulkPrices from "./BulkPrices";
 import WholesaleEditor from "./WholesaleEditor";
 import "./section-data.css";
 
@@ -175,6 +176,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
   const [interactionError, setInteractionError] = useState("");
   const [edit, setEdit] = useState<{ card: StoreCatalogCard; type: "link" | "visibility"; value: string } | null>(null);
   const [priceCard, setPriceCard] = useState<StoreCatalogCard>();
+  const [bulkPriceStore, setBulkPriceStore] = useState<Catalog["shops"][number]>();
   const [wholesaleCard, setWholesaleCard] = useState<StoreCatalogCard>();
   const [saving, setSaving] = useState(false);
   const withBuyerPrices = view === "prices";
@@ -344,7 +346,47 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
         {view === "catalog" && !shop && data.products.filter(product => !data.cards.some(card => card.productId === product.id)).filter(product =>
           [product.name, product.sku].some(value => value.toLocaleLowerCase("ru").includes(needle))
         ).map(product => <div key={product.id}><Link href={`/products/card/${product.id}`}>{product.name} · {product.sku}</Link></div>)}
-        {view === "prices" && data.canSeeFinance && visible.length > 0 && <SortableTable label="Цены товаров" rows={visible} rowKey={cardKey} sticky
+        {view === "prices" && data.canSeeFinance && visible.length > 0 && <>
+          {data.canEdit && <div className="header-actions">
+            <button type="button" className="btn btn-outline" disabled={!shopMap.has(Number(shop))}
+              onClick={() => setBulkPriceStore(shopMap.get(Number(shop)))}>Массовое изменение цен</button>
+            {!shopMap.has(Number(shop)) && <small className="card-sub">Выберите один магазин, чтобы изменить несколько цен.</small>}
+          </div>}
+          <ul className="catalog-price-cards" aria-label="Цены товаров">
+            {visible.map(card => {
+              const shop = shopMap.get(card.storeId);
+              const history = '/products/prices/' + card.storeId + '/' + encodeURIComponent(card.sellerSku);
+              return <li key={cardKey(card)}>
+                <strong>{card.productName ?? card.cardName}</strong>
+                <p className="card-sub">{card.sellerSku}{shop && ' · ' + platformName(shop.marketplace) + ' · ' + shop.name}</p>
+                <dl>
+                  <div><dt>Цена продавца</dt><dd>{price(card.sellerPrice)}</dd></div>
+                  <div><dt>Наш минимум</dt><dd>{price(card.minimumPrice)}</dd></div>
+                </dl>
+                {data.canEdit && <button className="btn btn-outline" type="button" onClick={() => setPriceCard(card)}>Изменить цену</button>}
+                <details>
+                  <summary>Другие цены и история</summary>
+                  <dl>
+                    <div><dt>Цена по акции</dt><dd>{card.promotion && Number(card.promotionPrice) > 0
+                      ? <Link href={'/promotion/actions/' + card.storeId + '/' + card.promotion.id + '?return=prices'}>{price(card.promotionPrice)} →</Link>
+                      : price(card.promotionPrice)}</dd></div>
+                    <div><dt>Цена покупателя</dt><dd>{card.buyerPrice == null ? 'Нет данных' : rubles.format(card.buyerPrice)}
+                      {card.buyerPrice != null && card.buyerPriceAt && <small> · {date.format(new Date(card.buyerPriceAt))}</small>}</dd></div>
+                    <div><dt>Минимум площадки</dt><dd>{price(card.marketplaceMinimum)}</dd></div>
+                  </dl>
+                  <div className="header-actions">
+                    <Link className="btn btn-outline" href={history}>История цены</Link>
+                    {data.canEdit && card.productId && <Link className="btn btn-outline"
+                      href={'/products/minimum/' + card.storeId + '/' + encodeURIComponent(card.sellerSku)}>Настроить минимум</Link>}
+                    {shop?.marketplace === 'wildberries' && <button className="btn btn-outline" type="button"
+                      onClick={() => setWholesaleCard(card)}>Оптовые цены ВБ</button>}
+                  </div>
+                </details>
+              </li>;
+            })}
+          </ul>
+          <div className="catalog-price-table">
+            <SortableTable label="Цены товаров" rows={visible} rowKey={cardKey} sticky
           columns={[
             { key: "product", title: "Товар", value: card => card.productName ?? card.cardName },
             { key: "sku", title: "Артикул", value: card => card.sellerSku },
@@ -375,7 +417,9 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
               render: card => <Link className="catalog-sparkline" href={'/products/prices/' + card.storeId + '/' + encodeURIComponent(card.sellerSku)} aria-label={'История цены ' + card.sellerSku}>
                 <PriceChart card={card} compact />
               </Link> },
-          ]} />}
+          ]} />
+          </div>
+        </>}
         {view === "prices" && !data.canSeeFinance && <p>Для просмотра цен нужен доступ к финансовым данным.</p>}
         {!visible.length && (shop || view !== "catalog" || !data.products.length) && <p>{needle || shop ? "По выбранным фильтрам карточек нет." : "Карточки появятся после загрузки из магазинов."}</p>}
       </section>
@@ -383,6 +427,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
     {interactionError && !edit && <p role="alert">{interactionError}</p>}
     {priceCard && <PriceEditor card={priceCard} storeName={`${shopMap.get(priceCard.storeId)?.marketplace === "ozon" ? "Ozon" : "ВБ"} · ${shopMap.get(priceCard.storeId)?.name ?? ""}`}
       onClose={() => setPriceCard(undefined)} />}
+    {bulkPriceStore && data && <BulkPrices shop={bulkPriceStore} cards={data.cards} onClose={() => setBulkPriceStore(undefined)} />}
     {wholesaleCard && <WholesaleEditor card={wholesaleCard} shop={shopMap.get(wholesaleCard.storeId)?.name ?? ''} onClose={() => setWholesaleCard(undefined)} />}
     {edit && <div className="card catalog-edit" id="catalog-edit">
       <form onSubmit={save}>

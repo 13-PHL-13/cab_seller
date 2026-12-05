@@ -75,6 +75,8 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
   const [form, setForm] = useState<ProductForm>(empty);
   const [editing, setEditing] = useState<string | null>(null);
   const [creating, setCreating] = useState(Boolean(newProduct));
+  const [creationStep, setCreationStep] = useState(0);
+  const [schemaStores, setSchemaStores] = useState<Partial<Record<ProductPlatform, number>>>({});
   const [filter, setFilter] = useState<"all" | CogsMarketplace>("all");
   const [search, setSearch] = useState("");
   const [history, setHistory] = useState<CogsHistoryEntry[]>([]);
@@ -179,6 +181,8 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
     setSelected(null);
     setEditing(null);
     setCreating(true);
+    setCreationStep(0);
+    setSchemaStores({});
     setForm(empty);
     setImageFiles([]);
     setVideoFile(null);
@@ -199,6 +203,14 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!form.marketplaces.length) { setError("Выберите хотя бы одну площадку для товара."); return; }
+    if (creating && creationStep < 2) {
+      if (creationStep === 1 && (!form.productName.trim() || !form.sellerSku.trim())) {
+        setError("Введите наименование и артикул товара."); return;
+      }
+      setError("");
+      setCreationStep(current => current + 1);
+      return;
+    }
     setSaving(true); setError("");
     try {
       const payload = {
@@ -435,7 +447,8 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
         {historyOpen && <div style={{padding:12,background:"var(--bg)",borderRadius:10,marginBottom:16}}><strong>История себестоимости</strong>{history.map(item => <div key={item.id} style={{display:"flex",justifyContent:"space-between",padding:"7px 0"}}><span>{new Date(item.effectiveAt).toLocaleString("ru-RU")}</span><b>{money(item.unitCost)}</b></div>)}{!history.length && <p>История пока пуста.</p>}</div>}
         {selected && !editing && <Link className="btn btn-card-action" href={"/products/barcodes?productId=" + encodeURIComponent(selected.id)}>Подготовить этикетку или получить штрихкод →</Link>}
         {editing || !selected ? <form onSubmit={submit} style={{display:"grid",gap:16}}>
-          <section><h3>Основная информация</h3><div className="grid-2-even">
+          {creating && <p className="card-sub" role="status">Шаг {creationStep + 1} из 3 · {["Площадки и категории", "Данные товара", "Проверка"][creationStep]}</p>}
+          <section hidden={creating && creationStep !== 1}><h3>Основная информация</h3><div className="grid-2-even">
             {field("Наименование товара", "productName", "Например, коврик для ванной", "text", 240)}
             {field("Артикул продавца / SKU", "sellerSku", "Ваш внутренний артикул", "text", 120)}
             {field("Характеристика", "characteristics", "Размер, цвет, материал")}
@@ -443,12 +456,12 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
             {field("Страна производства", "countryOfOrigin", "Россия")}
             {field("Бренд", "brand", "Название бренда")}
           </div></section>
-          <section><h3>Цены</h3><div className="grid-2-even">
+          <section hidden={creating && creationStep !== 1}><h3>Цены</h3><div className="grid-2-even">
             {field("Цена для внутренних расчётов, ₽", "salePrice", "0.00", "number")}
             {field("Себестоимость за единицу, ₽", "unitCost", "0.00", "number")}
           </div><p className="card-sub">Цену продажи задайте для каждого магазина при подготовке публикации.</p></section>
 
-          <section className="product-platform-fields"><h3>Площадки для публикации</h3>
+          <section className="product-platform-fields" hidden={creating && creationStep !== 0}><h3>Площадки для публикации</h3>
             <div className="header-actions">{([["wildberries", "ВБ"], ["ozon", "Ozon"]] as const).map(([platform, name]) =>
               <label key={platform}><input type="checkbox" checked={form.marketplaces.includes(platform)} onChange={event => setForm(current => ({
                 ...current, marketplaces: event.target.checked ? [...current.marketplaces, platform] : current.marketplaces.filter(item => item !== platform),
@@ -456,14 +469,22 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
             {form.marketplaces.filter(platform => !selected?.marketplaces?.some(link => link.marketplace === platform && link.publicationStatus === "published"))
               .sort((a, b) => b.localeCompare(a)).map(platform => {
               const name = platform === "ozon" ? "Ozon" : "ВБ";
+              const shops = storeCatalog?.shops.filter(shop => shop.marketplace === platform) ?? [];
+              const selectedShop = schemaStores[platform] ?? shops[0]?.id;
               return <section className="product-platform-block" key={platform} aria-label={"Уникальные данные для " + name}>
                 <h3>Уникальные данные для {name}</h3>
+                {creating && shops.length > 0 && <label className="field">
+                  Магазин {name} для категории и характеристик
+                  <select className="select" value={selectedShop ?? ""} onChange={event => {
+                    setSchemaStores(current => ({ ...current, [platform]: Number(event.target.value) }));
+                  }}>{shops.map(shop => <option value={shop.id} key={shop.id}>{shop.name}</option>)}</select>
+                </label>}
                 <label className="field">Артикул продавца {name}<input className="input" maxLength={platform === "ozon" ? 50 : 72}
                   placeholder={form.sellerSku || "По умолчанию используется общий артикул"}
                   value={form.marketplaceSkus[platform] ?? ""} onChange={event => setForm(current => ({
                     ...current, marketplaceSkus: { ...current.marketplaceSkus, [platform]: event.target.value },
                   }))} /></label>
-                <ProductPlatformFields platform={platform} storeId={storeCatalog?.shops.find(shop => shop.marketplace === platform)?.id}
+                <ProductPlatformFields key={selectedShop} platform={platform} storeId={selectedShop}
                   draft={form.publicationDrafts[platform] ?? emptyDraft} onChange={draft => setForm(current => ({
                     ...current, publicationDrafts: { ...current.publicationDrafts, [platform]: draft },
                   }))} />
@@ -471,7 +492,7 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
             })}
           </section>
 
-          <section>
+          <section hidden={creating && creationStep !== 1}>
             <h3>
               <ImagePlus size={16} style={{ verticalAlign: "middle" }} /> Фотографии товара (до 5)
             </h3>
@@ -545,7 +566,7 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
           </section>
 
 
-          <section>
+          <section hidden={creating && creationStep !== 1}>
             <h3>
               <Video size={16} style={{ verticalAlign: "middle" }} /> Видеообзор
             </h3>
@@ -595,8 +616,30 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
             )}
           </section>
 
-          <section><h3>Описание</h3><div className="field"><label>Полное описание товара</label><textarea className="input" rows={5} value={form.description} onChange={e => set("description",e.target.value)} placeholder="Описание, преимущества, комплектация..."/></div></section>
-          <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button className="btn btn-primary" type="submit" disabled={saving}><Save size={15}/>{saving ? "Сохраняем…" : "Сохранить товар"}</button><button className="btn btn-outline" type="button" onClick={() => {setSelected(null);setEditing(null);setCreating(false);}}>Отмена</button></div>
+          <section hidden={creating && creationStep !== 1}><h3>Описание</h3><div className="field"><label>Полное описание товара</label><textarea className="input" rows={5} value={form.description} onChange={e => set("description",e.target.value)} placeholder="Описание, преимущества, комплектация..."/></div></section>
+          {creating && creationStep === 2 && <section>
+            <h3>Проверьте карточку перед сохранением</h3>
+            <p><strong>{form.productName}</strong> · {form.sellerSku}</p>
+            <ul>{form.marketplaces.map(platform => {
+              const shops = storeCatalog?.shops.filter(shop => shop.marketplace === platform) ?? [];
+              const shop = shops.find(shop => shop.id === schemaStores[platform]) ?? shops[0];
+              const category = form.publicationDrafts[platform];
+              return <li key={platform}>{platform === "ozon" ? "Ozon" : "ВБ"}{shop && " · " + shop.name} · {
+                category?.categoryLabel || "Категорию нужно выбрать перед отправкой"}</li>;
+            })}</ul>
+            <p>Карточка сохранится в каталоге. Публикация на площадках подтверждается отдельно.</p>
+          </section>}
+          <div className="header-actions">
+            {creating && creationStep > 0 && <button className="btn btn-outline" type="button" disabled={saving} onClick={() => {
+              setError(""); setCreationStep(current => current - 1);
+            }}>Назад</button>}
+            <button className="btn btn-primary" type="submit" disabled={saving} formNoValidate={creating && creationStep === 0}>
+              <Save size={15}/>{saving ? "Сохраняем…" : creating && creationStep < 2 ? "Далее" : "Сохранить товар"}
+            </button>
+            <button className="btn btn-outline" type="button" onClick={() => {
+              if (newProduct) navigate("/products/catalog"); else { setSelected(null); setEditing(null); setCreating(false); }
+            }}>Отмена</button>
+          </div>
         </form> : (
           <div style={{display:"grid",gridTemplateColumns:"minmax(0,1fr) minmax(0,2fr)",gap:24}}>
             <div>{readImages(selected.images).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>{readImages(selected.images).map((url,i)=><img key={i} src={url} alt={selected.productName} style={{width:"100%",aspectRatio:"1",objectFit:"cover",borderRadius:10}}/> )}</div> : <div className="empty-state"><ImagePlus size={30}/><p>Фотографии пока не добавлены</p></div>}{selected.videoUrl && <a className="link" href={selected.videoUrl} target="_blank" rel="noreferrer"><Video size={14}/> Открыть видеообзор <ExternalLink size={12}/></a>}</div>

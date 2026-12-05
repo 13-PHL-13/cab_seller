@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { workspaceRequest } from "@/lib/collaboration-api";
+import { getStoreCatalog } from "@/lib/cogs-api";
 
 type EditableCampaign = {
   id: string; name: string; type?: string; payment?: string; strategy?: string; commands?: CampaignAction[]; placements?: string[]; budgetMode?: "daily" | "weekly";
@@ -29,7 +30,7 @@ type EditorProps = {
 };
 
 function CampaignPicker({ shop, campaign, selected, onSelect }: {
-  shop: EditorProps["shop"]; campaign: EditableCampaign; selected: string[]; onSelect: (ids: string[]) => void;
+  shop: EditorProps["shop"]; campaign?: EditableCampaign; selected: string[]; onSelect: (ids: string[]) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
@@ -40,13 +41,16 @@ function CampaignPicker({ shop, campaign, selected, onSelect }: {
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
-    const params = new URLSearchParams({ storeId: String(shop.id), campaignId: campaign.id });
-    void workspaceRequest<{ products: Candidate[] }>("/api/marketplace/promotion/campaign-candidates?" + params, {
-      signal: controller.signal,
-    }).then(value => { if (!controller.signal.aborted) setCandidates(value.products); })
+    const request = campaign
+      ? workspaceRequest<{ products: Candidate[] }>("/api/marketplace/promotion/campaign-candidates?" +
+        new URLSearchParams({ storeId: String(shop.id), campaignId: campaign.id }), { signal: controller.signal }).then(result => result.products)
+      : getStoreCatalog(controller.signal).then(catalog => catalog.cards
+        .filter(card => card.storeId === shop.id && !card.archived && /^[1-9]\d{0,15}$/.test(card.externalId))
+        .map(card => ({ id: card.externalId, title: card.productName ?? card.cardName, sellerSku: card.sellerSku })));
+    void request.then(value => { if (!controller.signal.aborted) setCandidates(value); })
       .catch((reason: Error) => { if (!controller.signal.aborted) setError(reason.message); });
     return () => controller.abort();
-  }, [open, shop.id, campaign.id]);
+  }, [open, shop.id, campaign?.id]);
   const visible = candidates?.filter(item => [item.title, item.sellerSku, item.id].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
   return <>
     <button className="btn btn-outline" type="button" onClick={() => {
@@ -54,7 +58,7 @@ function CampaignPicker({ shop, campaign, selected, onSelect }: {
       dialog.current?.showModal(); setOpen(true);
     }}>{selected.length ? `Выбрано товаров: ${selected.length}` : "Выбрать товары"}</button>
     <dialog ref={dialog} className="campaign-picker" aria-label="Выбор товаров для кампании" onClose={() => setOpen(false)}>
-      <h3>Добавить товары в кампанию</h3>
+      <h3>{campaign ? "Добавить товары в кампанию" : "Товары для новой кампании"}</h3>
       <p className="card-sub">Подбор из каталога магазина. Возможность добавления площадка проверяет при подтверждении.</p>
       <input className="input" type="search" aria-label="Название или артикул товара" placeholder="Название или артикул товара" value={search} onChange={event => setSearch(event.target.value)} />
       {error ? <p role="alert">{error}</p> : !candidates ? <p role="status">Загружаем каталог магазина…</p> :
@@ -174,7 +178,13 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline }: 
         <label><input type="checkbox" name="zones" value="recommendations" defaultChecked={campaign?.placements?.includes("recommendations") ?? false} /> Рекомендации</label>
       </fieldset>}
       {command === "add" && campaign && <CampaignPicker shop={shop} campaign={campaign} selected={selected} onSelect={setSelected} />}
-      {products && command !== "add" && !defaults?.product && (productChoices?.length ? <fieldset className="campaign-product-options">
+      {command === "create" && wb && <>
+        <CampaignPicker shop={shop} selected={selected} onSelect={setSelected} />
+        <details><summary>Указать артикулы ВБ вручную</summary><label>Артикулы ВБ (nmID)
+          <textarea name="products" placeholder="Через пробел или с новой строки" rows={3} />
+        </label></details>
+      </>}
+      {products && command !== "add" && command !== "create" && !defaults?.product && (productChoices?.length ? <fieldset className="campaign-product-options">
         <legend>Товары кампании</legend>
         {productChoices.map(item => <label key={item.id}><input type="checkbox" name="selectedProduct" value={item.id} />
           <span>{item.title || item.sellerSku || item.id}{item.sellerSku && item.title && <small>{item.sellerSku}</small>}</span></label>)}

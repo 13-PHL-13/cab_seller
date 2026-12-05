@@ -104,7 +104,7 @@ const moneyValue = (value: unknown) => typeof value === 'number' && Number.isFin
 export type FinanceBalance = {
   current?: number | null;
   withdrawable?: number | null;
-  statements?: Array<DateWindow & { opening: number | null; closing: number | null; due: number | null; paid: number | null }>;
+  statements?: Array<DateWindow & { opening: number | null; closing: number | null; due: number | null; paid: number | null; payouts?: number[] }>;
 };
 
 export async function fetchFinanceBalance(platform: 'ozon' | 'wildberries', keys: { apiKey: string; clientId?: string }, window?: DateWindow): Promise<FinanceBalance> {
@@ -131,12 +131,16 @@ export async function fetchFinanceBalance(platform: 'ozon' | 'wildberries', keys
     if (!from || !to || from < window.from || to > window.to) return [];
     const currency = Array.isArray(result.cash_flows) ? result.cash_flows.map(jsonObject)
       .find(flow => jsonObject(flow.period).id === range.id)?.currency_code : null;
-    const payouts = Array.isArray(row.payments) ? row.payments.map(jsonObject) : null;
+    const payment = jsonObject(row.payments);
+    const payouts = Array.isArray(row.payments) ? row.payments.map(jsonObject)
+      : Object.hasOwn(payment, 'payment') ? [payment] : null;
+    const amounts = payouts?.every(payout => validCurrency(payout.currency_code) && moneyValue(payout.payment) !== null)
+      ? payouts.map(payout => moneyValue(payout.payment)!) : null;
     const rub = validCurrency(currency);
     return [{ from, to, opening: rub ? moneyValue(row.begin_balance_amount) : null,
       closing: rub ? moneyValue(row.end_balance_amount) : null, due: rub ? moneyValue(row.invoice_transfer) : null,
-      paid: payouts && payouts.every(payout => validCurrency(payout.currency_code) && moneyValue(payout.payment) !== null)
-        ? round(payouts.reduce((sum, payout) => sum + Number(payout.payment), 0)) : null }];
+      paid: amounts ? round(amounts.reduce((sum, amount) => sum + amount, 0)) : null,
+      ...(amounts ? { payouts: amounts } : {}) }];
   });
   return { statements };
 }

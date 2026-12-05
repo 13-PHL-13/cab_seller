@@ -3,7 +3,8 @@ import { pool } from '@workspace/db';
 import { json, Router, type IRouter, type Request } from 'express';
 import { requireUser } from '../middlewares/requireUser';
 import { isSupportId, isSupportOperator, readSupportScreenshot, SUPPORT_SCREENSHOT_HOURS } from '../lib/support-policy';
-import { engagementSections, loadSupportActivity, loadSupportEngagement, recordSupportActivity, recordSupportEngagement } from '../lib/support-store';
+import { engagementSections, loadSupportActivity, loadSupportEngagement, loadSupportVisits, recordSupportActivity,
+  recordSupportEngagement, recordSupportEvent, supportActivityTimezone, supportEventSections } from '../lib/support-store';
 import { requireSameOrigin } from './auth';
 
 const router: IRouter = Router();
@@ -42,6 +43,13 @@ router.post('/support/engagement', requireSameOrigin, json({ limit: '1kb' }), as
   }
   const end = Math.min(now, to);
   if (end > from) await recordSupportEngagement(req.userId!, section, from, end);
+  res.sendStatus(204);
+});
+
+router.post('/support/events', requireSameOrigin, json({ limit: '1kb' }), async (req, res) => {
+  const { event } = req.body ?? {};
+  if (typeof event !== 'string' || !Object.hasOwn(supportEventSections, event)) { res.sendStatus(400); return; }
+  await recordSupportEvent(req.userId!, event as keyof typeof supportEventSections);
   res.sendStatus(204);
 });
 
@@ -96,19 +104,27 @@ router.get('/support/users/engagement', async (req, res) => {
   res.json(await loadSupportEngagement(registryPeriod(req.query.period), typeof user === 'string' ? user : undefined));
 });
 
+router.get('/support/users/:userId/visits', async (req, res) => {
+  if (!isSupportId(req.params.userId)) { res.sendStatus(404); return; }
+  res.json({ visits: await loadSupportVisits(req.params.userId, registryPeriod(req.query.period)) });
+});
+
 router.get('/support/users', async (req, res) => {
   const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0,254) : '';
   const period = registryPeriod(req.query.period);
+  const today = req.query.today === '1';
   const page = typeof req.query.page === 'string' && /^\d{1,4}$/.test(req.query.page) ? Number(req.query.page) : 0;
   const [totals, matching, users] = await Promise.all([
     pool.query(`SELECT count(*)::integer AS total,
       (count(*) FILTER (WHERE created_at>=now()-$1*interval '1 day'))::integer AS registered,
       (count(*) FILTER (WHERE created_at>=now()-$1*interval '1 day' AND email_verified_at IS NOT NULL))::integer AS confirmed
       FROM users`, [period]),
-    pool.query('SELECT count(*)::integer AS total FROM users WHERE strpos(lower(email),lower($1))>0 OR $1=\'\'', [search]),
+    pool.query(`SELECT count(*)::integer AS total FROM users WHERE (strpos(lower(email),lower($1))>0 OR $1='')
+      AND (NOT $2::boolean OR (last_login_at AT TIME ZONE $3)::date=(now() AT TIME ZONE $3)::date)`, [search, today, supportActivityTimezone]),
     pool.query(`SELECT id, email, status, created_at AS "createdAt", email_verified_at AS "verifiedAt",
-      last_login_at AS "lastLoginAt" FROM users WHERE strpos(lower(email),lower($1))>0 OR $1=''
-      ORDER BY created_at DESC, id LIMIT $2 OFFSET $3`, [search, pageSize, page * pageSize]),
+      last_login_at AS "lastLoginAt" FROM users WHERE (strpos(lower(email),lower($1))>0 OR $1='')
+      AND (NOT $4::boolean OR (last_login_at AT TIME ZONE $5)::date=(now() AT TIME ZONE $5)::date)
+      ORDER BY created_at DESC, id LIMIT $2 OFFSET $3`, [search, pageSize, page * pageSize, today, supportActivityTimezone]),
   ]);
   res.json({ totals: totals.rows[0], matching: matching.rows[0].total, users: users.rows, pageSize });
 });
