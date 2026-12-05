@@ -8,7 +8,6 @@ import { useSavedReport } from '@/lib/use-saved-report';
 import ReportRefreshError from '@/components/ReportRefreshError';
 import { createSellerExpense } from '@/lib/marketplace-api';
 import { calendarDays, change, money } from '@/lib/dashboard-model';
-import { formatDate as dateLabel } from '@/lib/format';
 import { alignedFinanceResult, bankStatement, financeMetric, financeWeeks, shopExpenseComparison, sumAmounts, type AmountKey, type FinanceOverview, type Range } from '@/lib/finance-overview';
 import { useReportSpeed } from '@/lib/support-engagement';
 import './finance.css';
@@ -22,6 +21,11 @@ const sections = [
 const metrics: Array<[AmountKey, string]> = [
   ['sales', 'Продажи'], ['returns', 'Возвраты'], ['revenue', 'Выручка после возвратов'], ['expenses', 'Расходы и корректировки площадок'], ['cost', 'Себестоимость'],
 ];
+const financeDate = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit', timeZone: 'Europe/Moscow' });
+const dateLabel = (value: string) => {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? financeDate.format(date) : '—';
+};
 const windowLabel = (range: Range) => dateLabel(range.from) + ' — ' + dateLabel(range.to);
 const shopName = (shop: { name: string; marketplace: string }) => (shop.marketplace === 'ozon' ? 'Ozon · ' : 'ВБ · ') + shop.name;
 const signedMoney = (amount: number | null) => amount === null ? '—' : (amount > 0 ? '+' : '') + money(amount);
@@ -45,22 +49,39 @@ function BalancePanel({ shops, store, accrualsHref }: {
   const [entries, setEntries] = useState<ReturnType<typeof bankStatement> | null>(null);
   const [confirmed, setConfirmed] = useState<Record<number, string>>({});
   const [error, setError] = useState('');
+  const [reading, setReading] = useState(false);
+  const statementRead = useRef(0);
   const result = useSavedReport<Balance>(choice ? '/api/marketplace/finance/balance' + detailsUrl(choice) : '', balanceLoading);
+
+  function selectStore(next: string) {
+    statementRead.current++;
+    setChoice(next);
+    setEntries(null);
+    setConfirmed({});
+    setError('');
+    setReading(false);
+  }
+
   async function read(file: File | undefined) {
     if (!file) return;
+    const currentRead = ++statementRead.current;
     setError('');
     setEntries(null);
     setConfirmed({});
+    setReading(true);
     try {
       if (file.size > 2_000_000) throw new Error('Чтобы загрузить выписку, уменьшите CSV до 2 МБ.');
-      setEntries(bankStatement(await file.text()));
+      const text = await file.text();
+      if (statementRead.current === currentRead) setEntries(bankStatement(text));
     } catch (error) {
-      setError(error instanceof Error ? error.message : 'Не удалось прочитать выписку.');
+      if (statementRead.current === currentRead) setError(error instanceof Error ? error.message : 'Не удалось прочитать выписку.');
+    } finally {
+      if (statementRead.current === currentRead) setReading(false);
     }
   }
   return <>
     <label className="form-field"><span>Магазин для сверки</span>
-      <select value={choice} onChange={event => { setChoice(event.target.value); setEntries(null); setConfirmed({}); setError(''); }}>
+      <select value={choice} onChange={event => selectStore(event.target.value)}>
         <option value="">Выберите магазин</option>
         {shops.map(shop => <option key={shop.id} value={shop.id}>{shopName(shop)}</option>)}
       </select>
@@ -81,6 +102,7 @@ function BalancePanel({ shops, store, accrualsHref }: {
       <p className="card-sub">CSV с колонками «Дата;Сумма». Оставьте поступления от выбранного магазина.
         Номера банковских платежей не передаются в этом отчёте Ozon. Проверьте подходящие операции и отметьте их вручную.
         Выписка обрабатывается в браузере.</p>
+      {reading && <p role="status">Читаем выписку в браузере…</p>}
       {error && <p role="alert">{error}</p>}
       <div className="finance-rows">
         {result?.data?.statements?.map(row => {
