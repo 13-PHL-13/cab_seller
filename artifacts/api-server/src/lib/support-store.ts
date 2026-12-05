@@ -69,6 +69,7 @@ export async function ensureSupportSchema(): Promise<void> {
         samples integer NOT NULL DEFAULT 0, total_ms bigint NOT NULL DEFAULT 0, over_two_seconds integer NOT NULL DEFAULT 0,
         PRIMARY KEY (day,section)
       );
+      ALTER TABLE support_page_speed ADD COLUMN IF NOT EXISTS latency_buckets integer[] NOT NULL DEFAULT '{0,0,0,0,0}';
       CREATE TABLE IF NOT EXISTS support_operation_attempts (
         user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         company_id uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -168,11 +169,17 @@ export const supportEventSections = {
 } as const;
 
 export async function recordPageSpeed(section: string, milliseconds: number) {
+  const bucket = milliseconds <= 2000 ? 0 : milliseconds <= 10_000 ? 1 : milliseconds <= 30_000 ? 2 : milliseconds <= 120_000 ? 3 : 4;
+  const counts = [0, 0, 0, 0, 0];
+  counts[bucket] = 1;
   await pool.query(`
-    INSERT INTO support_page_speed AS speed(day,section,samples,total_ms,over_two_seconds)
-    VALUES((now() AT TIME ZONE 'Europe/Moscow')::date,$1,1,$2::bigint,($2::bigint>2000)::int)
+    INSERT INTO support_page_speed AS speed(day,section,samples,total_ms,over_two_seconds,latency_buckets)
+    VALUES((now() AT TIME ZONE 'Europe/Moscow')::date,$1,1,$2::bigint,($2::bigint>2000)::int,$3::integer[])
     ON CONFLICT (day,section) DO UPDATE SET samples=speed.samples+1,
-      total_ms=speed.total_ms+excluded.total_ms, over_two_seconds=speed.over_two_seconds+excluded.over_two_seconds`, [section, milliseconds]);
+      total_ms=speed.total_ms+excluded.total_ms, over_two_seconds=speed.over_two_seconds+excluded.over_two_seconds,
+      latency_buckets=ARRAY[speed.latency_buckets[1]+excluded.latency_buckets[1], speed.latency_buckets[2]+excluded.latency_buckets[2],
+        speed.latency_buckets[3]+excluded.latency_buckets[3], speed.latency_buckets[4]+excluded.latency_buckets[4],
+        speed.latency_buckets[5]+excluded.latency_buckets[5]]`, [section, milliseconds, counts]);
 }
 
 export async function recordSignupSubmission(status: number) {

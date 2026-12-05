@@ -357,7 +357,7 @@ export function SupportHealth() {
   type Health = { checkedAt: string; queue: { queued: number; running: number; waiting: number; blocked: number;
     due: number; oldestDue: string | null }; sources: Source[];
     operations?: { kind: string; started: number; sent: number; partial: number; failed: number; retried: number; unfinished: number }[];
-    speed: { section: string; samples: number; slow: number; averageMs: number }[] };
+    speed: { section: string; samples: number; slow: number; averageMs: number; buckets?: number[] }[] };
   const [data, setData] = useState<Health>();
   const [error, setError] = useState('');
   useEffect(() => {
@@ -424,7 +424,7 @@ export function SupportHealth() {
       </section>
       <section className="card support-card">
         <h2>Скорость открытия разделов</h2>
-        <p className="support-muted">За 7 дней. Отдельные замеры до открытия раздела, сохранённых и актуальных данных.</p>
+        <p className="support-muted">За 7 дней. Время до открытия раздела, сохранённых и актуальных данных. Для данных учитывается время, пока вкладка видима. Распределение включает замеры с момента обновления.</p>
         {data.speed?.length ? <SortableTable label="Скорость открытия разделов" rows={data.speed} rowKey={row => row.section} columns={[
           { key: 'section', title: 'Раздел', value: row => {
             const part = row.section.split(':').at(-1) ?? row.section;
@@ -437,6 +437,13 @@ export function SupportHealth() {
             render: row => counts.format(row.averageMs) + ' мс' },
           { key: 'slow', title: 'Дольше 2 секунд', numeric: true, value: row => row.slow / row.samples,
             render: row => hourFormat.format(100 * row.slow / row.samples) + '% · ' + row.slow + ' из ' + row.samples },
+          { key: 'distribution', title: 'Распределение', sortable: false, value: () => null, render: row => {
+            const total = row.buckets?.reduce((sum, count) => sum + count, 0) ?? 0;
+            return total ? <details><summary>Замеров · {counts.format(total)}</summary>
+              <ul>{['До 2 с', '2–10 с', '10–30 с', '30–120 с', 'Дольше 2 мин'].map((label, index) =>
+                <li key={label}>{label} · {counts.format(row.buckets?.[index] ?? 0)}</li>)}</ul>
+            </details> : <span>Новые замеры ещё собираются</span>;
+          } },
         ]} /> : <p className="support-muted">Замеры появятся после открытия разделов пользователями.</p>}
       </section>
     </>}
