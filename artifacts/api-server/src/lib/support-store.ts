@@ -153,7 +153,7 @@ export const supportEventSections = {
 export async function recordPageSpeed(section: string, milliseconds: number) {
   await pool.query(`
     INSERT INTO support_page_speed AS speed(day,section,samples,total_ms,over_two_seconds)
-    VALUES((now() AT TIME ZONE 'Europe/Moscow')::date,$1,1,$2,($2::int>2000)::int)
+    VALUES((now() AT TIME ZONE 'Europe/Moscow')::date,$1,1,$2::bigint,($2::bigint>2000)::int)
     ON CONFLICT (day,section) DO UPDATE SET samples=speed.samples+1,
       total_ms=speed.total_ms+excluded.total_ms, over_two_seconds=speed.over_two_seconds+excluded.over_two_seconds`, [section, milliseconds]);
 }

@@ -18,7 +18,7 @@ type Chat = ProductContext & { id: string; article: string; order: string; previ
 type Message = { id: string; sender: 'client' | 'seller'; text: string; timestamp: number | null };
 type Shop = { id: number; name: string; items?: Entry[]; chats?: Chat[]; messages?: Message[];
   next?: number | null; unanswered?: number | null; answered?: number | null;
-  error?: string; waiting?: boolean; sync?: { state: string; stale: boolean } };
+  error?: string; waiting?: boolean; sync?: { state: string; stale: boolean; updatedAt?: string | null } };
 
 const url = (tab: Tab, store: string) =>
   '/inbox/' + tab + (store ? '?' + new URLSearchParams({ store }) : '');
@@ -54,9 +54,11 @@ function useInbox(key: string) {
 }
 
 function Status({ shop }: { shop: Shop }) {
-  return shop.error || shop.sync?.stale
-    ? <p className="card-sub" role="status">{shop.error || (shop.sync?.state === 'blocked' ? 'Обновление недоступно. Показана последняя загрузка.' : 'Список обновляется.')}</p>
-    : null;
+  return <>
+    {shop.error || shop.sync?.stale ? <p className="card-sub" role="status">{shop.error ||
+      (shop.sync?.state === 'blocked' ? 'Обновление недоступно. Показана последняя загрузка.' : 'Список обновляется.')}</p> : null}
+    {shop.sync?.updatedAt && <p className="card-sub">Данные от {date(shop.sync.updatedAt)} МСК</p>}
+  </>;
 }
 
 function Overview({ store }: { store: string }) {
@@ -175,19 +177,54 @@ function ChatHistory({ shop, chat }: { shop: number; chat: Chat }) {
 }
 
 function InboxList({ tab, store }: { tab: Tab; store: string }) {
-  const [answered, setAnswered] = useState(false);
-  const [page, setPage] = useState(0);
-  const [activeChat, setActiveChat] = useState('');
+  const { workspace, tasks, openTask, createTask, canCreate } = useCollaboration();
+  const params = new URLSearchParams(useSearch());
+  const savedEntry = params.get('entry');
+  const [mine, setMine] = useState(false);
+  const [answered, setAnswered] = useState(params.get('answered') === '1');
+  const [page, setPage] = useState(Math.min(332, Math.max(0, Math.trunc(Number(params.get('page')) || 0))));
+  const [activeChat, setActiveChat] = useState(savedEntry && store ? store + ':' + savedEntry : '');
   const entries = useRef(new Map<string, HTMLDetailsElement>());
   const query = new URLSearchParams({ tab, answered: answered ? '1' : '0', page: String(page),
     ...(store ? { storeId: store } : {}) });
-  const state = useInbox(String(query));
+  const state = useInbox(mine ? '' : String(query));
+  const assigned = tasks.filter(task => task.assigneeUserId === workspace?.currentUserId && !['completed','archived'].includes(task.status) &&
+    task.context?.reference?.startsWith('/inbox/' + tab + '?') && (!store || task.context.storeIds.includes(store)));
+  const assign = (shop: Shop, entry: string, when: string) => {
+    const reference = '/inbox/' + tab + '?' + new URLSearchParams({
+      store: String(shop.id), entry, page: String(page), answered: answered ? '1' : '0',
+    });
+    createTask({ section: tabs[tab], stores: 'ВБ · ' + shop.name, storeIds: [String(shop.id)], period: when, reference });
+  };
+  useEffect(() => {
+    if (!state?.shops || !savedEntry || !store || tab === 'chats') return;
+    const element = entries.current.get(store + ':' + savedEntry);
+    if (!element) return;
+    element.open = true;
+    element.scrollIntoView({ block: 'nearest' });
+  }, [savedEntry, tab, store, state?.shops]);
   return <div>
-    {tab !== 'chats' && <div className="header-actions" aria-label="Состояние ответа">
-      <button className={'btn ' + (!answered ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!answered} onClick={() => { setAnswered(false); setPage(0); }}>Без ответа</button>
-      <button className={'btn ' + (answered ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={answered} onClick={() => { setAnswered(true); setPage(0); }}>Обработанные</button>
-    </div>}
-    {!state && <p role="status">Загружаем обращения ВБ…</p>}
+    <div className="header-actions" aria-label="Очередь обращений">
+      <button className={'btn ' + (!mine && !answered ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!mine && !answered}
+        onClick={() => { setMine(false); setAnswered(false); setPage(0); }}>{tab === 'chats' ? 'Все чаты' : 'Нужен ответ'}</button>
+      {tab !== 'chats' && <button className={'btn ' + (!mine && answered ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!mine && answered}
+        onClick={() => { setMine(false); setAnswered(true); setPage(0); }}>Обработанные</button>}
+      <button className={'btn ' + (mine ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={mine} onClick={() => setMine(true)}>
+        Назначено мне{assigned.length > 0 && ' · ' + assigned.length}
+      </button>
+    </div>
+    {mine && <section className="card"><h2>Назначенные мне обращения</h2>
+      {!assigned.length && <p className="card-sub">Здесь появятся поручения по обращениям, назначенные вам.</p>}
+      {assigned.map(task => <div className="section-data-action" key={task.id}>
+        <strong>{task.title}</strong>
+        <p className="card-sub">{task.context?.stores}{task.dueDate && ' · срок ' + task.dueDate}</p>
+        <div className="header-actions">
+          {task.context?.reference && <Link className="btn btn-outline" href={task.context.reference}>Открыть обращение →</Link>}
+          <button type="button" className="btn btn-outline" onClick={() => openTask(task.id)}>Открыть поручение</button>
+        </div>
+      </div>)}
+    </section>}
+    {!mine && !state && <p role="status">Загружаем обращения ВБ…</p>}
     {state?.error && <p role="status">{state.error}</p>}
     {state?.shops?.length === 0 && <p className="card-sub">Доступных магазинов ВБ нет.</p>}
     {state?.shops?.map(shop => <section className="card" key={shop.id}>
@@ -216,6 +253,7 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
         {item.pros && <p>Достоинства · {item.pros}</p>}
         {item.cons && <p>Недостатки · {item.cons}</p>}
         {item.answer && <p>Ответ магазина · {item.answer}</p>}
+        {canCreate && <button type="button" className="btn btn-outline" onClick={() => assign(shop, item.id, date(item.date))}>Поручить ответ</button>}
         {(!item.answer || item.editable) && <Reply tab={tab} shop={shop.id} id={item.id} existing={item.answer} answered={answered} page={page}
           next={!answered && items.slice(index + 1).some(entry => !entry.answer) ? () => {
             const next = items.slice(index + 1).find(entry => !entry.answer);
@@ -244,6 +282,7 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
           </button>
           {activeChat === key && <div className="inbox-entry-body">
             <p className="card-sub">ВБ · {shop.name}{chat.article && ' · ' + chat.article}</p>
+            {canCreate && <button type="button" className="btn btn-outline" onClick={() => assign(shop, chat.id, date(chat.timestamp))}>Поручить ответ</button>}
             <ChatHistory key={key} shop={shop.id} chat={chat} />
           </div>}
         </div>;
@@ -347,7 +386,7 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
       {ozonError ? <p role="status">{ozonError}</p> : <OzonCounterAccess shops={ozonShops} feature={ozon} />}
       <p>{ozonEntries[ozon].access}</p>
       <OzonSellerLink {...ozonEntries[ozon]} />
-    </section> : tab ? <InboxList key={tab + store} tab={tab} store={store} /> : <>
+    </section> : tab ? <InboxList key={tab + ':' + store + ':' + search.get('entry')} tab={tab} store={store} /> : <>
       <section><h2>ВБ</h2><Overview store={store} />
         <Link className="btn btn-card-action" href="/inbox/wb-auto-replies">Автоответы ВБ на 5 звёзд →</Link>
       </section>
