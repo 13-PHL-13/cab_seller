@@ -24,6 +24,7 @@ import { campaignActivity, isCampaignTimeCommand, latestCampaignStates, observeC
 import { PHOTO_BYTES, photoCatalogCard, photoHash, photoSize, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
 import { loadPhotoTestPrimary, ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
 import type { loadAttention } from '../lib/marketplace-attention';
+import type { loadOzonInboxCounter } from '../lib/ozon-subscription';
 import { isInboxTab, wbReply, type loadInbox, type loadChatEvents } from '../lib/marketplace-inbox';
 import { readWbReviewReplySettings, writeWbReviewReplySettings } from '../lib/wb-review-replies';
 import { inventorySources, platformStockAmounts, loadOzonPickupBarcode, ozonPickupBarcodeUrl, supplyDetailSources, wbDeliverySources, wbPickupReturnWindow, wbStockSummaryWindow, type InventorySource, type SupplyDetailSource, type loadInventory, type loadSupplyDetail } from '../lib/marketplace-inventory';
@@ -1482,8 +1483,10 @@ router.get('/marketplace/inbox/ozon-access', async (req, res): Promise<void> => 
   const shops = await Promise.all(stores.map(async connection => {
     const check = async (inboxTab: 'reviews' | 'questions') => {
       try {
-        const result = await sharedDataset<{ count: number }>(connection, 'ozon-inbox-access', { inboxTab });
-        return { state: result.sync.stale ? 'stale' : 'available', count: result.count, checkedAt: result.sync.updatedAt, detail: result.sync.issue };
+        const result = await sharedDataset<Awaited<ReturnType<typeof loadOzonInboxCounter>>>(connection, 'ozon-inbox-access', { inboxTab });
+        return { state: result.sync.stale ? 'stale' : 'available', count: result.count, newCount: result.newCount,
+          unprocessedCount: result.unprocessedCount, checkedAt: result.sync.updatedAt, detail: result.sync.issue,
+          waiting: result.sync.stale && result.sync.state !== 'blocked' };
       } catch (error) {
         if (error instanceof SyncRejected) return { state: error.reason === 'subscription' || error.status === 402 ? 'subscription'
           : error.status === 403 ? 'denied' : error.status === 401 ? 'key' : 'error',

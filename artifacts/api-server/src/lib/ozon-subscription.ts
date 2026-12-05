@@ -38,6 +38,9 @@ export const ozonInboxCounters = {
   questions: '/v1/question/count',
 } as const;
 
+const inboxCounter = (value: unknown) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+
 export async function loadOzonInboxCounter(credentials: { clientId: string; apiKey: string }, feature: keyof typeof ozonInboxCounters) {
   const response = await providerFetch('https://api-seller.ozon.ru' + ozonInboxCounters[feature], {
     method: 'POST', headers: { 'Client-Id': credentials.clientId, 'Api-Key': credentials.apiKey, 'Content-Type': 'application/json' },
@@ -45,11 +48,12 @@ export async function loadOzonInboxCounter(credentials: { clientId: string; apiK
   });
   if (!response.ok) throw new Error('Ozon: не удалось проверить доступ (HTTP ' + response.status + ').');
   const value = record(await response.json());
-  const count = feature === 'reviews' ? value.total : value.all;
-  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
+  const count = inboxCounter(feature === 'reviews' ? value.total : value.all);
+  if (count === undefined) {
     throw new Error('Ozon: площадка вернула неизвестный формат счётчика.');
   }
-  return { count };
+  return { count, newCount: inboxCounter(value.new),
+    unprocessedCount: feature === 'questions' ? inboxCounter(value.unprocessed) : undefined };
 }
 
 export function metricAccessReason(subscription:OzonSubscription|undefined,existing:string|undefined,explicitSubscriptionError=false):string|undefined {

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import { useCollaboration } from '@/components/CollaborationProvider';
 import { workspaceRequest, WorkspaceRequestError } from '@/lib/collaboration-api';
+import { useSavedReport } from '@/lib/use-saved-report';
+import ReportRefreshError from '@/components/ReportRefreshError';
 import { ChevronDown, CircleHelp, ExternalLink, MessagesSquare, Star } from 'lucide-react';
 import './inbox.css';
 
@@ -28,29 +30,12 @@ const date = (value: number | string | null) => {
     ? result.toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', dateStyle: 'short', timeStyle: 'short' }) : '';
 };
 
+type InboxReport = { shops: Shop[] };
+const inboxUpdating = ({ shops }: InboxReport) =>
+  shops.some(shop => shop.waiting || (shop.sync?.stale && shop.sync.state !== 'blocked'));
+
 function useInbox(key: string) {
-  const [state, setState] = useState<{ key: string; shops?: Shop[]; error?: string }>();
-  useEffect(() => {
-    if (!key) return;
-    const controller = new AbortController();
-    let timer: number | undefined;
-    async function load() {
-      try {
-        const result = await workspaceRequest<{ shops: Shop[] }>('/api/marketplace/inbox?' + key, { signal: controller.signal });
-        if (controller.signal.aborted) return;
-        setState({ key, shops: result.shops });
-        if (result.shops.some(shop => shop.waiting || (shop.sync?.stale && shop.sync.state !== 'blocked'))) {
-          timer = window.setTimeout(load, 30_000);
-        }
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        setState({ key, error: error instanceof Error ? error.message : 'Не удалось загрузить обращения.' });
-      }
-    }
-    void load();
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [key]);
-  return state?.key === key ? state : undefined;
+  return useSavedReport<InboxReport>(key ? '/api/marketplace/inbox?' + key : '', inboxUpdating);
 }
 
 function Status({ shop }: { shop: Shop }) {
@@ -76,9 +61,9 @@ function Overview({ store }: { store: string }) {
       return <section className="card inbox-overview-card" key={tab}>
       <h2><Icon size={19} aria-hidden="true" />{label}</h2>
       {!result && <p role="status">Загружаем данные ВБ…</p>}
-      {result?.error && <p role="status">{result.error}</p>}
-      {result?.shops?.length === 0 && <p className="card-sub">Доступных магазинов ВБ нет.</p>}
-      {result?.shops?.map(shop => {
+      <ReportRefreshError report={result} />
+      {result?.data?.shops.length === 0 && <p className="card-sub">Доступных магазинов ВБ нет.</p>}
+      {result?.data?.shops.map(shop => {
         const value = tab === 'chats' ? shop.chats?.length : shop.unanswered;
         return <div className="inbox-store-count" key={shop.id}>
           <Link href={url(tab, String(shop.id))}>
@@ -200,13 +185,15 @@ function ChatHistory({ shop, chat }: { shop: number; chat: Chat }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const query = new URLSearchParams({ tab: 'chats', storeId: String(shop), chatId: chat.id, cursor: String(cursor) });
   const state = useInbox(String(query));
-  const result = state?.shops?.[0];
-  const visible = [...new Map([...messages, ...result?.messages ?? []].map(message => [message.id, message])).values()]
+  const result = state?.data?.shops[0];
+  const hiddenByError = state?.error && !state.data && !state.retrying;
+  const history = hiddenByError ? [] : messages;
+  const visible = [...new Map([...history, ...result?.messages ?? []].map(message => [message.id, message])).values()]
     .sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0));
   return <div className="section-data-action">
     {chat.order && <p className="card-sub">Заказ ВБ {chat.order}</p>}
     {!state && <p role="status">Загружаем сообщения…</p>}
-    {state?.error && <p role="status">{state.error}</p>}
+    <ReportRefreshError report={state} />
     {result && <Status shop={result} />}
     {visible.map(message => <p key={message.id}>
       <strong>{message.sender === 'seller' ? 'Магазин' : 'Покупатель'}</strong> · {date(message.timestamp)}<br />{message.text}
@@ -216,7 +203,7 @@ function ChatHistory({ shop, chat }: { shop: number; chat: Chat }) {
       setMessages(visible);
       setCursor(result.next!);
     }}>Загрузить ещё сообщения</button>}
-    {chat.canReply && <Reply tab="chats" shop={shop} id={chat.id} existing="" answered={false} page={0} />}
+    {chat.canReply && !hiddenByError && <Reply tab="chats" shop={shop} id={chat.id} existing="" answered={false} page={0} />}
   </div>;
 }
 
@@ -242,12 +229,12 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
     createTask({ section: tabs[tab], stores: 'ВБ · ' + shop.name, storeIds: [String(shop.id)], period: when, reference });
   };
   useEffect(() => {
-    if (!state?.shops || !savedEntry || !store || tab === 'chats') return;
+    if (!state?.data || !savedEntry || !store || tab === 'chats') return;
     const element = entries.current.get(store + ':' + savedEntry);
     if (!element) return;
     element.open = true;
     element.scrollIntoView({ block: 'nearest' });
-  }, [savedEntry, tab, store, state?.shops]);
+  }, [savedEntry, tab, store, state?.data]);
   return <div>
     <div className="header-actions" aria-label="Очередь обращений">
       <button className={'btn ' + (!mine && !answered ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!mine && !answered}
@@ -272,15 +259,17 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
       </div>)}
     </section>}
     {!mine && !state && <p role="status">Загружаем обращения ВБ…</p>}
-    {state?.error && <p role="status">{state.error}</p>}
-    {state?.shops?.length === 0 && <p className="card-sub">Доступных магазинов ВБ нет.</p>}
-    {state?.shops?.map(shop => <section className="card" key={shop.id}>
+    <ReportRefreshError report={state} />
+    {state?.data?.shops.length === 0 && <p className="card-sub">Доступных магазинов ВБ нет.</p>}
+    {state?.data?.shops.map(shop => <section className="card" key={shop.id}>
       <h2>ВБ · {shop.name}</h2>
       <Status shop={shop} />
       {review && shop.items && !shop.items.some(item => item.answer && !item.published) &&
         <p className="card-sub">На этой странице таких ответов нет.</p>}
       {(shop.items?.length === 0 || shop.chats?.length === 0) && !shop.waiting && <p className="card-sub">
-        {tab === 'chats' ? 'Переписок пока нет.' : answered ? 'Обработанных обращений пока нет.' : 'Нет обращений, которые ждут ответа.'}
+        {state.error || shop.sync?.stale || shop.error ? 'В сохранённом списке на этой странице обращений нет.'
+          : page > 0 ? 'На этой странице обращений нет.'
+          : tab === 'chats' ? 'Переписок пока нет.' : answered ? 'Обработанных обращений пока нет.' : 'Нет обращений, которые ждут ответа.'}
       </p>}
       {shop.items?.filter(item => !review || (item.answer && !item.published)).map((item, index, items) => <details className="inbox-entry" key={item.id}
         ref={element => {
@@ -340,17 +329,15 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
     </section>)}
     {tab !== 'chats' && <div className="header-actions">
       {page > 0 && <button className="btn btn-outline" type="button" onClick={() => setPage(page - 1)}>Предыдущая страница</button>}
-      {page < 332 && state?.shops?.some(shop => (shop.items?.length ?? 0) === 30)
+      {page < 332 && state?.data?.shops.some(shop => (shop.items?.length ?? 0) === 30)
         && <button className="btn btn-outline" type="button" onClick={() => setPage(page + 1)}>Следующая страница</button>}
     </div>}
   </div>;
 }
 
 const ozonEntries = {
-  reviews: { title: 'Отзывы Ozon', label: 'Открыть отзывы в Ozon Seller', href: 'https://seller.ozon.ru/app/reviews',
-    access: 'Для загрузки отзывов Ozon через API нужна подписка «Управление отзывами» или Premium Pro.' },
-  questions: { title: 'Вопросы Ozon', label: 'Открыть вопросы в Ozon Seller', href: 'https://seller.ozon.ru/app/reviews/questions',
-    access: 'Для загрузки вопросов Ozon через API нужна подписка с доступом к этому методу, например Premium Plus.' },
+  reviews: { title: 'Отзывы Ozon', label: 'Открыть отзывы в Ozon Seller', href: 'https://seller.ozon.ru/app/reviews' },
+  questions: { title: 'Вопросы Ozon', label: 'Открыть вопросы в Ozon Seller', href: 'https://seller.ozon.ru/app/reviews/questions' },
 } as const;
 
 function OzonSellerLink({ href, label }: { href: string; label: string }) {
@@ -359,8 +346,12 @@ function OzonSellerLink({ href, label }: { href: string; label: string }) {
   </a>;
 }
 
-type OzonAccess = { state: string; count?: number; checkedAt?: string | null; detail?: string };
+type OzonAccess = { state: string; count?: number; newCount?: number; unprocessedCount?: number;
+  checkedAt?: string | null; detail?: string; waiting?: boolean };
 type OzonInboxShop = { id: number; name: string; reviews: OzonAccess; questions: OzonAccess };
+type OzonInboxReport = { shops: OzonInboxShop[] };
+const ozonInboxUpdating = ({ shops }: OzonInboxReport) => shops.some(({ reviews, questions }) =>
+  [reviews, questions].some(item => item.state === 'waiting' || (item.state === 'stale' && item.waiting !== false)));
 
 function OzonCounterAccess({ shops, feature }: { shops?: OzonInboxShop[]; feature: OzonTab }) {
   if (!shops) return <p className="card-sub" role="status">Проверяем доступ магазина Ozon…</p>;
@@ -373,9 +364,11 @@ function OzonCounterAccess({ shops, feature }: { shops?: OzonInboxShop[]; featur
   };
   return <ul>{shops.map(shop => {
     const result = shop[feature];
-    return <li key={shop.id}><strong>{shop.name}</strong> · {states[result.state]}
+    return <li key={shop.id}><strong>{shop.name}</strong> · {states[result.state] ?? states.error}
       {typeof result.count === 'number' && <> · всего {result.count}</>}
-      {result.checkedAt && <> · {new Date(result.checkedAt).toLocaleString('ru-RU')}</>}
+      {typeof result.newCount === 'number' && <> · новых {result.newCount}</>}
+      {typeof result.unprocessedCount === 'number' && <> · необработанных {result.unprocessedCount}</>}
+      {result.checkedAt && <> · {date(result.checkedAt)} МСК</>}
       {result.detail && <p className="card-sub">{result.detail}</p>}
     </li>;
   })}</ul>;
@@ -386,30 +379,10 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
   const search = new URLSearchParams(useSearch());
   const store = search.get('store') ?? '';
   const [available, setAvailable] = useState<{ id: number; storeName: string }[]>([]);
-  const [ozonShops, setOzonShops] = useState<OzonInboxShop[]>();
-  const [ozonError, setOzonError] = useState('');
-  useEffect(() => {
-    if (replies || tab) return;
-    const controller = new AbortController();
-    const globalStore = localStorage.getItem('navigator-active-store-id');
-    const filter = globalStore ? '?' + new URLSearchParams({ storeId: globalStore }) : '';
-    let timer: number | undefined;
-    const load = async () => {
-      try {
-        const result = await workspaceRequest<{ shops: OzonInboxShop[] }>('/api/marketplace/inbox/ozon-access' + filter, { signal: controller.signal });
-        if (controller.signal.aborted) return;
-        setOzonShops(result.shops);
-        setOzonError('');
-        if (result.shops.some(shop => ['waiting', 'stale'].includes(shop.reviews.state) || ['waiting', 'stale'].includes(shop.questions.state))) {
-          timer = window.setTimeout(load, 30_000);
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) setOzonError(error instanceof Error ? error.message : 'Не удалось проверить доступ Ozon.');
-      }
-    };
-    void load();
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [ozon, tab, replies]);
+  const globalStore = localStorage.getItem('navigator-active-store-id');
+  const filter = globalStore ? '?' + new URLSearchParams({ storeId: globalStore }) : '';
+  const ozonReport = useSavedReport<OzonInboxReport>(replies || tab ? '' : '/api/marketplace/inbox/ozon-access' + filter, ozonInboxUpdating);
+  const ozonShops = ozonReport?.data?.shops;
   useEffect(() => {
     if (ozon) return;
     const controller = new AbortController();
@@ -433,18 +406,18 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
     {tab === 'feedbacks' && <Link className="btn btn-card-action" href="/inbox/wb-auto-replies">Настроить автоответы ВБ на 5 звёзд →</Link>}
     {replies ? <WbReviewReplies stores={available} /> : ozon ? <section className="card">
       <h2>Доступ к счётчику по магазинам</h2>
-      {ozonError ? <p role="status">{ozonError}</p> : <OzonCounterAccess shops={ozonShops} feature={ozon} />}
-      <p>{ozonEntries[ozon].access}</p>
+      <ReportRefreshError report={ozonReport} />
+      {(!ozonReport?.error || ozonShops) && <OzonCounterAccess shops={ozonShops} feature={ozon} />}
       <OzonSellerLink {...ozonEntries[ozon]} />
     </section> : tab ? <InboxList key={tab + ':' + store + ':' + search.get('entry')} tab={tab} store={store} /> : <>
       <section><h2>ВБ</h2><Overview store={store} />
         <Link className="btn btn-card-action" href="/inbox/wb-auto-replies">Автоответы ВБ на 5 звёзд →</Link>
       </section>
       <section><h2>Ozon</h2>
+        <ReportRefreshError report={ozonReport} />
         {(Object.keys(ozonEntries) as OzonTab[]).map(key => <article className="card" key={key}>
           <h3>{ozonEntries[key].title}</h3>
-          {ozonError ? <p role="status">{ozonError}</p> : <OzonCounterAccess shops={ozonShops} feature={key} />}
-          <p>{ozonEntries[key].access}</p>
+          {(!ozonReport?.error || ozonShops) && <OzonCounterAccess shops={ozonShops} feature={key} />}
           <Link className="btn btn-card-action" href={'/inbox/ozon-' + key}>Подробнее →</Link>
           <OzonSellerLink {...ozonEntries[key]} />
         </article>)}
