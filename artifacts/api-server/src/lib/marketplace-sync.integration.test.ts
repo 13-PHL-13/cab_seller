@@ -271,6 +271,9 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
 
       const supplies = () => loadOzonPlacementFile(reportStore, true, productsWindow);
       await assert.rejects(supplies(), /Подтверждение создания не получено/);
+      await assert.rejects(supplies(), (error: unknown) => error instanceof SyncDeferred && error.reason === 'provider');
+      await pool.query(`UPDATE marketplace_generated_reports SET requested_at=now()-interval '2 minutes'
+        WHERE connection_id=$1 AND code IS NULL AND requested_at IS NOT NULL`, [ozonId]);
       await assert.rejects(supplies(), /подтверждение создания отчёта отсутствует/);
       assert.equal(supplyCreates, 1);
     });
