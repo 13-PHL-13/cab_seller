@@ -171,8 +171,12 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
   const [location, navigate] = useLocation();
   const query = new URLSearchParams(useSearch());
   const filter = query.get('article') ?? "";
+  const wbCard = view === "catalog" ? query.get("wbCard") : null;
+  const quality = query.get("quality") ?? "";
+  const fromQuality = view === "catalog" && ["measurements", "penalties", "blocked"].includes(quality);
   const setFilter = (value: string) => {
     if (value) query.set('article', value); else query.delete('article');
+    query.delete('wbCard');
     navigate(location + (query.size ? '?' + query : '') + window.location.hash, { replace: true });
   };
   const [shop, setShop] = useState(() => query.get('store') ?? "");
@@ -255,8 +259,11 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
 
   const needle = filter.trim().toLocaleLowerCase("ru");
   const visible = (data?.cards ?? []).filter(card =>
-    Boolean(card.archived) === (view === "archive") && (!shop || String(card.storeId) === shop) && [card.sellerSku, card.cardName, card.productName ?? "", card.productSku ?? ""]
-      .some(value => value.toLocaleLowerCase("ru").includes(needle))
+    (!shop || String(card.storeId) === shop) &&
+    (wbCard
+      ? shopMap.get(card.storeId)?.marketplace === "wildberries" && card.externalId === wbCard
+      : Boolean(card.archived) === (view === "archive") && [card.sellerSku, card.cardName, card.productName ?? "", card.productSku ?? ""]
+        .some(value => value.toLocaleLowerCase("ru").includes(needle)))
   );
   const groups = new Map<string, StoreCatalogCard[]>();
   for (const card of visible) {
@@ -333,7 +340,12 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
 
   return <div className="section-data-page">
     <header className="page-header">
-      <div><h1>{view === "catalog" ? "Каталог" : view === "prices" ? "Цены" : view === "archive" ? "Архив и корзина" : "История цен"}</h1></div>
+      <div>
+        {fromQuality && <Link className="btn btn-outline btn-sm" href={'/quality?' + new URLSearchParams({
+          source: quality, store: query.get('store') ?? '',
+        })}>К отчёту качества</Link>}
+        <h1>{view === "catalog" ? "Каталог" : view === "prices" ? "Цены" : view === "archive" ? "Архив и корзина" : "История цен"}</h1>
+      </div>
       {view === "catalog" && <div className="header-actions">
         <Link className="btn btn-outline" href="/products/photo-tests">A/B-тест главного фото</Link>
         {data?.canEdit && <Link className="btn btn-primary" href="/products/new">Создать товар</Link>}
@@ -349,6 +361,8 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
       {selectedCard ? <><h2>{selectedCard.productName ?? selectedCard.cardName}</h2><p>{shopMap.get(selectedCard.storeId)?.name} · {selectedCard.sellerSku}</p><PriceChart card={selectedCard} /></> : <p>История для этой карточки недоступна.</p>}
     </section> : <>
       <section className="card">
+        {wbCard && <p className="card-sub">Артикул ВБ · {wbCard} <button className="btn btn-outline btn-sm"
+          type="button" onClick={() => setFilter("")}>Сбросить артикул ВБ</button></p>}
         {withBuyerPrices && data.buyerStatus?.map(item => <p key={item.storeId} role="status">{shopMap.get(item.storeId)?.name} · {item.detail}</p>)}
         <div className="header-actions">
           <label>Поиск <input value={filter} onChange={event => setFilter(event.target.value)} placeholder="Название или артикул" /></label>
@@ -370,14 +384,14 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
             - Number(shopMap.get(a.storeId)?.marketplace === "wildberries") || (data.shops.findIndex(shop => shop.id === a.storeId) - data.shops.findIndex(shop => shop.id === b.storeId)));
           const first = ordered[0]!;
           const image = ordered.find(card => card.image)?.image;
-          return <details key={key} className="section-data-action">
+          return <details key={key} className="section-data-action" open={wbCard ? true : undefined}>
             <summary><CatalogPhoto image={image} />{first.productName ?? first.cardName} · {first.productSku ?? first.sellerSku} · {cards.length} {cards.length === 1 ? "карточка" : cards.length < 5 ? "карточки" : "карточек"}
               {withStock && <strong> · {stock === null ? "Остатки уточняются" : "Доступно " + stock + " шт." + (cards.some(card => card.stockPartial || card.availableStock == null) ? " по доступным данным" : "")}</strong>}</summary>
             {first.productId && <Link href={`/products/card/${first.productId}`}>Открыть товар</Link>}
             <ul className="catalog-store-cards">{ordered.map(renderCard)}</ul>
           </details>;
         })}
-        {view === "catalog" && !shop && data.products.filter(product => !data.cards.some(card => card.productId === product.id)).filter(product =>
+        {view === "catalog" && !shop && !wbCard && data.products.filter(product => !data.cards.some(card => card.productId === product.id)).filter(product =>
           [product.name, product.sku].some(value => value.toLocaleLowerCase("ru").includes(needle))
         ).map(product => <div key={product.id}><Link href={`/products/card/${product.id}`}>{product.name} · {product.sku}</Link></div>)}
         {view === "prices" && data.canSeeFinance && visible.length > 0 && <>
@@ -455,7 +469,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
           </div>
         </>}
         {view === "prices" && !data.canSeeFinance && <p>Для просмотра цен нужен доступ к финансовым данным.</p>}
-        {!visible.length && (shop || view !== "catalog" || !data.products.length) && <p>{needle || shop ? "По выбранным фильтрам карточек нет." : "Карточки появятся после загрузки из магазинов."}</p>}
+        {!visible.length && (shop || wbCard || view !== "catalog" || !data.products.length) && <p>{needle || shop || wbCard ? "По выбранным фильтрам карточек нет." : "Карточки появятся после загрузки из магазинов."}</p>}
       </section>
     </>)}
     {interactionError && !edit && <p role="alert">{interactionError}</p>}

@@ -81,6 +81,7 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
   const member = workspace?.members.find(item => item.userId === workspace.currentUserId);
   const elevated = workspace?.role === 'owner' || workspace?.role === 'admin';
   const canOpenProduct = elevated || member?.sections.includes('products');
+  const canOpenOrders = elevated || member?.sections.includes('analytics');
   const displayMoney = (value: number, currency?: string) => number.format(value) + (currency === 'RUB' || currency === 'RUR' ? ' ₽' : currency ? ' ' + currency : '');
   const violations = source.id === 'postings' || source.id === 'penalties' || source.id === 'blocked';
   return <section className="card" aria-label={source.label}>
@@ -117,9 +118,16 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
             { key: 'sku', title: 'Артикул', value: row => row.sellerSku },
             { key: 'detail', title: 'Подробности', value: row => row.detail, render: row => <>{row.detail}
             {row.photos?.map((url, index) => <div key={url}><a href={url} target="_blank" rel="noreferrer">Фото замера {index + 1}</a></div>)}
-            {row.sellerSku && canOpenProduct && <Link className="btn btn-card-action" href={'/products/catalog?' + new URLSearchParams({
-              store: String(shop.id), article: row.sellerSku, return: 'quality',
-            })}>Открыть товар</Link>}
+            {source.platform === 'wildberries' && canOpenProduct &&
+              (/^[1-9]\d*$/.test(row.id) || row.sellerSku) && <Link className="btn btn-card-action"
+                href={'/products/catalog?' + new URLSearchParams({
+                  store: String(shop.id), quality: source.id,
+                  ...(/^[1-9]\d*$/.test(row.id) ? { wbCard: row.id } : { article: row.sellerSku! }),
+                })}>Открыть товар</Link>}
+            {source.id === 'postings' && canOpenOrders && row.id && result && <Link className="btn btn-card-action"
+              href={'/sales/report/orders?' + new URLSearchParams({
+                store: String(shop.id), platform: 'ozon', from: result.from, to: result.to, posting: row.id,
+              })}>Открыть отправление</Link>}
             {row.dimensions && (elevated || member?.canEditCogs) && <CorrectDimensions
               key={row.id + ':' + JSON.stringify(row.dimensions)} storeId={shop.id} row={row} />}
             {source.platform === 'wildberries' && canCreate && <button type="button" className="btn btn-outline"

@@ -32,11 +32,12 @@ const platformLabel = (value: string) => value === "ozon" ? "Ozon" : "ВБ";
 const shopLabel = (shop: Shop) => platformLabel(shop.marketplace) + " · " + shop.name;
 const productKey = (row: Row) => row.productId ?? row.shop.id + ":" + (row.sku || row.id);
 
-function useProductSearch() {
+function useProductSearch(exactKey?: string) {
   const [location, navigate] = useLocation();
   const params = new URLSearchParams(useSearch());
-  return [params.get('q') ?? '', (value: string) => {
+  return [(exactKey ? params.get(exactKey) : null) ?? params.get('q') ?? '', (value: string) => {
     if (value) params.set('q', value); else params.delete('q');
+    if (exactKey) params.delete(exactKey);
     navigate(location + (params.size ? '?' + params : '') + window.location.hash, { replace: true });
   }] as const;
 }
@@ -277,17 +278,19 @@ const orderView = [
 ] as const;
 
 function OrdersTable({ items, finance, preview, full }: { items: Row[]; finance: boolean; preview?: boolean; full: boolean }) {
-  const search = useSearch();
+  const params = new URLSearchParams(useSearch());
+  const posting = params.get('posting');
   const [status, setStatus] = useState<(typeof orderView)[number]["id"]>(() =>
-    orderView.find(item => item.id === new URLSearchParams(search).get("status"))?.id ?? "all");
-  const [query, setQuery] = useProductSearch();
+    orderView.find(item => item.id === params.get("status"))?.id ?? "all");
+  const [query, setQuery] = useProductSearch('posting');
   const [limit, setLimit] = useState(50);
   const filtered = items.filter(row => (status === "all" ? row.category !== "return"
     : status === "active" ? activeOrderStatuses.has(row.status)
     : status === "buyouts" ? row.status === "wb_buyout"
     : status === "delivered" ? row.shop.marketplace === "ozon" && row.status === "delivered"
     : row.category === status) &&
-    (row.orderNumber + " " + row.sellerSku + " " + row.name).toLocaleLowerCase("ru").includes(query.trim().toLocaleLowerCase("ru")));
+    (posting ? row.orderNumber === posting
+      : (row.orderNumber + " " + row.sellerSku + " " + row.name).toLocaleLowerCase("ru").includes(query.trim().toLocaleLowerCase("ru"))));
   return <>
     {!preview && <div className="header-actions">
       <select className="select" aria-label="Статус заказа" value={status} onChange={event => { setStatus(event.target.value as typeof status); setLimit(50); }}>
@@ -756,9 +759,17 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
   const orders = useMemo(() => all.filter(row => row.category === "order"), [all]);
   const products = useMemo(() => summaries(orders), [orders]);
   const leaders = products.slice(0, 5);
+  const posting = new URLSearchParams(useSearch()).get('posting');
+  const qualityReport = detail === 'orders' && filters.platform === 'ozon' && posting && filters.store
+    ? '/quality?' + new URLSearchParams({ source: 'postings', store: filters.store })
+    : null;
   const reportLink = (name: SalesReport) => '/sales/report/' + name + '?' + new URLSearchParams({ ...filters, period });
   return <div className="sales-details">
-    {detail && <header className="page-header"><h1>{salesReports[detail]}</h1></header>}
+    {detail && <header className="page-header"><div>
+      {qualityReport && <Link className="btn btn-outline btn-sm" href={qualityReport}>К отчёту качества</Link>}
+      <h1>{salesReports[detail]}</h1>
+      {qualityReport && <p className="card-sub">Отправление {posting} · {filters.from} — {filters.to}</p>}
+    </div></header>}
     <Coverage data={value} error={error} from={filters.from} />
     {!detail && <>
     <section className="card" aria-labelledby="sales-top-products">
