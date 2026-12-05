@@ -9,7 +9,7 @@ import "./wb-tools.css";
 type Plan = { from?: string; to?: string; schedule?: number[] | null; hours?: number[]; updatedAt?: string | null;
   skip?: CampaignScheduleSkip | null;
   enabled?: boolean; earlyMinutes?: number; earlyStart?: boolean; canEnable?: boolean; history?: MarketplaceActivityEvent[]; scheduleDetail?: string | null; lastCheckedAt?: string; nextCheckAt?: string;
-  stale?: boolean; pending?: boolean; detail?: string; missingHours?: number; editable?: boolean; products?: number };
+  stale?: boolean; pending?: boolean; detail?: string; missingHours?: number; editable?: boolean; products?: number | null };
 const days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const hours = Array.from({ length: 24 }, (_, index) => index);
 const everyHour = Array.from({ length: 168 }, (_, index) => index);
@@ -121,7 +121,9 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
     <h3>Когда заказывают</h3>
     <p className="card-sub">Все заказы товаров кампании, включая органические · Московское время</p>
     {ozon && <p className="card-sub">FBO — время создания отправления. FBS — время перехода в обработку.</p>}
-    {plan?.from && <p className="card-sub">{plan.from} — {plan.to} · {plan.products} товаров кампании</p>}
+    {plan?.from && <p className="card-sub">{plan.from} — {plan.to}
+      {plan.products == null ? " · Состав кампании не подтверждён" : ` · Товаров в кампании ${plan.products}`}
+    </p>}
     {!plan && !error && <p role="status">Загружаем заказы…</p>}
     {plan?.detail && <p role="status">{plan.detail}</p>}
     {plan?.stale && <p className="card-sub">Показана последняя доступная выгрузка.</p>}
