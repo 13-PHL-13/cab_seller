@@ -69,6 +69,17 @@ export async function ensureSupportSchema(): Promise<void> {
         samples integer NOT NULL DEFAULT 0, total_ms bigint NOT NULL DEFAULT 0, over_two_seconds integer NOT NULL DEFAULT 0,
         PRIMARY KEY (day,section)
       );
+      CREATE TABLE IF NOT EXISTS support_operation_attempts (
+        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        company_id uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+        operation_id uuid NOT NULL,
+        kind text NOT NULL CHECK(kind IN ('photo','ad-schedule','bulk-price')),
+        attempt smallint NOT NULL CHECK(attempt BETWEEN 1 AND 100),
+        outcome text NOT NULL CHECK(outcome IN ('started','sent','partial','failed')),
+        updated_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+        PRIMARY KEY (user_id,company_id,operation_id,kind)
+      );
+      CREATE INDEX IF NOT EXISTS support_operation_attempts_recent_idx ON support_operation_attempts(updated_at);
       CREATE TABLE IF NOT EXISTS support_signup_submissions (
         day date NOT NULL, status integer NOT NULL, amount integer NOT NULL DEFAULT 0,
         PRIMARY KEY (day,status)
@@ -87,6 +98,7 @@ export async function purgeExpiredSupportScreenshots(): Promise<void> {
   await pool.query("UPDATE support_screenshots SET image=NULL, description='' WHERE image IS NOT NULL AND expires_at<=now()");
   await pool.query("DELETE FROM support_visit_activity WHERE kind<>'first-report' AND bucket<extract(epoch FROM now()-interval '90 days')::bigint / 60");
   await pool.query("DELETE FROM support_page_speed WHERE day < current_date - 30");
+  await pool.query("DELETE FROM support_operation_attempts WHERE updated_at < now()-interval '30 days'");
   await pool.query("DELETE FROM support_signup_submissions WHERE day < current_date - 90");
 }
 
@@ -182,6 +194,31 @@ export async function recordSupportEvent(userId: string, event: keyof typeof sup
     INSERT INTO support_visit_activity(user_id,section,kind,bucket)
     VALUES($1,$2,$3,floor(extract(epoch FROM statement_timestamp()) / 60)::bigint)
     ON CONFLICT DO NOTHING`, [userId, supportEventSections[event], event]);
+}
+
+export async function recordSupportOperation(userId: string, companyId: string, operationId: string, kind: string,
+  attempt: number, outcome: string) {
+  await pool.query(`
+    INSERT INTO support_operation_attempts AS previous(user_id,company_id,operation_id,kind,attempt,outcome)
+    VALUES($1,$2,$3,$4,$5,$6)
+    ON CONFLICT(user_id,company_id,operation_id,kind) DO UPDATE
+      SET attempt=EXCLUDED.attempt,outcome=EXCLUDED.outcome,updated_at=EXCLUDED.updated_at
+    WHERE previous.attempt<EXCLUDED.attempt OR
+      (previous.attempt=EXCLUDED.attempt AND previous.outcome='started' AND EXCLUDED.outcome<>'started')`,
+  [userId, companyId, operationId, kind, attempt, outcome]);
+}
+
+export async function loadSupportOperations() {
+  return (await pool.query(`
+    SELECT kind, count(*)::integer AS started,
+      count(*) FILTER (WHERE attempt>1)::integer AS retried,
+      count(*) FILTER (WHERE outcome='sent')::integer AS sent,
+      count(*) FILTER (WHERE outcome='partial')::integer AS partial,
+      count(*) FILTER (WHERE outcome='failed')::integer AS failed,
+      count(*) FILTER (WHERE outcome='started' AND updated_at<now()-interval '15 minutes')::integer AS unfinished
+    FROM support_operation_attempts
+    WHERE updated_at>=now()-interval '7 days'
+    GROUP BY kind ORDER BY kind`)).rows;
 }
 
 export async function loadSupportActivation(period: number, userId?: string) {

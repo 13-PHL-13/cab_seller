@@ -347,11 +347,16 @@ function SupportVisits({ userId, period }: { userId: string; period: string }) {
   </section>;
 }
 
+const operationNames: Record<string, string> = {
+  photo: 'Запуск теста фото', 'ad-schedule': 'Сохранение расписания', 'bulk-price': 'Изменение цен',
+};
+
 export function SupportHealth() {
   type Source = { storeId: number; storeName: string; marketplace: string; kind: string; issues: number; saved: number;
     lastResult: string | null; nextAttempt: string | null; completed: number | null; incomplete: number | null };
   type Health = { checkedAt: string; queue: { queued: number; running: number; waiting: number; blocked: number;
     due: number; oldestDue: string | null }; sources: Source[];
+    operations?: { kind: string; started: number; sent: number; partial: number; failed: number; retried: number; unfinished: number }[];
     speed: { section: string; samples: number; slow: number; averageMs: number }[] };
   const [data, setData] = useState<Health>();
   const [error, setError] = useState('');
@@ -403,6 +408,19 @@ export function SupportHealth() {
             { key: 'next', title: 'Следующий повтор', value: source => source.nextAttempt, render: source => formatSupportDate(source.nextAttempt) },
           ]} />
         <Link className="btn btn-card-action" href="/settings/integrations">Открыть журнал текущей компании →</Link>
+      </section>
+      <section className="card support-card">
+        <h2>Действия пользователей</h2>
+        <p className="support-muted">За последние 7 дней. Незавершённые — операции, по которым за 15 минут не было результата. В таблице учитывается состояние после последней попытки.</p>
+        {data.operations?.length ? <SortableTable label="Результаты действий пользователей" rows={data.operations} rowKey={row => row.kind} columns={[
+          { key: 'kind', title: 'Действие', value: row => operationNames[row.kind] ?? row.kind },
+          { key: 'started', title: 'Начато', numeric: true, value: row => row.started },
+          { key: 'sent', title: 'Принято сервисом', numeric: true, value: row => row.sent },
+          { key: 'partial', title: 'Принято частично', numeric: true, value: row => row.partial },
+          { key: 'failed', title: 'С ошибкой', numeric: true, value: row => row.failed },
+          { key: 'retried', title: 'Повторяли', numeric: true, value: row => row.retried },
+          { key: 'unfinished', title: 'Незавершено', numeric: true, value: row => row.unfinished },
+        ]} /> : <p className="support-muted">За выбранный период попыток пока нет.</p>}
       </section>
       <section className="card support-card">
         <h2>Скорость открытия разделов</h2>

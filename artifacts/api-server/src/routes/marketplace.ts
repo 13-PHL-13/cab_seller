@@ -21,7 +21,7 @@ import { campaignEarlyMinutes, campaignOrderHours, campaignScheduleHours, latest
 import { campaignEarlyMinutesSql, campaignScheduleTable, canScheduleCampaign, disableCampaignSchedule, saveCampaignSchedule, withCampaignScheduleLock, type SchedulePlatform } from '../lib/campaign-schedule';
 import { nextCampaignInterval } from '../lib/campaign-schedule-timing';
 import { campaignActivity, isCampaignTimeCommand, latestCampaignStates, observeCampaignActivity, recordCampaignCommand } from '../lib/campaign-activity';
-import { PHOTO_BYTES, photoCatalogCard, photoHash, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
+import { PHOTO_BYTES, photoCatalogCard, photoHash, photoSize, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
 import { loadPhotoTestPrimary, ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
 import type { loadAttention } from '../lib/marketplace-attention';
 import { isInboxTab, wbReply, type loadInbox, type loadChatEvents } from '../lib/marketplace-inbox';
@@ -888,6 +888,15 @@ router.post('/marketplace/wb-photo-tests', requireSameOrigin, async (req, res, n
         (originalHash !== undefined && (typeof originalHash !== 'string' || photoHash(a) !== originalHash)) ||
         (ozon && [photoType(a), photoType(b)].includes('image/webp')) || photoHash(a) === photoHash(b)) {
         res.status(400).json({ error: 'Выберите карточку и два разных фото ' + formats + '.' }); return;
+      }
+      for (const [variant, bytes] of [['А', a], ['Б', b]] as const) {
+        const size = photoSize(bytes);
+        if (!size?.width || !size.height) {
+          res.status(400).json({ error: 'Не удалось прочитать фото ' + variant + '. Загрузите его заново.' }); return;
+        }
+        if (!ozon && (size.width < 700 || size.height < 900)) {
+          res.status(400).json({ error: 'Фото ' + variant + ' для ВБ должно быть не меньше 700 × 900 пикселей.' }); return;
+        }
       }
       try {
         const listing = photoCatalogCard(store.marketplace, await placementCatalog(store), nmId);

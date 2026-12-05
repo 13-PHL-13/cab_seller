@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { workspaceRequest } from "@/lib/collaboration-api";
-import { trackSupportAction } from "@/lib/support-engagement";
+import { trackSupportAction, useSupportOperation } from "@/lib/support-engagement";
 import MarketplaceActivity, { type MarketplaceActivityEvent } from "./MarketplaceActivity";
 import { campaignEarlyMinutes, campaignScheduleTiming, campaignTimingWithSkip, nextCampaignInterval,
   type CampaignScheduleSkip } from "../../../api-server/src/lib/campaign-schedule-timing";
@@ -28,6 +28,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
   const [check, setCheck] = useState(0);
+  const beginSave = useSupportOperation("ad-schedule");
   useEffect(() => {
     const controller = new AbortController();
     let timer: number;
@@ -76,12 +77,14 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
   };
 
   async function save() {
+    const finish = beginSave();
     setBusy(true);
     setFeedback("");
     setError("");
     try {
       const result = await workspaceRequest<Plan>(path, { method: "PUT", body: JSON.stringify({ hours: selected, enabled, earlyMinutes }) });
       if (!result.schedule) throw new Error(result.detail ?? "Не удалось подтвердить сохранение расписания.");
+      finish("sent");
       trackSupportAction("schedule-saved");
       setPlan(previous => ({ ...previous, schedule: result.schedule, updatedAt: result.updatedAt, earlyMinutes: result.earlyMinutes,
         enabled: result.enabled, earlyStart: result.earlyStart, scheduleDetail: result.scheduleDetail, skip: result.skip }));
@@ -92,6 +95,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
       setFeedback(result.enabled ? "Расписание сохранено. Автоуправление включено. Фактическое состояние кампании появится после сверки с площадкой." :
         "Расписание сохранено. Автоуправление выключено.");
     } catch (reason) {
+      finish("failed");
       setError(reason instanceof Error ? reason.message : "Не удалось сохранить расписание.");
     } finally { setBusy(false); }
   }

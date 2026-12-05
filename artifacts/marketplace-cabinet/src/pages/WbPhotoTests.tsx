@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import { Link, useSearch } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { getStoreCatalog, type StoreCatalog } from "@/lib/cogs-api";
-import { trackSupportAction } from "@/lib/support-engagement";
+import { trackSupportAction, useSupportOperation } from "@/lib/support-engagement";
 import MarketplaceActivity, { type MarketplaceActivityEvent } from "./MarketplaceActivity";
 import "./wb-tools.css";
 
@@ -230,6 +230,7 @@ function PhotoInput({ title, formats, file, onChoose, children, requireWbSize = 
 type LinkedPhotoCard = { card: StoreCatalog["cards"][number]; stockLabel: string; marketplace?: string };
 
 function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard[]; onClose: () => void }) {
+  const beginGroup = useSupportOperation("photo");
   const keyOf = ({ card }: LinkedPhotoCard) => card.storeId + ":" + card.externalId;
   const paramsOf = ({ card }: LinkedPhotoCard) => new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId });
   const [checked, setChecked] = useState<string[]>(() => products.map(keyOf));
@@ -261,6 +262,8 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!photoB || !ready || !allowed || busy || Object.keys(outcomes).length) return;
+    const finish = beginGroup();
+    let sent = 0;
     setBusy(true);
     try {
       for (const item of selected) {
@@ -275,12 +278,16 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
         let message: string;
         try {
           const response = await fetch(path + "?" + paramsOf(item), { method: "POST", credentials: "same-origin", body });
+          if (response.ok) sent++;
           const result = await response.json().catch(() => null);
           message = response.ok ? "Поставлен в очередь" : result?.error ?? "Не удалось подтвердить запуск";
         } catch { message = "Результат неизвестен. Проверьте список тестов перед повтором."; }
         setOutcomes(current => ({ ...current, [keyOf(item)]: message }));
       }
-    } finally { setBusy(false); }
+    } finally {
+      finish(sent === selected.length ? "sent" : sent ? "partial" : "failed");
+      setBusy(false);
+    }
   }
   const sent = Object.keys(outcomes).length > 0;
   return <form className="card wb-photo-form" onSubmit={start}>
@@ -322,6 +329,7 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
 }
 
 export default function WbPhotoTests() {
+  const beginPhotoTest = useSupportOperation("photo");
   const query = new URLSearchParams(useSearch());
   const nmId = query.get("nmId"), storeId = query.get("storeId");
   const cardMode = Boolean(nmId && storeId);
@@ -381,6 +389,7 @@ export default function WbPhotoTests() {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedA || !b || !nmId || !ready || !permitted) return;
+    const finish = beginPhotoTest();
     setBusy(true);
     setError("");
     setFeedback("");
@@ -393,6 +402,7 @@ export default function WbPhotoTests() {
       const response = await fetch(url, { method: "POST", credentials: "include", body: form });
       const reply = await response.json().catch(() => null);
       if (!response.ok) throw new Error(reply?.error ?? "Не удалось поставить тест в очередь.");
+      finish("sent");
       trackSupportAction("photo-queued");
       setData(await workspaceRequest<Screen>(url));
       setFeedback("Тест поставлен в очередь. Перед заменой сохраним исходное фото.");
@@ -400,6 +410,7 @@ export default function WbPhotoTests() {
       setA(undefined);
       setB(undefined);
     } catch (reason) {
+      finish("failed");
       setError(reason instanceof Error ? reason.message : "Не удалось создать тест.");
     } finally { setBusy(false); }
   }

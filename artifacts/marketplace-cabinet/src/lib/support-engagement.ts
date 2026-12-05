@@ -5,6 +5,32 @@ export function trackSupportAction(event: 'photo-ready' | 'photo-queued' | 'sche
   void supportRequest('/events', { method: 'POST', keepalive: true, body: JSON.stringify({ event }) }).catch(() => undefined);
 }
 
+type OperationOutcome = 'sent' | 'partial' | 'failed';
+
+export function useSupportOperation(kind: 'photo' | 'ad-schedule' | 'bulk-price') {
+  const retry = useRef<{ operationId: string; attempt: number } | undefined>(undefined);
+  return () => {
+    if (!globalThis.crypto?.randomUUID) return () => undefined;
+    const previous = retry.current;
+    const target = previous && previous.attempt < 100
+      ? { ...previous, attempt: previous.attempt + 1 }
+      : { operationId: crypto.randomUUID(), attempt: 1 };
+    retry.current = target;
+    const record = (outcome: 'started' | OperationOutcome) => {
+      void supportRequest('/operation', { method: 'POST', keepalive: true,
+        body: JSON.stringify({ ...target, kind, outcome }) }).catch(() => undefined);
+    };
+    let finished = false;
+    record('started');
+    return (outcome: OperationOutcome) => {
+      if (finished) return;
+      finished = true;
+      if (outcome === 'sent' && retry.current === target) retry.current = undefined;
+      record(outcome);
+    };
+  };
+}
+
 export const sectionNames: Record<string, string> = {
   dashboard: 'Дашборд', sales: 'Продажи', 'abc-xyz': 'ABC/XYZ-анализ',
   promotion: 'Продвижение и акции', campaigns: 'Рекламные кампании', actions: 'Акции', search: 'Поисковые запросы',
