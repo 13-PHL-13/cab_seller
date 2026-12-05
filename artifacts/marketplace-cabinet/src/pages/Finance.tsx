@@ -221,6 +221,7 @@ function OzonFinanceDocuments({ stores, canCheck }: { stores: { id: number; stor
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState(false);
+  const [stage, setStage] = useState<'requested' | 'preparing' | 'received' | 'checked' | 'failed'>();
   const attempt = useRef<AbortController>(null);
   const timer = useRef<number>(undefined);
   useEffect(() => () => { attempt.current?.abort(); window.clearTimeout(timer.current); }, []);
@@ -231,6 +232,7 @@ function OzonFinanceDocuments({ stores, canCheck }: { stores: { id: number; stor
     const controller = new AbortController();
     attempt.current = controller;
     setBusy(true);
+    setStage('requested');
     setStatus('Запрашиваем отчёт Ozon…');
     async function load(retries: number) {
       try {
@@ -242,6 +244,7 @@ function OzonFinanceDocuments({ stores, canCheck }: { stores: { id: number; stor
           const result = await response.json();
           if (controller.signal.aborted) return;
           setPending(true);
+          setStage('preparing');
           setStatus(result.message || 'Ozon формирует отчёт.');
           const wait = Date.parse(result.retryAt) - Date.now();
           if (retries < 3 && Number.isFinite(wait) && wait <= 120_000) {
@@ -262,11 +265,13 @@ function OzonFinanceDocuments({ stores, canCheck }: { stores: { id: number; stor
         }
         if (!controller.signal.aborted) {
           setPending(false);
+          setStage(checking ? 'checked' : 'received');
           setStatus(message);
           setBusy(false);
         }
       } catch (error) {
         if (!controller.signal.aborted) {
+          setStage('failed');
           setStatus(error instanceof Error ? error.message : 'Не удалось получить отчёт.');
           setBusy(false);
         }
@@ -279,14 +284,14 @@ function OzonFinanceDocuments({ stores, canCheck }: { stores: { id: number; stor
     <summary>Документы Ozon по месяцам</summary>
     <form onSubmit={submit}>
       <div className="form-grid">
-        <label>Магазин Ozon<select value={store} required disabled={busy} onChange={event => { setSelected(event.target.value); setPending(false); setStatus(''); }}>
+        <label>Магазин Ozon<select value={store} required disabled={busy} onChange={event => { setSelected(event.target.value); setPending(false); setStatus(''); setStage(undefined); }}>
           {stores.length > 1 && <option value="">Выберите магазин</option>}
           {stores.map(item => <option key={item.id} value={item.id}>{item.storeName}</option>)}
         </select></label>
         <label>Месяц отчёта<input type="month" value={month} max={currentMonth} required disabled={busy}
-          onChange={event => { setMonth(event.target.value); setPending(false); setStatus(''); }} /></label>
+          onChange={event => { setMonth(event.target.value); setPending(false); setStatus(''); setStage(undefined); }} /></label>
         <label><span id="ozon-finance-document-label">Документ</span><select aria-labelledby="ozon-finance-document-label" value={kind}
-          disabled={busy} onChange={event => { setKind(event.target.value); setPending(false); setStatus(''); }}>
+          disabled={busy} onChange={event => { setKind(event.target.value); setPending(false); setStatus(''); setStage(undefined); }}>
           <option value="mutual-settlement">Отчёт о взаиморасчётах</option>
           <option value="compensation">Отчёт о компенсациях</option>
           <option value="decompensation">Отчёт о декомпенсациях</option>
@@ -295,6 +300,10 @@ function OzonFinanceDocuments({ stores, canCheck }: { stores: { id: number; stor
           {canCheck && <option value="realization-check">Позаказный отчёт о реализации — проверить доступ</option>}
         </select></label>
       </div>
+      {stage && <p className="card-sub">
+        {month} · Ozon Seller API · {({ requested: 'Запрос отправлен', preparing: 'Площадка формирует отчёт', received: 'Файл получен',
+          checked: 'Получен и проверен формат', failed: 'Требуется проверка' })[stage]}
+      </p>}
       {status && <p role="status">{status}</p>}
       <button type="submit" className="btn btn-card-action" disabled={busy || !store || !month}>
         {busy ? 'Ждём отчёт Ozon…' : checking ? 'Проверить выгрузку' : pending ? 'Проверить готовность и скачать' : 'Подготовить и скачать отчёт'}

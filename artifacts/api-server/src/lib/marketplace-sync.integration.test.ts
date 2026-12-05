@@ -72,6 +72,8 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     const restored = await sharedDataset<{daily:Map<string,{value:number}>}>(connection,'snapshot',{from:'a',to:'b'});
     assert.equal(restored.daily.get('day')?.value,7);
     assert.equal(calls,1);
+    const health = () => pool.query('SELECT completed,incomplete FROM marketplace_sync_health_days WHERE connection_id=$1 AND kind=\'snapshot\' ORDER BY day DESC LIMIT 1', [connection.id]).then(result => result.rows[0]);
+    assert.deepEqual(await health(), { completed: 1, incomplete: 0 });
     // A second consumer/period reuses the persisted page, even with fresh handlers.
     await sharedDataset(connection,'snapshot',{from:'c',to:'d'}).catch(()=>{});
     await workOne({...handlers});
@@ -86,6 +88,7 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     await workOne(delayedHandlers);
     assert.equal(calls,1);
     assert.ok((await pool.query("SELECT 1 FROM marketplace_sync_jobs WHERE state='waiting' AND next_attempt_at>now()+interval '1 hour'")).rowCount);
+    const beforeLimited = await health();
     // A provider 429 extends the durable budget; recreating a worker cannot bypass it.
     await pool.query("UPDATE marketplace_sync_budgets SET next_allowed_at=now()-interval '1 minute'");
     await pool.query("UPDATE marketplace_sync_jobs SET state='queued',next_attempt_at=now()");
@@ -94,6 +97,7 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     assert.ok((await pool.query("SELECT 1 FROM marketplace_sync_budgets WHERE next_allowed_at>now()+interval '2 hours'")).rowCount);
     assert.equal(calls,2);
     assert.match((await pool.query("SELECT last_error FROM marketplace_sync_jobs WHERE state='waiting' ORDER BY next_attempt_at DESC LIMIT 1")).rows[0].last_error,/HTTP 429/);
+    assert.deepEqual(await health(), beforeLimited);
     // Rotated credentials cannot read the old result. Updating lastSyncAt can.
     await assert.rejects(sharedDataset({...connection,credentialsCiphertext:encryptCredentials({apiKey:'rotated-fixture'})},'snapshot',{from:'a',to:'b'}),SyncDeferred);
     // Model a stop after saving the first page, before writing a dataset result.

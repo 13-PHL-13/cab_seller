@@ -301,7 +301,7 @@ function SupportVisits({ userId, period }: { userId: string; period: string }) {
 
 export function SupportHealth() {
   type Source = { storeId: number; storeName: string; marketplace: string; kind: string; issues: number; saved: number;
-    lastResult: string | null; nextAttempt: string | null };
+    lastResult: string | null; nextAttempt: string | null; completed: number | null; incomplete: number | null };
   type Health = { checkedAt: string; queue: { queued: number; running: number; waiting: number; blocked: number;
     due: number; oldestDue: string | null }; sources: Source[] };
   const [data, setData] = useState<Health>();
@@ -331,18 +331,25 @@ export function SupportHealth() {
           <dt>Ожидают повтора</dt><dd>{data.queue.waiting}</dd>
           <dt>Требуют проверки</dt><dd>{data.queue.blocked}</dd>
           <dt>Уже пора выполнить</dt><dd>{data.queue.due}</dd>
-          <dt>Самая ранняя задержка</dt><dd>{formatSupportDate(data.queue.oldestDue)}</dd>
+          <dt>Дольше всего в ожидании</dt>
+          <dd>{data.queue.oldestDue ? duration(Math.max(0, (Date.parse(data.checkedAt) - Date.parse(data.queue.oldestDue)) / 1000)) : 'Без задержек'}</dd>
         </dl>
         <p className="support-muted">Проверено {formatSupportDate(data.checkedAt)}</p>
       </section>
       <section className="card support-card">
         <h2>Источники по магазинам</h2>
+        <p className="support-muted">Доля завершённых загрузок за 7 дней по Москве. Паузы из-за лимитов и ограничений подписки в расчёт не входят.</p>
         <SortableTable label="Источники данных магазинов" rows={data.sources} rowKey={source => source.storeId + ':' + source.kind}
           columns={[
             { key: 'shop', title: 'Магазин', value: source => (source.marketplace === 'ozon' ? 'Ozon' : 'ВБ') + ' · ' + source.storeName },
             { key: 'kind', title: 'Источник', value: source => sectionNames[source.kind] ?? source.kind },
             { key: 'issues', title: 'С проблемой', value: source => source.issues, numeric: true },
             { key: 'saved', title: 'С выгрузкой', value: source => source.saved, numeric: true },
+            { key: 'completed', title: 'Успешно за 7 дней', value: source => source.completed === null ? null : source.completed / (source.completed + (source.incomplete ?? 0)),
+              numeric: true, render: source => {
+                const total = (source.completed ?? 0) + (source.incomplete ?? 0);
+                return total ? `${Math.round(100 * (source.completed ?? 0) / total)}% · ${source.completed} из ${total}` : 'Пока нет попыток';
+              } },
             { key: 'updated', title: 'Последний результат', value: source => source.lastResult, render: source => formatSupportDate(source.lastResult) },
             { key: 'next', title: 'Следующий повтор', value: source => source.nextAttempt, render: source => formatSupportDate(source.nextAttempt) },
           ]} />

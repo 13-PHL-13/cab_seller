@@ -120,14 +120,23 @@ router.get('/support/users/health', async (_req, res) => {
         min(next_attempt_at) FILTER (WHERE state IN ('queued','waiting') AND next_attempt_at<now()) AS "oldestDue"
       FROM marketplace_sync_jobs`),
     pool.query(`
-      SELECT c.id AS "storeId", c.store_name AS "storeName", c.marketplace, j.kind,
-        count(*) FILTER (WHERE j.state IN ('waiting','blocked'))::int AS issues,
-        count(*) FILTER (WHERE j.updated_at IS NOT NULL)::int AS saved,
-        max(j.updated_at) AS "lastResult",
-        min(j.next_attempt_at) FILTER (WHERE j.state IN ('waiting','queued')) AS "nextAttempt"
-      FROM marketplace_sync_jobs j JOIN marketplace_connections c ON c.id=j.connection_id
-      GROUP BY c.id,c.store_name,c.marketplace,j.kind
-      ORDER BY issues DESC, "lastResult" DESC NULLS LAST, c.id,j.kind LIMIT 120`),
+      WITH jobs AS (
+        SELECT connection_id,kind,count(*) FILTER (WHERE state IN ('waiting','blocked'))::int AS issues,
+          count(*) FILTER (WHERE result IS NOT NULL)::int AS saved,
+          max(updated_at) FILTER (WHERE result IS NOT NULL) AS "lastResult",
+          min(next_attempt_at) FILTER (WHERE state IN ('waiting','queued')) AS "nextAttempt"
+        FROM marketplace_sync_jobs GROUP BY connection_id,kind
+      ), rates AS (
+        SELECT connection_id,kind,sum(completed)::int AS completed,sum(incomplete)::int AS incomplete
+        FROM marketplace_sync_health_days
+        WHERE day >= (now() AT TIME ZONE 'Europe/Moscow')::date - 6
+        GROUP BY connection_id,kind
+      )
+      SELECT c.id AS "storeId",c.store_name AS "storeName",c.marketplace,j.kind,
+        j.issues,j.saved,j."lastResult",j."nextAttempt",r.completed,r.incomplete
+      FROM jobs j JOIN marketplace_connections c ON c.id=j.connection_id
+      LEFT JOIN rates r ON r.connection_id=c.id AND r.kind=j.kind
+      ORDER BY j.issues DESC,j."lastResult" DESC NULLS LAST,c.id,j.kind LIMIT 120`),
   ]);
   res.json({ queue: queue.rows[0], sources: sources.rows, checkedAt: new Date().toISOString() });
 });

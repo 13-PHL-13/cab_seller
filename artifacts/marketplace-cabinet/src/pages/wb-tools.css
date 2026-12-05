@@ -64,9 +64,9 @@ button.wb-heat-cell { cursor: pointer; }
 .wb-photo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; max-width: 34rem; }
 .wb-photo-grid label { min-width: 0; }
 .wb-photo-grid input { width: 100%; }
-.wb-photo-grid img { display: block; width: 100%; max-width: 12rem; aspect-ratio: 3 / 4; object-fit: contain; border-radius: .75rem; background: #f1f6f3; }
-.wb-photo-grid figure { margin: 0 0 .8rem; }
-.wb-photo-grid figcaption { margin-top: .45rem; font-weight: 650; }
+:is(.wb-photo-form, .wb-photo-grid) figure img { display: block; width: 100%; max-width: 12rem; aspect-ratio: 3 / 4; object-fit: contain; border-radius: .75rem; background: #f1f6f3; }
+:is(.wb-photo-form, .wb-photo-grid) figure { margin: 0 0 .8rem; }
+:is(.wb-photo-form, .wb-photo-grid) figcaption { margin-top: .45rem; font-weight: 650; }
 .wb-photo-grid dl { display: grid; grid-template-columns: 1fr auto; gap: .25rem .5rem; }
 .wb-photo-grid dd { margin: 0; font-variant-numeric: tabular-nums; }
 .wb-photo-check { display: flex; gap: .6rem; align-items: start; }
