@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useRoute } from "wouter";
 import DashboardChart, { Change } from "@/components/DashboardChart";
+import DataNotice from "@/components/DataNotice";
 import { getDashboardWindow } from "@/lib/dashboard-api";
 import { calendarDays, change, completeSum, coveredChartDates, dailyMetricSum, metricSum,
   money, quantity, sameDailyMetricCohort, type DashboardWindow } from "@/lib/dashboard-model";
@@ -21,6 +22,7 @@ export default function MarketplaceDetailPage() {
     if (!valid) { setLoading(false); return; }
     let active = true;
     setLoading(true);
+    setError("");
     setCurrent(undefined);
     setPrevious(undefined);
     const store = "";
@@ -72,7 +74,9 @@ export default function MarketplaceDetailPage() {
           { key: "current", label: "Сумма заказов", color: marketplace === "ozon" ? "#157bee" : "#a02edd", values },
           ...(comparableValues.some(value => value !== null)
             ? [{ key: "previous", label: "Предыдущий период", color: "#9baaa6", values: comparableValues, previous: true }] : []),
-        ]} /></div> : <div className="empty-state">{loading ? "Загружаем…" : "Нет данных за выбранный период."}</div>}
+        ]} /></div> : loading ? <DataNotice state="loading" /> : !error && (current && !stores.length
+          ? <DataNotice state="disconnected" />
+          : <DataNotice state="unavailable" text="Сумма заказов за выбранный период пока недоступна." />)}
     </div>
     <Link className="btn btn-card-action" href="/settings?section=api">Настроить подключение →</Link>
   </>;

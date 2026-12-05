@@ -10,6 +10,10 @@ import "./product-barcodes.css";
 const endpoint = "/api/cogs/label-codes";
 const headings = ["Артикул продавца", "Площадка", "Штрихкод"];
 const marketplaceLabel = { ozon: "Ozon", wildberries: "ВБ" };
+function ozonBarcodeStatus(code: string, shop?: StoreCatalog["shops"][number]) {
+  if (shop?.error || shop?.sync?.stale) return code ? "Штрихкод из сохранённой выгрузки Ozon" : "Не подтверждён в сохранённой выгрузке Ozon";
+  return code ? "Получен от Ozon" : "Ozon пока не передал штрихкод";
+}
 type SavedCode = { productId: string; sku: string; name: string; barcode: string | null;
   marketplace: ProductPlatform | null; productMarketplace: ProductPlatform | "both" };
 type CodeEntry = { productId: string; marketplace: ProductPlatform; barcode: string };
@@ -153,10 +157,11 @@ export default function ProductBarcodes() {
     const exported = data.cards.filter(card => !card.archived && data.shops.some(shop => shop.id === card.storeId && shop.marketplace === "ozon"));
     downloadCostTemplate([["Магазин", "Артикул продавца", "Название товара", "SKU Ozon", "Штрихкод", "Статус"],
       ...exported.flatMap(card => {
+        const shop = data.shops.find(shop => shop.id === card.storeId);
         const codes = cardCodes(card.marketplaceData);
         return (codes.length ? codes : [""]).map(code => [
-          data.shops.find(shop => shop.id === card.storeId)?.name ?? "", card.sellerSku, card.productName ?? card.cardName, card.externalId, code,
-          code ? "Получен от Ozon" : "Ozon пока не передал штрихкод",
+          shop?.name ?? "", card.sellerSku, card.productName ?? card.cardName, card.externalId, code,
+          ozonBarcodeStatus(code, shop),
         ]);
       })], "Штрихкоды Ozon.xlsx");
   }
@@ -227,6 +232,10 @@ export default function ProductBarcodes() {
             <option value="">{!row.productId ? "Выберите карточку Ozon" : !row.ozonShop ? "Выберите магазин Ozon" : "Выберите код из магазина"}</option>
             {[...new Set([row.barcode, ...codesForOzon(row.productId, row.ozonShop)].filter(Boolean))].map(code => <option key={code}>{code}</option>)}
           </select> : <input value={row.barcode} maxLength={48} onChange={event => update(row.id, { barcode: event.target.value })} />}</label>
+          {row.marketplace === "ozon" && row.ozonShop && row.productId && <p className="card-sub" role="status">
+            {!row.barcode && codesForOzon(row.productId, row.ozonShop).length ? "Выберите штрихкод из списка магазина."
+              : ozonBarcodeStatus(row.barcode, data?.shops.find(shop => String(shop.id) === row.ozonShop))}
+          </p>}
           <label>Артикул <input value={row.sku} maxLength={120} onChange={event => update(row.id, { sku: event.target.value })} /></label>
           <label>Наименование товара <input value={row.name} maxLength={160} onChange={event => update(row.id, { name: event.target.value })} /></label>
           {(!commonSeller || index === 0) && <label>Продавец <input value={row.seller} maxLength={80} onChange={event => update(row.id, { seller: event.target.value })} /></label>}
