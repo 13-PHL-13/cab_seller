@@ -517,9 +517,12 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       assert.equal((await get('?id=' + legacyId)).status, 200);
       await grant([id, secondId], true);
       assert.equal((await get('?id=' + conversationId)).status, 200);
-      assert.equal((await get('?id=' + conversationId, 'outsider-fixture')).status, 200);
-      const outsider = await (await get('?id=' + conversationId, 'outsider-fixture')).json() as { messages: unknown[] };
-      assert.deepEqual(outsider.messages, []);
+      assert.equal((await get('?id=' + conversationId, 'outsider-fixture')).status, 403);
+      await pool.query(`UPDATE company_memberships SET sections='["dashboard"]',can_see_finance=true
+        WHERE user_id=$1 AND company_id=$2`, [outsider, company]);
+      const colleague = await get('?id=' + conversationId, 'outsider-fixture');
+      assert.equal(colleague.status, 200);
+      assert.deepEqual(await colleague.json(), { conversationId: null, messages: [] });
     });
     await t.test('an expired verification letter can be renewed once and used to sign in', async auth => {
       process.env.BREVO_API_KEY = 'isolated-mail-fixture';
