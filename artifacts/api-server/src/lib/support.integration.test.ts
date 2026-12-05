@@ -18,6 +18,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   const { default: supportRouter } = await import('../routes/support.ts');
   const { default: workspaceRouter } = await import('../routes/workspace.ts');
   const { default: tasksRouter } = await import('../routes/tasks.ts');
+  const { default: authRouter } = await import('../routes/auth.ts');
   const { ensureCollaborationSchema } = await import('./collaboration-schema.ts');
   const { campaignActivity, observeCampaignActivity, recordCampaignCommand } = await import('./campaign-activity.ts');
   const { runDueCampaignSchedules, saveCampaignSchedule } = await import('./campaign-schedule.ts');
@@ -27,6 +28,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   host.use('/api', supportRouter);
   host.use('/api', express.json(), workspaceRouter);
   host.use('/api', tasksRouter);
+  host.use('/api', authRouter);
   const server = host.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -49,11 +51,15 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   try {
     await pool.query(`CREATE SCHEMA ${schema}`);
     await pool.query(`
-      CREATE TABLE users (id uuid PRIMARY KEY, email text NOT NULL, status text NOT NULL,
+      CREATE TABLE users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text NOT NULL, status text NOT NULL,
+        password_hash text NOT NULL DEFAULT '', updated_at timestamptz NOT NULL DEFAULT now(),
         created_at timestamptz NOT NULL DEFAULT now(), email_verified_at timestamptz, last_login_at timestamptz);
-      CREATE TABLE companies (id uuid PRIMARY KEY, name text NOT NULL, owner_user_id uuid,
+      CREATE TABLE email_verification_tokens (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL,
+        token_hash text NOT NULL UNIQUE, expires_at timestamptz NOT NULL, used_at timestamptz,
+        created_at timestamptz NOT NULL DEFAULT now());
+      CREATE TABLE companies (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text NOT NULL, owner_user_id uuid,
         created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
-      CREATE TABLE sessions (id uuid PRIMARY KEY, user_id uuid NOT NULL, active_company_id uuid,
+      CREATE TABLE sessions (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, active_company_id uuid,
         token_hash text NOT NULL, expires_at timestamptz NOT NULL, last_seen_at timestamptz DEFAULT now(), created_at timestamptz DEFAULT now());
       CREATE TABLE company_memberships (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, company_id uuid NOT NULL,
         role text NOT NULL, sections jsonb NOT NULL DEFAULT '[]', store_access jsonb NOT NULL DEFAULT '"all"',
@@ -433,6 +439,45 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       assert.equal(update.status, 200);
       const body = await update.json() as { status: string; context: typeof context | null; contextUnavailable: boolean };
       assert.deepEqual([body.status, body.context, body.contextUnavailable], ['in_progress', null, true]);
+    });
+    await t.test('an expired verification letter can be renewed once and used to sign in', async auth => {
+      process.env.BREVO_API_KEY = 'isolated-mail-fixture';
+      process.env.BREVO_SENDER_EMAIL = 'sender@example.invalid';
+      const account = { email: 'unverified@example.invalid', password: 'example-password-for-isolated-test' };
+      const letters: string[] = [];
+      const localFetch = fetch;
+      auth.mock.method(globalThis, 'fetch', async (target: string, init?: RequestInit) => {
+        assert.equal(target, 'https://api.brevo.com/v3/smtp/email');
+        const message = JSON.parse(String(init?.body));
+        assert.equal(message.to[0].email, account.email);
+        letters.push(message.textContent);
+        return new Response(null, { status: 201 });
+      });
+      const submit = (path: string, body: object) => localFetch(origin + '/api/auth/' + path, {
+        method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      try {
+        assert.equal((await submit('register', account)).status, 202);
+        assert.equal(letters.length, 1);
+        const readToken = (index: number) => /verify-email\?token=([^\s]+)/.exec(letters[index])![1];
+        await pool.query("UPDATE email_verification_tokens SET created_at=now()-interval '45 minutes',expires_at=now()-interval '15 minutes'");
+        assert.equal((await submit('verify-email', { token: readToken(0) })).status, 400);
+        const rejected = await submit('resend-verification', { ...account, password: 'different-test-password' });
+        assert.equal(rejected.status, 202);
+        assert.equal(letters.length, 1);
+        const [first, second] = await Promise.all([submit('resend-verification', account), submit('resend-verification', account)]);
+        assert.equal(first.status, 202);
+        assert.deepEqual(await first.json(), await rejected.json());
+        assert.equal(second.status, 202);
+        assert.equal(letters.length, 2);
+        assert.equal((await submit('verify-email', { token: readToken(1) })).status, 200);
+        assert.equal((await submit('login', account)).status, 200);
+        assert.equal((await submit('resend-verification', account)).status, 202);
+        assert.equal(letters.length, 2);
+      } finally {
+        delete process.env.BREVO_API_KEY;
+        delete process.env.BREVO_SENDER_EMAIL;
+      }
     });
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
