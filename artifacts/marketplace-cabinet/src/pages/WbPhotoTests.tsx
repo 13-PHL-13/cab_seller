@@ -333,8 +333,14 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
 }
 
 export default function WbPhotoTests() {
+  const search = useSearch();
+  const query = new URLSearchParams(search);
+  return <PhotoTestsScreen key={(query.get("storeId") ?? "") + ":" + (query.get("nmId") ?? "")} search={search} />;
+}
+
+function PhotoTestsScreen({ search }: { search: string }) {
   const beginPhotoTest = useSupportOperation("photo");
-  const query = new URLSearchParams(useSearch());
+  const query = new URLSearchParams(search);
   const nmId = query.get("nmId"), storeId = query.get("storeId");
   const cardMode = Boolean(nmId && storeId);
   const url = path + (cardMode ? "?" + query.toString() : "");
@@ -342,6 +348,8 @@ export default function WbPhotoTests() {
   const [a, setA] = useState<File>();
   const [b, setB] = useState<File>();
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
   const [confirm, setConfirm] = useState<{ id: string; action: Action }>();
@@ -350,23 +358,28 @@ export default function WbPhotoTests() {
   const [primaryState, setPrimaryState] = useState<"loading" | "failed">();
   const [primaryRetry, setPrimaryRetry] = useState(0);
   const selectedA = a ?? primary?.file;
-  const permitted = Boolean(cardMode && data?.editable && data.card?.sale && data.card.confirmed && (data.card.quantity ?? 0) > 0 &&
+  const permitted = Boolean(cardMode && !loadError && data?.editable && data.card?.sale && data.card.confirmed && (data.card.quantity ?? 0) > 0 &&
     !(data.tests.some(test => !["done", "report"].includes(test.state))));
 
   useEffect(() => {
-    setData(undefined);
-    setA(undefined);
-    setB(undefined);
-    setPrimary(undefined);
-    setPrimaryState(undefined);
-    setReady(false);
     const controller = new AbortController();
-    const refresh = () => void workspaceRequest<Screen>(url, { signal: controller.signal }).then(setData)
-      .catch(reason => { if (!controller.signal.aborted) setError(reason.message); });
-    refresh();
-    const timer = window.setInterval(() => { if (!document.hidden) refresh(); }, 30_000);
+    let loading = false;
+    const refresh = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        const result = await workspaceRequest<Screen>(url, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setData(result);
+        setLoadError("");
+      } catch (reason) {
+        if (!controller.signal.aborted) setLoadError(reason instanceof Error ? reason.message : "Не удалось проверить карточку.");
+      } finally { loading = false; }
+    };
+    void refresh();
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 30_000);
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [url]);
+  }, [url, loadAttempt]);
 
   useEffect(() => {
     if (!permitted || !nmId || !storeId) return;
@@ -443,7 +456,11 @@ export default function WbPhotoTests() {
     <header className="page-header"><h1>{cardMode ? "Сравнить два фото" : "A/B-тест главного фото"}</h1>
       <Link className="btn btn-outline" href={cardMode ? "/products/photo-tests" : "/products/catalog"}>{cardMode ? "Все тесты" : "К каталогу"}</Link>
     </header>
-    {!data && !error && <p role="status">Загружаем тесты…</p>}
+    {!data && !loadError && <p role="status">Загружаем тесты…</p>}
+    {loadError && <div className="section-data-action">
+      <p role="alert">{loadError}</p>
+      <button className="btn btn-outline" type="button" onClick={() => setLoadAttempt(value => value + 1)}>Повторить загрузку тестов</button>
+    </div>}
     {data?.detail && <p role="status">{data.detail}</p>}
     {!cardMode && data?.editable && <PhotoTestPicker />}
     {cardMode && data?.card && <section className="card">

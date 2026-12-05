@@ -1,4 +1,5 @@
 import SortableTable from '@/components/SortableTable';
+import DataNotice from '@/components/DataNotice';
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { LabelList, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -34,7 +35,9 @@ function PriceChart({ card, compact }: { card: StoreCatalogCard; compact?: boole
   }] : []) ?? [];
   const labels = useChartValueLabels(history, point => point.price, (value, shorten) =>
     shorten && value >= 10_000 ? chartNumber(value, true) + " ₽" : priceLabel.format(value), 80, 30);
-  if (!history.length) return <span>Нет данных</span>;
+  if (!history.length) return compact
+    ? <span className="card-sub">Сохранённых цен пока нет</span>
+    : <DataNotice state="empty" text="Для этой карточки пока нет сохранённых цен продавца. История появится после получения цены." />;
   const latest = history.at(-1)!;
   const first = history[0];
   const delta = latest.price - first.price;
@@ -358,7 +361,10 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
     {!data && !loadingError && <p role="status">Загружаем каталог…</p>}
     {loadingExtras && <p className="card-sub" role="status">{withStock ? "Каталог открыт. Уточняем остатки." : "Каталог открыт. Уточняем цены на витрине."}</p>}
     {data && (view === "history" ? <section className="card">
-      {selectedCard ? <><h2>{selectedCard.productName ?? selectedCard.cardName}</h2><p>{shopMap.get(selectedCard.storeId)?.name} · {selectedCard.sellerSku}</p><PriceChart card={selectedCard} /></> : <p>История для этой карточки недоступна.</p>}
+      {!data.canSeeFinance ? <DataNotice state="unavailable" text="Для просмотра истории цен нужен доступ к финансам." />
+        : selectedCard ? <><h2>{selectedCard.productName ?? selectedCard.cardName}</h2><p>{selectedShop?.name} · {selectedCard.sellerSku}</p><PriceChart card={selectedCard} /></>
+        : <DataNotice state="unavailable" text={shopMap.get(Number(storeId))?.error ?? "Карточка не найдена в каталоге выбранного магазина."}
+          action={<Link className="btn btn-outline" href={'/products/catalog?' + new URLSearchParams({ store: storeId ?? '', article: sellerSku ?? '' })}>Открыть каталог</Link>} />}
     </section> : <>
       <section className="card">
         {wbCard && <p className="card-sub">Артикул ВБ · {wbCard} <button className="btn btn-outline btn-sm"
