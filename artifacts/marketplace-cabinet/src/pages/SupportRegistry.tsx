@@ -116,7 +116,8 @@ function duration(seconds: number) {
 
 function SupportActivation({ period, userId }: { period: string; userId?: string }) {
   type Activation = { registered: number; confirmed: number; connected: number; openedReport: number; medianSeconds: number | null;
-    registeredAt: string | null; confirmedAt: string | null; connectedAt: string | null; openedAt: string | null };
+    registeredAt: string | null; confirmedAt: string | null; connectedAt: string | null; openedAt: string | null;
+    submissions?: { status: number; count: number }[] };
   const [data, setData] = useState<Activation>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -148,6 +149,14 @@ function SupportActivation({ period, userId }: { period: string; userId?: string
       {!userId && <><dt>Медианное время до графика</dt>
         <dd>{data.medianSeconds === null ? 'Пока нет открытий' : duration(data.medianSeconds)}</dd></>}
     </dl>}
+    {!!data?.submissions?.length && <details className="section-data-action">
+      <summary>Попытки отправки формы · {counts.format(data.submissions.reduce((sum, item) => sum + item.count, 0))}</summary>
+      <p className="support-muted">Отправки формы за {period} дн. по Екатеринбургу. Один человек может отправить форму несколько раз.</p>
+      <dl className="support-properties">{data.submissions.map(item => <Fragment key={item.status}>
+        <dt>{item.status === 202 ? 'Форма принята' : item.status === 400 ? 'Проверьте поля' :
+          item.status === 503 ? 'Письмо не отправлено' : 'Сбой' } · HTTP {item.status}</dt><dd>{counts.format(item.count)}</dd>
+      </Fragment>)}</dl>
+    </details>}
   </section>;
 }
 

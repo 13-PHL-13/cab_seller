@@ -69,6 +69,10 @@ export async function ensureSupportSchema(): Promise<void> {
         samples integer NOT NULL DEFAULT 0, total_ms bigint NOT NULL DEFAULT 0, over_two_seconds integer NOT NULL DEFAULT 0,
         PRIMARY KEY (day,section)
       );
+      CREATE TABLE IF NOT EXISTS support_signup_submissions (
+        day date NOT NULL, status integer NOT NULL, amount integer NOT NULL DEFAULT 0,
+        PRIMARY KEY (day,status)
+      );
     `);
     await client.query('COMMIT');
   } catch (error) {
@@ -83,6 +87,7 @@ export async function purgeExpiredSupportScreenshots(): Promise<void> {
   await pool.query("UPDATE support_screenshots SET image=NULL, description='' WHERE image IS NOT NULL AND expires_at<=now()");
   await pool.query("DELETE FROM support_visit_activity WHERE kind<>'first-report' AND bucket<extract(epoch FROM now()-interval '90 days')::bigint / 60");
   await pool.query("DELETE FROM support_page_speed WHERE day < current_date - 30");
+  await pool.query("DELETE FROM support_signup_submissions WHERE day < current_date - 90");
 }
 
 export const supportActivityTimezone = 'Asia/Yekaterinburg';
@@ -156,6 +161,20 @@ export async function recordPageSpeed(section: string, milliseconds: number) {
     VALUES((now() AT TIME ZONE 'Europe/Moscow')::date,$1,1,$2::bigint,($2::bigint>2000)::int)
     ON CONFLICT (day,section) DO UPDATE SET samples=speed.samples+1,
       total_ms=speed.total_ms+excluded.total_ms, over_two_seconds=speed.over_two_seconds+excluded.over_two_seconds`, [section, milliseconds]);
+}
+
+export async function recordSignupSubmission(status: number) {
+  await pool.query(`
+    INSERT INTO support_signup_submissions AS event(day,status,amount)
+    VALUES((now() AT TIME ZONE $2::text)::date,$1,1)
+    ON CONFLICT (day,status) DO UPDATE SET amount=event.amount+1`, [status, supportActivityTimezone]);
+}
+
+export async function listSignupSubmissions(period: number) {
+  const { rows } = await pool.query(`SELECT status,sum(amount)::int AS count FROM support_signup_submissions
+    WHERE day>=(now() AT TIME ZONE $2::text)::date-($1::int-1) GROUP BY status ORDER BY status`,
+  [period, supportActivityTimezone]);
+  return rows;
 }
 
 export async function recordSupportEvent(userId: string, event: keyof typeof supportEventSections) {

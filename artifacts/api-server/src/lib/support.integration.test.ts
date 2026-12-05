@@ -13,7 +13,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   process.env.SESSION_SECRET = 'isolated-test-session-secret-used-only-for-support-fixtures';
   const { pool } = await import('@workspace/db');
   const { hashToken, sessionCookie } = await import('./auth.ts');
-  const { ensureSupportSchema, purgeExpiredSupportScreenshots, recordSupportError } = await import('./support-store.ts');
+  const { ensureSupportSchema, purgeExpiredSupportScreenshots, recordSignupSubmission, recordSupportError } = await import('./support-store.ts');
   const { default: express } = await import('express');
   const { default: supportRouter } = await import('../routes/support.ts');
   const { default: workspaceRouter } = await import('../routes/workspace.ts');
@@ -114,12 +114,15 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     assert.ok(events.every(event => event.status === 204));
     assert.equal((await pool.query("SELECT count(*)::int AS count FROM support_visit_activity WHERE user_id=$1 AND kind='first-report'", [reporter])).rows[0].count, 1);
     assert.equal((await request('/users/activation?period=7', 'client-fixture')).status, 403);
+    await Promise.all([recordSignupSubmission(202), recordSignupSubmission(400), recordSignupSubmission(400)]);
     const activation = await (await request('/users/activation?period=7', 'operator-fixture')).json() as {
       registered: number; connected: number; openedReport: number;
+      submissions: Array<{ status: number; count: number }>;
     };
     assert.equal(activation.registered, 3);
     assert.equal(activation.connected, 1);
     assert.equal(activation.openedReport, 1);
+    assert.deepEqual(activation.submissions, [{ status: 202, count: 1 }, { status: 400, count: 2 }]);
     assert.equal((await request('/users/health', 'client-fixture')).status, 403);
     const timing = (section: string, milliseconds: number) => request('/page-speed', 'client-fixture', {
       method: 'POST', body: JSON.stringify({ section, milliseconds }),

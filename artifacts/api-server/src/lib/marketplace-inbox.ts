@@ -40,6 +40,7 @@ export function safeInboxPage(path: string, payload: unknown) {
       return { id: string(item.id), article: string(product.supplierArticle) || string(product.nmId),
         title: string(product.productName), text: string(item.text), pros: string(item.pros), cons: string(item.cons),
         rating: count(item.productValuation), date: string(item.createdDate), answer: string(answer.text),
+        ...(answer.state === 'wbRu' || (path.endsWith('/questions') && item.state === 'wbRu') ? { published: true } : {}),
         ...(path.endsWith('/feedbacks') && {
           firstName: string(item.userName).trim().match(/^[\p{L}][\p{L}-]{0,39}(?=\s|$)/u)?.[0] ?? '',
         }),

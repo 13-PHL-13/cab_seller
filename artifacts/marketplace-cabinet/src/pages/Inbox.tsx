@@ -13,7 +13,7 @@ type OzonTab = 'reviews' | 'questions';
 const tabIcons = { feedbacks: Star, questions: CircleHelp, chats: MessagesSquare };
 type ProductContext = { productTitle?: string; image?: string | null };
 type Entry = ProductContext & { id: string; title: string; article: string; text: string; pros: string; cons: string; date: string;
-  rating: number | null; answer: string; editable: boolean };
+  rating: number | null; answer: string; editable: boolean; published?: boolean };
 type Chat = ProductContext & { id: string; article: string; order: string; preview: string; timestamp: number | null; canReply: boolean };
 type Message = { id: string; sender: 'client' | 'seller'; text: string; timestamp: number | null };
 type Shop = { id: number; name: string; items?: Entry[]; chats?: Chat[]; messages?: Message[];
@@ -181,6 +181,7 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
   const params = new URLSearchParams(useSearch());
   const savedEntry = params.get('entry');
   const [mine, setMine] = useState(false);
+  const [review, setReview] = useState(false);
   const [answered, setAnswered] = useState(params.get('answered') === '1');
   const [page, setPage] = useState(Math.min(332, Math.max(0, Math.trunc(Number(params.get('page')) || 0))));
   const [activeChat, setActiveChat] = useState(savedEntry && store ? store + ':' + savedEntry : '');
@@ -206,10 +207,12 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
   return <div>
     <div className="header-actions" aria-label="Очередь обращений">
       <button className={'btn ' + (!mine && !answered ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!mine && !answered}
-        onClick={() => { setMine(false); setAnswered(false); setPage(0); }}>{tab === 'chats' ? 'Все чаты' : 'Нужен ответ'}</button>
-      {tab !== 'chats' && <button className={'btn ' + (!mine && answered ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!mine && answered}
-        onClick={() => { setMine(false); setAnswered(true); setPage(0); }}>Обработанные</button>}
-      <button className={'btn ' + (mine ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={mine} onClick={() => setMine(true)}>
+        onClick={() => { setMine(false); setReview(false); setAnswered(false); setPage(0); }}>{tab === 'chats' ? 'Все чаты' : 'Нужен ответ'}</button>
+      {tab !== 'chats' && <button className={'btn ' + (!mine && answered && !review ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!mine && answered && !review}
+        onClick={() => { setMine(false); setReview(false); setAnswered(true); setPage(0); }}>Обработанные</button>}
+      {tab !== 'chats' && <button className={'btn ' + (!mine && review ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!mine && review}
+        onClick={() => { setMine(false); setAnswered(true); setReview(true); setPage(0); }}>Ожидает подтверждения публикации</button>}
+      <button className={'btn ' + (mine ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={mine} onClick={() => { setReview(false); setMine(true); }}>
         Назначено мне{assigned.length > 0 && ' · ' + assigned.length}
       </button>
     </div>
@@ -230,10 +233,12 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
     {state?.shops?.map(shop => <section className="card" key={shop.id}>
       <h2>ВБ · {shop.name}</h2>
       <Status shop={shop} />
+      {review && shop.items && !shop.items.some(item => item.answer && !item.published) &&
+        <p className="card-sub">На этой странице таких ответов нет.</p>}
       {(shop.items?.length === 0 || shop.chats?.length === 0) && !shop.waiting && <p className="card-sub">
         {tab === 'chats' ? 'Переписок пока нет.' : answered ? 'Обработанных обращений пока нет.' : 'Нет обращений, которые ждут ответа.'}
       </p>}
-      {shop.items?.map((item, index, items) => <details className="inbox-entry" key={item.id}
+      {shop.items?.filter(item => !review || (item.answer && !item.published)).map((item, index, items) => <details className="inbox-entry" key={item.id}
         ref={element => {
           const key = shop.id + ':' + item.id;
           if (element) entries.current.set(key, element); else entries.current.delete(key);
@@ -253,6 +258,7 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
         {item.pros && <p>Достоинства · {item.pros}</p>}
         {item.cons && <p>Недостатки · {item.cons}</p>}
         {item.answer && <p>Ответ магазина · {item.answer}</p>}
+        {item.answer && <p className="card-sub">{item.published ? 'Публикация подтверждена ВБ' : 'ВБ пока не подтвердил публикацию'}</p>}
         {canCreate && <button type="button" className="btn btn-outline" onClick={() => assign(shop, item.id, date(item.date))}>Поручить ответ</button>}
         {(!item.answer || item.editable) && <Reply tab={tab} shop={shop.id} id={item.id} existing={item.answer} answered={answered} page={page}
           next={!answered && items.slice(index + 1).some(entry => !entry.answer) ? () => {

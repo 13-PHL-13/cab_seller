@@ -708,6 +708,8 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         stores: selected.map((s) => s.storeName).join(", "),
         period: datesLabel(chosen),
         data: chosen.stores,
+        sourceUpdatedAt: selected.map(item => chosen.syncByStore?.[item.id]?.updatedAt)
+          .filter((value): value is string => Boolean(value)).sort()[0],
         coverage: keys.map(key=>({metric:key,excluded:metricCoverage(selected,chosen,key).excluded})),
         finances: canFinance ? totals : undefined,
         missingValues: "null означает отсутствие данных",

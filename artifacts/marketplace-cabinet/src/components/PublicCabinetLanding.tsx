@@ -76,10 +76,12 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
               <button type="button" aria-controls="cabinet-auth" disabled={authBusy} onClick={() => openForm("register")}>
                 Создать аккаунт <ArrowRight size={18} aria-hidden="true" />
               </button>
+              <a href="#cabinet-report">Посмотреть пример отчёта</a>
               <a href="#cabinet-features">Посмотреть возможности</a>
             </div>
-            <section className="landing-report-example" aria-labelledby="landing-report-title">
-              <h2 id="landing-report-title">Пример финансовой сводки</h2>
+            <p className="landing-availability">После регистрации понадобится API-ключ магазина. Первый отчёт появится, когда площадка передаст данные.</p>
+            <section className="landing-report-example" id="cabinet-report" aria-labelledby="landing-report-title">
+              <h2 id="landing-report-title">Финансовая сводка на учебных данных</h2>
               <dl className="landing-schedule-summary">
                 <div><dt>Выручка</dt><dd>320 000 ₽</dd></div>
                 <div><dt>Расходы площадки</dt><dd>340 000 ₽</dd></div>

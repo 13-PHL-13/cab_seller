@@ -3,7 +3,7 @@ import { pool } from '@workspace/db';
 import { json, Router, type IRouter, type Request } from 'express';
 import { requireUser } from '../middlewares/requireUser';
 import { isSupportId, isSupportOperator, readSupportScreenshot, SUPPORT_SCREENSHOT_HOURS } from '../lib/support-policy';
-import { engagementSections, loadSupportActivation, loadSupportActivity, loadSupportEngagement, loadSupportVisits, recordPageSpeed, recordSupportActivity,
+import { engagementSections, listSignupSubmissions, loadSupportActivation, loadSupportActivity, loadSupportEngagement, loadSupportVisits, recordPageSpeed, recordSupportActivity,
   recordSupportEngagement, recordSupportEvent, supportActivityTimezone, supportEventSections } from '../lib/support-store';
 import { requireSameOrigin } from './auth';
 
@@ -117,7 +117,13 @@ router.get('/support/users/engagement', async (req, res) => {
 router.get('/support/users/activation', async (req, res) => {
   const user = req.query.user;
   if (user !== undefined && !isSupportId(user)) { res.sendStatus(404); return; }
-  res.json(await loadSupportActivation(registryPeriod(req.query.period), typeof user === 'string' ? user : undefined));
+  const period = registryPeriod(req.query.period);
+  if (typeof user === 'string') {
+    res.json(await loadSupportActivation(period, user));
+    return;
+  }
+  const [activation, submissions] = await Promise.all([loadSupportActivation(period), listSignupSubmissions(period)]);
+  res.json({ ...activation, submissions });
 });
 
 router.get('/support/users/:userId/visits', async (req, res) => {
