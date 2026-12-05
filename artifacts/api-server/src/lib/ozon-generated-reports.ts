@@ -21,6 +21,9 @@ const reportDefinitions = {
   'realization-check': { create: '/v1/report/finance/realization/number/posting/create', type: null },
 } as const;
 type ReportDefinition = keyof typeof reportDefinitions;
+const reportKey = (connection: Pick<MarketplaceConnection, 'id' | 'credentialsCiphertext'>, kind: ReportDefinition, from: string, to: string) =>
+  createHash('sha256').update(JSON.stringify([connection.id, connection.credentialsCiphertext, kind, from, to])).digest('hex');
+const legacyPlacementConnectFailure = 'Ozon: таймаут подключения (UND_ERR_CONNECT_TIMEOUT) при запросе формирования отчёта. Подтверждение создания не получено.';
 export const ozonFinanceDocumentTypes = ['mutual-settlement', 'compensation', 'decompensation', 'legal-sales'] as const;
 type FinanceDocument = typeof ozonFinanceDocumentTypes[number];
 
@@ -79,6 +82,34 @@ export async function ensureGeneratedReportsSchema() {
       created_at timestamptz NOT NULL DEFAULT now()
     )
   `);
+  const params = ozonPlacementReportParams();
+  const candidates = await pool.query<{ jobId: string; id: number; credentialsCiphertext: string; revision: string }>(`
+    SELECT j.id AS "jobId",c.id,c.credentials_ciphertext AS "credentialsCiphertext",j.revision
+    FROM marketplace_sync_jobs j JOIN marketplace_connections c ON c.id=j.connection_id
+    WHERE c.marketplace='ozon' AND j.kind='placement' AND j.params=$1::jsonb
+      AND j.state='blocked' AND j.last_error=$2
+  `, [JSON.stringify(params), legacyPlacementConnectFailure]);
+  for (const candidate of candidates.rows) {
+    if (candidate.revision !== createHash('sha256').update(candidate.credentialsCiphertext).digest('hex')) continue;
+    const key = reportKey(candidate, 'placement', params.from, params.to);
+    // Only a claim that predates the recorded failure can be recovered.
+    await pool.query(`
+      WITH blocked AS (
+        SELECT j.id,j.connection_id,
+          j.next_attempt_at-(CASE WHEN j.failures>8 THEN interval '24 hours' ELSE interval '1 hour' END) AS failed_at
+        FROM marketplace_sync_jobs j JOIN marketplace_connections c ON c.id=j.connection_id
+        WHERE j.id=$1 AND j.state='blocked' AND j.last_error=$2 AND c.credentials_ciphertext=$4
+        FOR UPDATE OF j
+      ), released AS (
+        UPDATE marketplace_generated_reports r SET requested_at=NULL
+        FROM blocked WHERE r.id=$3 AND r.connection_id=blocked.connection_id
+          AND r.code IS NULL AND r.requested_at<=blocked.failed_at
+        RETURNING blocked.id,GREATEST(r.retry_at,blocked.failed_at+interval '1 minute') AS retry_at
+      )
+      UPDATE marketplace_sync_jobs j SET state='queued',next_attempt_at=GREATEST(now(),released.retry_at),
+        last_error=NULL,last_problem=NULL FROM released WHERE j.id=released.id
+    `, [candidate.jobId, legacyPlacementConnectFailure, key, candidate.credentialsCiphertext]);
+  }
 }
 
 export function ozonReportWindow(now = Date.now()) {
@@ -134,7 +165,7 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
   body: object | ((seller: (path: string, payload: object) => Promise<Response>) => Promise<object>)) {
   const definition = reportDefinitions[kind];
   const finance = kind !== 'placement' && kind !== 'buyer-price';
-  const key = createHash('sha256').update(JSON.stringify([connection.id, connection.credentialsCiphertext, kind, from, to])).digest('hex');
+  const key = reportKey(connection, kind, from, to);
   const credentials = decryptCredentials<{ clientId: string; apiKey: string }>(connection.credentialsCiphertext);
   const headers = { 'Content-Type': 'application/json', 'Client-Id': credentials.clientId, 'Api-Key': credentials.apiKey };
   const seller = async (path: string, body: object) => {
