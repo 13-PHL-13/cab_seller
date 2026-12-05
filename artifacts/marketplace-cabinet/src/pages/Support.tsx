@@ -19,6 +19,7 @@ export default function SupportPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [time, setTime] = useState(Date.now);
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -34,6 +35,14 @@ export default function SupportPage() {
     setPreview(url);
     return () => URL.revokeObjectURL(url);
   }, [photo]);
+
+  useEffect(() => {
+    if (!data?.screenshot?.active) return;
+    const update = () => setTime(Date.now());
+    update();
+    const timer = window.setInterval(update, 30_000);
+    return () => window.clearInterval(timer);
+  }, [data?.screenshot]);
 
   async function share(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -74,7 +83,8 @@ export default function SupportPage() {
     finally { setBusy(false); }
   }
 
-  const active = data?.screenshot?.active && new Date(data.screenshot.expiresAt).getTime() > Date.now();
+  const remaining = data?.screenshot?.active ? Math.ceil((Date.parse(data.screenshot.expiresAt) - time) / 60_000) : 0;
+  const active = remaining > 0;
   return <div className="support-page">
     <header className="support-heading"><div><h1>Поддержка</h1><p>Отправьте снимок раздела, в котором возникла ошибка.</p></div>
       {data?.canViewUsers && <Link href="/support/users" className="btn">Пользователи</Link>}
@@ -93,8 +103,16 @@ export default function SupportPage() {
             if (file && file.size > 2 * 1024 * 1024) { setError('Размер снимка превышает 2 МБ.'); setPhoto(null); event.currentTarget.value = ''; return; }
             setError(''); setPhoto(file);
           }} /></label>
-          {preview && <img className="support-preview" src={preview} alt="Снимок, который увидит поддержка" />}
-          <p className="support-muted">Перед отправкой проверьте, что на снимке нет паролей, API-ключей и данных покупателей.</p>
+          {preview && <details className="section-data-action" open>
+            <summary>Что увидит поддержка</summary>
+            <dl className="support-properties">
+              <dt>Раздел</dt><dd>{section.trim() || 'Укажите раздел'}</dd>
+              <dt>Доступ</dt><dd>Сотрудники поддержки</dd>
+              <dt>Срок</dt><dd>24 часа с момента передачи</dd>
+            </dl>
+            <img className="support-preview" src={preview} alt="Снимок, который увидит поддержка" />
+            <p className="support-muted">Если на снимке видны пароли, ключи или данные покупателей, закройте их и выберите исправленное изображение.</p>
+          </details>}
           <label className="support-consent"><input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} required />
             Разрешаю поддержке открыть этот снимок в течение 24 часов.
           </label>
@@ -107,7 +125,8 @@ export default function SupportPage() {
         <h2 id="support-access-title">Доступ к снимку</h2>
         {active && data?.screenshot ? <>
           <p><strong>{data.screenshot.section}</strong></p>
-          <p className="support-muted">Открыт до {formatSupportDate(data.screenshot.expiresAt)}</p>
+          <p className="support-muted">Открыт до {formatSupportDate(data.screenshot.expiresAt)}.
+            Осталось {remaining >= 60 ? Math.floor(remaining / 60) + ' ч ' + remaining % 60 + ' мин' : remaining + ' мин'}.</p>
           <button className="btn" disabled={busy} onClick={() => void revoke()}>Отозвать доступ</button>
         </> : <p className="support-muted">Активного доступа нет.</p>}
         <h3>История просмотров</h3>

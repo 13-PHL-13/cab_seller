@@ -155,6 +155,8 @@ export interface StoreCatalogCard {
   productSku: string | null;
   manual: boolean;
   archived: boolean;
+  catalogUpdatedAt?: string | null;
+  visibilityChangedAt?: string | null;
   availableStock?: number | null;
   stockPartial?: boolean;
   image: string | null;

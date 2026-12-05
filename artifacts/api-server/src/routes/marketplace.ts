@@ -21,7 +21,7 @@ import { campaignEarlyMinutes, campaignOrderHours, campaignScheduleHours, latest
 import { campaignEarlyMinutesSql, campaignScheduleTable, canScheduleCampaign, disableCampaignSchedule, saveCampaignSchedule, withCampaignScheduleLock, type SchedulePlatform } from '../lib/campaign-schedule';
 import { campaignActivity, isCampaignTimeCommand, latestCampaignStates, observeCampaignActivity, recordCampaignCommand } from '../lib/campaign-activity';
 import { PHOTO_BYTES, photoCatalogCard, photoHash, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
-import { ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
+import { loadPhotoTestPrimary, ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
 import type { loadAttention } from '../lib/marketplace-attention';
 import { isInboxTab, wbReply, type loadInbox, type loadChatEvents } from '../lib/marketplace-inbox';
 import { readWbReviewReplySettings, writeWbReviewReplySettings } from '../lib/wb-review-replies';
@@ -33,7 +33,7 @@ import type { loadMarketplaceNotices } from '../lib/marketplace-notices';
 import { documentId, documentExtension, getWbFinanceDocument, wbDocumentUrl, type loadWbFinanceDocuments } from '../lib/wb-finance-documents';
 import { changeOzonSellerActionActivity, loadOzonVoucherLink, ozonVoucherUrl, saveOzonSellerAction, sellerActionCommand, type loadOzonSellerActions, type loadOzonSellerActionProducts } from '../lib/ozon-seller-actions';
 import { prepareCardChanges, sendCardChanges } from '../lib/marketplace-card-update';
-import { actionProductCommand, actionProductCommands, campaignActions, campaignCommand, canSetWbClusterBid, isOzonClickCampaign, loadWbClusterSettings, wbClusterCommand, ozonBudgetMode, submitActionProductCommand, submitCampaignCommand, type Campaign, type CampaignDetailsData, type loadActionProducts, type loadOzonSearchTerms } from '../lib/marketplace-promotion';
+import { actionProductBatch, actionProductCommand, actionProductCommands, campaignActions, campaignCommand, canSetWbClusterBid, isOzonClickCampaign, loadWbClusterSettings, wbClusterCommand, ozonBudgetMode, submitActionProductCommand, submitActionProductCommands, submitCampaignCommand, type Campaign, type CampaignDetailsData, type loadActionProducts, type loadOzonSearchTerms } from '../lib/marketplace-promotion';
 import { checkOzonRealizationReport, downloadReport, loadOzonGeneratedReport, loadOzonFinanceDocument, loadOzonPlacementFile, ozonFinanceDocumentTypes, ozonPlacementReportParams, ozonReportWindow } from '../lib/ozon-generated-reports';
 import { placementReportColumns } from '../lib/ozon-report-table';
 import { createOzonDirectDraft, directSupplyRequest, directSupplyTarget, getOzonDirectDraft, getOzonDirectSupplyStatus,
@@ -817,6 +817,24 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
   res.json({ tests: rows, card, detail, marketplace: storeId ? store?.marketplace : undefined, editable: photoCanEdit(req) });
 });
 
+router.get('/marketplace/wb-photo-tests/primary', async (req, res) => {
+  if (!photoCanEdit(req)) { res.sendStatus(403); return; }
+  const storeId = storeIdFromRequest(req);
+  const nmId = req.query.nmId;
+  if (!storeId || !validWbPhotoId(nmId)) { res.sendStatus(400); return; }
+  const [store] = await photoStores(req, storeId);
+  if (!store) { res.sendStatus(404); return; }
+  try {
+    const listing = photoCatalogCard(store.marketplace, await placementCatalog(store), nmId);
+    if (!listing || listing.card.archived) { res.sendStatus(404); return; }
+    const photo = await loadPhotoTestPrimary(store, listing.productId, listing.card.sellerSku);
+    res.set('Cache-Control', 'private, no-store').set('X-Content-Type-Options', 'nosniff')
+      .set('X-Photo-Hash', photo.hash).type(photoType(photo.bytes)!).send(photo.bytes);
+  } catch {
+    res.status(409).json({ error: 'Главное фото пока недоступно. Повторите проверку или выберите новое фото А.' });
+  }
+});
+
 router.post('/marketplace/wb-photo-tests', requireSameOrigin, async (req, res, next) => {
   if (!photoCanEdit(req)) { res.status(403).json({ error: 'Создать тест может владелец или администратор.' }); return; }
   const storeId = storeIdFromRequest(req);
@@ -829,10 +847,11 @@ router.post('/marketplace/wb-photo-tests', requireSameOrigin, async (req, res, n
   photoForm(req, res, error => {
     if (error) { res.status(400).json({ error: 'Загрузите ровно два файла ' + formats + ' размером до 10 МБ каждый.' }); return; }
     void (async () => {
-      const { nmId } = req.body ?? {};
+      const { nmId, originalHash } = req.body ?? {};
       const files = req.files as Record<string, Express.Multer.File[]> | undefined;
       const a = files?.a?.[0]?.buffer, b = files?.b?.[0]?.buffer;
       if (!validWbPhotoId(nmId) || !a || !b || !photoType(a) || !photoType(b) ||
+        (originalHash !== undefined && (typeof originalHash !== 'string' || photoHash(a) !== originalHash)) ||
         (ozon && [photoType(a), photoType(b)].includes('image/webp')) || photoHash(a) === photoHash(b)) {
         res.status(400).json({ error: 'Выберите карточку и два разных фото ' + formats + '.' }); return;
       }
@@ -851,9 +870,9 @@ router.post('/marketplace/wb-photo-tests', requireSameOrigin, async (req, res, n
         }
         const id = randomUUID();
         const result = await pool.query(`
-          INSERT INTO wb_photo_tests(id,connection_id,nm_id,sku,title,campaign_id,campaign_name,start_day,image_a,image_b,ozon_sku)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING
-        `, [id, store.id, productId, card.sellerSku, card.name, null, store.storeName, photoTestDay(), a, b, ozon ? campaignItemId : null]);
+          INSERT INTO wb_photo_tests(id,connection_id,nm_id,sku,title,campaign_id,campaign_name,start_day,image_a,image_b,ozon_sku,before_hash)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING
+        `, [id, store.id, productId, card.sellerSku, card.name, null, store.storeName, photoTestDay(), a, b, ozon ? campaignItemId : null, originalHash ?? null]);
         if (!result.rowCount) { res.status(409).json({ error: 'Для этой карточки уже есть незавершённый тест.' }); return; }
         res.status(201).json({ id });
       } catch (error) {
@@ -1318,8 +1337,13 @@ router.get('/marketplace/notices/orders', async (req, res): Promise<void> => {
         const key = row.source + ':' + row.orderNumber + ':' + row.category;
         if (!unique.has(key)) unique.set(key, row);
       }
+      const sellerActions: Record<string, string> = {
+        awaiting_packaging: 'Соберите отправление', awaiting_deliver: 'Подготовьте отправление к отгрузке',
+      };
       const notices = [...unique.values()].slice(0, 100).map(row => ({
-        id: row.id, date: row.date, title: row.orderNumber, body: [row.source, row.status, row.reason].filter(Boolean).join(' · '),
+        id: row.id, date: row.date, title: row.orderNumber, orderNumber: row.orderNumber, category: row.category,
+        body: [row.source, row.status, row.reason].filter(Boolean).join(' · '),
+        ...(row.source === 'Ozon FBS' && Object.hasOwn(sellerActions, row.status) ? { action: sellerActions[row.status] } : {}),
       }));
       return { ...shop, sync: result.sync, notices, error: errors.join(' / ') };
     } catch (error) {
@@ -1453,8 +1477,25 @@ router.get('/marketplace/inbox', async (req, res): Promise<void> => {
       }
       const { chats, items, ...result } = await sharedDataset<Awaited<ReturnType<typeof loadInbox>>>(connection, 'wb-inbox',
         tab === 'chats' ? { inboxTab: tab } : { inboxTab: tab, answered: req.query.answered === '1', page });
-      return { ...shop, ...result, items: items?.map(({ firstName: _firstName, ...item }) => item),
-        chats: chats?.map(({ sign, ...chat }) => ({ ...chat, canReply: Boolean(sign) })) };
+      const articles = [...new Set([...(items ?? []), ...(chats ?? [])].map(item => item.article).filter(Boolean))];
+      const { rows: products } = articles.length
+        ? await pool.query<{ sellerSku: string; externalId: string; title: string; image: string | null }>(`
+            SELECT seller_sku AS "sellerSku", external_id AS "externalId", item->>'productName' AS title,
+              item->'images'->>0 AS image FROM marketplace_product_links
+            WHERE connection_id=$1 AND (seller_sku=ANY($2::text[]) OR external_id=ANY($2::text[]))
+          `, [connection.id, articles]).catch(() => ({ rows: [] }))
+        : { rows: [] };
+      const bySku = new Map(products.map(product => [product.sellerSku, product]));
+      const byId = new Map(products.map(product => [product.externalId, product]));
+      const productFor = (article: string, byExternalId = false) => {
+        const product = byExternalId ? byId.get(article) : bySku.get(article) ?? byId.get(article);
+        return {
+          productTitle: product?.title,
+          image: /^https:\/\/basket-\d+\.(?:wbbasket|wb)\.ru\//.test(product?.image ?? '') ? product?.image : null,
+        };
+      };
+      return { ...shop, ...result, items: items?.map(({ firstName: _firstName, ...item }) => ({ ...item, ...productFor(item.article) })),
+        chats: chats?.map(({ sign, ...chat }) => ({ ...chat, ...productFor(chat.article, true), canReply: Boolean(sign) })) };
     } catch (error) {
       return { ...shop, error: errorMessage(error), waiting: error instanceof SyncDeferred };
     }
@@ -2013,6 +2054,7 @@ router.get('/marketplace/promotion/actions/:actionId', async (req, res): Promise
     res.json({ ...result, voucher, otherActionsComplete, otherActionsWaiting, products: result.products.map(product => {
       const card = catalog.get(product.id);
       return { ...product, price: canSeeFinance ? product.price : null, limit: canSeeFinance ? product.limit : null,
+        currentPrice: canSeeFinance ? product.currentPrice : null,
         minElastic: canSeeFinance ? product.minElastic : null, maxElastic: canSeeFinance ? product.maxElastic : null,
         name: card?.name ?? null, sku: card?.sku ?? null, minimum: card?.minimum ?? null, placementAmount: paid.get(product.id) ?? null,
         otherActions: otherByProduct.get(product.id) ?? [],
@@ -2021,6 +2063,60 @@ router.get('/marketplace/promotion/actions/:actionId', async (req, res): Promise
   } catch (error) {
     if (error instanceof SyncDeferred) { res.status(202).json({ products: [], errors: [], nextAttemptAt: new Date(error.retryAt).toISOString() }); return; }
     res.status(502).json({ error: errorMessage(error) });
+  }
+});
+
+router.post('/marketplace/promotion/actions/:actionId/batch-add', requireSameOrigin, requireCompanyFinance, async (req, res): Promise<void> => {
+  if (!['owner', 'admin'].includes(req.companyRole ?? '')) { res.sendStatus(403); return; }
+  const storeId = storeIdFromRequest(req), actionId = Number(req.params.actionId);
+  const batch: unknown = req.body?.items;
+  if (!storeId || !Number.isSafeInteger(actionId) || actionId <= 0 || req.body?.confirmed !== true ||
+      !Array.isArray(batch) || batch.length < 1 || batch.length > 20) { res.sendStatus(400); return; }
+  const entries: { productId: string; price?: string; stock?: string }[] = [];
+  for (const value of batch) {
+    if (!value || typeof value.productId !== 'string' || !/^[1-9]\d{0,15}$/.test(value.productId) ||
+        (value.price != null && typeof value.price !== 'string')) { res.sendStatus(400); return; }
+    entries.push({ productId: value.productId, price: value.price });
+  }
+  const company = companyIdFromRequest(req);
+  const [store] = (await Promise.all((['ozon', 'wildberries'] as const).map(platform =>
+    findConnections(company, platform, storeId, allowedStoreIds(req))))).flatMap(value => value ?? []);
+  if (!store) { res.sendStatus(404); return; }
+  const platform = store.marketplace as 'ozon' | 'wildberries';
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    const { from, to } = dashboardWindow('current');
+    const source = await sharedPromotion(store, from, to);
+    const action = source.actions.find(item => item.id === String(actionId));
+    if (!action || action.voucher || /промокод|voucher|promo.?code/i.test(action.type + ' ' + action.name)) {
+      res.status(409).json({ error: 'Для этой акции используйте индивидуальное добавление.' }); return;
+    }
+    const result = await sharedDataset<Awaited<ReturnType<typeof loadActionProducts>>>(store, 'action-products', { actionId });
+    if (result.sync.stale) { res.status(409).json({ error: 'Дождитесь актуального списка товаров акции.' }); return; }
+    const { rows } = await pool.query<{ id: string; minimum: string }>(`
+      SELECT CASE WHEN c.marketplace='ozon' THEN (l.item->>'marketplaceData')::jsonb->>'productId' ELSE l.external_id END AS id,
+        m.minimum_price::text AS minimum
+      FROM marketplace_product_links l
+      JOIN marketplace_connections c ON c.id=l.connection_id
+      JOIN product_store_prices m ON m.product_id=l.product_id AND m.connection_id=c.id
+      WHERE c.id=$1 AND c.company_id=$2 AND m.minimum_price IS NOT NULL`, [storeId, company]);
+    const thresholds = new Map(rows.map(row => [row.id, Number(row.minimum)]));
+    const under = entries.filter(item => {
+      const threshold = thresholds.get(item.productId);
+      if (threshold == null || threshold <= 0) return false;
+      const amount = platform === 'ozon' ? Number(item.price?.replace(',', '.'))
+        : result.products.find(row => row.id === item.productId)?.limit;
+      return amount == null || !Number.isFinite(amount) || amount < threshold;
+    });
+    if (under.length) { res.status(409).json({ error: 'Изменились допустимые цены. Проверьте минимум товаров.', products: under.map(item => item.productId) }); return; }
+    const operation = actionProductBatch(platform, action, result.products, entries);
+    if (!operation) { res.status(409).json({ error: 'Проверьте пороги цен и доступность выбранных товаров.' }); return; }
+    const receipts = await submitActionProductCommands(platform, decryptCredentials(store.credentialsCiphertext), operation, 'add',
+      entries.map(item => item.productId), url => reserveMarketplaceRequest(store, url));
+    if (receipts.some(item => item.accepted || !item.rejected)) await queueActionProductsRefresh(store, actionId).catch(() => undefined);
+    res.json({ receipts });
+  } catch (error) {
+    res.status(error instanceof SyncDeferred ? 429 : error instanceof SyncRejected ? 409 : 502).json({ error: errorMessage(error) });
   }
 });
 

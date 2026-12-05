@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Link } from "wouter";
 import { chartNumber, placeValueLabels } from "./chart-value-labels";
 import {
   change,
@@ -64,6 +65,7 @@ export default function DashboardChart({
   metricOnly = false,
   metricNotes,
   currentDay,
+  dayReportHref,
 }: {
   title: string;
   dates: string[];
@@ -77,6 +79,7 @@ export default function DashboardChart({
   metricOnly?: boolean;
   metricNotes?: Array<string | null>;
   currentDay?: string;
+  dayReportHref?: (date: string) => string;
 }) {
   const container = useRef<HTMLDivElement>(null),
     [width, setWidth] = useState(800),
@@ -197,7 +200,7 @@ export default function DashboardChart({
           role="img"
           aria-label={title}
           onPointerLeave={(event) => {
-            if (event.pointerType !== "touch") setActive(null);
+            if (!dayReportHref && event.pointerType !== "touch") setActive(null);
           }}
           onPointerCancel={() => setActive(null)}
         >
@@ -337,7 +340,7 @@ export default function DashboardChart({
               onPointerEnter={event => { if (event.pointerType !== "touch") setActive(i); }}
               onClick={() => setActive(i)}
               onFocus={() => setActive(i)}
-              onBlur={() => setActive(null)}
+              onBlur={() => { if (!dayReportHref) setActive(null); }}
               onKeyDown={(e) => {
                 let next: number | null = null;
                 if (e.key === "ArrowLeft") next = Math.max(0, i - 1);
@@ -423,6 +426,9 @@ export default function DashboardChart({
                 );
               })}
             </div>
+            {dayReportHref && <Link className="btn btn-card-action" href={dayReportHref(dates[active])}>
+              Открыть заказы за этот день →
+            </Link>}
           </div>
         )}
       </div>

@@ -13,7 +13,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   process.env.SESSION_SECRET = 'isolated-test-session-secret-used-only-for-support-fixtures';
   const { pool } = await import('@workspace/db');
   const { hashToken, sessionCookie } = await import('./auth.ts');
-  const { ensureSupportSchema, purgeExpiredSupportScreenshots, recordSupportError } = await import('./support-store.ts');
+  const { ensureSupportSchema, purgeExpiredSupportScreenshots, recordSignupSubmission, recordSupportError } = await import('./support-store.ts');
   const { default: express } = await import('express');
   const { default: supportRouter } = await import('../routes/support.ts');
   const { default: workspaceRouter } = await import('../routes/workspace.ts');
@@ -66,7 +66,9 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       CREATE TABLE marketplace_connections (id serial PRIMARY KEY, company_id uuid NOT NULL, owner_id text NOT NULL DEFAULT 'fixture',
         marketplace text NOT NULL, store_name text NOT NULL, credentials_ciphertext text NOT NULL DEFAULT '',
         last_sync_at timestamptz, analytics_retry_at timestamptz, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());
-      CREATE TABLE marketplace_sync_jobs (connection_id integer, kind text, state text, last_error text, next_attempt_at timestamptz);
+      CREATE TABLE marketplace_sync_jobs (connection_id integer, kind text, state text, last_error text, next_attempt_at timestamptz,
+        result text, updated_at timestamptz);
+      CREATE TABLE marketplace_sync_health_days (day date, connection_id integer, kind text, completed integer, incomplete integer);
       CREATE TABLE marketplace_sync_budgets (id text PRIMARY KEY, next_allowed_at timestamptz NOT NULL DEFAULT now());
     `);
     await ensureSupportSchema();
@@ -84,8 +86,9 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       await pool.query("INSERT INTO sessions(id,user_id,active_company_id,token_hash,expires_at) VALUES($1,$2,$3,$4,now()+interval '1 hour')",
         [randomUUID(), id, companyId, hashToken(token)]);
     }
-    const store = (await pool.query("INSERT INTO marketplace_connections(company_id,marketplace,store_name,last_sync_at) VALUES($1,'ozon','Тестовый магазин',now()) RETURNING id", [company])).rows[0];
-    await pool.query("INSERT INTO marketplace_sync_jobs VALUES($1,'orders','waiting','HTTP 429',now())", [store.id]);
+    const store = (await pool.query("INSERT INTO marketplace_connections(company_id,owner_id,marketplace,store_name,last_sync_at) VALUES($1,$2,'ozon','Тестовый магазин',now()) RETURNING id", [company, reporter])).rows[0];
+    await pool.query("INSERT INTO marketplace_sync_jobs VALUES($1,'orders','waiting','HTTP 429',now(),'saved-orders',now())", [store.id]);
+    await pool.query("INSERT INTO marketplace_sync_health_days VALUES((now() AT TIME ZONE 'Europe/Moscow')::date,$1,'orders',3,1)", [store.id]);
     const changeAt = (seconds: number) => new Date(Date.now() - (60 - seconds) * 1000).toISOString();
     const initial = changeAt(0), sentAt = changeAt(5), active = changeAt(10), stale = changeAt(3), paused = changeAt(20);
     const observe = (status: string, observedAt: string) => observeCampaignActivity(store.id, 'ozon', [{ id: '501', status, observedAt }]);
@@ -106,6 +109,33 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     process.env.SUPPORT_OPERATOR_USER_IDS = operator;
     assert.equal((await request('/users')).status, 401);
     assert.equal((await request('/users', 'client-fixture')).status, 403);
+    const reportEvent = { method: 'POST', body: JSON.stringify({ event: 'first-report' }) };
+    const events = await Promise.all([request('/events', 'client-fixture', reportEvent), request('/events', 'client-fixture', reportEvent)]);
+    assert.ok(events.every(event => event.status === 204));
+    assert.equal((await pool.query("SELECT count(*)::int AS count FROM support_visit_activity WHERE user_id=$1 AND kind='first-report'", [reporter])).rows[0].count, 1);
+    assert.equal((await request('/users/activation?period=7', 'client-fixture')).status, 403);
+    await Promise.all([recordSignupSubmission(202), recordSignupSubmission(400), recordSignupSubmission(400)]);
+    const activation = await (await request('/users/activation?period=7', 'operator-fixture')).json() as {
+      registered: number; connected: number; openedReport: number;
+      submissions: Array<{ status: number; count: number }>;
+    };
+    assert.equal(activation.registered, 3);
+    assert.equal(activation.connected, 1);
+    assert.equal(activation.openedReport, 1);
+    assert.deepEqual(activation.submissions, [{ status: 202, count: 1 }, { status: 400, count: 2 }]);
+    assert.equal((await request('/users/health', 'client-fixture')).status, 403);
+    const timing = (section: string, milliseconds: number) => request('/page-speed', 'client-fixture', {
+      method: 'POST', body: JSON.stringify({ section, milliseconds }),
+    });
+    assert.equal((await timing('arbitrary-url', 100)).status, 400);
+    assert.equal((await timing('products', 1200)).status, 204);
+    assert.equal((await timing('products', 2800)).status, 204);
+    const health = await (await request('/users/health', 'operator-fixture')).json() as {
+      sources: Array<{ saved: number; completed: number; incomplete: number }>;
+      speed: Array<{ section: string; averageMs: number; samples: number; slow: number }>;
+    };
+    assert.deepEqual([health.sources[0].saved, health.sources[0].completed, health.sources[0].incomplete], [1, 3, 1]);
+    assert.deepEqual(health.speed, [{ section: 'products', averageMs: 2000, samples: 2, slow: 1 }]);
     const result = await (await request('/users?search=client&period=7', 'operator-fixture')).json() as {
       totals: unknown; users: Array<{ id: string; passwordHash?: string }>;
     };
@@ -156,6 +186,19 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     assert.deepEqual(engagement.sections.map(({ section, seconds }) => [section, seconds]), [['sales', 28], ['finance', 5]]);
     const person = await (await request('/users/engagement?period=7&user=' + reporter, 'operator-fixture')).json() as { total: number };
     assert.equal(person.total, 25);
+    const visitsPath = `/users/${reporter}/visits?period=7`;
+    assert.equal((await request(visitsPath, 'client-fixture')).status, 403);
+    assert.equal((await request('/events', 'client-fixture', { method: 'POST', body: JSON.stringify({ event: '/arbitrary/text' }) })).status, 400);
+    const savedEvent = { method: 'POST', body: JSON.stringify({ event: 'schedule-saved' }) };
+    assert.equal((await request('/events', 'client-fixture', savedEvent)).status, 204);
+    assert.equal((await request('/events', 'client-fixture', savedEvent)).status, 204);
+    const response = await request(visitsPath, 'operator-fixture');
+    assert.equal(response.status, 200);
+    const history = await response.json() as { visits: Array<{ seconds: number; sections: string[]; events: Array<{ kind: string }> }> };
+    assert.equal(history.visits.length, 1);
+    assert.equal(history.visits[0]?.seconds, 25);
+    assert.deepEqual(history.visits[0]?.sections, ['campaigns', 'dashboard', 'finance', 'sales']);
+    assert.deepEqual(history.visits[0]?.events.map(event => event.kind).sort(), ['first-report', 'schedule-saved']);
     const upload = (consent: boolean) => request('/screenshots', 'client-fixture', { method: 'POST', body: JSON.stringify({ section: 'Продажи', description: 'Ошибка в графике', screenshot: png, consent }) });
     assert.equal((await upload(false)).status, 400);
     const sent = await upload(true);
@@ -262,6 +305,16 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     assert.equal((await patch('client-fixture', { companyId: company, requestId: declinedId, decision: 'declined', resolution: 'Доступ пока не требуется.' })).status, 204);
     assert.equal((await requestsFor('outsider-fixture')).find(item => item.id === declinedId)?.status, 'declined');
     assert.equal((await currentAccess()).canSeeFinance, false);
+    const historyPath = editor + '-history';
+    const accessHistory = async (token: string) => {
+      const response = await request(historyPath, token);
+      assert.equal(response.status, 200);
+      return (await response.json() as { changes: Array<{ before: { canSeeFinance: boolean }; after: { canSeeFinance: boolean } }> }).changes;
+    };
+    assert.deepEqual((await accessHistory('outsider-fixture')).map(change => [change.before.canSeeFinance, change.after.canSeeFinance]),
+      [[true, false], [false, true]]);
+    assert.deepEqual(await accessHistory('client-fixture'), await accessHistory('outsider-fixture'));
+    assert.deepEqual(await accessHistory('operator-fixture'), []);
 
     await t.test('Ozon schedule persists the lead time and updates a saved plan', async () => {
       const read = async () => (await pool.query(`

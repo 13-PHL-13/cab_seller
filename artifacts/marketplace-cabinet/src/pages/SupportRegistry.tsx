@@ -1,5 +1,5 @@
 import SortableTable from "@/components/SortableTable";
-import { useEffect, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'wouter';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import DashboardChart, { Change } from '@/components/DashboardChart';
@@ -114,6 +114,52 @@ function duration(seconds: number) {
     counts.format(Math.floor(minutes / 60)) + ' ч' + (minutes % 60 ? ' ' + minutes % 60 + ' мин' : '');
 }
 
+function SupportActivation({ period, userId }: { period: string; userId?: string }) {
+  type Activation = { registered: number; confirmed: number; connected: number; openedReport: number; medianSeconds: number | null;
+    registeredAt: string | null; confirmedAt: string | null; connectedAt: string | null; openedAt: string | null;
+    submissions?: { status: number; count: number }[] };
+  const [data, setData] = useState<Activation>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const query = new URLSearchParams({ period, ...(userId ? { user: userId } : {}) });
+    void supportRequest<Activation>('/users/activation?' + query, { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setData(result); })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [period, userId]);
+  const steps = data && [
+    { title: 'Создали аккаунт', count: data.registered, at: data.registeredAt },
+    { title: 'Подтвердили почту', count: data.confirmed, at: data.confirmedAt },
+    { title: 'Подключили магазин', count: data.connected, at: data.connectedAt },
+    { title: 'Открыли график с заказами', count: data.openedReport, at: data.openedAt },
+  ];
+  return <section className="card support-card">
+    <h2>{userId ? 'Путь до первого отчёта' : 'Первые шаги пользователей'}</h2>
+    <p className="support-muted">{userId
+      ? 'Время сохранённых событий. Открытия графика учитываются с начала сбора статистики.'
+      : `Аккаунты, созданные за ${period} дн. Процент от всех в этой группе. График учитывается, когда хотя бы за один день есть подтверждённое число заказов.`}</p>
+    {failed && <p role="alert">Не удалось загрузить статистику первых шагов.</p>}
+    {!data && !failed && <p role="status">Загружаем первые шаги…</p>}
+    {data && <dl className="support-properties">{steps?.map(step => <Fragment key={step.title}>
+      <dt>{step.title}</dt>
+      <dd>{userId ? formatSupportDate(step.at) : <>{counts.format(step.count)}{data.registered > 0 && ' · ' +
+        hourFormat.format(100 * step.count / data.registered) + '%'}</>}</dd>
+    </Fragment>)}
+      {!userId && <><dt>Медианное время до графика</dt>
+        <dd>{data.medianSeconds === null ? 'Пока нет открытий' : duration(data.medianSeconds)}</dd></>}
+    </dl>}
+    {!!data?.submissions?.length && <details className="section-data-action">
+      <summary>Попытки отправки формы · {counts.format(data.submissions.reduce((sum, item) => sum + item.count, 0))}</summary>
+      <p className="support-muted">Отправки формы за {period} дн. по Екатеринбургу. Один человек может отправить форму несколько раз.</p>
+      <dl className="support-properties">{data.submissions.map(item => <Fragment key={item.status}>
+        <dt>{item.status === 202 ? 'Форма принята' : item.status === 400 ? 'Проверьте поля' :
+          item.status === 503 ? 'Письмо не отправлено' : 'Сбой' } · HTTP {item.status}</dt><dd>{counts.format(item.count)}</dd>
+      </Fragment>)}</dl>
+    </details>}
+  </section>;
+}
+
 function SupportEngagement({ period, userId }: { period: string; userId?: string }) {
   const [data, setData] = useState<Engagement>();
   const [error, setError] = useState(false);
@@ -198,17 +244,18 @@ export function SupportRegistry() {
   const [query, setQuery] = useState('');
   const [period, setPeriod] = useState('30');
   const [page, setPage] = useState(0);
+  const [today, setToday] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
     setData(null);
     setError('');
-    const params = new URLSearchParams({ search: query, period, page: String(page) });
+    const params = new URLSearchParams({ search: query, period, page: String(page), today: today ? '1' : '0' });
     supportRequest<Registry>(`/users?${params}`, { signal: controller.signal }).then(setData)
       .catch((failure: Error) => { if (!controller.signal.aborted) setError(failure.message); });
     return () => controller.abort();
-  }, [query, page, period]);
+  }, [query, page, period, today]);
 
   function find(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -217,7 +264,8 @@ export function SupportRegistry() {
   }
 
   return <div className="support-page">
-    <header className="support-heading"><h1>Пользователи</h1><Link href="/support" className="btn">К поддержке</Link></header>
+    <header className="support-heading"><h1>Пользователи</h1><Link href="/support/users/health" className="btn">Здоровье сервиса</Link>
+      <Link href="/support" className="btn">К поддержке</Link></header>
     <label className="support-engagement-period">Период сводки <select className="input" value={period} onChange={event => setPeriod(event.target.value)}>
       {periodOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
     </select></label>
@@ -233,8 +281,12 @@ export function SupportRegistry() {
     </div>
     <SupportActivity key={period} period={Number(period)} />
     <SupportEngagement key={period} period={period} />
+    <SupportActivation key={period} period={period} />
     <section className="card support-card">
       <div className="support-filters">
+        <label><input type="checkbox" checked={today} onChange={event => {
+          setToday(event.target.checked); setPage(0);
+        }} /> Вошли сегодня</label>
         <form onSubmit={find}><label>Поиск по email<input className="input" type="search" maxLength={254} value={search} onChange={event => setSearch(event.target.value)} /></label>
           <button className="btn">Найти</button>
           {query && <button className="btn" type="button" onClick={() => { setSearch(''); setQuery(''); setPage(0); }}>Сбросить</button>}
@@ -257,6 +309,114 @@ export function SupportRegistry() {
         </div>}
       </>}
     </section>
+  </div>;
+}
+
+const visitEventNames: Record<string, string> = {
+  'photo-ready': 'Подготовил фото для теста',
+  'photo-queued': 'Поставил тест фото в очередь',
+  'schedule-saved': 'Сохранил расписание',
+  'price-previewed': 'Проверил изменения цен',
+  'prices-submitted': 'Отправил цены на площадку',
+  'first-report': 'Открыл график с заказами',
+};
+
+function SupportVisits({ userId, period }: { userId: string; period: string }) {
+  type Visit = { startedAt: string; lastAt: string; seconds: number; sections: string[]; events: { kind: string; at: string }[] };
+  const [visits, setVisits] = useState<Visit[]>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    supportRequest<{ visits: Visit[] }>(`/users/${userId}/visits?period=${period}`, { signal: controller.signal })
+      .then(value => { if (!controller.signal.aborted) setVisits(value.visits); })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [userId, period]);
+  return <section className="card support-card">
+    <h2>История визитов</h2>
+    <p className="support-muted">Начало и последняя активность по данным посещений. После 30 минут перерыва начинается новый визит.</p>
+    {failed ? <p role="alert">Не удалось загрузить визиты.</p> : !visits ? <p role="status">Загружаем визиты…</p>
+      : !visits.length ? <p className="support-muted">За выбранный период визитов нет.</p>
+        : visits.map(visit => <details key={visit.startedAt} className="section-data-action">
+          <summary>{formatSupportDate(visit.startedAt)} — {formatSupportDate(visit.lastAt)} · {Math.round(visit.seconds / 60)} мин. активности</summary>
+          <p>{visit.sections.map(section => sectionNames[section] ?? section).join(' · ')}</p>
+          {visit.events.length > 0 && <ul className="support-history">{visit.events.map(event =>
+            <li key={event.kind + event.at}><span>{visitEventNames[event.kind] ?? event.kind}</span>
+              <time dateTime={event.at}>{formatSupportDate(event.at)}</time></li>)}</ul>}
+        </details>)}
+  </section>;
+}
+
+export function SupportHealth() {
+  type Source = { storeId: number; storeName: string; marketplace: string; kind: string; issues: number; saved: number;
+    lastResult: string | null; nextAttempt: string | null; completed: number | null; incomplete: number | null };
+  type Health = { checkedAt: string; queue: { queued: number; running: number; waiting: number; blocked: number;
+    due: number; oldestDue: string | null }; sources: Source[];
+    speed: { section: string; samples: number; slow: number; averageMs: number }[] };
+  const [data, setData] = useState<Health>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    const refresh = () => {
+      if (document.hidden) return;
+      void supportRequest<Health>('/users/health', { signal: controller.signal })
+        .then(result => { if (!controller.signal.aborted) { setData(result); setError(''); } })
+        .catch(reason => { if (!controller.signal.aborted) setError(reason.message); });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 60_000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, []);
+  return <div className="support-page">
+    <header className="support-heading"><h1>Здоровье сервиса</h1><Link href="/support/users" className="btn">К пользователям</Link></header>
+    {error && <p role="alert" className="support-error">{error}</p>}
+    {!data && !error && <p role="status">Проверяем очередь…</p>}
+    {data && <>
+      <section className="card support-card">
+        <h2>Очередь загрузок</h2>
+        <dl className="support-properties">
+          <dt>В очереди</dt><dd>{data.queue.queued}</dd>
+          <dt>В работе</dt><dd>{data.queue.running}</dd>
+          <dt>Ожидают повтора</dt><dd>{data.queue.waiting}</dd>
+          <dt>Требуют проверки</dt><dd>{data.queue.blocked}</dd>
+          <dt>Уже пора выполнить</dt><dd>{data.queue.due}</dd>
+          <dt>Дольше всего в ожидании</dt>
+          <dd>{data.queue.oldestDue ? duration(Math.max(0, (Date.parse(data.checkedAt) - Date.parse(data.queue.oldestDue)) / 1000)) : 'Без задержек'}</dd>
+        </dl>
+        <p className="support-muted">Проверено {formatSupportDate(data.checkedAt)}</p>
+      </section>
+      <section className="card support-card">
+        <h2>Источники по магазинам</h2>
+        <p className="support-muted">Доля завершённых загрузок за 7 дней по Москве. Паузы из-за лимитов и ограничений подписки в расчёт не входят.</p>
+        <SortableTable label="Источники данных магазинов" rows={data.sources} rowKey={source => source.storeId + ':' + source.kind}
+          columns={[
+            { key: 'shop', title: 'Магазин', value: source => (source.marketplace === 'ozon' ? 'Ozon' : 'ВБ') + ' · ' + source.storeName },
+            { key: 'kind', title: 'Источник', value: source => sectionNames[source.kind] ?? source.kind },
+            { key: 'issues', title: 'С проблемой', value: source => source.issues, numeric: true },
+            { key: 'saved', title: 'С выгрузкой', value: source => source.saved, numeric: true },
+            { key: 'completed', title: 'Успешно за 7 дней', value: source => source.completed === null ? null : source.completed / (source.completed + (source.incomplete ?? 0)),
+              numeric: true, render: source => {
+                const total = (source.completed ?? 0) + (source.incomplete ?? 0);
+                return total ? `${Math.round(100 * (source.completed ?? 0) / total)}% · ${source.completed} из ${total}` : 'Пока нет попыток';
+              } },
+            { key: 'updated', title: 'Последний результат', value: source => source.lastResult, render: source => formatSupportDate(source.lastResult) },
+            { key: 'next', title: 'Следующий повтор', value: source => source.nextAttempt, render: source => formatSupportDate(source.nextAttempt) },
+          ]} />
+        <Link className="btn btn-card-action" href="/settings/integrations">Открыть журнал текущей компании →</Link>
+      </section>
+      <section className="card support-card">
+        <h2>Скорость открытия разделов</h2>
+        <p className="support-muted">За 7 дней. Время от перехода до появления интерфейса. Загрузка данных площадок измеряется в очереди выше.</p>
+        {data.speed?.length ? <SortableTable label="Скорость открытия разделов" rows={data.speed} rowKey={row => row.section} columns={[
+          { key: 'section', title: 'Раздел', value: row => sectionNames[row.section] ?? row.section },
+          { key: 'count', title: 'Замеров', numeric: true, value: row => row.samples },
+          { key: 'average', title: 'В среднем', numeric: true, value: row => row.averageMs,
+            render: row => counts.format(row.averageMs) + ' мс' },
+          { key: 'slow', title: 'Дольше 2 секунд', numeric: true, value: row => row.slow / row.samples,
+            render: row => hourFormat.format(100 * row.slow / row.samples) + '% · ' + row.slow + ' из ' + row.samples },
+        ]} /> : <p className="support-muted">Замеры появятся после открытия разделов пользователями.</p>}
+      </section>
+    </>}
   </div>;
 }
 
@@ -326,6 +486,8 @@ export function SupportUserPage({ userId }: { userId: string }) {
         {periodOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select></label>
       <SupportEngagement key={period} period={period} userId={userId} />
+      <SupportVisits key={userId + ':' + period} userId={userId} period={period} />
+      <SupportActivation key={userId + ':' + period} userId={userId} period={period} />
       <section className="card support-card"><h2>Подключения магазинов</h2>
         {data.connections.length === 0 ? <p className="support-muted">Доступных магазинов нет.</p> :
           <SortableTable label="Подключения магазинов" rows={data.connections} rowKey={item => item.id}

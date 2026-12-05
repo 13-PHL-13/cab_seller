@@ -38,6 +38,7 @@ type ActionDetail = {
 };
 type ActionProduct = {
   id: string; name: string | null; sku: string | null; inAction: boolean; price: number | null; limit: number | null; minimum: string | null;
+  currentPrice?: number | null; recommendedStock?: number | null; quarantined?: boolean;
   placementAmount?: number | null; boost?: number | null; minBoost?: number | null; maxBoost?: number | null;
   stock?: number | null; minStock?: number | null; commands?: Array<"price" | "add" | "remove">;
   addMode?: string; minElastic?: number | null; maxElastic?: number | null;
@@ -514,6 +515,19 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
   const [allExpanded, setAllExpanded] = useState(false);
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const isOzon = shop.marketplace === "ozon";
+  const listKey = 'navigator-campaigns:' + shop.id;
+  const [query, setQuery] = useState(() => sessionStorage.getItem(listKey + ':query') ?? '');
+  const [scheduledOnly, setScheduledOnly] = useState(() => sessionStorage.getItem(listKey + ':scheduled') === '1');
+  const restored = useRef(false);
+  useEffect(() => {
+    if (restored.current || !shop.campaigns.length) return;
+    restored.current = true;
+    const top = Number(sessionStorage.getItem(listKey + ':scroll'));
+    if (!(top > 0)) return;
+    const frame = requestAnimationFrame(() => window.scrollTo(0, top));
+    return () => cancelAnimationFrame(frame);
+  }, [listKey, shop.campaigns.length]);
+  const remember = () => sessionStorage.setItem(listKey + ':scroll', String(window.scrollY));
   const renderCampaign = (campaign: Campaign) => {
     const open = overrides[campaign.id] ?? allExpanded;
     const current = shop.days.filter(day => day.id === campaign.id);
@@ -533,7 +547,7 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
     const rows = [["orders", "Заказы"], ...(finance ? [["amount", "Сумма заказов"], ["expense", "Расходы"], ["drr", "ДРР"]] : [])] as [keyof typeof values, string][];
     return <article className="card campaign-overview" key={campaign.id}>
         <div className="card-head">
-          <h3>{campaign.name}</h3>
+          <h3>{isOzonUntitledCampaign(campaign) ? "Кампания #" + campaign.id : campaign.name}</h3>
           <div className="campaign-statuses">
             <span>{states[campaign.status] ?? "Статус " + campaign.status}</span>
             {campaign.scheduleEnabled && <span className="campaign-schedule-badge">Показы по времени</span>}
@@ -549,7 +563,8 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
           onClick={() => setOverrides((state) => ({ ...state, [campaign.id]: !open }))}>{open ? "Свернуть графики" : "Развернуть графики"}</button>
         {open && <CampaignDetails shop={shop} previous={previous} campaign={campaign} full={false} embedded
           finance={finance} dates={dates} previousDates={previousDates} period={period} />}
-        <Link className="btn btn-card-action" href={promotionLink(`/promotion/campaigns/${shop.id}/${campaign.id}`, period)}>Открыть настройки кампании →</Link>
+        <Link className="btn btn-card-action" href={promotionLink(`/promotion/campaigns/${shop.id}/${campaign.id}`, period)}
+          onClick={remember}>Открыть настройки кампании →</Link>
       </article>;
   };
   const renderTypes = (campaigns: Campaign[]) => {
@@ -567,14 +582,32 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
     </section>);
   };
   if (!shop.campaigns.length) return <p>Нет доступных кампаний.</p>;
-  const archived = shop.campaigns.filter(isPastCampaign);
-  const active = shop.campaigns.filter(campaign => !isPastCampaign(campaign));
+  const search = query.trim().toLocaleLowerCase("ru-RU");
+  const matching = shop.campaigns.filter(campaign => (!scheduledOnly || campaign.scheduleEnabled)
+    && (!search || [campaign.name, campaign.id, ...(campaign.details?.items ?? []).flatMap(item => [item.sellerSku ?? "", item.id])]
+      .some(value => value.toLocaleLowerCase("ru-RU").includes(search))));
+  const archived = matching.filter(isPastCampaign);
+  const active = matching.filter(campaign => !isPastCampaign(campaign));
   const userCampaigns = active.filter(campaign => !isOzonReferralCampaign(campaign) && !isOzonUntitledCampaign(campaign))
     .sort((first, second) => campaignOrder(first) - campaignOrder(second));
   const referralCampaigns = active.filter(isOzonReferralCampaign);
   const untitledCampaigns = active.filter(campaign => !isOzonReferralCampaign(campaign) && isOzonUntitledCampaign(campaign));
 
   return <>
+    <div className="header-actions">
+      <label>Найти кампанию<input className="input" type="search" value={query} placeholder="Название, ID или известный артикул"
+        onChange={event => {
+          setQuery(event.target.value);
+          sessionStorage.setItem(listKey + ':query', event.target.value);
+          sessionStorage.removeItem(listKey + ':scroll');
+        }} /></label>
+      <label><input type="checkbox" checked={scheduledOnly} onChange={event => {
+        setScheduledOnly(event.target.checked);
+        sessionStorage.setItem(listKey + ':scheduled', event.target.checked ? '1' : '0');
+        sessionStorage.removeItem(listKey + ':scroll');
+      }} /> Только с расписанием</label>
+    </div>
+    {!matching.length && <p className="card-sub">По этому фильтру кампаний нет.</p>}
     <button className="btn btn-outline section-data-collapse" aria-expanded={allExpanded}
       onClick={() => { setAllExpanded(value => !value); setOverrides({}); }}>{allExpanded ? "Свернуть всё" : "Развернуть всё"}</button>
     {isOzon ? <>
@@ -657,6 +690,7 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const picker = useRef<HTMLDialogElement>(null);
+  const batchPicker = useRef<HTMLDialogElement>(null);
   const [candidate, setCandidate] = useState("");
   const [query, setQuery] = useState("");
   const shopId = shop.id;
@@ -678,20 +712,27 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
     return () => { active = false; window.clearTimeout(timer); };
   }, [shopId, basePath, period, refreshKey]);
   if (error) return <p role="alert">{error}</p>;
-  if (!details || details.nextAttemptAt) return <p role="status">Товары акции загружаются в фоне.</p>;
+  if (!details || (details.nextAttemptAt && !details.products.length)) return <p role="status">Товары акции загружаются в фоне.</p>;
   const products = [...details.products].sort((a, b) => (b.placementAmount ?? 0) - (a.placementAmount ?? 0));
   const canManage = products.some(product => product.commands?.some(command => command !== "add"));
   const candidates = products.filter(product => !product.inAction && product.commands?.includes("add"));
   const currentCandidate = candidates.find(product => product.id === candidate);
   const commandUrl = basePath + "/command?" + new URLSearchParams({ storeId: String(shop.id) });
+  const canBatch = !details.voucher && candidates.length > 1;
   const showBoost = !wb && products.some(product => product.boost != null || product.minBoost != null || product.maxBoost != null);
   return <>
-    {details.sync?.stale && <p role="status" className="card-sub">Показан сохранённый список. Действия появятся после обновления.</p>}
+    {(details.sync?.stale || details.nextAttemptAt) && <p role="status" className="card-sub">Показан сохранённый список. Действия появятся после обновления.</p>}
     {wb && products.length > 0 && <p className="card-sub">Календарь ВБ принимает добавление товаров по условиям акции. Цену продавца можно менять в разделе «Цены».</p>}
     {details.errors.map(item => <p className="card-sub" key={String(item.inAction)}>{item.inAction === undefined ? "" : item.inAction ? "Участвуют · " : "Можно добавить · "}{item.detail}</p>)}
     {candidates.length > 0 && <button className="btn btn-card-action" type="button" onClick={() => {
       setQuery(""); setCandidate(""); picker.current?.showModal();
     }}>Добавить товары</button>}
+    {canBatch && <button className="btn btn-outline" type="button" onClick={() => batchPicker.current?.showModal()}>
+      Добавить сразу несколько товаров
+    </button>}
+    {canBatch && <ActionBatchPicker dialog={batchPicker} shop={shop} products={candidates}
+      url={basePath + "/batch-add?" + new URLSearchParams({ storeId: String(shop.id) })}
+      onSaved={() => setRefreshKey(key => key + 1)} />}
     <dialog ref={picker} className="campaign-picker" aria-label="Добавить товары в акцию">
       <h3>Товары, подходящие для акции</h3>
       <input type="search" className="input" aria-label="Поиск товара для акции" placeholder="Название или артикул" value={query} onChange={event => setQuery(event.target.value)} />
@@ -713,12 +754,17 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
         { key: "sku", title: "Артикул", value: product => product.sku },
         { key: "participation", title: "Участие", value: product => product.inAction ? "Участвует" : "Можно добавить",
           render: product => <>{product.inAction ? "Участвует" : "Можно добавить"}
+            {product.quarantined && <p className="card-sub">Ozon указал карантин товара</p>}
             {/AUTO/i.test(product.addMode ?? "") && <p className="card-sub">{product.inAction ? "Автодобавлен" : "Автодобавление"}</p>}</> },
         { key: "otherActions", title: "Другие акции", value: product => product.otherActions?.map(action => action.name).join(", "),
           render: product => product.otherActions?.length ? <ul className="action-product-links">{product.otherActions.map(action => <li key={action.id}>
             <Link href={promotionLink("/promotion/actions/" + shop.id + "/" + action.id, period === "previous" ? "previous" : "current")}>{action.name}</Link>
           </li>)}</ul> : details.otherActionsComplete ? "Нет участия" : details.otherActionsWaiting ? "Участие уточняется" : "Данные неполные" },
         ...(finance ? [
+          ...(!wb && products.some(product => product.currentPrice != null) ? [{
+            key: "current", title: "Текущая цена Ozon", value: (product: ActionProduct) => product.currentPrice, numeric: true,
+            render: (product: ActionProduct) => money(product.currentPrice ?? null),
+          }] : []),
           { key: "price", title: wb ? "Цена по акции" : "Предельная цена Ozon", value: (product: ActionProduct) => product.price, numeric: true,
             render: (product: ActionProduct) => money(product.price && product.price > 0 ? product.price : null) },
           { key: "limit", title: "Порог акции", value: (product: ActionProduct) => product.limit, numeric: true,
@@ -733,6 +779,12 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
                 </p>}</>;
             } },
         ] : []),
+        ...(!wb && products.some(product => product.stock != null || product.minStock != null || product.recommendedStock != null) ? [{
+          key: "stock", title: "Остаток для акции", value: (product: ActionProduct) => product.stock, numeric: true,
+          render: (product: ActionProduct) => <>{product.stock == null ? '—' : quantity(product.stock) + ' шт.'}
+            {product.minStock != null && <p className="card-sub">Минимум · {quantity(product.minStock)} шт.</p>}
+            {product.recommendedStock != null && <p className="card-sub">Рекомендация Ozon · {quantity(product.recommendedStock)} шт.</p>}</>,
+        }] : []),
         ...(showBoost ? [{ key: "boost", title: "Бустинг Ozon", value: (product: ActionProduct) => product.boost, numeric: true,
           render: (product: ActionProduct) => <>{product.boost == null ? "—" : quantity(product.boost) + "%"}
             {product.minBoost != null && product.maxBoost != null && <small className="card-sub"> · {quantity(product.minBoost)}–{quantity(product.maxBoost)}%</small>}
@@ -744,6 +796,72 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
             url={commandUrl} onSaved={() => setRefreshKey(key => key + 1)} /> }] : []),
       ]} />}
   </>;
+}
+
+function ActionBatchPicker({ dialog, shop, products, url, onSaved }: {
+  dialog: { current: HTMLDialogElement | null }; shop: Shop; products: ActionProduct[]; url: string; onSaved: () => void;
+}) {
+  const wb = shop.marketplace === "wildberries";
+  const [selected, setSelected] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
+  const [review, setReview] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [receipts, setReceipts] = useState<Record<string, string>>({});
+  const chosen = products.filter(item => selected.includes(item.id));
+  const actionPrice = (item: ActionProduct) => wb ? item.limit : item.limit && Math.min(item.limit, item.price && item.price > 0 ? item.price : item.limit);
+  const threshold = (item: ActionProduct) => Math.round(Number(item.minimum) * 100) / 100;
+  const blocked = chosen.some(item => actionPrice(item) == null || actionPrice(item)! <= 0 || actionPrice(item)! < threshold(item));
+  async function confirm() {
+    if (!review || !chosen.length || blocked || busy || Object.keys(receipts).length > 0) return;
+    setError(""); setBusy(true);
+    try {
+      const result = await workspaceRequest<{ receipts: { productId: string; accepted: boolean; rejected?: string; uploadId?: string }[] }>(url, {
+        method: "POST", body: JSON.stringify({ confirmed: true, items: chosen.map(item => ({
+          productId: item.id, ...(wb ? {} : { price: actionPrice(item)!.toFixed(2) }),
+        })) }),
+      });
+      setReceipts(Object.fromEntries(result.receipts.map(item => [item.productId, item.accepted ?
+        item.uploadId ? "ВБ принял задачу № " + item.uploadId : "Ozon подтвердил изменение" :
+        item.rejected ?? "Результат неизвестен. Проверьте участие перед повтором."])));
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Не удалось подтвердить результат."); }
+    finally { setBusy(false); }
+  }
+  function close() {
+    const submitted = Object.keys(receipts).length > 0 || Boolean(error);
+    setSelected([]); setReview(false); setReceipts({}); setQuery(""); setError("");
+    if (submitted) onSaved();
+  }
+  return <dialog ref={dialog} className="campaign-picker" aria-label="Добавить несколько товаров в акцию"
+    onClose={close} onCancel={event => { if (busy) event.preventDefault(); }}>
+    <h3>{review ? "Проверьте цены перед добавлением" : "Добавить несколько товаров"}</h3>
+    <p className="card-sub">{shopLabel(shop)} · выбрано {selected.length} из 20</p>
+    {review ? <ul>{chosen.map(item => <li key={item.id}>
+      <strong>{item.name || item.sku || item.id}</strong>
+      <p>Сейчас {money(item.price)} → в акции {money(actionPrice(item))} · Наш минимум {money(Number(item.minimum) || null)}</p>
+      {actionPrice(item) == null || actionPrice(item)! < threshold(item) ? <p role="alert">Цена ниже минимума или неизвестна.</p> : null}
+      {receipts[item.id] && <p role="status">{receipts[item.id]}</p>}
+    </li>)}</ul> : <>
+      <input type="search" className="input" aria-label="Найти товар в акции" value={query} onChange={event => setQuery(event.target.value)} />
+      <ul>{products.filter(item => [item.name, item.sku, item.id].join(" ").toLowerCase().includes(query.trim().toLowerCase()))
+        .map(item => <li key={item.id}><label><input type="checkbox" checked={selected.includes(item.id)}
+          disabled={!selected.includes(item.id) && selected.length >= 20}
+          onChange={event => setSelected(event.target.checked ? [...selected, item.id] : selected.filter(id => id !== item.id))} />
+          {[item.name, item.sku, item.id].filter(Boolean).join(" · ")}
+        </label></li>)}</ul>
+    </>}
+    {error && <p role="alert">{error}</p>}
+    <div className="header-actions">
+      {!review ? <button type="button" className="btn btn-primary" disabled={!chosen.length} onClick={() => setReview(true)}>Проверить выбранные товары</button>
+        : Object.keys(receipts).length === 0 && <>
+          <button type="button" className="btn btn-outline" disabled={busy || Boolean(error)} onClick={() => setReview(false)}>Назад</button>
+          <button type="button" className="btn btn-primary" disabled={busy || blocked || Boolean(error)} onClick={() => void confirm()}>
+            {busy ? "Ждём ответ площадки…" : "Подтвердить добавление"}
+          </button>
+        </>}
+      <button type="button" className="btn btn-outline" disabled={busy} onClick={() => dialog.current?.close()}>Закрыть</button>
+    </div>
+  </dialog>;
 }
 
 export default function Promotion({ view = "overview", storeId, campaignId, actionId }: { view?: View; storeId?: string; campaignId?: string; actionId?: string }) {
@@ -824,6 +942,10 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     {view === "overview" && data && SECTIONS.map(([id, label, graphTitle]) => {
       const actionShops = id === "actions" ? shops.filter(shop => shop.actions.length > 0 || (shop.sync && !shop.errors.some(note => note.startsWith("Акции")))) : [];
       return <article className="card" id={"promotion-" + id} key={id}><h2>{label}</h2>
+        {id === "campaigns" && shops.length > 0 && <nav className="header-actions" aria-label="Кампании магазинов">
+          {shops.map(shop => <Link className="btn btn-outline" key={shop.id}
+            href={promotionLink(`/promotion/campaigns/${shop.id}`, period)}>{shopLabel(shop)}</Link>)}
+        </nav>}
         {id === "search" ? shops.map(shop => <div key={shop.id}><p className="card-sub">{shopLabel(shop)}</p>{impressions(shop)}</div>)
           : id === "campaigns" && overviewOrders ? <>
             {overviewOrders.dates.length > 0 && overviewOrders.dates.length < dates.length && <p className="card-sub">Показаны данные за {overviewOrders.dates[0].slice(5).split("-").reverse().join(".")} — {overviewOrders.dates.at(-1)?.slice(5).split("-").reverse().join(".")}. Последние дни ещё загружаются.</p>}

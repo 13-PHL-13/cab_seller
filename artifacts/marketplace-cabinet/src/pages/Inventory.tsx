@@ -199,19 +199,34 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
   overview?: 'stock' | 'supplies' }) {
   const [limit, setLimit] = useState(30);
   const [revision, setRevision] = useState(0);
+  const [actionsOnly, setActionsOnly] = useState(false);
   const [editing, setEditing] = useState<{ shop: Shop; row: Row }>();
   const result = useInventory(source, store, revision);
   const { workspace } = useCollaboration();
   const editable = source === 'seller-stock' && (workspace?.role === 'owner' || workspace?.role === 'admin');
   const { title, columns } = reports[source]!;
+  const returns = source === 'ozon-pvz-returns' || source === 'wb-pvz-returns';
+  const canFilterActions = !overview && (source === 'supplies' || returns);
+  const needsAction = (row: Row) => returns || row.stage === 'action';
+  const nextAction = (row: Row) => {
+    if (!needsAction(row)) return null;
+    if (returns) return row.deadline ? 'Забрать до ' + formatField(row.deadline) : 'Открыть данные для получения';
+    return row.deadline ? 'Проверить поставку до ' + formatField(row.deadline) : 'Открыть поставку и проверить следующий шаг';
+  };
   return <div className="section-data-action">
     <h3>{overview === 'stock' ? 'Что заканчивается по данным Ozon' : overview === 'supplies' ? 'Поставки к действию' : title}</h3>
+    {canFilterActions && <label className="form-field">
+      <span>Какие строки показать</span>
+      <select value={actionsOnly ? 'action' : 'all'} onChange={event => { setActionsOnly(event.target.value === 'action'); setLimit(30); }}>
+        <option value="all">Все записи</option><option value="action">Требует действия</option>
+      </select>
+    </label>}
     {!result && <p role="status">Загружаем отчёт…</p>}
     {result?.error && <p role="status">{result.error}</p>}
     {result?.data?.from && <p className="card-sub">{result.data.from} — {result.data.to}</p>}
     {result?.data?.shops.length === 0 && <p className="card-sub">Доступных магазинов для этого отчёта нет.</p>}
     {result?.data?.shops.filter(shop => overview !== 'stock' || shop.marketplace === 'ozon').map(shop => {
-      const rows = shop.rows?.filter(row => (overview !== 'supplies' || row.stage === 'action')
+      const rows = shop.rows?.filter(row => (overview !== 'supplies' && !actionsOnly || needsAction(row))
         && (overview !== 'stock' || (typeof row.days === 'number' && row.days >= 0 && row.days <= 14 && Number(row.demand) > 0)));
       const visibleColumns = columns.filter(([key]) => rows?.some(row => row[key] != null && row[key] !== ''));
       const showSupplyLink = source === 'supplies' && rows?.some(row => Boolean(row.detailId));
@@ -229,6 +244,8 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
         {rows && rows.length > 0 && <SortableTable label={title + ' · ' + shop.name} rows={rows} sticky={!overview && visibleColumns.length > 5}
           rowKey={row => rows.indexOf(row)} limit={overview ? 5 : limit}
           columns={[
+            ...(canFilterActions || overview === 'supplies' ? [{ key: 'next-action', title: 'Что сделать', sortable: false,
+              value: (row: Row) => nextAction(row), render: (row: Row) => nextAction(row) ?? '—' }] : []),
             ...visibleColumns.map(([key, name]): SortColumn<Row> => ({
               key, title: name, numeric: rows.some(row => typeof row[key] === 'number'),
               value: row => row[key] as string | number | null, render: row => formatField(row[key]),
@@ -250,8 +267,35 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
   </div>;
 }
 
+type ReplenishmentDraftItem = { key: string; shop: string; title: string; quantity: number };
+
+function useReplenishmentDraft() {
+  const [items, setItems] = useState<ReplenishmentDraftItem[]>([]);
+  return {
+    items,
+    pick(item: ReplenishmentDraftItem, checked: boolean) {
+      setItems(current => checked ? [...current.filter(entry => entry.key !== item.key), item]
+        : current.filter(entry => entry.key !== item.key));
+    },
+    remove(key: string) { setItems(current => current.filter(entry => entry.key !== key)); },
+  };
+}
+
+function ReplenishmentDraft({ draft }: { draft: ReturnType<typeof useReplenishmentDraft> }) {
+  if (draft.items.length === 0) return null;
+  return <section className="card">
+    <h4>Список к пополнению · {draft.items.length} поз.</h4>
+    <p className="card-sub">Внутренний черновик. Для оформления поставки используйте действие нужного магазина.</p>
+    <ul>{draft.items.map(item => <li key={item.key} className="header-actions">
+      <span>{item.shop} · {item.title} · <strong>{formatField(item.quantity)} шт.</strong></span>
+      <button className="btn btn-outline btn-sm" type="button" onClick={() => draft.remove(item.key)}>Убрать</button>
+    </li>)}</ul>
+  </section>;
+}
+
 function WbReplenishment({ store, article }: { store: string; article?: string }) {
   const result = useInventory('wb-stock-summary', store, 0);
+  const draft = useReplenishmentDraft();
   const [horizon, setHorizon] = useState('14');
   const [buffer, setBuffer] = useState('7');
   const days = Number(horizon) + Number(buffer);
@@ -275,7 +319,7 @@ function WbReplenishment({ store, article }: { store: string; article?: string }
         const acceptance = shop.acceptance ? shop.acceptance[String(row.article)] ?? 0 : null;
         const need = Math.max(0, Math.ceil(row.sold * days / 28) - row.available - (acceptance ?? 0));
         return need ? [{ article: String(row.article ?? ''), title: String(row.title ?? ''), available: row.available, daily, acceptance, need }] : [];
-      }).sort((a, b) => b.need - a.need);
+      }).sort((a, b) => a.available / a.daily - b.available / b.daily || b.need - a.need);
       return <section key={shop.id} className="section-data-action">
         <h4>ВБ · {shop.name}</h4>
         {shop.error && <p role="status">{shop.error}</p>}
@@ -289,16 +333,24 @@ function WbReplenishment({ store, article }: { store: string; article?: string }
           { key: 'available', title: 'Доступно, шт.', numeric: true, value: row => row.available },
           { key: 'acceptance', title: 'На приёмке, шт.', numeric: true, value: row => row.acceptance },
           { key: 'daily', title: 'Выкупов в день', numeric: true, value: row => row.daily, render: row => formatField(row.daily) },
+          { key: 'days', title: 'Запаса, дн.', numeric: true, value: row => row.available / row.daily, render: row => formatField(row.available / row.daily) },
           { key: 'need', title: 'Пополнить, шт.', numeric: true, value: row => row.need },
+          { key: 'pick', title: 'В список', sortable: false, value: () => null, render: row => {
+            const item = { key: shop.id + ':' + row.article, shop: 'ВБ · ' + shop.name, title: row.title || row.article, quantity: row.need };
+            return <input type="checkbox" aria-label={'Добавить в список · ' + (row.title || row.article)}
+              checked={draft.items.some(entry => entry.key === item.key)} onChange={event => draft.pick(item, event.target.checked)} />;
+          } },
         ]} />}
         {shop.rows && !rows.length && <p>{valid ? 'По доступным данным потребность в пополнении не выявлена.' : 'Проверьте количество дней.'}</p>}
       </section>;
     })}
+    <ReplenishmentDraft draft={draft} />
   </div>;
 }
 
 function FboReplenishment({ store, region, article }: { store: string; region?: string; article?: string }) {
   const result = useInventory('platform-stock', store, 0);
+  const draft = useReplenishmentDraft();
   const { workspace } = useCollaboration();
   const canDraft = workspace?.role === 'owner' || workspace?.role === 'admin';
   const [draftProposal, setDraftProposal] = useState<{ shop: Shop; row: Replenishment }>();
@@ -324,7 +376,8 @@ function FboReplenishment({ store, region, article }: { store: string; region?: 
     {shops?.length === 0 && <p>Для расчёта выберите подключённый магазин Ozon.</p>}
     {valid && shops?.map(shop => {
       const available = shop.rows?.filter(row => match(row.region, region) && match(row.article, article));
-      const suggestions = available ? replenishment(available, days) : [];
+      const suggestions = available ? replenishment(available, days)
+        .sort((a, b) => a.available / a.demand - b.available / b.demand || b.quantity - a.quantity) : [];
       return <div className="section-data-action" key={shop.id}>
         <h4>Ozon · {shop.name}</h4>
         {shop.error && <p role="status">{shop.error}</p>}
@@ -336,8 +389,16 @@ function FboReplenishment({ store, region, article }: { store: string; region?: 
             { key: 'region', title: 'Кластер', value: row => row.region },
             { key: 'demand', title: 'Продаж в день', value: row => row.demand, numeric: true, render: row => formatField(row.demand) },
             { key: 'available', title: 'Доступно, шт.', value: row => row.available, numeric: true, render: row => formatField(row.available) },
+            { key: 'days', title: 'Запаса, дн.', value: row => row.available / row.demand, numeric: true,
+              render: row => formatField(row.available / row.demand) },
             { key: 'transit', title: 'В пути, шт.', value: row => row.transit, numeric: true, render: row => formatField(row.transit) },
             { key: 'quantity', title: 'Пополнить, шт.', value: row => row.quantity, numeric: true, render: row => <strong>{formatField(row.quantity)}</strong> },
+            { key: 'pick', title: 'В список', sortable: false, value: () => null, render: row => {
+              const item = { key: shop.id + ':' + row.article + ':' + row.region, shop: 'Ozon · ' + shop.name + ' · ' + row.region,
+                title: row.title || row.article, quantity: row.quantity };
+              return <input type="checkbox" aria-label={'Добавить в список · ' + (row.title || row.article) + ' · ' + row.region}
+                checked={draft.items.some(entry => entry.key === item.key)} onChange={event => draft.pick(item, event.target.checked)} />;
+            } },
             ...(canDraft ? [{ key: 'draft', title: 'Поставка', sortable: false, value: () => null, render: (row: Replenishment) =>
               row.sku > 0 && Number.isSafeInteger(row.sku) && row.clusterId > 0 && Number.isSafeInteger(row.clusterId) &&
               <button type="button" className="btn btn-outline" onClick={() => setDraftProposal({ shop, row })}>Подготовить черновик</button> }] : []),
@@ -346,6 +407,7 @@ function FboReplenishment({ store, region, article }: { store: string; region?: 
         {suggestions.length > limit && <button className="btn btn-card-action" type="button" onClick={() => setLimit(current => current + 30)}>Показать ещё</button>}
       </div>;
     })}
+    <ReplenishmentDraft draft={draft} />
     {draftProposal && <OzonDirectDraft store={draftProposal.shop} proposal={draftProposal.row} onClose={() => setDraftProposal(undefined)} />}
   </div>;
 }

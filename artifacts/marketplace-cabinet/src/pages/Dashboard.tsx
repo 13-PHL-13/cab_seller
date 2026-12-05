@@ -19,7 +19,7 @@ import { getDashboardWindow } from "@/lib/dashboard-api";
 import SalesDetails from "./SalesDetails";
 import SalesAttention from "./SalesAttention";
 import {completedFinanceWindows,financeComparisonBaseline} from '@/lib/finance-comparison';
-import {alignedFinanceResult,financeMarginForRange,financeMetric,shopExpenseComparison,sumAmounts,type FinanceOverview} from '@/lib/finance-overview';
+import {alignedFinanceResult,financeMarginForRange,financeMetric,shopExpenseComparison,shopRevenueAndSpend,sumAmounts,type FinanceOverview} from '@/lib/finance-overview';
 import {
   completeSum,
   change,
@@ -50,6 +50,7 @@ import DashboardChart, {
   type ChartSeries,
 } from "@/components/DashboardChart";
 import { storeFinanceBars } from "@/lib/store-finance-model";
+import { trackSupportAction } from "@/lib/support-engagement";
 import "./dashboard-prototype.css";
 const platformName = (platform: string) =>
   platform === "ozon" ? "Ozon" : "ВБ";
@@ -535,6 +536,14 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     dates = calendarDays(chosen.from, chosen.to);
   const wbStores = selected.filter((item) => item.marketplace === "wildberries");
   const currentWindow = windows[period];
+  const recordedReport = useRef(false);
+  const hasOrderHistory = currentWindow?.stores.some(entry =>
+    entry.data?.daily.some(point => point.orders != null)) ?? false;
+  useEffect(() => {
+    if (view !== "dashboard" || !hasOrderHistory || recordedReport.current) return;
+    recordedReport.current = true;
+    trackSupportAction("first-report");
+  }, [view, hasOrderHistory]);
   const coverage = selected.map((item) => {
     const data = currentWindow?.stores.find((entry) => entry.id === item.id)?.data;
     const byDate = new Map(data?.daily.map((point) => [point.date, point]));
@@ -699,6 +708,8 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         stores: selected.map((s) => s.storeName).join(", "),
         period: datesLabel(chosen),
         data: chosen.stores,
+        sourceUpdatedAt: selected.map(item => chosen.syncByStore?.[item.id]?.updatedAt)
+          .filter((value): value is string => Boolean(value)).sort()[0],
         coverage: keys.map(key=>({metric:key,excluded:metricCoverage(selected,chosen,key).excluded})),
         finances: canFinance ? totals : undefined,
         missingValues: "null означает отсутствие данных",
@@ -941,6 +952,10 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         }
         current={currentPoints}
         currentDay={today}
+        dayReportHref={kind === "orders" ? (day: string) => "/sales/report/orders?" + new URLSearchParams({
+          from: day, to: day, platform: own.length > 0 && own.every(shop => shop.marketplace === own[0].marketplace) ? own[0].marketplace : "all",
+          ...(own.length === 1 ? { store: String(own[0].id) } : {}),
+        }) : undefined}
         previous={previousPoints.map((p,index)=>Object.fromEntries(Object.entries(p).map(([key,value])=>[key,key==='date'||comparable(key as DashboardMetric,index)?value:null])) as DashboardPoint)}
         unit={kind === "funnel" ? "count" : unit}
         bar={kind === "bought" || (aggregate && kind === "orders")}
@@ -967,11 +982,19 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
           ] as const
         ).map(([key, label]) => {
           const period = platformPeriodMetric(own, chartWindow, key, true);
+          const previousStep = ({ carts: ["views", "корзины / переходы"], orders: ["carts", "заказы / корзины"],
+            bought: ["orders", "выкупы / заказы"] } as const)[key as "carts" | "orders" | "bought"];
+          const denominator = previousStep ? platformPeriodMetric(own, chartWindow, previousStep[0], true) : null;
+          const conversion = period.value != null && !period.partial && denominator?.value != null && !denominator.partial && denominator.value > 0
+            ? period.value / denominator.value * 100 : null;
           return (
           <span className="legend-item" key={key}>
             <span className={"stage-dot " + key} />
             {label}
             {[...new Set(selectedStores.map(store=>chartWindow.stores.find(item=>item.id===store.id)?.data.reasons?.[key]).filter((reason):reason is string=>!!reason&&/Требуется Premium/.test(reason)))].map(reason=><small key={reason} className="card-sub" style={{display:'block'}}>{key==='views'?'Просмотры':label} — {reason.replace('Требуется','требуется')}</small>)}
+            {previousStep && <small className="card-sub" style={{display:'block'}}>
+              {conversion === null ? "Конверсия недоступна" : quantity(conversion) + "% · " + previousStep[1]}
+            </small>}
             <div className="metric-periods">
               <div>
                 <span>{calendarDays(chartWindow.from, chartWindow.to).length} дн.</span>
@@ -1431,6 +1454,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                   isOzon = s.marketplace === "ozon",
                   ozonBreakdown = ozonReports[s.id]?.expenseBreakdown,
                   comparison = shopExpenseComparison(financeOverview, shopFinance),
+                  spend = shopRevenueAndSpend(financeOverview, shopFinance),
                   storeMargin = marginFor([s]),
                   marginValue = storeMargin?.margin ?? finance.margin,
                   costValue = storeMargin?.knownCost ?? null;
@@ -1455,6 +1479,9 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                         small
                       >
                         <p className="card-sub finance-period-label">{financePeriodTitle}</p>
+                        <StoreRevenueAndSpend result={spend} />
+                        <details className="store-finance-details">
+                          <summary>Расшифровка выручки и расходов</summary>
                         <p className={"store-revenue store-margin" + ((marginValue ?? 0) < 0 ? " store-balance-deficit" : "")}>
                           {storeMargin?.cost == null ? "Оценка маржи" : "Маржа"} <FinanceValue value={marginValue} />
                         </p>
@@ -1472,6 +1499,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                         </p>}
                         <Waterfall finance={{ ...finance, cost: costValue, margin: marginValue }} name={s.storeName} isOzon={isOzon} breakdown={ozonBreakdown}
                           pairedExpenses={storeMargin?.expenses ?? null} completeCost={storeMargin?.cost != null} />
+                        </details>
                         {isOzon && marginValue === null && finance.revenue !== null && <p className="store-finance-note">
                           Для маржи нужны подтверждённые продажи по товарам и их себестоимость на дату продажи.
                         </p>}
@@ -1733,6 +1761,47 @@ function ExpenseVariance({ value, previous, share, previousTotal }: { value: num
   return <small>Изменение {amountChange > 0 ? "+" : ""}{money(amountChange)}
     {rounded !== null && <> · доля {rounded > 0 ? "+" : ""}{quantity(rounded)} п. п.</>}
   </small>;
+}
+
+function StoreRevenueAndSpend({ result }: { result: ReturnType<typeof shopRevenueAndSpend> }) {
+  if (!result) return <p className="store-finance-note">Для сравнения нужны выручка и расходы за одни и те же дни.</p>;
+  const values = [
+    { label: "Выручка после возвратов", amount: result.revenue, previous: result.priorRevenue },
+    { label: result.cost === null ? "Расходы площадки" : result.completeCost ? "Расходы с себестоимостью" : "Расходы с известной себестоимостью",
+      amount: result.spend, previous: result.priorSpend },
+  ];
+  const upper = Math.max(0, ...values.map(value => value.amount));
+  const lower = Math.min(0, ...values.map(value => value.amount));
+  const range = upper - lower || 1;
+  const zero = upper / range * 100;
+  const balanceLabel = result.result < 0 ? "Расходы выше выручки на " + money(-result.result)
+    : result.result > 0 ? "Осталось после учтённых расходов " + money(result.result)
+    : "Учтённые расходы равны выручке";
+  return <figure className="store-spend-chart" aria-label="Сравнение выручки и расходов">
+    <figcaption>
+      <strong className={result.result < 0 ? "store-balance-deficit" : undefined}>{balanceLabel}</strong>
+      <small>{result.days} из {result.totalDays} дн. · {result.cost === null ? "Себестоимость пока недоступна"
+        : result.completeCost ? "Себестоимость учтена · " + money(result.cost)
+        : "Оценка · себестоимость по доступным данным за " + result.costDays + " дн."}</small>
+    </figcaption>
+    <div className="store-spend-plot" aria-hidden="true">
+      <div className="store-spend-zero" style={{ top: zero + "%" }} />
+      {values.map(value => <div className="store-spend-column" key={value.label}>
+        <div className="store-spend-mark" style={{ top: Math.min(zero, (upper - value.amount) / range * 100) + "%",
+          height: Math.abs(value.amount) / range * 100 + "%" }} />
+      </div>)}
+    </div>
+    <dl className="store-spend-legend">
+      {values.map(value => <div key={value.label}>
+        <dt>{value.label}</dt>
+        <dd>{money(value.amount)}</dd>
+        {value.previous !== null && <dd className="card-sub">
+          <Change value={value.amount} previous={value.previous} title="К сопоставимым дням прошлого периода" />
+          <span> к прошлому периоду</span>
+        </dd>}
+      </div>)}
+    </dl>
+  </figure>;
 }
 
 function StoreBalanceSummary({ result }: { result: ReturnType<typeof shopExpenseComparison> }) {

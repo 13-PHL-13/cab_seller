@@ -136,7 +136,7 @@ async function downloadPhoto(link: string, ozon = false) {
 
 type CurrentMedia = { bytes: Buffer; hash: string; gallery: string; photos?: string[]; color?: string };
 
-async function currentMedia(connection: MarketplaceConnection, job: PhotoRow): Promise<CurrentMedia> {
+async function currentMedia(connection: MarketplaceConnection, job: Pick<PhotoRow, 'nm_id' | 'sku' | 'original'>): Promise<CurrentMedia> {
   if (connection.marketplace === 'ozon') {
     const payload = await ozonPhotoPost<{ items?: { id: string | number; offer_id: string; images?: string[]; primary_image?: string[]; color_image?: string[] }[] }>(
       connection, '/v3/product/info/list', { product_id: [job.nm_id] });
@@ -163,6 +163,10 @@ async function currentMedia(connection: MarketplaceConnection, job: PhotoRow): P
   if (!link) throw new PhotoTestNeedsReview('ВБ не подтвердил карточку и её исходное фото.');
   const bytes = await downloadPhoto(link);
   return { bytes, hash: photoHash(bytes), gallery: photoHash(Buffer.from(JSON.stringify([card.video ?? '', card.photos?.slice(1)]))) };
+}
+
+export async function loadPhotoTestPrimary(connection: MarketplaceConnection, productId: string, sellerSku: string) {
+  return currentMedia(connection, { nm_id: productId, sku: sellerSku, original: null });
 }
 
 async function sendPhoto(connection: MarketplaceConnection, job: PhotoRow, target: Photo, current: CurrentMedia, beforeSend: () => Promise<void>): Promise<string | null> {
@@ -265,6 +269,9 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
   }
   const current = await currentMedia(connection, job);
   if (!job.original) {
+    if (job.before_hash && current.hash !== job.before_hash) {
+      throw new PhotoTestNeedsReview('Главное фото изменилось после выбора варианта А. Карточка осталась без изменений.');
+    }
     await pool.query(`
       UPDATE wb_photo_tests SET state='running',original=$2,original_hash=$3,before_hash=$3,gallery=$4,variant='original',next_at=now()
       WHERE id=$1

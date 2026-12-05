@@ -25,16 +25,53 @@ export function AiProvider({children}:{children:ReactNode}){
  async function modify(update:Record<string,unknown>){if(!selected||busy)return;setError('');try{await request('/api/marketplace/ai-chat/'+selected,{method:'PATCH',body:JSON.stringify(update)});await refresh();}catch(e){setError((e as Error).message);}}
  return <Context.Provider value={{chats,selected,messages,draft,setDraft:value=>setDrafts(d=>({...d,[selected??'new']:value})),select:id=>{if(!busy)setSelected(id);},create,openBlock:async(context)=>{await create(context);setPanelOpen(true);},send,rename:title=>modify({title}),archive:()=>modify({archived:!chats.find(c=>c.id===selected)?.archived}),busy,loading,error,status,analytics,setAnalytics,attached,attach:setAttached,panelOpen,setPanelOpen,allowed}}>{children}</Context.Provider>;
 }
-function analyticsSource(ai: AiContext): { section?: string; stores?: string; period?: string; reference?: string } {
+function analyticsSource(ai: AiContext): { section?: string; stores?: string; period?: string; reference?: string;
+  at?: string; sourceUpdatedAt?: string; data?: unknown; finances?: unknown } {
   const saved = ai.chats.find(chat => chat.id === ai.selected)?.context;
   try { return JSON.parse(saved && saved !== '{}' ? saved : ai.analytics) ?? {}; }
   catch { return {}; }
 }
 
 function Messages(){const ai=useAiWorkspace();const source=analyticsSource(ai);const ref=useRef<HTMLDivElement>(null);useEffect(()=>{const el=ref.current;if(el)el.scrollTop=el.scrollHeight;},[ai.messages,ai.busy]);return <div className="chat-messages" ref={ref} role="log" aria-label="Переписка" aria-live="polite">{ai.attached&&<div className="ai-source-preview"><strong>Прикреплена аналитика</strong><p>{source.section??'Данные выбранного раздела'}</p><p>{[source.stores,source.period].filter(Boolean).join(' · ')}</p>{source.reference&&/^(?:\/\?block=|\/(?:costs|unit)\?)/.test(source.reference)&&<Link href={source.reference}>Открыть блок</Link>}</div>}{ai.loading?<p className="gpt-empty">Загружаем переписку…</p>:ai.messages.length?ai.messages.map((m,i)=><div className={`chat-bubble ${m.role}`} key={i}><span className="bubble-label">{m.role==='user'?'Вы':ai.status?.model||'ИИ-помощник'}</span>{m.content}</div>):<p className="gpt-empty">Обсудите идею, подготовьте текст или задайте любой вопрос.</p>}{ai.busy&&<p className="gpt-empty">Формирую ответ…</p>}{ai.error&&<p role="alert" className="task-error">{ai.error}</p>}</div>;}
-function Composer({full=false}:{full?:boolean}){const ai=useAiWorkspace(),disabled=ai.busy||ai.loading||!!ai.chats.find(c=>c.id===ai.selected)?.archived;
- const source=analyticsSource(ai),attachedLabel=[source.section,source.stores,source.period].filter(Boolean).join(' · ');
- return <><div className="chat-context"><Layers size={13} aria-hidden="true"/>{ai.attached?(attachedLabel||'Прикреплена аналитика'):'Обычный чат · без данных магазинов'}</div><form className="chat-form" onSubmit={(e:FormEvent)=>{e.preventDefault();void ai.send();}}>{ai.attached&&<button className="ai-context-cancel" type="button" onClick={()=>ai.attach(false)}>Убрать аналитику</button>}<label htmlFor={full?'gpt-input':'chat-input'}>Ваш вопрос</label><div className="chat-input-wrap"><textarea id={full?'gpt-input':'chat-input'} rows={3} maxLength={2000} placeholder="Напишите сообщение…" value={ai.draft} disabled={disabled} onChange={e=>ai.setDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void ai.send();}}}/><button className="send-button" aria-label="Отправить вопрос" disabled={disabled||!ai.draft.trim()}><Send size={17}/></button></div><span className="chat-disclaimer">{ai.status?.configured?'Ответы ИИ могут содержать ошибки':'Подключите ИИ в разделе «Подключения API → ИИ-помощник»'}</span></form></>;}
+function Composer({ full = false }: { full?: boolean }) {
+  const ai = useAiWorkspace();
+  const disabled = ai.busy || ai.loading || !!ai.chats.find(chat => chat.id === ai.selected)?.archived;
+  const source = analyticsSource(ai);
+  const id = full ? 'gpt-input' : 'chat-input';
+  const attachmentTime = Date.parse(source.sourceUpdatedAt ?? source.at ?? '');
+  return <>
+    {ai.attached ? <details className="chat-context">
+      <summary><Layers size={13} aria-hidden="true" /> Прикреплённые данные · {source.section ?? 'Аналитика'}</summary>
+      <ul>
+        {source.stores && <li>Магазины · {source.stores}</li>}
+        {source.period && <li>Период · {source.period}</li>}
+        {source.data != null && <li>Показатели выбранного блока</li>}
+        {source.finances != null && <li>Финансовая сводка</li>}
+        {Number.isFinite(attachmentTime) && <li>{source.sourceUpdatedAt ? 'Данные выгружены' : 'Снимок сформирован'} {' '}
+          {new Date(attachmentTime).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' })} МСК</li>}
+      </ul>
+    </details> : <div className="chat-context">Обычный чат · без данных магазинов</div>}
+    <form className="chat-form" onSubmit={(event: FormEvent) => { event.preventDefault(); void ai.send(); }}>
+      {ai.attached && <button className="ai-context-cancel" type="button" onClick={() => ai.attach(false)}>Убрать аналитику</button>}
+      <label htmlFor={id}>Ваш вопрос</label>
+      <div className="chat-input-wrap">
+        <textarea id={id} rows={3} maxLength={2000} placeholder="Напишите сообщение…" value={ai.draft}
+          disabled={disabled} onChange={event => ai.setDraft(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault(); void ai.send();
+            }
+          }} />
+        <button className="send-button" aria-label={ai.error ? 'Повторить отправку' : 'Отправить вопрос'} disabled={disabled || !ai.draft.trim()}>
+          <Send size={17} />
+        </button>
+      </div>
+      {ai.error && ai.draft.trim() && <span className="chat-disclaimer">Текст сохранён. Можно повторить отправку.</span>}
+      <span className="chat-disclaimer">{ai.status?.configured ? 'Ответы ИИ могут содержать ошибки' :
+        'Подключите ИИ в разделе «Подключения API → ИИ-помощник»'}</span>
+    </form>
+  </>;
+}
 export function AiPanel({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => void }) {
   const ai = useAiWorkspace();
   const invitations = useInvitationCount();

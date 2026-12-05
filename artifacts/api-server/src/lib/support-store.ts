@@ -52,6 +52,27 @@ export async function ensureSupportSchema(): Promise<void> {
       );
       CREATE INDEX IF NOT EXISTS support_engagement_sections_user_idx
         ON support_engagement_sections(user_id, activity_day);
+      CREATE TABLE IF NOT EXISTS support_visit_activity (
+        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        section text NOT NULL,
+        kind text NOT NULL,
+        bucket bigint NOT NULL,
+        active int8multirange NOT NULL DEFAULT '{}'::int8multirange,
+        PRIMARY KEY (user_id, section, kind, bucket)
+      );
+      CREATE INDEX IF NOT EXISTS support_visit_activity_recent_idx ON support_visit_activity(user_id, bucket DESC);
+      CREATE INDEX IF NOT EXISTS support_visit_activity_expiry_idx ON support_visit_activity(bucket);
+      CREATE UNIQUE INDEX IF NOT EXISTS support_visit_first_report_idx
+        ON support_visit_activity(user_id) WHERE kind='first-report';
+      CREATE TABLE IF NOT EXISTS support_page_speed (
+        day date NOT NULL, section text NOT NULL,
+        samples integer NOT NULL DEFAULT 0, total_ms bigint NOT NULL DEFAULT 0, over_two_seconds integer NOT NULL DEFAULT 0,
+        PRIMARY KEY (day,section)
+      );
+      CREATE TABLE IF NOT EXISTS support_signup_submissions (
+        day date NOT NULL, status integer NOT NULL, amount integer NOT NULL DEFAULT 0,
+        PRIMARY KEY (day,status)
+      );
     `);
     await client.query('COMMIT');
   } catch (error) {
@@ -64,6 +85,9 @@ export async function ensureSupportSchema(): Promise<void> {
 
 export async function purgeExpiredSupportScreenshots(): Promise<void> {
   await pool.query("UPDATE support_screenshots SET image=NULL, description='' WHERE image IS NOT NULL AND expires_at<=now()");
+  await pool.query("DELETE FROM support_visit_activity WHERE kind<>'first-report' AND bucket<extract(epoch FROM now()-interval '90 days')::bigint / 60");
+  await pool.query("DELETE FROM support_page_speed WHERE day < current_date - 30");
+  await pool.query("DELETE FROM support_signup_submissions WHERE day < current_date - 90");
 }
 
 export const supportActivityTimezone = 'Asia/Yekaterinburg';
@@ -122,6 +146,101 @@ export const engagementSections = [
   'inventory', 'finance', 'unit', 'quality', 'events', 'settings', 'team', 'tasks',
   'support', 'chats', 'marketplaces', 'invitations',
 ] as const;
+export const supportEventSections = {
+  'photo-ready': 'photo-tests',
+  'photo-queued': 'photo-tests',
+  'schedule-saved': 'campaigns',
+  'price-previewed': 'prices',
+  'prices-submitted': 'prices',
+  'first-report': 'dashboard',
+} as const;
+
+export async function recordPageSpeed(section: string, milliseconds: number) {
+  await pool.query(`
+    INSERT INTO support_page_speed AS speed(day,section,samples,total_ms,over_two_seconds)
+    VALUES((now() AT TIME ZONE 'Europe/Moscow')::date,$1,1,$2::bigint,($2::bigint>2000)::int)
+    ON CONFLICT (day,section) DO UPDATE SET samples=speed.samples+1,
+      total_ms=speed.total_ms+excluded.total_ms, over_two_seconds=speed.over_two_seconds+excluded.over_two_seconds`, [section, milliseconds]);
+}
+
+export async function recordSignupSubmission(status: number) {
+  await pool.query(`
+    INSERT INTO support_signup_submissions AS event(day,status,amount)
+    VALUES((now() AT TIME ZONE $2::text)::date,$1,1)
+    ON CONFLICT (day,status) DO UPDATE SET amount=event.amount+1`, [status, supportActivityTimezone]);
+}
+
+export async function listSignupSubmissions(period: number) {
+  const { rows } = await pool.query(`SELECT status,sum(amount)::int AS count FROM support_signup_submissions
+    WHERE day>=(now() AT TIME ZONE $2::text)::date-($1::int-1) GROUP BY status ORDER BY status`,
+  [period, supportActivityTimezone]);
+  return rows;
+}
+
+export async function recordSupportEvent(userId: string, event: keyof typeof supportEventSections) {
+  await pool.query(`
+    INSERT INTO support_visit_activity(user_id,section,kind,bucket)
+    VALUES($1,$2,$3,floor(extract(epoch FROM statement_timestamp()) / 60)::bigint)
+    ON CONFLICT DO NOTHING`, [userId, supportEventSections[event], event]);
+}
+
+export async function loadSupportActivation(period: number, userId?: string) {
+  const { rows } = await pool.query(`
+    WITH cohort AS (
+      SELECT u.id,u.created_at,u.email_verified_at
+      FROM users u
+      WHERE ($2::uuid IS NULL AND u.created_at>=now()-$1::int*interval '1 day') OR u.id=$2
+    ), milestones AS (
+      SELECT u.id,u.created_at,u.email_verified_at,shop.connected,report.opened
+      FROM cohort u
+      LEFT JOIN LATERAL (
+        SELECT min(c.created_at) AS connected FROM company_memberships m
+        JOIN marketplace_connections c ON c.company_id=m.company_id
+        WHERE m.user_id=u.id AND c.owner_id=u.id::text
+          AND c.marketplace IN ('ozon','wildberries') AND c.created_at>=u.email_verified_at
+      ) shop ON true
+      LEFT JOIN LATERAL (
+        SELECT min(greatest(to_timestamp(v.bucket*60),shop.connected)) AS opened FROM support_visit_activity v
+        WHERE v.user_id=u.id AND v.kind='first-report' AND v.section='dashboard'
+          AND v.bucket>=floor(extract(epoch FROM shop.connected)/60)::bigint
+      ) report ON true
+    )
+    SELECT count(*)::int AS registered,
+      count(email_verified_at)::int AS confirmed,count(connected)::int AS connected,count(opened)::int AS "openedReport",
+      round(percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM opened-created_at)))::int AS "medianSeconds",
+      min(created_at) AS "registeredAt",min(email_verified_at) AS "confirmedAt",min(connected) AS "connectedAt",min(opened) AS "openedAt"
+    FROM milestones`, [period, userId ?? null]);
+  return rows[0];
+}
+
+export async function loadSupportVisits(userId: string, period: number) {
+  const { rows } = await pool.query(`
+    WITH entries AS (
+      SELECT section,kind,bucket,active,
+        coalesce(lower(active), bucket*60) AS started,
+        coalesce(upper(active), bucket*60) AS finished
+      FROM support_visit_activity
+      WHERE user_id=$1 AND bucket>=extract(epoch FROM now()-$2*interval '1 day')::bigint / 60
+    ), next_entries AS (
+      SELECT *, max(finished) OVER (ORDER BY started,section,kind,bucket ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS preceding
+      FROM entries
+    ), numbered AS (
+      SELECT *, sum(CASE WHEN preceding IS NULL OR started-preceding>1800 THEN 1 ELSE 0 END)
+        OVER (ORDER BY started,section,kind,bucket) AS visit
+      FROM next_entries
+    ), visits AS (
+      SELECT visit,min(started) AS started,max(finished) AS finished,range_agg(active) AS ranges,
+        array_agg(DISTINCT section ORDER BY section) AS sections
+      FROM numbered GROUP BY visit ORDER BY finished DESC LIMIT 50
+    )
+    SELECT to_timestamp(v.started) AS "startedAt",to_timestamp(v.finished) AS "lastAt",
+      (SELECT coalesce(sum(upper(part)-lower(part)),0)::int FROM unnest(v.ranges) AS bounds(part)) AS seconds,
+      v.sections, coalesce((SELECT json_agg(e ORDER BY e.at)
+        FROM (SELECT kind,to_timestamp(n.started) AS at FROM numbered n
+          WHERE n.visit=v.visit AND n.kind<>'engagement' ORDER BY n.started LIMIT 50) e), '[]') AS events
+    FROM visits v ORDER BY v.finished DESC`, [userId, period]);
+  return rows;
+}
 
 export async function recordSupportEngagement(userId: string, section: string, from: number, to: number) {
   const client = await pool.connect();
@@ -154,6 +273,11 @@ export async function recordSupportEngagement(userId: string, section: string, f
         ON CONFLICT(activity_day,user_id,section) DO UPDATE SET seconds=support_engagement_sections.seconds+EXCLUDED.seconds`,
       [window.day, userId, section, added.seconds]);
     }
+    await client.query(`
+      INSERT INTO support_visit_activity(user_id,section,kind,bucket,active)
+      VALUES($1,$2,'engagement',$3::bigint / 60,int8multirange(int8range($3::bigint,$4::bigint)))
+      ON CONFLICT(user_id,section,kind,bucket) DO UPDATE SET active =
+        support_visit_activity.active + EXCLUDED.active`, [userId, section, from, to]);
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');

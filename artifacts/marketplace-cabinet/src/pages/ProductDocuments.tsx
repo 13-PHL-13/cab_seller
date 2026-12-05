@@ -1,6 +1,6 @@
 import SortableTable from '@/components/SortableTable';
 import { useEffect, useState, type FormEvent } from "react";
-import { Link } from "wouter";
+import { Link, useSearch } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { bindOzonCertificate, getStoreCatalog, uploadOzonCertificate } from "@/lib/cogs-api";
 import "./section-data.css";
@@ -52,7 +52,7 @@ function CertificateForm({ storeId, onReceipt }: { storeId: number; onReceipt: (
   </details>;
 }
 
-function CertificateProducts({ storeId, document, close }: { storeId: number; document: string; close: () => void }) {
+function CertificateProducts({ storeId, document, article, close }: { storeId: number; document: string; article: string; close: () => void }) {
   const [products, setProducts] = useState<{ id: string; name: string; sku: string }[]>([]);
   const [selection, setSelection] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -61,17 +61,19 @@ function CertificateProducts({ storeId, document, close }: { storeId: number; do
   useEffect(() => {
     const controller = new AbortController();
     void getStoreCatalog(controller.signal).then(result => {
-      setProducts(result.cards.flatMap(card => {
+      const available = result.cards.flatMap(card => {
         if (card.storeId !== storeId || card.archived) return [];
         try {
           const id = String(JSON.parse(card.marketplaceData).ozonSku ?? "");
           return /^[1-9]\d*$/.test(id) ? [{ id, name: card.productName ?? card.cardName, sku: card.sellerSku }] : [];
         } catch { return []; }
-      }));
+      });
+      setProducts(available);
+      setSelection(available.filter(item => item.sku === article).map(item => item.id));
       setLoaded(true);
     }).catch(reason => { if (!controller.signal.aborted) { setStatus(reason instanceof Error ? reason.message : "Каталог недоступен."); setLoaded(true); } });
     return () => controller.abort();
-  }, [storeId]);
+  }, [storeId, article]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || !selection.length) return;
@@ -97,6 +99,9 @@ function CertificateProducts({ storeId, document, close }: { storeId: number; do
 }
 
 export default function ProductDocuments({ brands = false }: { brands?: boolean }) {
+  const query = new URLSearchParams(useSearch());
+  const store = query.get("store");
+  const article = query.get("article") ?? "";
   const [shops, setShops] = useState<Shop[] | null>(null);
   const [canEdit, setCanEdit] = useState(false);
   const [binding, setBinding] = useState<{ storeId: number; id: string } | null>(null);
@@ -110,13 +115,15 @@ export default function ProductDocuments({ brands = false }: { brands?: boolean 
     const timer = window.setInterval(load, 45_000);
     return () => { active = false; window.clearInterval(timer); };
   }, []);
+  const visible = shops?.filter(shop => !store || String(shop.id) === store);
   return <div className="section-data-page">
     <div className="page-header"><h1>{brands ? "Права на бренд" : "Документы"}</h1><Link href="/products/catalog">← К каталогу</Link></div>
     {error && <p role="alert">{error}</p>}
     {!shops && !error && <p role="status">Проверяем документы магазинов…</p>}
-    {shops?.length === 0 && <p>Доступных магазинов Ozon нет.</p>}
-    {shops?.map(shop => <section key={shop.id} className="card">
+    {visible?.length === 0 && <p>{store ? 'Документы выбранного магазина недоступны.' : 'Доступных магазинов Ozon нет.'}</p>}
+    {visible?.map(shop => <section key={shop.id} className="card">
       <h2>Ozon · {shop.name}</h2>
+      {article && <p className="card-sub">Переход из карточки · {article}. Показаны документы магазина.</p>}
       {!brands && canEdit && <CertificateForm storeId={shop.id} onReceipt={id => setBinding({ storeId: shop.id, id })} />}
       {(shop.error || (brands ? shop.brandError : shop.certificateError)) && <p role="status">{shop.error ?? (brands ? shop.brandError : shop.certificateError)}</p>}
       {brands && shop.brands && (shop.brands.length ? <SortableTable label="Права на бренд" rows={shop.brands} rowKey={brand => brand.name}
@@ -135,7 +142,8 @@ export default function ProductDocuments({ brands = false }: { brands?: boolean 
             render: item => <>{item.count ?? "Нет данных"}
               {canEdit && <button className="btn btn-outline btn-sm" onClick={() => setBinding({ storeId: shop.id, id: item.id })}>Привязать товары</button>}</> },
         ]} /> : <p>Ozon вернул пустой список документов.</p>)}
-      {!brands && canEdit && binding?.storeId === shop.id && <CertificateProducts key={binding.id} storeId={shop.id} document={binding.id} close={() => setBinding(null)} />}
+      {!brands && canEdit && binding?.storeId === shop.id && <CertificateProducts key={binding.id} storeId={shop.id} document={binding.id}
+        article={article} close={() => setBinding(null)} />}
       <a href="https://seller.ozon.ru/" target="_blank" rel="noopener noreferrer">Открыть кабинет Ozon ↗</a>
     </section>)}
   </div>;

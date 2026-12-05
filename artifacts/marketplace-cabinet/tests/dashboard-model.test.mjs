@@ -3,7 +3,25 @@ import assert from 'node:assert/strict';
 import { completeSum,change,calendarDays,metricCoverage,metricSum,sameMetricCohort,chartCoverage,dailyMetricSum,sameDailyMetricCohort } from '../src/lib/dashboard-model.ts';
 import {completedFinanceWindows,financePeriodAmounts,financeComparisonBaseline} from '../src/lib/finance-comparison.ts';
 import { coveredChartDates, dashboardDatePrefix, limitDashboardWindow, moscowDate, platformPeriodMetric } from '../src/lib/dashboard-model.ts';
-import { alignedFinanceResult, financeMarginForRange, financeMetric, shopExpenseComparison } from '../src/lib/finance-overview.ts';
+import { alignedFinanceResult, financeMarginForRange, financeMetric, shopExpenseComparison, shopRevenueAndSpend } from '../src/lib/finance-overview.ts';
+
+test('revenue and spend compare matched days and suppress a cost delta across different coverage', () => {
+  const period = (date, values) => ({ date, sales: null, returns: null, articles: [], missingCost: [], ...values });
+  const data = { current: { from: '2026-12-01', to: '2026-12-02' }, previous: { from: '2026-11-29', to: '2026-11-30' } };
+  const shop = { current: { days: [
+    period('2026-12-01', { revenue: 100, expenses: 80, cost: null, partialCost: 40 }),
+    period('2026-12-02', { revenue: 200, expenses: null, cost: 30 }),
+  ] }, previous: { days: [
+    period('2026-11-29', { revenue: 90, expenses: 20, cost: 40 }),
+    period('2026-11-30', { revenue: 80, expenses: 20, cost: 0 }),
+  ] } };
+  assert.deepEqual(shopRevenueAndSpend(data, shop), {
+    revenue: 100, spend: 120, platformSpend: 80, cost: 40, priorRevenue: 90, priorSpend: null,
+    result: -20, days: 1, totalDays: 2, costDays: 1, completeCost: false,
+  });
+  shop.current.days[0].cost = 40;
+  assert.equal(shopRevenueAndSpend(data, shop).priorSpend, 60);
+});
 import { accumulateExpenseBars } from '../src/lib/store-finance-model.ts';
 
 test('finance margin pairs revenue and expenses and discloses omitted costs', () => {

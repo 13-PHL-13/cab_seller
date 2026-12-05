@@ -52,19 +52,21 @@ const overviewLoading = (data: FinanceOverview) => data.shops.some(shop => [shop
 
 type Balance = {
   marketplace?: string; detail?: string; waiting?: boolean; current?: number | null; withdrawable?: number | null;
-  statements?: Array<Range & { opening: number | null; closing: number | null; due: number | null; paid: number | null }>;
+  statements?: Array<Range & { opening: number | null; closing: number | null; due: number | null; paid: number | null; payouts?: number[] }>;
 };
 const balanceLoading = (data: Balance) => Boolean(data.waiting);
 
 function BalancePanel({ shops, store, accrualsHref }: { shops: FinanceOverview['shops']; store: string; accrualsHref: (selected: string) => string }) {
   const [choice, setChoice] = useState(store || (shops.length === 1 ? String(shops[0].id) : ''));
   const [entries, setEntries] = useState<ReturnType<typeof bankStatement> | null>(null);
+  const [confirmed, setConfirmed] = useState<Record<number, string>>({});
   const [error, setError] = useState('');
   const result = useReport<Balance>(choice ? '/api/marketplace/finance/balance' + detailsUrl(choice) : '', balanceLoading);
   async function read(file: File | undefined) {
     if (!file) return;
     setError('');
     setEntries(null);
+    setConfirmed({});
     try {
       if (file.size > 2_000_000) throw new Error('Чтобы загрузить выписку, уменьшите CSV до 2 МБ.');
       setEntries(bankStatement(await file.text()));
@@ -74,7 +76,7 @@ function BalancePanel({ shops, store, accrualsHref }: { shops: FinanceOverview['
   }
   return <>
     <label className="form-field"><span>Магазин для сверки</span>
-      <select value={choice} onChange={event => { setChoice(event.target.value); setEntries(null); setError(''); }}>
+      <select value={choice} onChange={event => { setChoice(event.target.value); setEntries(null); setConfirmed({}); setError(''); }}>
         <option value="">Выберите магазин</option>
         {shops.map(shop => <option key={shop.id} value={shop.id}>{shopName(shop)}</option>)}
       </select>
@@ -92,15 +94,25 @@ function BalancePanel({ shops, store, accrualsHref }: { shops: FinanceOverview['
         <span>Выписка по этому магазину</span>
         <input type="file" accept=".csv,text/csv" onChange={event => { void read(event.target.files?.[0]); event.target.value = ''; }} />
       </label>
-      <p className="card-sub">CSV с колонками «Дата;Сумма». Оставьте поступления от выбранного магазина. Сверка проходит в браузере по итогам отчётных периодов Ozon.</p>
+      <p className="card-sub">CSV с колонками «Дата;Сумма». Оставьте поступления от выбранного магазина.
+        Номера банковских платежей не передаются в этом отчёте Ozon. Проверьте подходящие операции и отметьте их вручную.
+        Выписка обрабатывается в браузере.</p>
       {error && <p role="alert">{error}</p>}
       <div className="finance-rows">
         {result?.data?.statements?.map(row => {
-          const deposits = entries?.filter(item => item.date >= row.from && item.date <= row.to);
+          const period = row.from + ':' + row.to;
+          const latest = new Date(Date.parse(row.to) + 14 * 86_400_000).toISOString().slice(0, 10);
+          const options = entries?.map((item, index) => ({
+            ...item, index,
+            candidate: item.amount === row.paid || Boolean(row.payouts?.includes(item.amount)),
+          })).filter(item => confirmed[item.index] === period ||
+            (!confirmed[item.index] && item.date >= row.from && (item.date <= row.to || item.date <= latest && item.candidate)))
+            .sort((a, b) => Number(b.candidate) - Number(a.candidate) || a.date.localeCompare(b.date));
+          const deposits = options?.filter(item => confirmed[item.index] === period);
           const bank = deposits && deposits.length ? sumAmounts(deposits.map(item => item.amount)) : null;
           const delta = bank !== null && row.paid !== null ? sumAmounts([bank, -row.paid]) : null;
-          const status = delta === null ? 'Ожидается' : delta === 0 ? 'Совпало' : 'Расходится';
-          return <details className="section-data-action" key={row.from + row.to}>
+          const status = row.paid === null ? 'Нет суммы выплаты' : delta === null ? 'Нужно сопоставить' : delta === 0 ? 'Совпало' : 'Расходится';
+          return <details className="section-data-action" key={period}>
             <summary><strong>{windowLabel(row)}</strong> · {status}</summary>
             <dl className="finance-kpis">
               <div><dt>Баланс на начало</dt><dd>{money(row.opening)}</dd></div>
@@ -110,8 +122,22 @@ function BalancePanel({ shops, store, accrualsHref }: { shops: FinanceOverview['
               <div><dt>По выписке</dt><dd>{money(bank)}</dd></div>
               <div><dt>Разница</dt><dd>{signedMoney(delta)}</dd></div>
             </dl>
-            {delta !== null && delta !== 0 && <p className="card-sub" role="note">Расхождение {money(Math.abs(delta))} за {windowLabel(row)}. Проверьте даты поступлений в выписке и период отчёта Ozon.</p>}
-            {deposits?.map((item, index) => <p key={index}>{dateLabel(item.date)} · {money(item.amount)}</p>)}
+            {Boolean(row.payouts?.length) && <p className="card-sub">
+              Выплаты по отчёту · {row.payouts!.map(amount => money(amount)).join(' + ')}
+            </p>}
+            {delta !== null && delta !== 0 && <p className="card-sub" role="note">Расхождение {money(Math.abs(delta))} за {windowLabel(row)}. Проверьте отмеченные операции.</p>}
+            {options?.length === 0 && <p className="card-sub">В выписке нет подходящих поступлений для этого периода.</p>}
+            {Boolean(options?.length) && <fieldset>
+              <legend>Поступления из выписки</legend>
+              {options?.map(item => <label className="form-field" key={item.index}>
+                <span>{dateLabel(item.date)} · {money(item.amount)}{item.candidate && ' · совпадает сумма'}
+                  {item.date > row.to && ' · поступило после периода'}</span>
+                <input type="checkbox" checked={confirmed[item.index] === period} onChange={event => {
+                  const checked = event.target.checked;
+                  setConfirmed(current => ({ ...current, [item.index]: checked ? period : '' }));
+                }} />
+              </label>)}
+            </fieldset>}
           </details>;
         })}
       </div>
@@ -195,6 +221,7 @@ function OzonFinanceDocuments({ stores, canCheck }: { stores: { id: number; stor
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState(false);
+  const [stage, setStage] = useState<'requested' | 'preparing' | 'received' | 'checked' | 'failed'>();
   const attempt = useRef<AbortController>(null);
   const timer = useRef<number>(undefined);
   useEffect(() => () => { attempt.current?.abort(); window.clearTimeout(timer.current); }, []);
@@ -205,6 +232,7 @@ function OzonFinanceDocuments({ stores, canCheck }: { stores: { id: number; stor
     const controller = new AbortController();
     attempt.current = controller;
     setBusy(true);
+    setStage('requested');
     setStatus('Запрашиваем отчёт Ozon…');
     async function load(retries: number) {
       try {
@@ -216,6 +244,7 @@ function OzonFinanceDocuments({ stores, canCheck }: { stores: { id: number; stor
           const result = await response.json();
           if (controller.signal.aborted) return;
           setPending(true);
+          setStage('preparing');
           setStatus(result.message || 'Ozon формирует отчёт.');
           const wait = Date.parse(result.retryAt) - Date.now();
           if (retries < 3 && Number.isFinite(wait) && wait <= 120_000) {
@@ -236,11 +265,13 @@ function OzonFinanceDocuments({ stores, canCheck }: { stores: { id: number; stor
         }
         if (!controller.signal.aborted) {
           setPending(false);
+          setStage(checking ? 'checked' : 'received');
           setStatus(message);
           setBusy(false);
         }
       } catch (error) {
         if (!controller.signal.aborted) {
+          setStage('failed');
           setStatus(error instanceof Error ? error.message : 'Не удалось получить отчёт.');
           setBusy(false);
         }
@@ -253,14 +284,14 @@ function OzonFinanceDocuments({ stores, canCheck }: { stores: { id: number; stor
     <summary>Документы Ozon по месяцам</summary>
     <form onSubmit={submit}>
       <div className="form-grid">
-        <label>Магазин Ozon<select value={store} required disabled={busy} onChange={event => { setSelected(event.target.value); setPending(false); setStatus(''); }}>
+        <label>Магазин Ozon<select value={store} required disabled={busy} onChange={event => { setSelected(event.target.value); setPending(false); setStatus(''); setStage(undefined); }}>
           {stores.length > 1 && <option value="">Выберите магазин</option>}
           {stores.map(item => <option key={item.id} value={item.id}>{item.storeName}</option>)}
         </select></label>
         <label>Месяц отчёта<input type="month" value={month} max={currentMonth} required disabled={busy}
-          onChange={event => { setMonth(event.target.value); setPending(false); setStatus(''); }} /></label>
+          onChange={event => { setMonth(event.target.value); setPending(false); setStatus(''); setStage(undefined); }} /></label>
         <label><span id="ozon-finance-document-label">Документ</span><select aria-labelledby="ozon-finance-document-label" value={kind}
-          disabled={busy} onChange={event => { setKind(event.target.value); setPending(false); setStatus(''); }}>
+          disabled={busy} onChange={event => { setKind(event.target.value); setPending(false); setStatus(''); setStage(undefined); }}>
           <option value="mutual-settlement">Отчёт о взаиморасчётах</option>
           <option value="compensation">Отчёт о компенсациях</option>
           <option value="decompensation">Отчёт о декомпенсациях</option>
@@ -269,6 +300,10 @@ function OzonFinanceDocuments({ stores, canCheck }: { stores: { id: number; stor
           {canCheck && <option value="realization-check">Позаказный отчёт о реализации — проверить доступ</option>}
         </select></label>
       </div>
+      {stage && <p className="card-sub">
+        {month} · Ozon Seller API · {({ requested: 'Запрос отправлен', preparing: 'Площадка формирует отчёт', received: 'Файл получен',
+          checked: 'Получен и проверен формат', failed: 'Требуется проверка' })[stage]}
+      </p>}
       {status && <p role="status">{status}</p>}
       <button type="submit" className="btn btn-card-action" disabled={busy || !store || !month}>
         {busy ? 'Ждём отчёт Ozon…' : checking ? 'Проверить выгрузку' : pending ? 'Проверить готовность и скачать' : 'Подготовить и скачать отчёт'}
@@ -359,6 +394,11 @@ export default function Finance() {
     ? sumAmounts(weeks.flatMap(week => week.previous === null ? [] : [week.previous])) : null;
   const chartChange = change(chartRevenue, chartPrevious);
   const days = revenue?.currentDates ?? [];
+  const readiness = data?.shops.map(shop => ({
+    shop,
+    result: alignedFinanceResult({ ...data, shops: [shop] }),
+    hasMissingSource: Boolean(shop.current.waiting || shop.current.sync?.stale || shop.current.detail),
+  }));
   function changeFilter(key: 'platform' | 'store', value: string) {
     query.set(key, value);
     if (key === 'platform') query.delete('store');
@@ -404,6 +444,39 @@ export default function Finance() {
         {profit !== null && !result?.complete && <p className="card-sub">Результат рассчитан по датам и магазинам, где есть и выручка, и расходы площадок.</p>}
         {profit !== null && result?.ownIncluded === null && <p className="card-sub">Собственные расходы компании в этот результат не входят.</p>}
         {profit === null && <p className="card-sub">Для расчёта прибыли нужны подтверждённые начисления, себестоимость на дату продажи и собственные расходы по выбранному охвату.</p>}
+        {!!readiness?.length && <section className="finance-rows">
+          <h3>Готовность расчёта по магазинам</h3>
+          {readiness.map(({ shop, result: storeResult, hasMissingSource }) => {
+            const calendar = calendarDays(data.current.from, data.current.to);
+            const covered = new Set(shop.current.days.filter(day => day.revenue != null && day.expenses != null).map(day => day.date));
+            const missing = calendar.filter(day => !covered.has(day));
+            const missingSkus = [...new Set(shop.current.days.flatMap(day => day.missingCost.map(item => item.sku)).filter(Boolean))];
+            const scope = new URLSearchParams({ store: String(shop.id), tab: "upload" });
+            return <div className="section-data-action" key={shop.id}>
+              <strong>{shopName(shop)}</strong>
+              <p className="card-sub">Сопоставимые начисления · {storeResult.days} из {calendar.length} дн.</p>
+              {shop.current.sync?.updatedAt && <p className="card-sub">
+                Последняя выгрузка · {new Date(shop.current.sync.updatedAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} МСК
+              </p>}
+              {shop.current.detail && <p className="card-sub">{shop.current.detail}</p>}
+              {!!missing.length && <details>
+                <summary>Даты без полной выгрузки · {missing.length}</summary>
+                <p className="card-sub">{missing.map(dateLabel).join(' · ')}</p>
+              </details>}
+              {!!missingSkus.length && <details>
+                <summary>Артикулы без себестоимости · {missingSkus.length}</summary>
+                <p className="card-sub">{missingSkus.join(' · ')}</p>
+              </details>}
+              {!storeResult.complete || hasMissingSource ? <Link className="btn btn-card-action" href={details('finance-accruals', String(shop.id))}>
+                Проверить начисления магазина →
+              </Link> : null}
+              {storeResult.missingCosts > 0 ? <Link className="btn btn-card-action" href={"/products/minimum?" + scope}>
+                Заполнить себестоимость · {storeResult.missingCosts} артикулов →
+              </Link> : storeResult.cost === null && storeResult.days > 0 ? <p className="card-sub">Себестоимость за период ещё не подтверждена.</p> : null}
+              {storeResult.complete && storeResult.cost !== null && !hasMissingSource && <p className="card-sub">Начисления и себестоимость за период учтены.</p>}
+            </div>;
+          })}
+        </section>}
         {data.shops.filter(shop => shop.marketplace === 'ozon').flatMap(shop => {
           const { costEstimate, totalDays } = shopExpenseComparison(data, shop);
           return costEstimate ? [<p className="card-sub" key={shop.id}>
@@ -464,15 +537,28 @@ export default function Finance() {
       {data?.shops.map(shop => <div className="section-data-action" key={shop.id}>
         <h3>{shopName(shop)}</h3>
         <p className="card-sub">Источник · финансовый отчёт площадки · {windowLabel(data.current)}</p>
+        {shop.current.sync?.updatedAt && <p className="card-sub">Получено {new Date(shop.current.sync.updatedAt)
+          .toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' })} МСК</p>}
         {[shop.current, shop.previous].map((period, index) => period.detail
           ? <p className="card-sub" key={index} role="status">{windowLabel(index === 0 ? data.current : data.previous)} · {period.detail}</p> : null)}
         {shop.current.days.length > 0 && <>
           <p className="card-sub">{shop.current.days.length} дн. с данными{shop.current.sync?.stale && ' · Идёт обновление'}</p>
-          {shop.current.days.filter(day => day.articles.length).slice().reverse().map(day => <details key={day.date}>
+          {shop.current.days.filter(day => day.articles.length || day.unclassified?.length).slice().reverse().map(day => <details key={day.date}>
             <summary>{dateLabel(day.date)} · {money(day.expenses)}</summary>
-            <dl className="finance-article-list">{day.articles.map(article => <div key={article.key}>
-              <dt>{article.title}</dt><dd>{money(article.amount)}</dd>
-            </div>)}</dl>
+            {day.articles.map(article => article.details?.length
+              ? <details className="section-data-action" key={article.key}>
+                  <summary>{article.title} · {money(article.amount)}</summary>
+                  <dl className="finance-article-list">{article.details.map(line => <div key={line.label}>
+                    <dt>{line.label}</dt><dd>{money(line.amount)}</dd>
+                  </div>)}</dl>
+                </details>
+              : <dl className="finance-article-list" key={article.key}><div><dt>{article.title}</dt><dd>{money(article.amount)}</dd></div></dl>)}
+            {!!day.unclassified?.length && <details className="section-data-action">
+              <summary>Начисления, которые требуют сверки · {money(sumAmounts(day.unclassified.map(line => line.amount)))}</summary>
+              <dl className="finance-article-list">{day.unclassified.map(line => <div key={line.label}>
+                <dt>{line.label}</dt><dd>{money(line.amount)}</dd>
+              </div>)}</dl>
+            </details>}
           </details>)}
         </>}
       </div>)}

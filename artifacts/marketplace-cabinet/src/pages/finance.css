@@ -1,5 +1,7 @@
 .finance-page > .card { scroll-margin-top: 90px; }
 .finance-page > nav { margin: 0 0 16px; }
+.finance-page .form-field { min-inline-size: 0; max-inline-size: 100%; }
+.finance-page .form-field input[type="file"] { inline-size: 100%; min-inline-size: 0; }
 .finance-kpis, .finance-rows > dl { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr)); }
 .finance-kpis > div { padding: 10px 12px; border-radius: 9px; background: #edf6f2; }
 .finance-kpis dt, .finance-rows dt { color: #526862; font-size: 12px; }

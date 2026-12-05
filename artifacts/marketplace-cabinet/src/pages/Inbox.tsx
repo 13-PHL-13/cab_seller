@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import { useCollaboration } from '@/components/CollaborationProvider';
 import { workspaceRequest } from '@/lib/collaboration-api';
@@ -11,13 +11,14 @@ const tabs = { feedbacks: 'Отзывы ВБ', questions: 'Вопросы ВБ',
 type Tab = keyof typeof tabs;
 type OzonTab = 'reviews' | 'questions';
 const tabIcons = { feedbacks: Star, questions: CircleHelp, chats: MessagesSquare };
-type Entry = { id: string; title: string; article: string; text: string; pros: string; cons: string; date: string;
-  rating: number | null; answer: string; editable: boolean };
-type Chat = { id: string; article: string; order: string; preview: string; timestamp: number | null; canReply: boolean };
+type ProductContext = { productTitle?: string; image?: string | null };
+type Entry = ProductContext & { id: string; title: string; article: string; text: string; pros: string; cons: string; date: string;
+  rating: number | null; answer: string; editable: boolean; published?: boolean };
+type Chat = ProductContext & { id: string; article: string; order: string; preview: string; timestamp: number | null; canReply: boolean };
 type Message = { id: string; sender: 'client' | 'seller'; text: string; timestamp: number | null };
 type Shop = { id: number; name: string; items?: Entry[]; chats?: Chat[]; messages?: Message[];
   next?: number | null; unanswered?: number | null; answered?: number | null;
-  error?: string; waiting?: boolean; sync?: { state: string; stale: boolean } };
+  error?: string; waiting?: boolean; sync?: { state: string; stale: boolean; updatedAt?: string | null } };
 
 const url = (tab: Tab, store: string) =>
   '/inbox/' + tab + (store ? '?' + new URLSearchParams({ store }) : '');
@@ -53,9 +54,11 @@ function useInbox(key: string) {
 }
 
 function Status({ shop }: { shop: Shop }) {
-  return shop.error || shop.sync?.stale
-    ? <p className="card-sub" role="status">{shop.error || (shop.sync?.state === 'blocked' ? 'Обновление недоступно. Показана последняя загрузка.' : 'Список обновляется.')}</p>
-    : null;
+  return <>
+    {shop.error || shop.sync?.stale ? <p className="card-sub" role="status">{shop.error ||
+      (shop.sync?.state === 'blocked' ? 'Обновление недоступно. Показана последняя загрузка.' : 'Список обновляется.')}</p> : null}
+    {shop.sync?.updatedAt && <p className="card-sub">Данные от {date(shop.sync.updatedAt)} МСК</p>}
+  </>;
 }
 
 function Overview({ store }: { store: string }) {
@@ -89,8 +92,8 @@ function Overview({ store }: { store: string }) {
   </div>;
 }
 
-function Reply({ tab, shop, id, existing, answered, page }: {
-  tab: Tab; shop: number; id: string; existing: string; answered: boolean; page: number;
+function Reply({ tab, shop, id, existing, answered, page, next }: {
+  tab: Tab; shop: number; id: string; existing: string; answered: boolean; page: number; next?: () => void;
 }) {
   const { workspace } = useCollaboration();
   const draftKey = workspace ? ['navigator-inbox', workspace.activeCompanyId, workspace.currentUserId, shop, tab, id].join(':') : '';
@@ -119,7 +122,10 @@ function Reply({ tab, shop, id, existing, answered, page }: {
       setConfirming(false);
     }
   }
-  if (state === 'sent') return <p role="status">{tab === 'chats' ? 'Сообщение отправлено.' : 'ВБ принял ответ. Он появится после обработки площадкой.'}</p>;
+  if (state === 'sent') return <>
+    <p role="status">{tab === 'chats' ? 'Сообщение отправлено.' : 'ВБ принял ответ. Он появится после обработки площадкой.'}</p>
+    {next && <button className="btn btn-card-action" type="button" onClick={next}>Следующее без ответа →</button>}
+  </>;
   return <div className="inbox-list">
     <label className="form-field">
       <span>{tab === 'chats' ? 'Сообщение покупателю' : 'Ответ покупателю'}</span>
@@ -171,41 +177,100 @@ function ChatHistory({ shop, chat }: { shop: number; chat: Chat }) {
 }
 
 function InboxList({ tab, store }: { tab: Tab; store: string }) {
-  const [answered, setAnswered] = useState(false);
-  const [page, setPage] = useState(0);
-  const [activeChat, setActiveChat] = useState('');
+  const { workspace, tasks, openTask, createTask, canCreate } = useCollaboration();
+  const params = new URLSearchParams(useSearch());
+  const savedEntry = params.get('entry');
+  const [mine, setMine] = useState(false);
+  const [review, setReview] = useState(false);
+  const [answered, setAnswered] = useState(params.get('answered') === '1');
+  const [page, setPage] = useState(Math.min(332, Math.max(0, Math.trunc(Number(params.get('page')) || 0))));
+  const [activeChat, setActiveChat] = useState(savedEntry && store ? store + ':' + savedEntry : '');
+  const entries = useRef(new Map<string, HTMLDetailsElement>());
   const query = new URLSearchParams({ tab, answered: answered ? '1' : '0', page: String(page),
     ...(store ? { storeId: store } : {}) });
-  const state = useInbox(String(query));
+  const state = useInbox(mine ? '' : String(query));
+  const assigned = tasks.filter(task => task.assigneeUserId === workspace?.currentUserId && !['completed','archived'].includes(task.status) &&
+    task.context?.reference?.startsWith('/inbox/' + tab + '?') && (!store || task.context.storeIds.includes(store)));
+  const assign = (shop: Shop, entry: string, when: string) => {
+    const reference = '/inbox/' + tab + '?' + new URLSearchParams({
+      store: String(shop.id), entry, page: String(page), answered: answered ? '1' : '0',
+    });
+    createTask({ section: tabs[tab], stores: 'ВБ · ' + shop.name, storeIds: [String(shop.id)], period: when, reference });
+  };
+  useEffect(() => {
+    if (!state?.shops || !savedEntry || !store || tab === 'chats') return;
+    const element = entries.current.get(store + ':' + savedEntry);
+    if (!element) return;
+    element.open = true;
+    element.scrollIntoView({ block: 'nearest' });
+  }, [savedEntry, tab, store, state?.shops]);
   return <div>
-    {tab !== 'chats' && <div className="header-actions" aria-label="Состояние ответа">
-      <button className={'btn ' + (!answered ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!answered} onClick={() => { setAnswered(false); setPage(0); }}>Без ответа</button>
-      <button className={'btn ' + (answered ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={answered} onClick={() => { setAnswered(true); setPage(0); }}>Обработанные</button>
-    </div>}
-    {!state && <p role="status">Загружаем обращения ВБ…</p>}
+    <div className="header-actions" aria-label="Очередь обращений">
+      <button className={'btn ' + (!mine && !answered ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!mine && !answered}
+        onClick={() => { setMine(false); setReview(false); setAnswered(false); setPage(0); }}>{tab === 'chats' ? 'Все чаты' : 'Нужен ответ'}</button>
+      {tab !== 'chats' && <button className={'btn ' + (!mine && answered && !review ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!mine && answered && !review}
+        onClick={() => { setMine(false); setReview(false); setAnswered(true); setPage(0); }}>Обработанные</button>}
+      {tab !== 'chats' && <button className={'btn ' + (!mine && review ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!mine && review}
+        onClick={() => { setMine(false); setAnswered(true); setReview(true); setPage(0); }}>Ожидает подтверждения публикации</button>}
+      <button className={'btn ' + (mine ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={mine} onClick={() => { setReview(false); setMine(true); }}>
+        Назначено мне{assigned.length > 0 && ' · ' + assigned.length}
+      </button>
+    </div>
+    {mine && <section className="card"><h2>Назначенные мне обращения</h2>
+      {!assigned.length && <p className="card-sub">Здесь появятся поручения по обращениям, назначенные вам.</p>}
+      {assigned.map(task => <div className="section-data-action" key={task.id}>
+        <strong>{task.title}</strong>
+        <p className="card-sub">{task.context?.stores}{task.dueDate && ' · срок ' + task.dueDate}</p>
+        <div className="header-actions">
+          {task.context?.reference && <Link className="btn btn-outline" href={task.context.reference}>Открыть обращение →</Link>}
+          <button type="button" className="btn btn-outline" onClick={() => openTask(task.id)}>Открыть поручение</button>
+        </div>
+      </div>)}
+    </section>}
+    {!mine && !state && <p role="status">Загружаем обращения ВБ…</p>}
     {state?.error && <p role="status">{state.error}</p>}
     {state?.shops?.length === 0 && <p className="card-sub">Доступных магазинов ВБ нет.</p>}
     {state?.shops?.map(shop => <section className="card" key={shop.id}>
       <h2>ВБ · {shop.name}</h2>
       <Status shop={shop} />
+      {review && shop.items && !shop.items.some(item => item.answer && !item.published) &&
+        <p className="card-sub">На этой странице таких ответов нет.</p>}
       {(shop.items?.length === 0 || shop.chats?.length === 0) && !shop.waiting && <p className="card-sub">
         {tab === 'chats' ? 'Переписок пока нет.' : answered ? 'Обработанных обращений пока нет.' : 'Нет обращений, которые ждут ответа.'}
       </p>}
-      {shop.items?.map(item => <details className="inbox-entry" key={item.id}>
+      {shop.items?.filter(item => !review || (item.answer && !item.published)).map((item, index, items) => <details className="inbox-entry" key={item.id}
+        ref={element => {
+          const key = shop.id + ':' + item.id;
+          if (element) entries.current.set(key, element); else entries.current.delete(key);
+        }}>
         <summary>
+          {item.image && <img className="inbox-product-thumbnail" src={item.image} width="44" height="44" alt="" loading="lazy" />}
           <span className="inbox-entry-summary">
-            <strong>{item.title || 'Товар ВБ'}</strong>
+            <strong>{item.title || item.productTitle || 'Товар ВБ'}</strong>
             <span className="inbox-entry-meta">{[item.article, item.rating !== null ? item.rating + ' из 5' : '', date(item.date)].filter(Boolean).join(' · ')}</span>
             {(item.text || item.pros || item.cons) && <span className="inbox-preview">{item.text || item.pros || item.cons}</span>}
           </span>
           <ChevronDown size={18} aria-hidden="true" />
         </summary>
         <div className="inbox-entry-body">
+        <p className="card-sub">ВБ · {shop.name}{item.article && ' · ' + item.article}</p>
         {item.text && <p>{item.text}</p>}
         {item.pros && <p>Достоинства · {item.pros}</p>}
         {item.cons && <p>Недостатки · {item.cons}</p>}
         {item.answer && <p>Ответ магазина · {item.answer}</p>}
-        {(!item.answer || item.editable) && <Reply tab={tab} shop={shop.id} id={item.id} existing={item.answer} answered={answered} page={page} />}
+        {item.answer && <p className="card-sub">{item.published ? 'Публикация подтверждена ВБ' : 'ВБ пока не подтвердил публикацию'}</p>}
+        {canCreate && <button type="button" className="btn btn-outline" onClick={() => assign(shop, item.id, date(item.date))}>Поручить ответ</button>}
+        {(!item.answer || item.editable) && <Reply tab={tab} shop={shop.id} id={item.id} existing={item.answer} answered={answered} page={page}
+          next={!answered && items.slice(index + 1).some(entry => !entry.answer) ? () => {
+            const next = items.slice(index + 1).find(entry => !entry.answer);
+            const current = entries.current.get(shop.id + ':' + item.id);
+            const target = next ? entries.current.get(shop.id + ':' + next.id) : undefined;
+            if (!target) return;
+            if (current) current.open = false;
+            target.open = true;
+            target.querySelector('summary')?.focus();
+            target.scrollIntoView({ block: 'start' });
+          } : undefined} />}
         </div>
       </details>)}
       {shop.chats?.map(chat => {
@@ -213,14 +278,19 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
         return <div className="inbox-entry" key={chat.id}>
           <button className="inbox-chat-row" type="button" aria-expanded={activeChat === key}
             onClick={() => setActiveChat(current => current === key ? '' : key)}>
+            {chat.image && <img className="inbox-product-thumbnail" src={chat.image} width="44" height="44" alt="" loading="lazy" />}
             <span className="inbox-entry-summary">
-              <strong>{chat.article ? 'Товар ' + chat.article : 'Чат с покупателем'}</strong>
+              <strong>{chat.productTitle || (chat.article ? 'Товар ' + chat.article : 'Чат с покупателем')}</strong>
               {chat.timestamp && <span className="inbox-entry-meta">{date(chat.timestamp)}</span>}
               {chat.preview && <span className="inbox-preview">{chat.preview}</span>}
             </span>
             <ChevronDown size={18} aria-hidden="true" />
           </button>
-          {activeChat === key && <div className="inbox-entry-body"><ChatHistory key={key} shop={shop.id} chat={chat} /></div>}
+          {activeChat === key && <div className="inbox-entry-body">
+            <p className="card-sub">ВБ · {shop.name}{chat.article && ' · ' + chat.article}</p>
+            {canCreate && <button type="button" className="btn btn-outline" onClick={() => assign(shop, chat.id, date(chat.timestamp))}>Поручить ответ</button>}
+            <ChatHistory key={key} shop={shop.id} chat={chat} />
+          </div>}
         </div>;
       })}
     </section>)}
@@ -233,9 +303,17 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
 }
 
 const ozonEntries = {
-  reviews: { title: 'Отзывы Ozon', access: 'Для загрузки отзывов Ozon через API нужна подписка «Управление отзывами» или Premium Pro.' },
-  questions: { title: 'Вопросы Ozon', access: 'Для загрузки вопросов Ozon через API нужна подписка с доступом к этому методу, например Premium Plus.' },
+  reviews: { title: 'Отзывы Ozon', label: 'Открыть отзывы в Ozon Seller', href: 'https://seller.ozon.ru/app/reviews',
+    access: 'Для загрузки отзывов Ozon через API нужна подписка «Управление отзывами» или Premium Pro.' },
+  questions: { title: 'Вопросы Ozon', label: 'Открыть вопросы в Ozon Seller', href: 'https://seller.ozon.ru/app/reviews/questions',
+    access: 'Для загрузки вопросов Ozon через API нужна подписка с доступом к этому методу, например Premium Plus.' },
 } as const;
+
+function OzonSellerLink({ href, label }: { href: string; label: string }) {
+  return <a className="btn btn-card-action" href={href} target="_blank" rel="noreferrer">
+    {label} <ExternalLink size={16} aria-hidden="true" />
+  </a>;
+}
 
 type OzonAccess = { state: string; count?: number; checkedAt?: string | null; detail?: string };
 type OzonInboxShop = { id: number; name: string; reviews: OzonAccess; questions: OzonAccess };
@@ -313,8 +391,8 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
       <h2>Доступ к счётчику по магазинам</h2>
       {ozonError ? <p role="status">{ozonError}</p> : <OzonCounterAccess shops={ozonShops} feature={ozon} />}
       <p>{ozonEntries[ozon].access}</p>
-      <a className="btn btn-card-action" href="https://seller.ozon.ru/" target="_blank" rel="noreferrer">Открыть Ozon Seller <ExternalLink size={16} aria-hidden="true" /></a>
-    </section> : tab ? <InboxList key={tab + store} tab={tab} store={store} /> : <>
+      <OzonSellerLink {...ozonEntries[ozon]} />
+    </section> : tab ? <InboxList key={tab + ':' + store + ':' + search.get('entry')} tab={tab} store={store} /> : <>
       <section><h2>ВБ</h2><Overview store={store} />
         <Link className="btn btn-card-action" href="/inbox/wb-auto-replies">Автоответы ВБ на 5 звёзд →</Link>
       </section>
@@ -324,7 +402,13 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
           {ozonError ? <p role="status">{ozonError}</p> : <OzonCounterAccess shops={ozonShops} feature={key} />}
           <p>{ozonEntries[key].access}</p>
           <Link className="btn btn-card-action" href={'/inbox/ozon-' + key}>Подробнее →</Link>
+          <OzonSellerLink {...ozonEntries[key]} />
         </article>)}
+        <article className="card">
+          <h3>Чаты Ozon</h3>
+          <p>Читайте сообщения покупателей и отвечайте в кабинете продавца.</p>
+          <OzonSellerLink href="https://seller.ozon.ru/app/messenger/" label="Открыть чаты в Ozon Seller" />
+        </article>
       </section>
     </>}
   </div>;

@@ -637,6 +637,9 @@ details[open] > summary .card-details-open { display: inline; }
 .mp-card .mp-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .mp-card .mp-stat .l { color: var(--muted); font-size: 11.5px; font-weight: 600; }
 .mp-card .mp-stat .v { font-weight: 800; font-size: 15px; margin-top: 2px; }
+.mp-store-progress { display: grid; gap: .75rem; padding: 0; margin: 0; list-style: none; }
+.mp-store-progress li { display: grid; gap: .45rem; padding-block: .75rem; border-top: 1px solid var(--border, #dbe7e1); }
+.mp-store-progress small { display: block; color: var(--muted); overflow-wrap: anywhere; }
 
 /* ---------- Прогресс-бар ---------- */
 .progress { height: 7px; border-radius: 999px; background: #edf0f3; overflow: hidden; }

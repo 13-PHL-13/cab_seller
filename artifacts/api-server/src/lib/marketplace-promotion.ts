@@ -37,6 +37,7 @@ export function savedPromotionDays(
 }
 export type ActionProduct = {
   id: string; inAction: boolean; price: number | null; limit: number | null;
+  currentPrice?: number | null; recommendedStock?: number | null; quarantined?: boolean;
   stock?: number | null; minStock?: number | null; boost?: number | null; minBoost?: number | null; maxBoost?: number | null;
   addMode?: string; minElastic?: number | null; maxElastic?: number | null;
 };
@@ -542,6 +543,8 @@ async function actionProductsPage(marketplace: 'ozon' | 'wildberries', credentia
         const id = text(item.id ?? item.product_id);
         if (id) products.push({
           id, inAction, price: ozonMoney(item.action_price), limit: ozonMoney(item.max_action_price),
+          currentPrice: ozonMoney(item.price), recommendedStock: number(item.recommended_stock),
+          ...(typeof item.is_quarantined === 'boolean' && { quarantined: item.is_quarantined }),
           boost: number(item.current_boost), minBoost: number(item.min_boost), maxBoost: number(item.max_boost),
           addMode: text(item.add_mode),
           minElastic: ozonMoney(item.price_min_elastic), maxElastic: ozonMoney(item.price_max_elastic),
@@ -646,9 +649,30 @@ export function actionProductCommand(platform: 'ozon' | 'wildberries', action: A
   }] } };
 }
 
-export async function submitActionProductCommand(platform: 'ozon' | 'wildberries', credentials: OzonStoreCredentials,
-  operation: NonNullable<ReturnType<typeof actionProductCommand>>, command: string, productId: string,
-  reserve: (url: string) => Promise<(headers: Headers) => Promise<number>>): Promise<{ accepted: boolean; rejected?: string; uploadId?: string }> {
+type ActionOperation = NonNullable<ReturnType<typeof actionProductCommand>>;
+type ActionReceipt = { accepted: boolean; rejected?: string; uploadId?: string };
+
+export function actionProductBatch(platform: 'ozon' | 'wildberries', action: Action, products: ActionProduct[],
+  inputs: { productId: string; price?: string; stock?: string }[]) {
+  if (inputs.length < 1 || inputs.length > 20 || new Set(inputs.map(item => item.productId)).size !== inputs.length) return null;
+  const operations = inputs.map(item => {
+    const product = products.find(entry => entry.id === item.productId);
+    return product && actionProductCommand(platform, action, product, { ...item, command: 'add' });
+  });
+  if (operations.some(row => !row)) return null;
+  const valid = operations.filter((row): row is ActionOperation => Boolean(row));
+  const first = valid[0]!;
+  if (platform === 'wildberries' && first.body.data) {
+    return { ...first, body: { data: { ...first.body.data, nomenclatures: valid.flatMap(entry => entry.body.data?.nomenclatures ?? []) } } };
+  }
+  return first.path === '/v1/actions/products/update' && first.body.action_id !== undefined ? { ...first, body: {
+    action_id: first.body.action_id, products: valid.flatMap(entry => entry.body.products ?? []),
+  } } : null;
+}
+
+export async function submitActionProductCommands(platform: 'ozon' | 'wildberries', credentials: OzonStoreCredentials,
+  operation: ActionOperation, command: string, productIds: string[],
+  reserve: (url: string) => Promise<(headers: Headers) => Promise<number>>): Promise<Array<ActionReceipt & { productId: string }>> {
   const wb = platform === 'wildberries';
   const url = (wb ? 'https://dp-calendar-api.wildberries.ru' : 'https://api-seller.ozon.ru') + operation.path;
   const headers: Record<string, string> = wb ? { Authorization: credentials.apiKey, 'Content-Type': 'application/json' }
@@ -658,19 +682,28 @@ export async function submitActionProductCommand(platform: 'ozon' | 'wildberries
     method: 'POST', headers, body: JSON.stringify(operation.body),
     signal: AbortSignal.timeout(20_000), redirect: 'error',
   }).catch(() => undefined);
-  if (!response || response.status === 408 || response.status >= 500) return { accepted: false };
+  if (!response || response.status === 408 || response.status >= 500) return productIds.map(productId => ({ productId, accepted: false }));
   if (response.status === 429) throw new SyncDeferred(await defer(response.headers), 'provider');
   if (!response.ok) throw new SyncRejected(response.status);
   const data = record(await response.json().catch(() => null));
   if (wb) {
     const uploadId = text(record(data.data).uploadID);
-    return { accepted: wbId(uploadId) !== null, uploadId };
+    return productIds.map(productId => ({ productId, accepted: wbId(uploadId) !== null, uploadId }));
   }
-  const rejected = list(data.rejected).find(row => text(row.product_id) === productId);
   const values = operation.path.endsWith('/deactivate') ? data.product_ids
     : command === 'remove' ? data.deactivated_product_ids : data.active_product_ids;
-  return { accepted: !rejected && Array.isArray(values) && values.some(id => text(id) === productId),
-    ...(rejected ? { rejected: text(rejected.reason) || 'Ozon отклонил изменение товара.' } : {}) };
+  return productIds.map(productId => {
+    const rejected = list(data.rejected).find(row => text(row.product_id) === productId);
+    return { productId, accepted: !rejected && Array.isArray(values) && values.some(id => text(id) === productId),
+      ...(rejected ? { rejected: text(rejected.reason) || 'Ozon отклонил изменение товара.' } : {}) };
+  });
+}
+
+export async function submitActionProductCommand(platform: 'ozon' | 'wildberries', credentials: OzonStoreCredentials,
+  operation: ActionOperation, command: string, productId: string,
+  reserve: (url: string) => Promise<(headers: Headers) => Promise<number>>): Promise<ActionReceipt> {
+  const [receipt] = await submitActionProductCommands(platform, credentials, operation, command, [productId], reserve);
+  return receipt ?? { accepted: false };
 }
 
 export type CampaignAction = 'rename' | 'dates' | 'budget' | 'daily-limit' | 'placements' | 'add' | 'remove' | 'bid' | 'start' | 'pause' | 'stop';

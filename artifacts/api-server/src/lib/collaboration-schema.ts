@@ -29,6 +29,14 @@ export async function ensureCollaborationSchema():Promise<void>{
    CREATE INDEX IF NOT EXISTS company_access_requests_membership_idx ON company_access_requests (membership_id, created_at DESC);
    CREATE UNIQUE INDEX IF NOT EXISTS company_access_requests_pending_idx ON company_access_requests (membership_id)
      WHERE status = 'pending';
+   CREATE TABLE IF NOT EXISTS company_access_changes (
+     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+     membership_id uuid NOT NULL REFERENCES company_memberships(id) ON DELETE CASCADE,
+     actor_user_id uuid REFERENCES users(id) ON DELETE SET NULL,
+     actor_role text NOT NULL, previous_access jsonb NOT NULL, applied_access jsonb NOT NULL,
+     changed_at timestamptz NOT NULL DEFAULT now()
+   );
+   CREATE INDEX IF NOT EXISTS company_access_changes_membership_idx ON company_access_changes(membership_id,changed_at DESC);
    CREATE INDEX IF NOT EXISTS company_invitations_inbox_idx ON company_invitations (email,expires_at);
    CREATE INDEX IF NOT EXISTS company_invitations_notices_idx ON company_invitations (created_by,accepted_at)
      WHERE accepted_at IS NOT NULL AND notified_at IS NULL;

@@ -3,7 +3,8 @@ import { pool } from '@workspace/db';
 import { json, Router, type IRouter, type Request } from 'express';
 import { requireUser } from '../middlewares/requireUser';
 import { isSupportId, isSupportOperator, readSupportScreenshot, SUPPORT_SCREENSHOT_HOURS } from '../lib/support-policy';
-import { engagementSections, loadSupportActivity, loadSupportEngagement, recordSupportActivity, recordSupportEngagement } from '../lib/support-store';
+import { engagementSections, listSignupSubmissions, loadSupportActivation, loadSupportActivity, loadSupportEngagement, loadSupportVisits, recordPageSpeed, recordSupportActivity,
+  recordSupportEngagement, recordSupportEvent, supportActivityTimezone, supportEventSections } from '../lib/support-store';
 import { requireSameOrigin } from './auth';
 
 const router: IRouter = Router();
@@ -42,6 +43,23 @@ router.post('/support/engagement', requireSameOrigin, json({ limit: '1kb' }), as
   }
   const end = Math.min(now, to);
   if (end > from) await recordSupportEngagement(req.userId!, section, from, end);
+  res.sendStatus(204);
+});
+
+router.post('/support/events', requireSameOrigin, json({ limit: '1kb' }), async (req, res) => {
+  const { event } = req.body ?? {};
+  if (typeof event !== 'string' || !Object.hasOwn(supportEventSections, event)) { res.sendStatus(400); return; }
+  await recordSupportEvent(req.userId!, event as keyof typeof supportEventSections);
+  res.sendStatus(204);
+});
+
+router.post('/support/page-speed', requireSameOrigin, json({ limit: '1kb' }), async (req, res) => {
+  const { section, milliseconds } = req.body ?? {};
+  if (!engagementSections.some(key => key === section) || !Number.isInteger(milliseconds) || milliseconds < 1 || milliseconds > 30_000) {
+    res.sendStatus(400);
+    return;
+  }
+  await recordPageSpeed(section, milliseconds);
   res.sendStatus(204);
 });
 
@@ -96,19 +114,75 @@ router.get('/support/users/engagement', async (req, res) => {
   res.json(await loadSupportEngagement(registryPeriod(req.query.period), typeof user === 'string' ? user : undefined));
 });
 
+router.get('/support/users/activation', async (req, res) => {
+  const user = req.query.user;
+  if (user !== undefined && !isSupportId(user)) { res.sendStatus(404); return; }
+  const period = registryPeriod(req.query.period);
+  if (typeof user === 'string') {
+    res.json(await loadSupportActivation(period, user));
+    return;
+  }
+  const [activation, submissions] = await Promise.all([loadSupportActivation(period), listSignupSubmissions(period)]);
+  res.json({ ...activation, submissions });
+});
+
+router.get('/support/users/:userId/visits', async (req, res) => {
+  if (!isSupportId(req.params.userId)) { res.sendStatus(404); return; }
+  res.json({ visits: await loadSupportVisits(req.params.userId, registryPeriod(req.query.period)) });
+});
+
+router.get('/support/users/health', async (_req, res) => {
+  const [queue, sources, speed] = await Promise.all([
+    pool.query(`
+      SELECT count(*) FILTER (WHERE state='queued')::int AS queued,
+        count(*) FILTER (WHERE state='running')::int AS running,
+        count(*) FILTER (WHERE state='waiting')::int AS waiting,
+        count(*) FILTER (WHERE state='blocked')::int AS blocked,
+        count(*) FILTER (WHERE state IN ('queued','waiting') AND next_attempt_at<now())::int AS due,
+        min(next_attempt_at) FILTER (WHERE state IN ('queued','waiting') AND next_attempt_at<now()) AS "oldestDue"
+      FROM marketplace_sync_jobs`),
+    pool.query(`
+      WITH jobs AS (
+        SELECT connection_id,kind,count(*) FILTER (WHERE state IN ('waiting','blocked'))::int AS issues,
+          count(*) FILTER (WHERE result IS NOT NULL)::int AS saved,
+          max(updated_at) FILTER (WHERE result IS NOT NULL) AS "lastResult",
+          min(next_attempt_at) FILTER (WHERE state IN ('waiting','queued')) AS "nextAttempt"
+        FROM marketplace_sync_jobs GROUP BY connection_id,kind
+      ), rates AS (
+        SELECT connection_id,kind,sum(completed)::int AS completed,sum(incomplete)::int AS incomplete
+        FROM marketplace_sync_health_days
+        WHERE day >= (now() AT TIME ZONE 'Europe/Moscow')::date - 6
+        GROUP BY connection_id,kind
+      )
+      SELECT c.id AS "storeId",c.store_name AS "storeName",c.marketplace,j.kind,
+        j.issues,j.saved,j."lastResult",j."nextAttempt",r.completed,r.incomplete
+      FROM jobs j JOIN marketplace_connections c ON c.id=j.connection_id
+      LEFT JOIN rates r ON r.connection_id=c.id AND r.kind=j.kind
+      ORDER BY j.issues DESC,j."lastResult" DESC NULLS LAST,c.id,j.kind LIMIT 120`),
+    pool.query(`SELECT section,sum(samples)::int AS samples,sum(over_two_seconds)::int AS slow,
+      round(sum(total_ms)::numeric/sum(samples))::int AS "averageMs"
+      FROM support_page_speed WHERE day >= (now() AT TIME ZONE 'Europe/Moscow')::date - 6
+      GROUP BY section ORDER BY "averageMs" DESC,section`),
+  ]);
+  res.json({ queue: queue.rows[0], sources: sources.rows, speed: speed.rows, checkedAt: new Date().toISOString() });
+});
+
 router.get('/support/users', async (req, res) => {
   const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0,254) : '';
   const period = registryPeriod(req.query.period);
+  const today = req.query.today === '1';
   const page = typeof req.query.page === 'string' && /^\d{1,4}$/.test(req.query.page) ? Number(req.query.page) : 0;
   const [totals, matching, users] = await Promise.all([
     pool.query(`SELECT count(*)::integer AS total,
       (count(*) FILTER (WHERE created_at>=now()-$1*interval '1 day'))::integer AS registered,
       (count(*) FILTER (WHERE created_at>=now()-$1*interval '1 day' AND email_verified_at IS NOT NULL))::integer AS confirmed
       FROM users`, [period]),
-    pool.query('SELECT count(*)::integer AS total FROM users WHERE strpos(lower(email),lower($1))>0 OR $1=\'\'', [search]),
+    pool.query(`SELECT count(*)::integer AS total FROM users WHERE (strpos(lower(email),lower($1))>0 OR $1='')
+      AND (NOT $2::boolean OR (last_login_at AT TIME ZONE $3)::date=(now() AT TIME ZONE $3)::date)`, [search, today, supportActivityTimezone]),
     pool.query(`SELECT id, email, status, created_at AS "createdAt", email_verified_at AS "verifiedAt",
-      last_login_at AS "lastLoginAt" FROM users WHERE strpos(lower(email),lower($1))>0 OR $1=''
-      ORDER BY created_at DESC, id LIMIT $2 OFFSET $3`, [search, pageSize, page * pageSize]),
+      last_login_at AS "lastLoginAt" FROM users WHERE (strpos(lower(email),lower($1))>0 OR $1='')
+      AND (NOT $4::boolean OR (last_login_at AT TIME ZONE $5)::date=(now() AT TIME ZONE $5)::date)
+      ORDER BY created_at DESC, id LIMIT $2 OFFSET $3`, [search, pageSize, page * pageSize, today, supportActivityTimezone]),
   ]);
   res.json({ totals: totals.rows[0], matching: matching.rows[0].total, users: users.rows, pageSize });
 });

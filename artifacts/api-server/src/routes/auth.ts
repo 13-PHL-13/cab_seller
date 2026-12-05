@@ -4,6 +4,7 @@ import { db, companiesTable, companyInvitationsTable, companyMembershipsTable, e
 import { clearSessionCookie, createOpaqueToken, hashPassword, hashToken, normalizeEmail, readSessionCookie, sessionCookie, sessionExpiry, verifyPassword } from "../lib/auth";
 import { sendPasswordResetEmail, sendVerificationEmail } from "../lib/mailer";
 import { requireUser } from "../middlewares/requireUser";
+import { recordSignupSubmission } from "../lib/support-store";
 
 const router: IRouter = Router();
 const attempts = new Map<string, { count: number; resetAt: number }>();
@@ -41,6 +42,9 @@ function validEmail(value: string): boolean {
 }
 
 router.post("/auth/register", rateLimit, requireSameOrigin, async (req, res, next) => {
+  res.once("finish", () => {
+    void recordSignupSubmission(res.statusCode).catch(() => req.log?.warn("Could not record signup outcome"));
+  });
   try {
     const email = typeof req.body?.email === "string" ? normalizeEmail(req.body.email) : "";
     const password = typeof req.body?.password === "string" ? req.body.password : "";

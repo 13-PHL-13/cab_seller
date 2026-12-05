@@ -6,7 +6,8 @@ type CostEntry = { productId: string; effectiveAt: Date; unitCost: string };
 type ProductLink = { id: string; sku: string; externalId: string; costSku?: string };
 type ReferenceCosts = ReadonlyMap<string, number>;
 type DateWindow = { from: string; to: string };
-type FinanceArticle = { key: string; title: string; amount: number };
+type FinanceLine = { label: string; amount: number };
+type FinanceArticle = { key: string; title: string; amount: number; details?: FinanceLine[] };
 export type FinanceOverviewDay = {
   date: string;
   sales: number | null;
@@ -18,6 +19,7 @@ export type FinanceOverviewDay = {
   referenceCost?: boolean;
   estimatedCost?: number;
   articles: FinanceArticle[];
+  unclassified?: FinanceLine[];
   missingCost: Array<{ sku: string; date: string; quantity: number }>;
 };
 const round = (value: number) => Math.round(value * 100) / 100;
@@ -93,7 +95,10 @@ export function financeOverviewDays(report: WildberriesFinanceResult | OzonFinan
       ...(estimate?.cost != null && { estimatedCost: estimate.cost }),
       ...(estimate?.partialCost != null && { partialCost: estimate.partialCost, referenceCost: estimate.referenceCost }),
       missingCost: estimate?.missingCost ?? [],
-      articles: day.expenseBreakdown?.articles.map(article => ({ key: article.key, title: article.label, amount: article.amount })) ?? [],
+      articles: day.expenseBreakdown?.articles.map(article => ({
+        key: article.key, title: article.label, amount: article.amount, details: article.details,
+      })) ?? [],
+      ...(day.expenseBreakdown?.unclassified.length ? { unclassified: day.expenseBreakdown.unclassified } : {}),
     };
   }) ?? [];
 }
@@ -104,7 +109,7 @@ const moneyValue = (value: unknown) => typeof value === 'number' && Number.isFin
 export type FinanceBalance = {
   current?: number | null;
   withdrawable?: number | null;
-  statements?: Array<DateWindow & { opening: number | null; closing: number | null; due: number | null; paid: number | null }>;
+  statements?: Array<DateWindow & { opening: number | null; closing: number | null; due: number | null; paid: number | null; payouts?: number[] }>;
 };
 
 export async function fetchFinanceBalance(platform: 'ozon' | 'wildberries', keys: { apiKey: string; clientId?: string }, window?: DateWindow): Promise<FinanceBalance> {
@@ -131,12 +136,16 @@ export async function fetchFinanceBalance(platform: 'ozon' | 'wildberries', keys
     if (!from || !to || from < window.from || to > window.to) return [];
     const currency = Array.isArray(result.cash_flows) ? result.cash_flows.map(jsonObject)
       .find(flow => jsonObject(flow.period).id === range.id)?.currency_code : null;
-    const payouts = Array.isArray(row.payments) ? row.payments.map(jsonObject) : null;
+    const payment = jsonObject(row.payments);
+    const payouts = Array.isArray(row.payments) ? row.payments.map(jsonObject)
+      : Object.hasOwn(payment, 'payment') ? [payment] : null;
+    const amounts = payouts?.every(payout => validCurrency(payout.currency_code) && moneyValue(payout.payment) !== null)
+      ? payouts.map(payout => moneyValue(payout.payment)!) : null;
     const rub = validCurrency(currency);
     return [{ from, to, opening: rub ? moneyValue(row.begin_balance_amount) : null,
       closing: rub ? moneyValue(row.end_balance_amount) : null, due: rub ? moneyValue(row.invoice_transfer) : null,
-      paid: payouts && payouts.every(payout => validCurrency(payout.currency_code) && moneyValue(payout.payment) !== null)
-        ? round(payouts.reduce((sum, payout) => sum + Number(payout.payment), 0)) : null }];
+      paid: amounts ? round(amounts.reduce((sum, amount) => sum + amount, 0)) : null,
+      ...(amounts ? { payouts: amounts } : {}) }];
   });
   return { statements };
 }

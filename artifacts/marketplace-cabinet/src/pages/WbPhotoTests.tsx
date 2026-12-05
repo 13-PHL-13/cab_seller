@@ -1,7 +1,8 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearch } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { getStoreCatalog, type StoreCatalog } from "@/lib/cogs-api";
+import { trackSupportAction } from "@/lib/support-engagement";
 import MarketplaceActivity, { type MarketplaceActivityEvent } from "./MarketplaceActivity";
 import "./wb-tools.css";
 
@@ -23,7 +24,7 @@ type Action = "stop" | "apply" | "restore" | "close";
 const path = "/api/marketplace/wb-photo-tests";
 const status: Record<string, string> = { queued: "Ожидает запуска", running: "Идёт тест", restoring: "Возвращаем исходное фото",
   report: "Собираем результаты", applying: "Меняем главное фото", review: "Требуется проверка", done: "Завершён" };
-const actionLabels: Record<Action, string> = { stop: "Остановить и вернуть исходное фото", apply: "Поставить фото с лучшим результатом",
+const actionLabels: Record<Action, string> = { stop: "Остановить и вернуть исходное фото", apply: "Применить фото с более высоким показателем",
   restore: "Вернуть исходное фото", close: "Завершить после ручной проверки" };
 const label = { a: "Фото А", b: "Фото Б", original: "Исходное фото" };
 const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
@@ -34,7 +35,9 @@ function PhotoTestPicker() {
   const [eligibility, setEligibility] = useState<Stock[]>();
   const [query, setQuery] = useState("");
   const [store, setStore] = useState("");
+  const [marketplace, setMarketplace] = useState("");
   const [error, setError] = useState("");
+  const [group, setGroup] = useState<string>();
   useEffect(() => {
     const controller = new AbortController();
     const onError = (reason: unknown) => {
@@ -48,7 +51,8 @@ function PhotoTestPicker() {
     return () => { controller.abort(); window.clearInterval(timer); };
   }, []);
   const needle = query.trim().toLocaleLowerCase("ru");
-  const cards = (catalog?.cards ?? []).filter(card => (!store || String(card.storeId) === store) &&
+  const visibleShops = (catalog?.shops ?? []).filter(shop => !marketplace || shop.marketplace === marketplace);
+  const cards = (catalog?.cards ?? []).filter(card => visibleShops.some(shop => shop.id === card.storeId) && (!store || String(card.storeId) === store) &&
     (!needle || [card.cardName, card.productName ?? "", card.sellerSku, card.externalId].some(word => word.toLocaleLowerCase("ru").includes(needle))));
   const evaluated = cards.map(card => {
     const shop = catalog?.shops.find(shop => shop.id === card.storeId);
@@ -73,25 +77,33 @@ function PhotoTestPicker() {
   });
   const products = evaluated.filter(item => item.reason === null);
   const unavailable = evaluated.filter(item => item.reason !== null);
+  const groupProducts = group ? products.filter(item => item.card.productId === group) : [];
   return <section className="card">
     <h2>Выберите товар для теста</h2>
     <p className="card-sub">Выберите товар в продаже с подтверждённым остатком на складе площадки. Тест сравнивает, сколько штук заказали с каждым фото.</p>
+    {group && groupProducts.length > 0 && <MultiStorePhotoSetup key={group} products={groupProducts} onClose={() => setGroup(undefined)} />}
     {error ? <p role="alert">{error}</p> : !catalog || !eligibility ? <p role="status">Загружаем товары и остатки…</p> : <>
       <div className="header-actions">
         <label>Товар <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название, артикул или SKU" /></label>
+        <label>Площадка <select value={marketplace} onChange={event => { setMarketplace(event.target.value); setStore(""); }}>
+          <option value="">Все площадки</option><option value="ozon">Ozon</option><option value="wildberries">ВБ</option>
+        </select></label>
         <label>Магазин <select value={store} onChange={event => setStore(event.target.value)}>
           <option value="">Все магазины</option>
-          {catalog.shops.map(shop => <option key={shop.id} value={shop.id}>{shop.marketplace === "ozon" ? "Ozon" : "ВБ"} · {shop.name}</option>)}
+          {visibleShops.map(shop => <option key={shop.id} value={shop.id}>{shop.marketplace === "ozon" ? "Ozon" : "ВБ"} · {shop.name}</option>)}
         </select></label>
       </div>
       {!products.length && <p>По этим фильтрам пока нет товаров, доступных для теста.</p>}
       <ul className="photo-picker-list">
         {products.map(({ card, stockLabel }) => {
+          const matches = card.productId && !store && !marketplace ? products.filter(item => item.card.productId === card.productId) : [];
           return <li key={card.storeId + ":" + card.externalId}>
             <div><strong>{card.productName ?? card.cardName}</strong>
               <small>{card.sellerSku} · {stockLabel}</small></div>
             <Link className="btn btn-outline" href={"/products/photo-tests?" +
               new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId })}>Выбрать</Link>
+            {card.productId && matches.length > 1 && matches[0].card === card && <button className="btn btn-outline" type="button"
+              onClick={() => setGroup(card.productId!)}>Выбрать несколько магазинов</button>}
           </li>;
         })}
       </ul>
@@ -117,6 +129,116 @@ function FilePreview({ file, title }: { file?: File; title: string }) {
   return src ? <img src={src} alt={title} /> : null;
 }
 
+function PhotoInput({ title, formats, file, onChoose, children }: {
+  title: string; formats: string; file?: File; onChoose: (file: File) => void; children?: ReactNode;
+}) {
+  return <div className="photo-test-variant">
+    <label className="photo-test-drop" onDragOver={event => event.preventDefault()}
+      onDrop={event => { event.preventDefault(); if (event.dataTransfer.files[0]) onChoose(event.dataTransfer.files[0]); }}>
+      <strong>{title}</strong>
+      <span>Перетащите фото сюда или выберите файл</span>
+      <input aria-label={title} type="file" accept={formats}
+        onChange={event => {
+          if (event.currentTarget.files?.[0]) onChoose(event.currentTarget.files[0]);
+          event.currentTarget.value = "";
+        }} />
+    </label>
+    {children}
+    <FilePreview file={file} title={"Предпросмотр " + title} />
+  </div>;
+}
+
+type LinkedPhotoCard = { card: StoreCatalog["cards"][number]; stockLabel: string };
+
+function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard[]; onClose: () => void }) {
+  const keyOf = ({ card }: LinkedPhotoCard) => card.storeId + ":" + card.externalId;
+  const paramsOf = ({ card }: LinkedPhotoCard) => new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId });
+  const [checked, setChecked] = useState<string[]>(() => products.map(keyOf));
+  const [photoA, setPhotoA] = useState<File>();
+  const [photoB, setPhotoB] = useState<File>();
+  const [received, setReceived] = useState<Record<string, { file: File; hash: string }>>();
+  const [outcomes, setOutcomes] = useState<Record<string, string>>({});
+  const [allowed, setAllowed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const selected = products.filter(item => checked.includes(keyOf(item)));
+  const formats = "image/jpeg,image/png";
+  const ready = Boolean(photoB && selected.length && selected.every(item => photoA || received?.[keyOf(item)]));
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void Promise.all(products.map(async item => {
+      try {
+        const response = await fetch(path + "/primary?" + paramsOf(item), { signal: controller.signal, credentials: "same-origin" });
+        const hash = response.headers.get("X-Photo-Hash");
+        if (!response.ok || !hash) return [];
+        const blob = await response.blob();
+        return [[keyOf(item), { file: new File([blob], "Главное фото карточки", { type: blob.type }), hash }]] as const;
+      } catch { return []; }
+    })).then(entries => { if (!controller.signal.aborted) setReceived(Object.fromEntries(entries.flat())); });
+    return () => controller.abort();
+  }, [products.map(keyOf).join(",")]);
+
+  async function start(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!photoB || !ready || !allowed || busy || Object.keys(outcomes).length) return;
+    setBusy(true);
+    try {
+      for (const item of selected) {
+        const primary = received?.[keyOf(item)];
+        const file = photoA ?? primary?.file;
+        if (!file) continue;
+        const body = new FormData();
+        body.append("nmId", item.card.externalId);
+        body.append("a", file);
+        body.append("b", photoB);
+        if (!photoA && primary) body.append("originalHash", primary.hash);
+        let message: string;
+        try {
+          const response = await fetch(path + "?" + paramsOf(item), { method: "POST", credentials: "same-origin", body });
+          const result = await response.json().catch(() => null);
+          message = response.ok ? "Поставлен в очередь" : result?.error ?? "Не удалось подтвердить запуск";
+        } catch { message = "Результат неизвестен. Проверьте список тестов перед повтором."; }
+        setOutcomes(current => ({ ...current, [keyOf(item)]: message }));
+      }
+    } finally { setBusy(false); }
+  }
+  const sent = Object.keys(outcomes).length > 0;
+  return <form className="card wb-photo-form" onSubmit={start}>
+    <h3>Один товар в нескольких магазинах</h3>
+    <p className="card-sub">Для каждой выбранной карточки создаётся отдельный тест. Результаты сравниваются внутри магазина.</p>
+    <fieldset disabled={busy || sent}><legend>Карточки для теста</legend>
+      {products.map(item => {
+        const key = keyOf(item), primary = received?.[key];
+        return <div className="section-data-action" key={key}>
+          <label><input type="checkbox" checked={checked.includes(key)} onChange={event => {
+            const checkedNow = event.currentTarget.checked;
+            setChecked(current => checkedNow ? [...new Set([...current, key])] : current.filter(entry => entry !== key));
+            setAllowed(false);
+          }} /> {item.stockLabel}</label>
+          {!photoA && primary && <FilePreview file={primary.file} title={"Фото А · " + item.stockLabel} />}
+          {!photoA && !primary && <p className="card-sub">{received ? "Главное фото недоступно. Можно выбрать новое А." : "Загружаем главное фото…"}</p>}
+          {outcomes[key] && <p role="status">{outcomes[key]}</p>}
+        </div>;
+      })}
+    </fieldset>
+    <fieldset disabled={busy || sent}><legend>Фотографии · JPG или PNG</legend>
+      <div className="wb-photo-grid">
+        <PhotoInput title="Заменить фото А во всех тестах" formats={formats} file={photoA} onChoose={file => { setPhotoA(file); setAllowed(false); }}>
+          {!photoA ? <p className="card-sub">По умолчанию используется текущее фото каждого магазина.</p>
+            : <button type="button" className="btn btn-outline" onClick={() => { setPhotoA(undefined); setAllowed(false); }}>Вернуть текущие фото</button>}
+        </PhotoInput>
+        <PhotoInput title="Фото Б для всех тестов" formats={formats} file={photoB} onChoose={file => { setPhotoB(file); setAllowed(false); }} />
+      </div>
+      <label className="wb-photo-check"><input type="checkbox" checked={allowed} onChange={event => setAllowed(event.target.checked)} />
+        Разрешаю менять первое фото в выбранных карточках</label>
+    </fieldset>
+    <div className="header-actions">
+      <button type="submit" className="btn btn-primary" disabled={!ready || !allowed || busy || sent}>Запустить отдельные тесты · {selected.length}</button>
+      <button type="button" className="btn btn-outline" disabled={busy} onClick={onClose}>Закрыть</button>
+    </div>
+  </form>;
+}
+
 export default function WbPhotoTests() {
   const query = new URLSearchParams(useSearch());
   const nmId = query.get("nmId"), storeId = query.get("storeId");
@@ -130,9 +252,20 @@ export default function WbPhotoTests() {
   const [feedback, setFeedback] = useState("");
   const [confirm, setConfirm] = useState<{ id: string; action: Action }>();
   const [ready, setReady] = useState(false);
+  const [primary, setPrimary] = useState<{ file: File; hash: string }>();
+  const [primaryState, setPrimaryState] = useState<"loading" | "failed">();
+  const [primaryRetry, setPrimaryRetry] = useState(0);
+  const selectedA = a ?? primary?.file;
+  const permitted = Boolean(cardMode && data?.editable && data.card?.sale && data.card.confirmed && (data.card.quantity ?? 0) > 0 &&
+    !(data.tests.some(test => !["done", "report"].includes(test.state))));
 
   useEffect(() => {
     setData(undefined);
+    setA(undefined);
+    setB(undefined);
+    setPrimary(undefined);
+    setPrimaryState(undefined);
+    setReady(false);
     const controller = new AbortController();
     const refresh = () => void workspaceRequest<Screen>(url, { signal: controller.signal }).then(setData)
       .catch(reason => { if (!controller.signal.aborted) setError(reason.message); });
@@ -141,20 +274,44 @@ export default function WbPhotoTests() {
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [url]);
 
+  useEffect(() => {
+    if (!permitted || !nmId || !storeId) return;
+    const controller = new AbortController();
+    setPrimaryState("loading");
+    void (async () => {
+      try {
+        const response = await fetch(path + "/primary?" + new URLSearchParams({ storeId, nmId }),
+          { credentials: "same-origin", signal: controller.signal });
+        const hash = response.headers.get("X-Photo-Hash");
+        if (!response.ok || !hash) throw new Error();
+        const image = await response.blob();
+        if (controller.signal.aborted) return;
+        setPrimary({ file: new File([image], "Главное фото карточки", { type: image.type }), hash });
+        setPrimaryState(undefined);
+        setReady(false);
+      } catch {
+        if (!controller.signal.aborted) setPrimaryState("failed");
+      }
+    })();
+    return () => controller.abort();
+  }, [permitted, nmId, storeId, primaryRetry]);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!a || !b || !nmId || !ready || !data?.card?.sale || !data.card.confirmed || !(Number(data.card.quantity) > 0)) return;
+    if (!selectedA || !b || !nmId || !ready || !permitted) return;
     setBusy(true);
     setError("");
     setFeedback("");
     try {
       const form = new FormData();
-      form.append("a", a);
+      form.append("a", selectedA);
       form.append("b", b);
       form.append("nmId", nmId);
+      if (!a && primary) form.append("originalHash", primary.hash);
       const response = await fetch(url, { method: "POST", credentials: "include", body: form });
       const reply = await response.json().catch(() => null);
       if (!response.ok) throw new Error(reply?.error ?? "Не удалось поставить тест в очередь.");
+      trackSupportAction("photo-queued");
       setData(await workspaceRequest<Screen>(url));
       setFeedback("Тест поставлен в очередь. Перед заменой сохраним исходное фото.");
       setReady(false);
@@ -200,16 +357,27 @@ export default function WbPhotoTests() {
       {active ? <p>У этой карточки уже идёт тест.</p>
         : data.editable && (data.card.sale && data.card.confirmed && (data.card.quantity ?? 0) > 0 ? <form className="wb-photo-form" onSubmit={submit}>
           <div className="wb-photo-grid">
-            <label>Фото А <input required type="file" accept={formats} onChange={event => { setA(event.target.files?.[0]); setReady(false); }} />
-              <FilePreview file={a} title="Предпросмотр фото А" /></label>
-            <label>Фото Б <input required type="file" accept={formats} onChange={event => { setB(event.target.files?.[0]); setReady(false); }} />
-              <FilePreview file={b} title="Предпросмотр фото Б" /></label>
+            <PhotoInput title="Фото А" formats={formats} file={selectedA} onChoose={file => { setA(file); setReady(false); }}>
+              {!a && primaryState === "loading" && <p className="card-sub" role="status">Загружаем главное фото карточки…</p>}
+              {!a && primaryState === "failed" && <div>
+                <p className="card-sub">Главное фото пока недоступно. Можно выбрать новое фото А.</p>
+                <button className="btn btn-outline btn-sm" type="button" onClick={() => setPrimaryRetry(value => value + 1)}>Проверить ещё раз</button>
+              </div>}
+              {!a && primary && <p className="card-sub">Текущее главное фото этой карточки</p>}
+              {a && primary && <button className="btn btn-outline btn-sm" type="button" onClick={() => { setA(undefined); setReady(false); }}>
+                Вернуть текущее фото в вариант А
+              </button>}
+            </PhotoInput>
+            <PhotoInput title="Фото Б" formats={formats} file={b} onChoose={file => { setB(file); setReady(false); }} />
           </div>
           <p className="card-sub">{ozon ? "JPG или PNG, до 10 МБ на файл."
             : "JPG, PNG или WebP, от 700 × 900 пикселей, до 10 МБ на файл."} Тест длится 28 дней. По завершении вернём исходное фото.</p>
-          <label className="wb-photo-check"><input type="checkbox" checked={ready} onChange={event => setReady(event.target.checked)} />
+          <label className="wb-photo-check"><input type="checkbox" checked={ready} onChange={event => {
+            setReady(event.target.checked);
+            if (event.target.checked && selectedA && b) trackSupportAction("photo-ready");
+          }} />
             Разрешаю менять первое фото этой карточки {platform} во время теста</label>
-          <button className="btn btn-primary" type="submit" disabled={busy || !ready || !a || !b}>Запустить тест</button>
+          <button className="btn btn-primary" type="submit" disabled={busy || !ready || !selectedA || !b}>Запустить тест</button>
         </form> : <p>{!data.card.confirmed || data.card.quantity === null ? "Ждём подтверждения остатка на складе площадки."
           : data.card.quantity === 0 ? "Товара нет на складе площадки." : data.card.sale === false ? "Карточка Ozon вне продажи."
           : "Проверяем, есть ли товар в продаже."}</p>)}
@@ -220,6 +388,7 @@ export default function WbPhotoTests() {
     {tests.map(test => <details className="card wb-photo-test" key={test.id}>
       <summary><strong>{test.title} · {test.sku}</strong><span>{status[test.state] ?? test.state}</span></summary>
       <p>{test.marketplace === "ozon" ? "Ozon" : "ВБ"} · {test.campaign_name} · Старт {test.start_day}</p>
+      <p className="card-sub">Метрика теста · {test.by_orders || test.report?.mode === "orders" ? "Заказанные штуки" : "CTR рекламы"}</p>
       {test.variant && <p>Последнее подтверждённое фото · {label[test.variant]}</p>}
       {test.detail && <p role="status">{test.detail}</p>}
       <div className="wb-photo-grid">{(["a", "b"] as const).map(variant => <figure key={variant}>
@@ -233,13 +402,20 @@ export default function WbPhotoTests() {
             <dt>CTR</dt><dd>{test.report[variant].ctr === null ? "—" : number.format(test.report[variant].ctr) + "%"}</dd>
           </>}
         </dl>}
+        {!!test.report?.[variant].dates.length && <details>
+          <summary>Даты в расчёте</summary>
+          <ul>{test.report[variant].dates.map(date => <li key={date}>{date.split("-").reverse().join(".")}</li>)}</ul>
+        </details>}
       </figure>)}</div>
       {test.history && <MarketplaceActivity events={test.history} photoTest />}
       {!test.report && <p className="card-sub">Подтверждённых полных дней · {Object.keys(test.samples).length}</p>}
       {test.report && <p>{test.report.mode === "orders" ? test.report.higher ? "Заказано больше за сопоставимые дни · " + label[test.report.higher]
-        : !test.report.a.dates.length ? "Пока недостаточно сопоставимых дней." : test.report.a.units === test.report.b.units ? "Количество заказанных штук совпало." : "Победитель не определён."
+        : !test.report.a.dates.length ? "Пока недостаточно сопоставимых дней." : test.report.a.units === test.report.b.units ? "Количество заказанных штук совпало." : "Для вывода не хватает подтверждённых заказов."
         : test.report.higher ? "Выше CTR за сопоставимые дни · " + label[test.report.higher]
         : test.report.a.ctr === null ? "Пока недостаточно сопоставимых показов." : "CTR вариантов совпал."}</p>}
+      {!!test.report?.a.dates.length && test.report.a.dates.length < 7 && <p className="card-sub">
+        Сопоставили {test.report.a.dates.length} из 7 пар дней недели. Пока результат предварительный.
+      </p>}
       <div className="header-actions">
         {test.has_original && <a className="btn btn-outline" href={path + "/" + test.id + "/image/original"} download>Скачать исходное фото</a>}
         {data?.editable && (["queued", "running", "restoring"].includes(test.state) ? ["stop"]
