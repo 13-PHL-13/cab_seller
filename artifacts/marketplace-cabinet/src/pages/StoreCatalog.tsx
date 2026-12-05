@@ -68,7 +68,7 @@ function StoreMinimumForm({ card, store }: { card: StoreCatalogCard; store: Cata
   const [margin, setMargin] = useState("0");
   const [calculating, setCalculating] = useState(false);
   const [estimate, setEstimate] = useState<{ from: string; to: string; minimumPrice: number | null; error: string | null; revenue: number | null;
-    payout: number | null; coveredDays: number; totalDays: number }>();
+    payout: number | null; payoutRate: number | null; targetMargin: number; coveredDays: number; totalDays: number }>();
   const [calculationError, setCalculationError] = useState("");
 
   async function calculate() {
@@ -88,6 +88,7 @@ function StoreMinimumForm({ card, store }: { card: StoreCatalogCard; store: Cata
       const source = result.sources[store.marketplace];
       setEstimate({ from: result.from, to: result.to, revenue: source?.revenue ?? null, payout: source?.payout ?? null,
         coveredDays: source?.coveredStoreDays ?? 0, totalDays: source?.totalStoreDays ?? 0,
+        payoutRate: selected?.payoutRate ?? null, targetMargin: result.targetMarginPercent,
         minimumPrice: selected?.minimumPrice ?? null,
         error: selected?.error ?? (selected ? null : "Расчёт для магазина недоступен."),
       });
@@ -131,11 +132,15 @@ function StoreMinimumForm({ card, store }: { card: StoreCatalogCard; store: Cata
     </div>
     {calculationError && <p role="alert">{calculationError}</p>}
     {estimate && <div role="status">
-      <p>Период {date.format(new Date(estimate.from + "T12:00:00"))} — {date.format(new Date(estimate.to + "T12:00:00"))}</p>
+      <p>Финансовый отчёт {store.marketplace === "ozon" ? "Ozon" : "ВБ"} за {
+        date.format(new Date(estimate.from + "T12:00:00"))} — {date.format(new Date(estimate.to + "T12:00:00"))}</p>
       {(estimate.revenue !== null || estimate.payout !== null) && <p>
         Выручка {estimate.revenue === null ? "—" : rubles.format(estimate.revenue)} ·
         К перечислению {estimate.payout === null ? "—" : rubles.format(estimate.payout)} · Данные за {estimate.coveredDays} из {estimate.totalDays} дн.
       </p>}
+      {estimate.payoutRate !== null && <p>Доля к перечислению по отчёту {
+        new Intl.NumberFormat("ru-RU", { style: "percent", maximumFractionDigits: 2 }).format(estimate.payoutRate)} ·
+        Целевая маржа из формы {estimate.targetMargin.toLocaleString("ru-RU")}%</p>}
       {estimate.minimumPrice !== null ? <div className="header-actions">
         <strong>{rubles.format(estimate.minimumPrice)}</strong>
         <button className="btn btn-outline" type="button" onClick={() => setValue(String(estimate.minimumPrice))}>Подставить в поле</button>

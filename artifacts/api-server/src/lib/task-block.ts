@@ -75,6 +75,14 @@ export function mayReceiveBlock(
     member.canSeeFinance &&
     member.sections.includes(context.sectionId ?? "dashboard") &&
     (member.storeAccess === "all" ||
-      context.storeIds.every((id) => member.storeAccess.includes(id)))
+      (context.storeIds.length > 0 && context.storeIds.every((id) => member.storeAccess.includes(id))))
   );
+}
+
+export function visibleTaskContext<T extends Omit<TaskBlockContext, "storeIds"> & { storeIds?: string[] }>(
+  member: Parameters<typeof mayReceiveBlock>[0] | undefined,
+  context: T | null,
+) {
+  const permitted = context && member && mayReceiveBlock(member, { ...context, storeIds: context.storeIds ?? [] });
+  return { context: permitted ? context : null, contextUnavailable: Boolean(context && !permitted) };
 }
