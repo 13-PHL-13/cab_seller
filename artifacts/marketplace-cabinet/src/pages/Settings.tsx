@@ -24,7 +24,9 @@ export default function SettingsPage() {
     { id: 'profile', title: 'Профиль', text: 'Настройки аккаунта' },
     { id: 'notifications', title: 'Уведомления', text: 'Параметры уведомлений' },
   ] as const satisfies ReadonlyArray<{ id: Tab; title: string; text: string }>;
-  const queryTab = new URLSearchParams(useSearch()).get('section');
+  const query = new URLSearchParams(useSearch());
+  const queryTab = query.get('section');
+  const connect = query.get('connect');
   const tab = sections.find(item => item.id === queryTab)?.id;
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [aiConfig, setAiConfig] = useState({ baseUrl: '', apiKey: '', model: '', configured: false, apiKeyConfigured: false });
@@ -107,7 +109,7 @@ export default function SettingsPage() {
       </section>}
 
       {tab === 'api' && <>
-        <ApiConnections />
+        <ApiConnections openPlatform={connect === 'ozon' || connect === 'wb' ? connect : undefined} />
         <Link href="/settings/integrations" className="btn btn-card-action">Открыть состояние интеграций</Link>
       </>}
 

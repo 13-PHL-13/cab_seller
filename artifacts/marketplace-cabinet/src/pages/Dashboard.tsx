@@ -15,6 +15,7 @@ import {
   type OzonExpenseBreakdown,
 } from "@/lib/marketplace-api";
 import { workspaceRequest as request } from "@/lib/collaboration-api";
+import { formatMoscowDateTime } from "@/lib/format";
 import { getDashboardWindow } from "@/lib/dashboard-api";
 import SalesDetails from "./SalesDetails";
 import SalesAttention from "./SalesAttention";
@@ -50,7 +51,7 @@ import DashboardChart, {
   type ChartSeries,
 } from "@/components/DashboardChart";
 import { storeFinanceBars } from "@/lib/store-finance-model";
-import { trackSupportAction } from "@/lib/support-engagement";
+import { trackSupportAction, useReportSpeed } from "@/lib/support-engagement";
 import "./dashboard-prototype.css";
 const platformName = (platform: string) =>
   platform === "ozon" ? "Ozon" : "ВБ";
@@ -539,6 +540,10 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
   const recordedReport = useRef(false);
   const hasOrderHistory = currentWindow?.stores.some(entry =>
     entry.data?.daily.some(point => point.orders != null)) ?? false;
+  useReportSpeed(view === "dashboard" ? "dashboard" : "sales",
+    [view, storeId, store, platform, period].join(":"),
+    !embedded && view !== "funnel" && hasOrderHistory,
+    selected.length > 0 && selected.every(item => currentWindow?.syncByStore?.[item.id]?.stale === false));
   useEffect(() => {
     if (view !== "dashboard" || !hasOrderHistory || recordedReport.current) return;
     recordedReport.current = true;
@@ -560,7 +565,6 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
   const coverageDates = coverage.map((entry) => entry.through).filter(Boolean).sort();
   const fullThrough = coverageDates.length === coverage.length ? coverageDates[0] : undefined;
   const nextRetry = Math.min(...coverage.map(entry => entry.retry).filter(time => time > Date.now()));
-  const retryLabel = (time: number) => new Date(time).toLocaleString("ru-RU", { timeZone: "Asia/Yekaterinburg", dateStyle: "short", timeStyle: "short" });
   const storeName = selected[0]?.storeName;
   const storeHref = (item: MarketplaceStore, block: string) => "/dashboard/" + item.id + "?" + new URLSearchParams({
     period, returnPlatform: platform, returnStore: store, returnBlock: block,
@@ -935,6 +939,15 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         values: previousPoints.map((p,index) => comparable(key,index) ? p[key] : null),
       },
     ]);
+    const coverageForDate = (day: string) => {
+      const present = new Set(own.filter(store => {
+        const point = chosen.stores.find(item => item.id === store.id)?.data.daily.find(item => item.date === day);
+        return metrics.every(metric => typeof point?.[metric] === "number");
+      }).map(store => store.id));
+      const missing = own.filter(store => !present.has(store.id));
+      return missing.length ? "Полные данные по " + present.size + " из " + own.length + " магазинов. Сведения неполные: " +
+        missing.map(store => platformName(store.marketplace) + " · " + store.storeName).join(", ") + "." : null;
+    };
     return (
       <>
       <p className="dashboard-coverage" role="note">
@@ -942,6 +955,8 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         {coveredDates.length < dates.length ? " · Данные по " + dateLabel(chartWindow.to) + ", последние дни ещё загружаются" : " · " + dates.length + " дн."}
       </p>
       {!loading && <CoverageNotice stores={own} window={chartWindow} metrics={coherent?coverageMetrics:metrics} previous={chartPrevious} coherent={coherent} />}
+      {!loading && dates.includes(today) && coverageForDate(today) &&
+        <p className="card-sub">Сегодня по Москве. {coverageForDate(today)}</p>}
       <DashboardChart
         title={label}
         dates={dates}
@@ -952,6 +967,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         }
         current={currentPoints}
         currentDay={today}
+        metricNotes={dates.map(coverageForDate)}
         dayReportHref={kind === "orders" ? (day: string) => "/sales/report/orders?" + new URLSearchParams({
           from: day, to: day, platform: own.length > 0 && own.every(shop => shop.marketplace === own[0].marketplace) ? own[0].marketplace : "all",
           ...(own.length === 1 ? { store: String(own[0].id) } : {}),
@@ -1147,7 +1163,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         )}
         {!loading && selected.length > 0 && <div className="dashboard-source-status">
           <p>{fullThrough ? "Данные по заказам до " + dateLabel(fullThrough) : "Заказы загружены частично"}
-            {Number.isFinite(nextRetry) && " · Следующая попытка " + retryLabel(nextRetry)}</p>
+            {Number.isFinite(nextRetry) && " · Следующая попытка " + formatMoscowDateTime(nextRetry)}</p>
           <details>
           <summary className="btn btn-card-action">
             <span className="card-details-closed">Подробнее о загрузке данных</span>
@@ -1159,7 +1175,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
             {view !== "sales" && <p>Выкупы · {buyoutDays} из {dates.length} дн.
               {item.marketplace === "wildberries" && <> · Воронка · {funnelDays} из {dates.length} дн.</>}
             </p>}
-            {retry > Date.now() && <p>Следующая попытка {retryLabel(retry)}</p>}
+            {retry > Date.now() && <p>Следующая попытка {formatMoscowDateTime(retry)}</p>}
           </div>)}
           {coverage.some(({ missing }) => missing.length > 0) && <p>Время завершения загрузки пока неизвестно.</p>}
           <p className="card-sub">У выкупов и финансов свои источники. Покрытие и причины ожидания указаны в соответствующих карточках.</p>
@@ -1173,7 +1189,10 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         <div className="acc-empty">
           <h3>Начнём с магазина</h3>
           <p>Если вас пригласили в компанию, примите приглашение в кабинете. Для своего магазина сначала добавьте ключ API. После первой загрузки здесь появится график заказов.</p>
-          <Link href="/settings?section=api" className="btn btn-card-action">Подключить магазин →</Link>
+          <Link href={"/settings?section=api" + (localStorage.getItem("navigator-first-marketplace") === "wb" ? "&connect=wb"
+            : localStorage.getItem("navigator-first-marketplace") === "ozon" ? "&connect=ozon" : "")}
+            className="btn btn-card-action">Подключить магазин →</Link>
+          <Link href="/invitations" className="btn btn-outline">Проверить приглашения</Link>
         </div>
       )}
       {view === "dashboard" && selected.length > 0 && <SalesAttention dashboard platform={platform} store={store}

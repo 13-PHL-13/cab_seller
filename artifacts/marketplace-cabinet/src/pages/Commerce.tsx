@@ -113,12 +113,12 @@ function CommercePage({ kind }: { kind: "costs" | "unit" }) {
                 storeIds: boot.stores.map((s) => s.id),
                 reference:
                   kind === "costs"
-                    ? "/costs?" +
+                    ? "/products/minimum?" +
                       new URLSearchParams({
                         tab: source?.reference?.tab ?? "minimum",
                         scope: source?.reference?.scope ?? "all",
                       })
-                    : "/unit?" +
+                    : "/finance/unit?" +
                       new URLSearchParams({
                         from: source?.reference?.filters?.from ?? "",
                         to: source?.reference?.filters?.to ?? "",

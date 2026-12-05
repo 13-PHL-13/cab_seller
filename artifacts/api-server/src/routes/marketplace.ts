@@ -1,4 +1,4 @@
-import { SyncDeferred, SyncRejected, mergeSyncStatuses } from '../lib/sync-context';
+import { SyncDeferred, SyncRejected, marketplaceSyncTime, mergeSyncStatuses, savedSyncProblem } from '../lib/sync-context';
 import { ozonOrdersToday, sharedSalesOrders, sharedPlatformStock, sharedDataset, sharedPromotion, sharedSnapshot, savedFinanceWindows, savedWbCampaignBidRecommendations, datasetStatuses, reserveMarketplaceRequest, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, queueWbClusterRefresh, type SyncStatus } from '../lib/marketplace-sync';
 import { getOzonFinanceReport, getOzonMarketplaceBuyoutCsv, ozonBuyoutReportUrl } from "../lib/marketplace-finance-ozon";
 import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
@@ -19,6 +19,7 @@ import { completedFinanceWindows, dashboardWindow, dashboardStoreData } from '..
 import { applyWbOrderFeed, wbOrderFeedWindow, type loadWbOrderFeed, type OrderSource } from '../lib/marketplace-orders';
 import { campaignEarlyMinutes, campaignOrderHours, campaignScheduleHours, latestCampaignStatus, ozonPlanningWindow, type CampaignEarlyMinutes } from '../lib/wb-campaign-planning';
 import { campaignEarlyMinutesSql, campaignScheduleTable, canScheduleCampaign, disableCampaignSchedule, saveCampaignSchedule, withCampaignScheduleLock, type SchedulePlatform } from '../lib/campaign-schedule';
+import { nextCampaignInterval } from '../lib/campaign-schedule-timing';
 import { campaignActivity, isCampaignTimeCommand, latestCampaignStates, observeCampaignActivity, recordCampaignCommand } from '../lib/campaign-activity';
 import { PHOTO_BYTES, photoCatalogCard, photoHash, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
 import { loadPhotoTestPrimary, ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
@@ -648,8 +649,9 @@ router.route('/marketplace/promotion/:planning/:campaignId')
       const planning = ozonPlanningWindow();
       const { from, to } = ozon ? planning : completedFinanceWindows().current;
       const platform = ozon ? 'ozon' : 'wildberries';
-      const { rows: [saved] } = await pool.query<{ hours: number[]; updated_at: Date; enabled: boolean; early_minutes: CampaignEarlyMinutes; detail: string | null; last_checked_at: Date | null; next_at: Date }>(`
-        SELECT hours,updated_at,enabled,${campaignEarlyMinutesSql(platform)} AS early_minutes,detail,last_checked_at,next_at
+      const { rows: [saved] } = await pool.query<{ hours: number[]; updated_at: Date; enabled: boolean; early_minutes: CampaignEarlyMinutes;
+        detail: string | null; last_checked_at: Date | null; next_at: Date; skip_from: Date | null; skip_until: Date | null }>(`
+        SELECT hours,updated_at,enabled,${campaignEarlyMinutesSql(platform)} AS early_minutes,detail,last_checked_at,next_at,skip_from,skip_until
         FROM ${campaignScheduleTable(platform)} WHERE connection_id=$1 AND campaign_id=$2
       `, [connection.id, campaign.id]);
       const history = await campaignActivity(connection.id, campaign.id);
@@ -659,6 +661,8 @@ router.route('/marketplace/promotion/:planning/:campaignId')
       const base = { from, to, schedule: saved?.hours ?? null, updatedAt: saved?.updated_at ?? null,
         editable: photoCanEdit(req), products: items.size, history,
         enabled: saved?.enabled ?? false, earlyMinutes: saved?.early_minutes ?? 0, earlyStart: Boolean(saved?.early_minutes),
+        skip: saved?.skip_from && saved.skip_until && saved.skip_until.getTime() > Date.now()
+          ? { from: saved.skip_from.getTime(), until: saved.skip_until.getTime() } : null,
         scheduleDetail: saved?.detail, lastCheckedAt: saved?.last_checked_at, nextCheckAt: saved?.next_at, canEnable: canScheduleCampaign(platform, campaign) };
       if (!items.size) { res.json({ ...base, detail: details?.detail ?? 'Площадка пока не передала товары, которые можно сопоставить с заказами.', pending: details?.pending }); return; }
       const articles = new Set(catalog.filter(item => items.has(ozon ? item.sku : item.nmId) && item.sellerSku).map(item => item.sellerSku));
@@ -707,10 +711,40 @@ router.route('/marketplace/promotion/:planning/:campaignId')
         const nextMinutes = earlyMinutes ?? previous?.early_minutes ?? 0;
         const saved = await saveCampaignSchedule(platform, connection.id, campaign.id, hours, nextEnabled, nextMinutes);
         res.json({ schedule: saved.hours, enabled: saved.enabled, earlyMinutes: saved.early_start_minutes,
-          earlyStart: Boolean(saved.early_start_minutes), updatedAt: saved.updated_at, scheduleDetail: null });
+          earlyStart: Boolean(saved.early_start_minutes), updatedAt: saved.updated_at, scheduleDetail: null, skip: null });
       });
     } catch (error) {
       if (error instanceof SyncDeferred) { res.status(409).json({ error: 'Идёт сверка кампании. Повторите сохранение через минуту.' }); return; }
+      next(error);
+    }
+  })
+  .patch(requireSameOrigin, async (req, res, next) => {
+    try {
+      if (!['owner', 'admin'].includes(req.companyRole ?? '')) { res.sendStatus(403); return; }
+      const start = req.body?.skipFrom as unknown;
+      if (start !== null && (typeof start !== 'number' || !Number.isSafeInteger(start))) {
+        res.status(400).json({ error: 'Выберите ближайший будущий интервал.' }); return;
+      }
+      const { connection, campaign } = res.locals.wbPlanning as { connection: MarketplaceConnection; campaign: Campaign };
+      const platform = connection.marketplace === 'ozon' ? 'ozon' : 'wildberries';
+      const table = campaignScheduleTable(platform);
+      await withCampaignScheduleLock(platform, connection.id, campaign.id, async () => {
+        const ids = [connection.id, campaign.id];
+        const { rows: [saved] } = await pool.query<{ hours: number[]; early_minutes: CampaignEarlyMinutes; enabled: boolean; skip_from: Date | null; skip_until: Date | null }>(
+          `SELECT hours,${campaignEarlyMinutesSql(platform)} AS early_minutes,enabled,skip_from,skip_until FROM ${table}
+          WHERE connection_id=$1 AND campaign_id=$2`, ids);
+        const now = Date.now();
+        const skip = start !== null && saved ? nextCampaignInterval(saved.hours, saved.early_minutes, now) : null;
+        const inProgress = saved?.skip_from && saved.skip_until && saved.skip_from.getTime() <= now && saved.skip_until.getTime() > now;
+        if (!saved?.enabled || !canScheduleCampaign(platform, campaign) || inProgress || (start !== null && skip?.from !== start)) {
+          res.status(409).json({ error: 'Будущий интервал уже изменился. Обновите расписание перед повтором.' }); return;
+        }
+        await pool.query(`UPDATE ${table} SET skip_from=$3,skip_until=$4,next_at=now() WHERE connection_id=$1 AND campaign_id=$2`,
+          [...ids, skip ? new Date(skip.from) : null, skip ? new Date(skip.until) : null]);
+        res.json({ skip });
+      });
+    } catch (error) {
+      if (error instanceof SyncDeferred) { res.status(409).json({ error: 'Идёт сверка кампании. Повторите через минуту.' }); return; }
       next(error);
     }
   });
@@ -1368,6 +1402,7 @@ router.get('/marketplace/integrations/status', async (req, res): Promise<void> =
       : row.kind === 'campaign-details' ? params.campaignMode ?? null : row.kind === 'ozon-inbox-access' ? params.inboxTab : null;
     const store = stores.find(item => item.id === row.storeId);
     return store ? [{ ...row, source, storeName: store.storeName, marketplace: store.marketplace,
+      problem: savedSyncProblem(row.error),
       from: params.from ?? null, to: params.to ?? null }] : [];
   });
   res.setHeader('Cache-Control', 'private, no-store');
@@ -2451,8 +2486,8 @@ router.get(["/marketplace/dashboard", "/marketplace/sales/dashboard", "/marketpl
           const snapshot = await sharedSnapshot(connection, from, to);
           syncByStore[connection.id] = snapshot.sync;
           if (snapshot.sync.stale) {
-            const asOf = snapshot.sync.updatedAt ? new Date(snapshot.sync.updatedAt).toLocaleString('ru-RU', {timeZone:'Asia/Yekaterinburg'}) : 'частичной загрузки';
-            const update = snapshot.sync.state==='blocked' ? 'Обновление остановлено: нужна проверка ответа площадки и прав ключа.' : `Следующая проверка — ${new Date(snapshot.sync.nextAttemptAt).toLocaleString('ru-RU', {timeZone:'Asia/Yekaterinburg'})}.`;
+            const asOf = snapshot.sync.updatedAt ? marketplaceSyncTime(snapshot.sync.updatedAt) : 'частичной загрузки';
+            const update = snapshot.sync.state==='blocked' ? 'Обновление остановлено. Проверьте ответ площадки и права ключа.' : `Следующая проверка — ${marketplaceSyncTime(snapshot.sync.nextAttemptAt)}.`;
             partialErrors.push(`${target === "ozon" ? "Ozon" : "ВБ"} · ${connection.storeName}: показаны данные ${asOf}. ${update}`);
           }
           const detail = dashboardStoreData(snapshot,target);

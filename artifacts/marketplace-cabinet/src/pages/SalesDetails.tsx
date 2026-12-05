@@ -9,6 +9,7 @@ import { getMarketplaceStores, type MarketplaceStore } from "@/lib/marketplace-a
 import { useCollaboration } from "@/components/CollaborationProvider";
 import { calendarDays, change, money, quantity } from "@/lib/dashboard-model";
 import SalesAttention from "./SalesAttention";
+import DataNotice from "@/components/DataNotice";
 import { SellerDeliveryReports } from "./Inventory";
 import "./section-data.css";
 
@@ -108,7 +109,7 @@ function OrderChartSummary({ rows, period }: { rows: Row[]; period?: OrderChartP
 }
 
 function Coverage({ data, error, from }: { data?: Result; error?: string; from: string }) {
-  if (!data) return <p role="status">{error ?? "Загружаем данные подключённых магазинов…"}</p>;
+  if (!data) return <DataNotice state={error ? "error" : "loading"} text={error ?? "Загружаем данные подключённых магазинов…"} />;
   const notices = data.shops.flatMap(shop => [
     shop.error, ...shop.sources.flatMap(source => source.error ? [source.source + " — " + source.error] : []),
     shop.sourceFrom && shop.sourceFrom > from ? "Доступные заказы с " + shop.sourceFrom + "." : undefined,
@@ -157,7 +158,8 @@ function ProductRows({ items, finance, expandedKeys, onExpandedChange, period }:
   onExpandedChange?: (key: string, open: boolean) => void;
   period?: OrderChartPeriod;
 }) {
-  if (!items.length) return <p className="card-sub">Нет данных о заказах за выбранный период.</p>;
+  if (!items.length) return <DataNotice state={period?.full ? "empty" : "unavailable"}
+    text={period?.full ? "За выбранный период заказов без отмен нет." : "Для рейтинга ещё нет подтверждённых заказов."} />;
   return <div className="sales-product-list">{items.map(item => <ProductRow key={item.key} item={item} finance={finance}
     expanded={expandedKeys?.has(item.key)} onExpandedChange={onExpandedChange} period={period} />)}</div>;
 }
@@ -274,7 +276,7 @@ const orderView = [
   { id: "cancelled", name: "Отмены" }, { id: "refusal", name: "Невыкупы" }, { id: "return", name: "Возвраты" },
 ] as const;
 
-function OrdersTable({ items, finance, preview }: { items: Row[]; finance: boolean; preview?: boolean }) {
+function OrdersTable({ items, finance, preview, full }: { items: Row[]; finance: boolean; preview?: boolean; full: boolean }) {
   const search = useSearch();
   const [status, setStatus] = useState<(typeof orderView)[number]["id"]>(() =>
     orderView.find(item => item.id === new URLSearchParams(search).get("status"))?.id ?? "all");
@@ -308,7 +310,15 @@ function OrdersTable({ items, finance, preview }: { items: Row[]; finance: boole
           { key: "reason", title: "Причина", value: row => row.reason },
         ]} />
       {!preview && limit < filtered.length && <button className="btn" onClick={() => setLimit(value => value + 50)}>Показать ещё заказы</button>}
-    </> : <p className="card-sub">Нет доступных записей с этим фильтром.</p>}
+    </> : !preview && (status !== "all" || query.trim()) ? <DataNotice state="filtered"
+      text={full ? undefined : "Среди загруженных заказов нет совпадений с фильтром."}
+      action={<button className="btn btn-outline" type="button" onClick={() => {
+        setStatus("all");
+        setQuery("");
+        setLimit(50);
+      }}>Сбросить фильтры заказов</button>} />
+      : <DataNotice state={full ? "empty" : "unavailable"}
+        text={full ? "За выбранный период заказов нет." : "Заказы за выбранный период пока не подтверждены."} />}
     <p className="card-sub">Список ВБ по статистике может не включать заказы с неподтверждённой оплатой. Даты отмен Ozon показаны по заказу.</p>
   </>;
 }
@@ -363,7 +373,7 @@ function Geography({ items, period, shops }: { items: Row[]; period: OrderChartP
     }
     return [...places.values()].sort((a, b) => b.units - a.units);
   };
-  if (!shops.length) return <p className="card-sub">Нет данных о географии за выбранный период.</p>;
+  if (!shops.length) return <DataNotice state="unavailable" text="География появится, когда будут доступны заказы выбранных магазинов." />;
   return ["ozon", "wildberries"].filter(platform => shops.some(shop => shop.marketplace === platform)).map(platform => {
     const place = platform === "ozon" ? "кластерам доставки" : "регионам доставки";
     const own = withLocation.filter(row => row.shop.marketplace === platform);
@@ -777,7 +787,9 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
     </>}
     {(!detail || detail === "returns") && <section className="card" id="returns">{!detail && <h2>{salesReports.returns}</h2>}
       <p className="card-sub">{filters.from} — {filters.to} · {calendarDays(filters.from, filters.to).length} дн.</p>
-      {all.some(row => row.category !== "order") ? <Reasons items={all} preview={!detail} /> : <p className="card-sub">Доступных записей за выбранный период нет.</p>}
+      {all.some(row => row.category !== "order") ? <Reasons items={all} preview={!detail} />
+        : <DataNotice state={chartPeriod.full ? "empty" : "unavailable"}
+          text={chartPeriod.full ? "В полученных отчётах записей за этот период нет." : "Сведения об отменах, невыкупах и возвратах ещё не подтверждены."} />}
       {!detail && <Link className="btn btn-card-action" href={reportLink("returns")}>Открыть отчёт по возвратам и отменам →</Link>}
     </section>}
     {!detail && <AbcXyz filters={filters} salesPeriod={period} />}
@@ -792,7 +804,7 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
       {!detail && <Link className="btn btn-card-action" href={reportLink("delivery")}>Открыть отчёт о доставке →</Link>}
     </section>}
     {(!detail || detail === "orders") && <section className="card" id="all-orders">{!detail && <h2>{salesReports.orders}</h2>}
-      <OrdersTable items={all} finance={Boolean(value?.finance)} preview={!detail} />
+      <OrdersTable items={all} finance={Boolean(value?.finance)} preview={!detail} full={chartPeriod.full} />
       {!detail && <Link className="btn btn-card-action" href={reportLink("orders")}>Открыть все заказы →</Link>}
     </section>}
   </div>;

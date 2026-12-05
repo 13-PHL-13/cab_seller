@@ -2,7 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadWbCatalogPrices } from './marketplace-catalog.ts';
 import { syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, syncContext, providerFetch, SyncDeferred, mergeSyncStatuses, providerTransportFailure, deferredRetryAt } from './sync-context.ts';
-import { campaignScheduleTiming } from './campaign-schedule-timing.ts';
+import { campaignScheduleTiming, campaignTimingWithSkip, nextCampaignInterval } from './campaign-schedule-timing.ts';
+
+test('one skipped Moscow campaign interval includes early start and leaves adjacent intervals intact', () => {
+  const date = (clock: string) => Date.parse('2026-12-07T' + clock + ':00+03:00');
+  const hours = [8, 9, 10, 14];
+  for (const early of [0, 15, 30, 45] as const) {
+    const from = date('08:00') - early * 60_000;
+    const next = date('14:00') - early * 60_000;
+    const skip = nextCampaignInterval(hours, early, date('06:00'));
+    assert.deepEqual(skip, { from, until: date('11:00') });
+    assert.equal(campaignTimingWithSkip(hours, early, skip, date('07:00')).nextAt, next);
+    assert.equal(campaignTimingWithSkip(hours, early, skip, from).scheduled, false);
+    assert.equal(campaignTimingWithSkip(hours, early, skip, date('10:59')).nextAt, next);
+    assert.equal(campaignTimingWithSkip(hours, early, skip, next).scheduled, true);
+    assert.equal(nextCampaignInterval(hours, early, date('09:00'))?.from, next);
+  }
+});
 
 test('early starts form one uninterrupted Moscow interval across midnight and the week boundary', () => {
   const start = Date.parse('2026-12-06T19:15:00Z');

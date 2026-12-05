@@ -2,10 +2,12 @@ import { useEffect, useState } from "react";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { trackSupportAction } from "@/lib/support-engagement";
 import MarketplaceActivity, { type MarketplaceActivityEvent } from "./MarketplaceActivity";
-import { campaignEarlyMinutes, campaignScheduleTiming } from "../../../api-server/src/lib/campaign-schedule-timing";
+import { campaignEarlyMinutes, campaignScheduleTiming, campaignTimingWithSkip, nextCampaignInterval,
+  type CampaignScheduleSkip } from "../../../api-server/src/lib/campaign-schedule-timing";
 import "./wb-tools.css";
 
 type Plan = { from?: string; to?: string; schedule?: number[] | null; hours?: number[]; updatedAt?: string | null;
+  skip?: CampaignScheduleSkip | null;
   enabled?: boolean; earlyMinutes?: number; earlyStart?: boolean; canEnable?: boolean; history?: MarketplaceActivityEvent[]; scheduleDetail?: string | null; lastCheckedAt?: string; nextCheckAt?: string;
   stale?: boolean; pending?: boolean; detail?: string; missingHours?: number; editable?: boolean; products?: number };
 const days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
@@ -25,6 +27,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
+  const [check, setCheck] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     let timer: number;
@@ -41,7 +44,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
     };
     void refresh();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [ozon, path]);
+  }, [path, check]);
   const counts = plan?.hours;
   const max = Math.max(1, ...counts ?? []);
   const selected = draft ?? plan?.schedule ?? [];
@@ -49,16 +52,18 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
   const earlyMinutes = earlyDraft ?? plan?.earlyMinutes ?? (plan?.earlyStart ? 15 : 0);
   const exampleStart = startChoices.find(choice => choice.minutes === earlyMinutes)?.example ?? "08:00";
   const selectedSet = new Set(selected);
-  const nextSchedule = campaignScheduleTiming(selected, campaignEarlyMinutes(earlyMinutes) ?? 0);
+  const hasChanges = !!draft || autoDraft !== undefined || earlyDraft !== undefined;
+  const skip = plan?.skip ?? null;
+  const nextSchedule = campaignTimingWithSkip(selected, campaignEarlyMinutes(earlyMinutes) ?? 0, hasChanges ? null : skip);
   const nextWindow = nextSchedule.scheduled ? nextSchedule
     : campaignScheduleTiming(selected, campaignEarlyMinutes(earlyMinutes) ?? 0, nextSchedule.nextAt);
   const nextStart = nextSchedule.scheduled ? nextWindow.since : nextSchedule.nextAt;
   const savedHours = plan?.schedule ?? [];
   const savedEarly = plan?.earlyMinutes ?? (plan?.earlyStart ? 15 : 0);
-  const savedTiming = campaignScheduleTiming(savedHours, campaignEarlyMinutes(savedEarly) ?? 0);
+  const savedTiming = campaignTimingWithSkip(savedHours, campaignEarlyMinutes(savedEarly) ?? 0, skip);
   const savedWindow = savedTiming.scheduled ? savedTiming
     : campaignScheduleTiming(savedHours, campaignEarlyMinutes(savedEarly) ?? 0, savedTiming.nextAt);
-  const hasChanges = !!draft || autoDraft !== undefined || earlyDraft !== undefined;
+  const skippable = nextCampaignInterval(savedHours, campaignEarlyMinutes(savedEarly) ?? 0);
   const lastConfirmation = plan?.history?.find(event => event.kind === "campaign-state");
   const toggleSlots = (slots: number[]) => {
     const next = new Set(selectedSet);
@@ -79,7 +84,8 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
       if (!result.schedule) throw new Error(result.detail ?? "Не удалось подтвердить сохранение расписания.");
       trackSupportAction("schedule-saved");
       setPlan(previous => ({ ...previous, schedule: result.schedule, updatedAt: result.updatedAt, earlyMinutes: result.earlyMinutes,
-        enabled: result.enabled, earlyStart: result.earlyStart, scheduleDetail: result.scheduleDetail }));
+        enabled: result.enabled, earlyStart: result.earlyStart, scheduleDetail: result.scheduleDetail, skip: result.skip }));
+      setCheck(value => value + 1);
       setDraft(undefined);
       setAutoDraft(undefined);
       setEarlyDraft(undefined);
@@ -88,6 +94,23 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не удалось сохранить расписание.");
     } finally { setBusy(false); }
+  }
+
+  async function changeSkip(from: number | null) {
+    setBusy(true);
+    setError("");
+    setFeedback("");
+    try {
+      const result = await workspaceRequest<{ skip: CampaignScheduleSkip | null }>(path,
+        { method: "PATCH", body: JSON.stringify({ skipFrom: from }) });
+      setPlan(previous => previous && { ...previous, skip: result.skip });
+      setFeedback(result.skip ? "Разовый пропуск сохранён." : "Разовый пропуск отменён.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Не удалось изменить разовый пропуск.");
+    } finally {
+      setCheck(value => value + 1);
+      setBusy(false);
+    }
   }
 
   return <section className="wb-planning">
@@ -164,6 +187,20 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
           : nextStart !== null && <span>{nextSchedule.scheduled ? "Текущий интервал с " : "Ближайший запуск "}
             {moscowDateTime.format(nextStart)} · пауза {moscowDateTime.format(nextWindow.nextAt)} МСК</span>}
       </div>}
+      {skip && <div className="campaign-schedule-status">
+        <strong>Разовый пропуск</strong>
+        <span>{moscowDateTime.format(skip.from)} — {moscowDateTime.format(skip.until)} МСК</span>
+        {hasChanges && <small>При сохранении нового расписания пропуск сбросится.</small>}
+        {plan.editable && plan.canEnable && skip.from > Date.now() && <button type="button" className="btn btn-outline"
+          disabled={busy || hasChanges} onClick={() => void changeSkip(null)}>Отменить пропуск</button>}
+      </div>}
+      {plan.editable && plan.canEnable && plan.enabled && !skip && !hasChanges && skippable && <details className="campaign-start-help">
+        <summary>Пропустить ближайший запуск один раз</summary>
+        <p>Кампания пропустит интервал {moscowDateTime.format(skippable.from)} — {moscowDateTime.format(skippable.until)} МСК.
+          После этого снова действует сохранённое расписание.</p>
+        <button type="button" className="btn btn-outline" disabled={busy}
+          onClick={() => void changeSkip(skippable.from)}>Подтвердить пропуск</button>
+      </details>}
       {hasChanges && !selected.length && <p className="card-sub">После сохранения у расписания не будет выбранных часов.</p>}
       {lastConfirmation && <p className="card-sub">Последнее подтверждённое состояние площадки · {moscowDateTime.format(new Date(lastConfirmation.at))} МСК. Подробности в журнале кампании.</p>}
       {feedback && <p className="campaign-schedule-feedback" role="status">{feedback}</p>}

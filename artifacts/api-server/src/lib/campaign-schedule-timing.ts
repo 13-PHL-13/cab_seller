@@ -8,6 +8,7 @@ export function moscowHourSlot(date: Date) {
 }
 
 export type CampaignEarlyMinutes = 0 | 15 | 30 | 45;
+export type CampaignScheduleSkip = { from: number; until: number };
 
 export function campaignEarlyMinutes(value: unknown): CampaignEarlyMinutes | undefined {
   return value === 0 || value === 15 || value === 30 || value === 45 ? value : undefined;
@@ -41,4 +42,24 @@ export function campaignScheduleTiming(hours: readonly number[], earlyMinutes: C
   while (!selected(next)) next++;
   while (!selected(previous)) previous--;
   return { scheduled, since: anchor + (previous + 1) * hour, nextAt: startAt(next) };
+}
+
+export function nextCampaignInterval(hours: readonly number[], earlyMinutes: CampaignEarlyMinutes, now = Date.now()) {
+  if (hours.length === 0 || hours.length === 168) return null;
+  const current = campaignScheduleTiming(hours, earlyMinutes, now);
+  const waiting = current.scheduled ? campaignScheduleTiming(hours, earlyMinutes, current.nextAt) : current;
+  const next = campaignScheduleTiming(hours, earlyMinutes, waiting.nextAt);
+  return next.scheduled && next.since !== null ? { from: next.since, until: next.nextAt } : null;
+}
+
+export function campaignTimingWithSkip(hours: readonly number[], earlyMinutes: CampaignEarlyMinutes,
+  skip: CampaignScheduleSkip | null, now = Date.now()) {
+  const timing = campaignScheduleTiming(hours, earlyMinutes, now);
+  if (!skip || now >= skip.until) return timing;
+  if (now >= skip.from) {
+    return { scheduled: false, since: skip.from, nextAt: campaignScheduleTiming(hours, earlyMinutes, skip.until).nextAt };
+  }
+  return !timing.scheduled && timing.nextAt === skip.from
+    ? { ...timing, nextAt: campaignScheduleTiming(hours, earlyMinutes, skip.until).nextAt }
+    : timing;
 }

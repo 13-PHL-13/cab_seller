@@ -3,6 +3,8 @@ export type MarketplaceActivityEvent = {
   value: string;
   at: string;
   sentAt?: string | null;
+  plannedAt?: string | null;
+  confirmedAt?: string | null;
   source?: "manual" | "schedule" | null;
   accepted?: boolean | null;
 };
@@ -26,6 +28,8 @@ export default function MarketplaceActivity({ events, photoTest = false }: { eve
             {event.kind === "photo" && event.sentAt && <small>Замена отправлена · {time.format(new Date(event.sentAt))}</small>}
             {event.kind === "campaign-command" && <small>{event.source === "schedule" ? "По расписанию" : "Вручную"} · {event.accepted
               ? "Площадка приняла команду" : "Площадка пока не подтвердила приём"}</small>}
+            {event.plannedAt && <small>По плану · {time.format(new Date(event.plannedAt))}</small>}
+            {event.confirmedAt && <small>Состояние подтверждено · {time.format(new Date(event.confirmedAt))}</small>}
           </div>
         </li>;
       })}

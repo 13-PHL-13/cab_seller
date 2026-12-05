@@ -173,6 +173,8 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
   const [shop, setShop] = useState(() => query.get('store') ?? "");
   const [sorting, setSorting] = useState("stock");
   const [loadingError, setLoadingError] = useState("");
+  const [loadingExtras, setLoadingExtras] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [interactionError, setInteractionError] = useState("");
   const [edit, setEdit] = useState<{ card: StoreCatalogCard; type: "link" | "visibility"; value: string } | null>(null);
   const [priceCard, setPriceCard] = useState<StoreCatalogCard>();
@@ -194,11 +196,27 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
         if (catalog.shops.length) timer = window.setTimeout(load, 45_000);
       } catch (error) {
         if (!controller.signal.aborted) setLoadingError(error instanceof Error ? error.message : "Каталог недоступен.");
+      } finally {
+        if (!controller.signal.aborted) setLoadingExtras(false);
       }
     };
-    void load();
+    async function loadFirst() {
+      if (withBuyerPrices || withStock) {
+        try {
+          const catalog = await getStoreCatalog(controller.signal, false, false, true);
+          if (controller.signal.aborted) return;
+          setData(catalog);
+          setLoadingError("");
+          setLoadingExtras(Boolean(catalog.shops.length));
+        } catch {
+          // The complete request can succeed even if the initial request failed.
+        }
+      }
+      if (!controller.signal.aborted) void load();
+    }
+    void loadFirst();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [withBuyerPrices, withStock]);
+  }, [withBuyerPrices, withStock, loadAttempt]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -223,9 +241,10 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
     <Link href="/products/prices">← К ценам</Link>
     {storeId && sellerSku && (loadingError ? <p role="alert">{loadingError}</p>
       : !data ? <p role="status">Загружаем выбранный товар…</p>
-      : !selectedCard?.productId || !selectedShop || !data.canEdit || !data.canSeeFinance
-        ? <p>Минимальная цена для этой карточки недоступна.</p>
-        : <StoreMinimumForm key={cardKey(selectedCard)} card={selectedCard} store={selectedShop} />)}
+      : !data.canSeeFinance || !data.canEdit ? <p>Для настройки минимальной цены нужны права на финансы и изменение себестоимости.</p>
+      : !selectedCard || !selectedShop ? <p>Карточка не найдена в выбранном магазине. Проверьте артикул в каталоге.</p>
+      : !selectedCard.productId ? <p>Свяжите карточку с товаром в <Link href="/products/catalog">каталоге</Link>, чтобы рассчитать минимальную цену.</p>
+      : <StoreMinimumForm key={cardKey(selectedCard)} card={selectedCard} store={selectedShop} />)}
     <CostsPage />
   </div>;
 
@@ -315,8 +334,12 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
         {data?.canEdit && <Link className="btn btn-primary" href="/products/new">Создать товар</Link>}
       </div>}
     </header>
-    {loadingError && <p role="alert">{loadingError}</p>}
+    {loadingError && <div>
+      <p role="alert">{loadingError}</p>
+      <button className="btn btn-outline" type="button" onClick={() => setLoadAttempt(value => value + 1)}>Повторить загрузку каталога</button>
+    </div>}
     {!data && !loadingError && <p role="status">Загружаем каталог…</p>}
+    {loadingExtras && <p className="card-sub" role="status">{withStock ? "Каталог открыт. Уточняем остатки." : "Каталог открыт. Уточняем цены на витрине."}</p>}
     {data && (view === "history" ? <section className="card">
       {selectedCard ? <><h2>{selectedCard.productName ?? selectedCard.cardName}</h2><p>{shopMap.get(selectedCard.storeId)?.name} · {selectedCard.sellerSku}</p><PriceChart card={selectedCard} /></> : <p>История для этой карточки недоступна.</p>}
     </section> : <>

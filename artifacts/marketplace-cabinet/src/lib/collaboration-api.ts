@@ -5,9 +5,23 @@ export interface Task {id:string;title:string;description:string;createdBy:strin
 export interface Chat {id:string;title:string;archived:boolean;context:string;updatedAt:string}
 export interface ChatMessage {role:'user'|'assistant';content:string;createdAt?:string}
 export interface AiStatus {configured:boolean;model:string;balance:number|null;currency:string|null;tokensRemaining:number|null;expiresAt:string|null;tokenLimit?:number|null}
+export class WorkspaceRequestError extends Error {
+  constructor(message: string, readonly status: number, readonly retryAt?: number) { super(message); }
+}
 export async function workspaceRequest<T>(path:string,init?:RequestInit):Promise<T>{
  const response=await fetch(path,{...init,credentials:'include',headers:{...(init?.body?{'Content-Type':'application/json'}:{}),...init?.headers}});
- const data=await response.json().catch(()=>null);if(!response.ok)throw new Error(data?.error??`Ошибка сервера (${response.status}).`);return data as T;
+ const data = await response.json().catch(() => null);
+ if (!response.ok) {
+   const retryAfter = response.headers.get("Retry-After");
+   const headerTime = retryAfter && /^\d+$/.test(retryAfter)
+     ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter ?? "");
+   const bodyTime = Date.parse(typeof data?.nextAttemptAt === "string" ? data.nextAttemptAt : "");
+   const retryAt = Math.max(0, ...[headerTime, bodyTime].filter(Number.isFinite));
+   throw new WorkspaceRequestError(
+     typeof data?.error === "string" ? data.error : `Ошибка сервера (${response.status}).`, response.status, retryAt || undefined,
+   );
+ }
+ return data as T;
 }
 export const taskStatuses:Record<TaskStatus,string>={open:'Назначено',in_progress:'В работе',review:'На проверке',revision:'На доработке',completed:'Выполнено',archived:'Выполнено'};
 export const finished=(t:Task)=>t.status==='completed'||t.status==='archived';

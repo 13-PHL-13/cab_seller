@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { downloadAttachment } from "@/lib/download-attachment";
+import { formatMoscowDateTime } from "@/lib/format";
 import { money } from "@/lib/dashboard-model";
 import "./section-data.css";
 
@@ -46,6 +47,9 @@ export default function OzonPlacement({ storeId }: { storeId: string }) {
     [row.name, row.sellerSku, row.sku].some(value => value.toLowerCase().includes(search.trim().toLowerCase()))
   ).sort((a, b) => b.amount - a.amount), [report, search]);
   const total = (report?.rows ?? []).reduce((sum, row) => sum + Math.round(row.amount * 100), 0) / 100;
+  const reportStatus = report?.nextAttemptAt
+    ? report.status?.split(/Следующая попытка\s*:?/i)[0].trim() || "Ozon готовит отчёт о размещении."
+    : report?.status;
   async function requestFile(mode: "columns" | "products" | "supplies") {
     if (fileLoading) return;
     setFileLoading(true);
@@ -58,7 +62,7 @@ export default function OzonPlacement({ storeId }: { storeId: string }) {
       if (response.status === 202) {
         const pending: { retryAt?: string } = await response.json();
         setFileStatus(pending.retryAt ? "Ozon готовит отчёт. Повторите после " +
-          new Date(pending.retryAt).toLocaleString("ru-RU") + "." : "Ozon готовит отчёт. Повторите позже.");
+          formatMoscowDateTime(pending.retryAt) + "." : "Ozon готовит отчёт. Повторите позже.");
         return;
       }
       if (mode === "columns" && response.ok) {
@@ -81,7 +85,8 @@ export default function OzonPlacement({ storeId }: { storeId: string }) {
     </div><Link href={`/dashboard/${storeId}`}>К дашборду магазина →</Link></header>
     {error && <p role="alert">{error}</p>}
     {!report && !error && <p role="status">Проверяем отчёт о размещении…</p>}
-    {report?.status && <p role="status">{report.status}</p>}
+    {reportStatus && <p role="status">{reportStatus}</p>}
+    {report?.nextAttemptAt && <p className="card-sub">Следующая попытка {formatMoscowDateTime(report.nextAttemptAt)}.</p>}
     {report?.rows && <section className="card">
       <div className="header-actions">
         {report.rows.length > 0 && <>

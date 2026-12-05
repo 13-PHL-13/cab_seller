@@ -180,8 +180,12 @@ export interface StoreCatalog {
   buyerStatus?: { storeId: number; detail: string }[];
 }
 
-export function getStoreCatalog(signal?: AbortSignal, withBuyerPrices = false, withStock = false): Promise<StoreCatalog> {
-  const filters = new URLSearchParams({ ...(withBuyerPrices ? { prices: "1" } : {}), ...(withStock ? { stock: "1" } : {}) });
+export function getStoreCatalog(signal?: AbortSignal, withBuyerPrices = false, withStock = false, baseOnly = false): Promise<StoreCatalog> {
+  const filters = new URLSearchParams({
+    ...(withBuyerPrices ? { prices: "1" } : {}),
+    ...(withStock ? { stock: "1" } : {}),
+    ...(baseOnly ? { base: "1" } : {}),
+  });
   return request("/api/cogs/store-catalog" + (filters.size ? "?" + filters : ""), { signal }, false);
 }
 

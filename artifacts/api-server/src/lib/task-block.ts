@@ -30,7 +30,7 @@ export function parseTaskBlock(value: unknown): TaskBlockContext | null {
   };
   if (
     typeof v.reference === "string" &&
-    /^(?:\/[?#]|\/(?:costs|unit)\?|\/inbox\/(?:feedbacks|questions|chats)\?)/.test(v.reference) &&
+    /^(?:\/[?#]|\/(?:costs|unit|products\/minimum|finance\/unit)\?|\/inbox\/(?:feedbacks|questions|chats)\?)/.test(v.reference) &&
     v.reference.length < 1000
   )
     result.reference = v.reference;

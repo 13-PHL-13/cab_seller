@@ -5,7 +5,8 @@ import { queueCampaignRefresh, reserveMarketplaceRequest } from './marketplace-s
 import { campaignCommand, isOzonClickCampaign, performanceHeaders, submitCampaignCommand, wbCampaignStatusCommand, type Campaign } from './marketplace-promotion';
 import type { OzonStoreCredentials } from './ozon-performance';
 import { SyncDeferred, SyncRejected } from './sync-context';
-import { campaignActivityState, campaignScheduleTiming, campaignScheduleAction, type CampaignEarlyMinutes } from './wb-campaign-planning';
+import { campaignActivityState, campaignScheduleAction, type CampaignEarlyMinutes } from './wb-campaign-planning';
+import { campaignTimingWithSkip } from './campaign-schedule-timing';
 import { lastAcceptedCampaignCommand, observeCampaignActivity, recordCampaignCommand } from './campaign-activity';
 import { logger } from './logger';
 
@@ -59,7 +60,8 @@ export async function saveCampaignSchedule(platform: SchedulePlatform, connectio
     INSERT INTO ${table}(connection_id,campaign_id,hours,enabled,early_start_minutes${ozon ? ',early_start' : ''})
     VALUES($1,$2,$3,$4,$5::smallint${ozon ? ',$5::smallint > 0' : ''})
     ON CONFLICT(connection_id,campaign_id) DO UPDATE SET hours=EXCLUDED.hours,enabled=EXCLUDED.enabled,
-      early_start_minutes=EXCLUDED.early_start_minutes,updated_at=now(),next_at=now(),detail=NULL
+      early_start_minutes=EXCLUDED.early_start_minutes,updated_at=now(),next_at=now(),detail=NULL,
+      skip_from=NULL,skip_until=NULL
       ${ozon ? ',early_start=EXCLUDED.early_start' : ''}
     RETURNING hours,enabled,early_start_minutes,updated_at
   `, [connectionId, campaignId, hours, enabled, earlyMinutes]);
@@ -67,7 +69,7 @@ export async function saveCampaignSchedule(platform: SchedulePlatform, connectio
 }
 
 export async function disableCampaignSchedule(platform: SchedulePlatform, connectionId: number, campaignId: string) {
-  await pool.query(`UPDATE ${campaignScheduleTable(platform)} SET enabled=false,updated_at=now(),
+  await pool.query(`UPDATE ${campaignScheduleTable(platform)} SET enabled=false,updated_at=now(),skip_from=NULL,skip_until=NULL,
     detail='Автоуправление выключено ручной командой.' WHERE connection_id=$1 AND campaign_id=$2 AND enabled`, [connectionId, campaignId]);
 }
 
@@ -125,12 +127,15 @@ async function loadWbStatus(store: MarketplaceConnection, credentials: OzonStore
 async function checkSchedule(platform: SchedulePlatform, connectionId: number, campaignId: string) {
   const table = campaignScheduleTable(platform);
   const args = [connectionId, campaignId];
-  const { rows: [row] } = await pool.query<{ hours: number[]; early_minutes: CampaignEarlyMinutes; updated_at: Date }>(
-    `SELECT hours,${campaignEarlyMinutesSql(platform)} AS early_minutes,updated_at FROM ${table}
+  const { rows: [row] } = await pool.query<{ hours: number[]; early_minutes: CampaignEarlyMinutes; updated_at: Date;
+    skip_from: Date | null; skip_until: Date | null }>(
+    `SELECT hours,${campaignEarlyMinutesSql(platform)} AS early_minutes,updated_at,skip_from,skip_until FROM ${table}
       WHERE connection_id=$1 AND campaign_id=$2 AND enabled AND next_at<=now()`, args);
   if (!row) return;
+  const skip = row.skip_from && row.skip_until ? { from: row.skip_from.getTime(), until: row.skip_until.getTime() } : null;
+  const timing = () => campaignTimingWithSkip(row.hours, row.early_minutes, skip);
   const name = platform === 'ozon' ? 'Ozon' : 'ВБ';
-  let time = campaignScheduleTiming(row.hours, row.early_minutes).nextAt;
+  let time = timing().nextAt;
   let detail = '';
   let enabled = true;
   try {
@@ -146,7 +151,7 @@ async function checkSchedule(platform: SchedulePlatform, connectionId: number, c
       time = Math.min(time, Date.now() + (platform === 'wildberries' ? 15 : 5) * minute);
       detail = state === 'budget' ? name + ' приостановил кампанию из-за бюджета.' : name + ' пока не подтвердил статус, доступный для автоуправления.';
     } else {
-      const schedule = campaignScheduleTiming(row.hours, row.early_minutes);
+      const schedule = timing();
       time = schedule.nextAt;
       const command = campaignScheduleAction(platform, campaign.status, schedule.scheduled);
       const operation = command && (platform === 'wildberries' ? wbCampaignStatusCommand(campaignId, command)
@@ -159,13 +164,13 @@ async function checkSchedule(platform: SchedulePlatform, connectionId: number, c
         } else {
           const result = await submitCampaignCommand(platform, credentials, operation, async target => {
             const defer = await reserveMarketplaceRequest(store, target);
-            const current = campaignScheduleTiming(row.hours, row.early_minutes);
+            const current = timing();
             if (current.scheduled !== schedule.scheduled || current.since !== schedule.since) {
               throw new SyncDeferred(Date.now() + minute);
             }
             return defer;
           });
-          await recordCampaignCommand(store.id, campaignId, command, 'schedule', result);
+          await recordCampaignCommand(store.id, campaignId, command, 'schedule', result, schedule.since);
           time = Math.min(time, Date.now() + (result.accepted ? 2 : 5) * minute);
           detail = result.accepted ? name + ' принял команду. Проверяем состояние.' : name + ' пока не подтвердил команду. Проверим состояние перед повтором.';
           if (result.accepted) await queueCampaignRefresh(store).catch(() => undefined);
@@ -177,10 +182,10 @@ async function checkSchedule(platform: SchedulePlatform, connectionId: number, c
       enabled = false;
       detail = 'Автоуправление выключено. Проверьте права рекламного ключа ' + name + '.';
     } else if (error instanceof SyncRejected && [400, 404, 422].includes(error.status)) {
-      time = Math.min(campaignScheduleTiming(row.hours, row.early_minutes).nextAt, Date.now() + (platform === 'wildberries' ? 15 : 5) * minute);
+      time = Math.min(timing().nextAt, Date.now() + (platform === 'wildberries' ? 15 : 5) * minute);
       detail = name + ' отклонил переключение. Проверим статус и актуальное расписание.';
     } else {
-      const nextSlot = campaignScheduleTiming(row.hours, row.early_minutes).nextAt;
+      const nextSlot = timing().nextAt;
       time = Math.min(nextSlot, error instanceof SyncDeferred ? Math.max(error.retryAt, Date.now() + minute) : Date.now() + 5 * minute);
       detail = error instanceof SyncDeferred ? 'Ждём доступ к API ' + name + '. Сверим текущее расписание при повторе.' : 'Не удалось сверить состояние в ' + name + '. Повторим проверку.';
     }

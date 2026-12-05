@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import { useCollaboration } from '@/components/CollaborationProvider';
 import { workspaceRequest } from '@/lib/collaboration-api';
+import { formatMoscowDateTime } from '@/lib/format';
+import DataNotice from '@/components/DataNotice';
 import { WbSupplyDrafts } from './WbSupplyDrafts';
 import { OzonDirectDraft } from './OzonDirectDraft';
 
@@ -69,7 +71,7 @@ const formatField = (value: string | number | null | undefined) => {
   return typeof value === 'number' ? new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 }).format(value) : value;
 };
 
-const inventoryDate = (value?: string | null) => value ? new Date(value).toLocaleString('ru-RU') : '—';
+const inventoryDate = (value?: string | null) => value ? formatMoscowDateTime(value) : '—';
 
 type Replenishment = {
   article: string; title: string; region: string; available: number; transit: number; demand: number; quantity: number;
@@ -213,6 +215,7 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
     if (returns) return row.deadline ? 'Забрать до ' + formatField(row.deadline) : 'Открыть данные для получения';
     return row.deadline ? 'Проверить поставку до ' + formatField(row.deadline) : 'Открыть поставку и проверить следующий шаг';
   };
+  const displayedShops = result?.data?.shops.filter(shop => overview !== 'stock' || shop.marketplace === 'ozon');
   return <div className="section-data-action">
     <h3>{overview === 'stock' ? 'Что заканчивается по данным Ozon' : overview === 'supplies' ? 'Поставки к действию' : title}</h3>
     {canFilterActions && <label className="form-field">
@@ -221,11 +224,11 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
         <option value="all">Все записи</option><option value="action">Требует действия</option>
       </select>
     </label>}
-    {!result && <p role="status">Загружаем отчёт…</p>}
-    {result?.error && <p role="status">{result.error}</p>}
+    {!result && <DataNotice state="loading" text={"Загружаем отчёт «" + title + "»…"} />}
+    {result?.error && <DataNotice state="error" text={result.error} />}
     {result?.data?.from && <p className="card-sub">{result.data.from} — {result.data.to}</p>}
-    {result?.data?.shops.length === 0 && <p className="card-sub">Доступных магазинов для этого отчёта нет.</p>}
-    {result?.data?.shops.filter(shop => overview !== 'stock' || shop.marketplace === 'ozon').map(shop => {
+    {displayedShops?.length === 0 && <DataNotice state="unavailable" text="Для этого отчёта нет доступных магазинов в выбранном отборе." />}
+    {displayedShops?.map(shop => {
       const rows = shop.rows?.filter(row => (overview !== 'supplies' && !actionsOnly || needsAction(row))
         && (overview !== 'stock' || (typeof row.days === 'number' && row.days >= 0 && row.days <= 14 && Number(row.demand) > 0)));
       const visibleColumns = columns.filter(([key]) => rows?.some(row => row[key] != null && row[key] !== ''));
@@ -238,7 +241,11 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
         {shop.sync?.stale && <p className="card-sub" role="status">Последняя успешная выгрузка · {inventoryDate(shop.sync.updatedAt)}. {shop.sync.issue ?? (shop.sync.state === 'blocked' ? 'Обновление недоступно.' : 'Отчёт обновляется.')}</p>}
         {source === 'ozon-pvz-returns' && shop.sync?.stale && shop.sync.state !== 'blocked' && shop.sync.nextAttemptAt &&
           <p className="card-sub">Следующая проверка · {inventoryDate(shop.sync.nextAttemptAt)}</p>}
-        {rows?.length === 0 && <p className="card-sub">{shop.sync?.stale ? 'В последней выгрузке записей не было.' : 'Записей по этому отбору нет.'}</p>}
+        {rows?.length === 0 && !shop.error && (shop.waiting || shop.sync?.stale ? <DataNotice state="partial"
+          text={shop.sync?.updatedAt ? 'В последней сохранённой выгрузке записей не было.' : 'Ждём первую подтверждённую выгрузку по этому магазину.'} />
+          : <DataNotice state={actionsOnly || Boolean(overview) ? "filtered" : "empty"}
+            text={returns && !actionsOnly ? 'По подтверждённой выгрузке возвратов к получению нет.' : undefined}
+            action={actionsOnly && <button className="btn btn-outline" type="button" onClick={() => setActionsOnly(false)}>Показать все записи</button>} />)}
         {source === 'ozon-pvz-returns' && Boolean(rows?.length || shop.error || shop.sync?.stale) && (workspace?.role === 'owner' || workspace?.role === 'admin') &&
           <PickupBarcode shop={shop} />}
         {rows && rows.length > 0 && <SortableTable label={title + ' · ' + shop.name} rows={rows} sticky={!overview && visibleColumns.length > 5}

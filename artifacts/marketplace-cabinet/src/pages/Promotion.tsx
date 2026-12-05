@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { Link, useLocation, useSearch } from "wouter";
 import { ArrowUp } from "lucide-react";
 import DashboardChart from "@/components/DashboardChart";
+import DataNotice from "@/components/DataNotice";
+import ReportRefreshError from "@/components/ReportRefreshError";
 import SortableTable, { type SortColumn } from "@/components/SortableTable";
 import { OzonSellerActions } from "./OzonSellerActions";
 import CampaignEditor, { InlineCampaignField, type CampaignAction } from "./CampaignEditor";
@@ -10,6 +12,8 @@ import WbBidRecommendation, { campaignParameterNumber, type SavedBidRecommendati
 import WbCampaignPlanning from "./WbCampaignPlanning";
 import WbClusterSettings from "./WbClusterSettings";
 import { workspaceRequest } from "@/lib/collaboration-api";
+import { formatMoscowDateTime } from "@/lib/format";
+import { useSavedReport } from "@/lib/use-saved-report";
 import { calendarDays, change, completeSum, coveredChartDates, money, quantity } from "@/lib/dashboard-model";
 import "./section-data.css";
 import "./dashboard-prototype.css";
@@ -36,6 +40,8 @@ type ActionDetail = {
   nextAttemptAt?: string;
   sync?: { stale: boolean; state?: string };
 };
+const actionNeedsRefresh = (report: ActionDetail) => Boolean(report.nextAttemptAt || report.otherActionsWaiting ||
+  (report.sync?.stale && report.sync.state !== "blocked"));
 type ActionProduct = {
   id: string; name: string | null; sku: string | null; inAction: boolean; price: number | null; limit: number | null; minimum: string | null;
   currentPrice?: number | null; recommendedStock?: number | null; quarantined?: boolean;
@@ -183,7 +189,9 @@ function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, rat
     </p>}
     {visible && storeOrders && <p className="card-sub">{share
       ? <>{share} от общего числа · {pairs.length} из {dates.length} дн.</>
-      : "Доля от заказов " + orderScope + " пока недоступна для этих данных."}</p>}
+      : base === 0 ? "Доля не рассчитывается. За сопоставимые дни всего 0 заказов."
+        : attributed !== null && base !== null && attributed > base ? "Площадка отнесла к рекламе больше заказов, чем учтено в общей сводке за эти дни."
+          : "Для доли нужны заказы из рекламы и все заказы " + orderScope + " за одни и те же дни."}</p>}
     {visible && !categoryLabels && dates[0] && last && <p className="card-sub">
       Период {shortDate(dates[0])} — {shortDate(last)} · учтено {ratioTotals?.days ?? known.length} из {dates.length} дн.
       {delta !== null && " · изменение к предыдущему периоду"}
@@ -200,7 +208,7 @@ function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, rat
       {dates.length ? <DashboardChart key={dates[0]} title={title} dates={dates} categoryLabels={categoryLabels} unit={unit} height={136} bar metricOnly
         metricNotes={storeOrders?.map((all, index) => ratioText(data[index], all))}
         series={comparison ? [...chartSeries, { key: "previous", label: "Предыдущий период", color: "#9baaa6", values: comparison, previous: true }] : chartSeries}
-      /> : <p className="card-sub">Нет доступных данных.</p>}
+      /> : <DataNotice state="unavailable" text="Для этого графика ещё нет подтверждённых показателей." />}
     </div>}
   </section>;
 }
@@ -324,29 +332,21 @@ function ShopImpressions({ shop, previous, dates, previousDates }: { shop: Shop;
     previous={series(days(previous?.days ?? []), "views", previousDates)} />;
 }
 
+const searchNeedsRefresh = (report: Pick<SearchReport, "pending" | "sync">) =>
+  Boolean(report.pending || (report.sync?.stale && report.sync.state !== "blocked"));
+
 function ShopSearchTerms({ shop, period }: { shop: Shop; period: "current" | "previous" }) {
   const [sku, setSku] = useState("");
-  const [report, setReport] = useState<SearchReport>();
-  const [error, setError] = useState("");
+  const [products, setProducts] = useState<{ storeId: number; rows: SearchReport["products"] }>();
   const isOzon = shop.marketplace === "ozon";
+  const path = "/api/marketplace/promotion/search-terms?" +
+    new URLSearchParams({ storeId: String(shop.id), period, ...(sku ? { sku } : {}) });
+  const saved = useSavedReport<SearchReport>(path, searchNeedsRefresh);
+  const report = saved?.data;
+  const choices = report?.products.length ? report.products : products?.storeId === shop.id ? products.rows : [];
   useEffect(() => {
-    const controller = new AbortController();
-    const query = new URLSearchParams({ storeId: String(shop.id), period, ...(sku ? { sku } : {}) });
-    let timer: number;
-    const refresh = async () => {
-      try {
-        const result = await workspaceRequest<SearchReport>("/api/marketplace/promotion/search-terms?" + query, { signal: controller.signal });
-        if (controller.signal.aborted) return;
-        setReport(result);
-        setError("");
-        if (result.pending || (result.sync?.stale && result.sync.state !== "blocked")) timer = window.setTimeout(refresh, 30_000);
-      } catch (reason) {
-        if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Не удалось загрузить запросы.");
-      }
-    };
-    void refresh();
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [shop.id, period, sku]);
+    if (report?.products.length) setProducts({ storeId: shop.id, rows: report.products });
+  }, [shop.id, report]);
   const terms = report?.terms ?? [];
   const columns: SortColumn<NonNullable<SearchReport["terms"]>[number]>[] = [
     { key: "text", title: isOzon ? "Запрос" : "Кластер", value: row => row.text },
@@ -361,17 +361,13 @@ function ShopSearchTerms({ shop, period }: { shop: Shop; period: "current" | "pr
     <p className="card-sub">{isOzon
       ? "Запросы, которые Ozon связал с выбранным товаром. Показы рекламы по всем размещениям показаны отдельно."
       : "Кластеры из рекламного отчёта ВБ. Один кластер может объединять несколько поисковых фраз."}</p>
-    {isOzon && Boolean(report?.products.length) && <select className="select" aria-label="Товар для поисковых запросов"
-      value={sku || report?.sku || ""} onChange={event => {
-        setSku(event.target.value);
-        setError("");
-        setReport(current => current && { products: current.products });
-      }}>
-      {report?.products.map(item => <option key={item.sku} value={item.sku}>{item.sellerSku} · {item.name}</option>)}
+    {isOzon && choices.length > 0 && <select className="select" aria-label="Товар для поисковых запросов"
+      value={sku || report?.sku || choices[0]?.sku || ""} onChange={event => setSku(event.target.value)}>
+      {choices.map(item => <option key={item.sku} value={item.sku}>{item.sellerSku} · {item.name}</option>)}
     </select>}
-    {error && <p className="card-sub" role="alert">{error}</p>}
+    <ReportRefreshError report={saved} />
     {report?.detail && <p className="card-sub" role={report.pending ? "status" : undefined}>{report.detail}</p>}
-    {!error && !report?.detail && !report?.terms && <p className="card-sub" role="status">Загружаем поисковые запросы…</p>}
+    {!saved && <p className="card-sub" role="status">Загружаем поисковые запросы…</p>}
     {report?.from && report.to && <p className="card-sub">{report.from} — {report.to}</p>}
     {(report?.partial || report?.sync?.stale) && <p className="card-sub">
       {report.sync?.state === "blocked" ? "Показаны последние доступные данные. Обновление приостановлено."
@@ -405,22 +401,9 @@ function SearchTermChart({ terms, field, title }: { terms: NonNullable<SearchRep
 function AdPhrasesOzon({ shop, period }: { shop: Shop; period: "current" | "previous" }) {
   const campaigns = shop.campaigns.filter(item => item.payment === "CPC" && item.searchPlacement);
   const [campaignId, setCampaignId] = useState("");
-  const [report, setReport] = useState<Omit<SearchReport, "products">>();
-  useEffect(() => {
-    if (!campaignId) return;
-    const controller = new AbortController();
-    let timer: number | undefined;
-    setReport(undefined);
-    const query = new URLSearchParams({ storeId: String(shop.id), campaignId, period });
-    const load = () => void workspaceRequest<Omit<SearchReport, "products">>("/api/marketplace/promotion/ad-phrases?" + query, { signal: controller.signal })
-      .then(result => {
-        if (controller.signal.aborted) return;
-        setReport(result);
-        if (result.pending) timer = window.setTimeout(load, 30_000);
-      }).catch(error => { if (!controller.signal.aborted) setReport({ detail: error instanceof Error ? error.message : "Не удалось загрузить отчёт." }); });
-    load();
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [shop.id, period, campaignId]);
+  const saved = useSavedReport<Omit<SearchReport, "products">>(campaignId ? "/api/marketplace/promotion/ad-phrases?" +
+    new URLSearchParams({ storeId: String(shop.id), campaignId, period }) : "", searchNeedsRefresh);
+  const report = saved?.data;
   return <section className="section-data-action">
     <h3>Поисковые фразы рекламы Ozon</h3>
     {campaigns.length ? <><p className="card-sub">Отчёт по рекламным запросам доступен через Performance API для CPC-кампаний с размещением в верхних позициях поиска.</p>
@@ -428,7 +411,8 @@ function AdPhrasesOzon({ shop, period }: { shop: Shop; period: "current" | "prev
       <option value="">Выбрать кампанию</option>
       {campaigns.map(campaign => <option key={campaign.id} value={campaign.id}>{campaign.name}</option>)}
     </select></label></> : <p className="card-sub">Для текста рекламных запросов нужна CPC-кампания с размещением в верхних позициях поиска.</p>}
-    {campaignId && !report && <p role="status">Готовим данные кампании…</p>}
+    <ReportRefreshError report={saved} />
+    {campaignId && !saved && <p role="status">Готовим данные кампании…</p>}
     {campaignId && report?.detail && <p role="status">{report.detail}</p>}
     {campaignId && report?.terms?.length === 0 && <p>За выбранный период площадка не вернула поисковых фраз.</p>}
     {campaignId && report?.terms && <>
@@ -686,8 +670,6 @@ function ActionProductEditor({ product, voucher, wb, url, onSaved, initialComman
 }
 
 function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actionId: string; period: string; finance: boolean }) {
-  const [details, setDetails] = useState<ActionDetail>();
-  const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const picker = useRef<HTMLDialogElement>(null);
   const batchPicker = useRef<HTMLDialogElement>(null);
@@ -696,24 +678,15 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
   const shopId = shop.id;
   const wb = shop.marketplace === "wildberries";
   const basePath = `/api/marketplace/promotion/actions/${actionId}`;
-  useEffect(() => {
-    let active = true;
-    let timer: number | undefined;
-    const query = new URLSearchParams({ storeId: String(shopId), period });
-    const refresh = () => void workspaceRequest<ActionDetail>(`${basePath}?${query}`)
-      .then(result => {
-        if (!active) return;
-        setDetails(result);
-        setError("");
-        if (result.nextAttemptAt || result.otherActionsWaiting || (result.sync?.stale && result.sync.state !== 'blocked')) timer = window.setTimeout(refresh, 45_000);
-      })
-      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "Товары акции недоступны."); });
-    refresh();
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [shopId, basePath, period, refreshKey]);
-  if (error) return <p role="alert">{error}</p>;
-  if (!details || (details.nextAttemptAt && !details.products.length)) return <p role="status">Товары акции загружаются в фоне.</p>;
-  const products = [...details.products].sort((a, b) => (b.placementAmount ?? 0) - (a.placementAmount ?? 0));
+  const report = useSavedReport<ActionDetail>(basePath + "?" + new URLSearchParams({ storeId: String(shopId), period }), actionNeedsRefresh, refreshKey);
+  const details = report?.data;
+  if (!details) return report?.error ? <ReportRefreshError report={report} />
+    : <DataNotice state="loading" text="Проверяем участников акции и товары, которые можно добавить…" />;
+  if (details.nextAttemptAt && !details.products.length) return <DataNotice state="loading"
+    text={"Площадка ещё не передала список товаров. Следующая попытка " + formatMoscowDateTime(details.nextAttemptAt) + "."} />;
+  const operationsReady = !report?.error && !details.nextAttemptAt && !details.sync?.stale;
+  const products = details.products.map(product => operationsReady ? product : { ...product, commands: [] })
+    .sort((a, b) => (b.placementAmount ?? 0) - (a.placementAmount ?? 0));
   const canManage = products.some(product => product.commands?.some(command => command !== "add"));
   const candidates = products.filter(product => !product.inAction && product.commands?.includes("add"));
   const currentCandidate = candidates.find(product => product.id === candidate);
@@ -721,6 +694,10 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
   const canBatch = !details.voucher && candidates.length > 1;
   const showBoost = !wb && products.some(product => product.boost != null || product.minBoost != null || product.maxBoost != null);
   return <>
+    <ReportRefreshError report={report} />
+    <p className="card-sub">Участвуют · {quantity(products.filter(product => product.inAction).length)} из загруженных.
+      {" "}Можно добавить · {operationsReady && !details.errors.some(item => item.inAction !== true)
+        ? quantity(candidates.length) : "список кандидатов не подтверждён"}.</p>
     {(details.sync?.stale || details.nextAttemptAt) && <p role="status" className="card-sub">Показан сохранённый список. Действия появятся после обновления.</p>}
     {wb && products.length > 0 && <p className="card-sub">Календарь ВБ принимает добавление товаров по условиям акции. Цену продавца можно менять в разделе «Цены».</p>}
     {details.errors.map(item => <p className="card-sub" key={String(item.inAction)}>{item.inAction === undefined ? "" : item.inAction ? "Участвуют · " : "Можно добавить · "}{item.detail}</p>)}
