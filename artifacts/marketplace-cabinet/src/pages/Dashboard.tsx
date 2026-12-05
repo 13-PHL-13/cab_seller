@@ -44,6 +44,7 @@ import {
   type DashboardWindow,
 } from "@/lib/dashboard-model";
 import { captureDashboardBlock } from "@/lib/dashboard-snapshot";
+import { commerceContext } from "@/commerce/context";
 import { useCollaboration } from "@/components/CollaborationProvider";
 import { useAiWorkspace } from "@/components/AiWorkspace";
 import DashboardChart, {
@@ -417,13 +418,13 @@ function Block({
                   disabled={ai.busy}
                   onClick={() =>
                     void ai.openBlock(
-                      JSON.stringify({
+                      dashboardAiContext({
                         ...context,
-                        data: sourceData,
+                        sectionId: window.location.pathname === "/sales" ? "analytics" : "dashboard",
                         at: new Date().toISOString(),
                         definitions:
                           "Пропущенные значения обозначены null. Это отсутствие данных, а не нулевые показатели.",
-                      }),
+                      }, sourceData),
                     )
                   }
                 >
@@ -444,6 +445,11 @@ function Block({
     </section>
   );
 }
+function dashboardAiContext(source: Record<string, unknown>, data: unknown) {
+  const json = JSON.stringify({ ...source, data });
+  return json.length <= 20_000 ? json : commerceContext(source, data);
+}
+
 export default function DashboardPage({ storeId, view = "dashboard", embedded = false }: {
   storeId?: string;
   view?: "dashboard" | "sales" | "funnel";
@@ -707,17 +713,18 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
   ) as Finance;
   useEffect(() => {
     ai.setAnalytics(
-      JSON.stringify({
+      dashboardAiContext({
         section: heading,
         stores: selected.map((s) => s.storeName).join(", "),
+        storeIds: selected.map((s) => String(s.id)),
+        sectionId: view === "sales" ? "analytics" : view === "funnel" ? "funnel" : "dashboard",
         period: datesLabel(chosen),
-        data: chosen.stores,
         sourceUpdatedAt: selected.map(item => chosen.syncByStore?.[item.id]?.updatedAt)
           .filter((value): value is string => Boolean(value)).sort()[0],
         coverage: keys.map(key=>({metric:key,excluded:metricCoverage(selected,chosen,key).excluded})),
         finances: canFinance ? totals : undefined,
         missingValues: "null означает отсутствие данных",
-      }),
+      }, chosen.stores.filter(item => selected.some(shop => shop.id === item.id))),
     );
   }, [windows, period, platform, store, financeOverview, ozonReports, extra, canFinance, heading]);
   useEffect(() => {
