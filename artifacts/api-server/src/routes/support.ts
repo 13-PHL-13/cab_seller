@@ -109,6 +109,29 @@ router.get('/support/users/:userId/visits', async (req, res) => {
   res.json({ visits: await loadSupportVisits(req.params.userId, registryPeriod(req.query.period)) });
 });
 
+router.get('/support/users/health', async (_req, res) => {
+  const [queue, sources] = await Promise.all([
+    pool.query(`
+      SELECT count(*) FILTER (WHERE state='queued')::int AS queued,
+        count(*) FILTER (WHERE state='running')::int AS running,
+        count(*) FILTER (WHERE state='waiting')::int AS waiting,
+        count(*) FILTER (WHERE state='blocked')::int AS blocked,
+        count(*) FILTER (WHERE state IN ('queued','waiting') AND next_attempt_at<now())::int AS due,
+        min(next_attempt_at) FILTER (WHERE state IN ('queued','waiting') AND next_attempt_at<now()) AS "oldestDue"
+      FROM marketplace_sync_jobs`),
+    pool.query(`
+      SELECT c.id AS "storeId", c.store_name AS "storeName", c.marketplace, j.kind,
+        count(*) FILTER (WHERE j.state IN ('waiting','blocked'))::int AS issues,
+        count(*) FILTER (WHERE j.updated_at IS NOT NULL)::int AS saved,
+        max(j.updated_at) AS "lastResult",
+        min(j.next_attempt_at) FILTER (WHERE j.state IN ('waiting','queued')) AS "nextAttempt"
+      FROM marketplace_sync_jobs j JOIN marketplace_connections c ON c.id=j.connection_id
+      GROUP BY c.id,c.store_name,c.marketplace,j.kind
+      ORDER BY issues DESC, "lastResult" DESC NULLS LAST, c.id,j.kind LIMIT 120`),
+  ]);
+  res.json({ queue: queue.rows[0], sources: sources.rows, checkedAt: new Date().toISOString() });
+});
+
 router.get('/support/users', async (req, res) => {
   const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0,254) : '';
   const period = registryPeriod(req.query.period);

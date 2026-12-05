@@ -33,7 +33,7 @@ import type { loadMarketplaceNotices } from '../lib/marketplace-notices';
 import { documentId, documentExtension, getWbFinanceDocument, wbDocumentUrl, type loadWbFinanceDocuments } from '../lib/wb-finance-documents';
 import { changeOzonSellerActionActivity, loadOzonVoucherLink, ozonVoucherUrl, saveOzonSellerAction, sellerActionCommand, type loadOzonSellerActions, type loadOzonSellerActionProducts } from '../lib/ozon-seller-actions';
 import { prepareCardChanges, sendCardChanges } from '../lib/marketplace-card-update';
-import { actionProductCommand, actionProductCommands, campaignActions, campaignCommand, canSetWbClusterBid, isOzonClickCampaign, loadWbClusterSettings, wbClusterCommand, ozonBudgetMode, submitActionProductCommand, submitCampaignCommand, type Campaign, type CampaignDetailsData, type loadActionProducts, type loadOzonSearchTerms } from '../lib/marketplace-promotion';
+import { actionProductBatch, actionProductCommand, actionProductCommands, campaignActions, campaignCommand, canSetWbClusterBid, isOzonClickCampaign, loadWbClusterSettings, wbClusterCommand, ozonBudgetMode, submitActionProductCommand, submitActionProductCommands, submitCampaignCommand, type Campaign, type CampaignDetailsData, type loadActionProducts, type loadOzonSearchTerms } from '../lib/marketplace-promotion';
 import { checkOzonRealizationReport, downloadReport, loadOzonGeneratedReport, loadOzonFinanceDocument, loadOzonPlacementFile, ozonFinanceDocumentTypes, ozonPlacementReportParams, ozonReportWindow } from '../lib/ozon-generated-reports';
 import { placementReportColumns } from '../lib/ozon-report-table';
 import { createOzonDirectDraft, directSupplyRequest, directSupplyTarget, getOzonDirectDraft, getOzonDirectSupplyStatus,
@@ -2057,6 +2057,60 @@ router.get('/marketplace/promotion/actions/:actionId', async (req, res): Promise
   } catch (error) {
     if (error instanceof SyncDeferred) { res.status(202).json({ products: [], errors: [], nextAttemptAt: new Date(error.retryAt).toISOString() }); return; }
     res.status(502).json({ error: errorMessage(error) });
+  }
+});
+
+router.post('/marketplace/promotion/actions/:actionId/batch-add', requireSameOrigin, requireCompanyFinance, async (req, res): Promise<void> => {
+  if (!['owner', 'admin'].includes(req.companyRole ?? '')) { res.sendStatus(403); return; }
+  const storeId = storeIdFromRequest(req), actionId = Number(req.params.actionId);
+  const batch: unknown = req.body?.items;
+  if (!storeId || !Number.isSafeInteger(actionId) || actionId <= 0 || req.body?.confirmed !== true ||
+      !Array.isArray(batch) || batch.length < 1 || batch.length > 20) { res.sendStatus(400); return; }
+  const entries: { productId: string; price?: string; stock?: string }[] = [];
+  for (const value of batch) {
+    if (!value || typeof value.productId !== 'string' || !/^[1-9]\d{0,15}$/.test(value.productId) ||
+        (value.price != null && typeof value.price !== 'string')) { res.sendStatus(400); return; }
+    entries.push({ productId: value.productId, price: value.price });
+  }
+  const company = companyIdFromRequest(req);
+  const [store] = (await Promise.all((['ozon', 'wildberries'] as const).map(platform =>
+    findConnections(company, platform, storeId, allowedStoreIds(req))))).flatMap(value => value ?? []);
+  if (!store) { res.sendStatus(404); return; }
+  const platform = store.marketplace as 'ozon' | 'wildberries';
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    const { from, to } = dashboardWindow('current');
+    const source = await sharedPromotion(store, from, to);
+    const action = source.actions.find(item => item.id === String(actionId));
+    if (!action || action.voucher || /промокод|voucher|promo.?code/i.test(action.type + ' ' + action.name)) {
+      res.status(409).json({ error: 'Для этой акции используйте индивидуальное добавление.' }); return;
+    }
+    const result = await sharedDataset<Awaited<ReturnType<typeof loadActionProducts>>>(store, 'action-products', { actionId });
+    if (result.sync.stale) { res.status(409).json({ error: 'Дождитесь актуального списка товаров акции.' }); return; }
+    const { rows } = await pool.query<{ id: string; minimum: string }>(`
+      SELECT CASE WHEN c.marketplace='ozon' THEN (l.item->>'marketplaceData')::jsonb->>'productId' ELSE l.external_id END AS id,
+        m.minimum_price::text AS minimum
+      FROM marketplace_product_links l
+      JOIN marketplace_connections c ON c.id=l.connection_id
+      JOIN product_store_prices m ON m.product_id=l.product_id AND m.connection_id=c.id
+      WHERE c.id=$1 AND c.company_id=$2 AND m.minimum_price IS NOT NULL`, [storeId, company]);
+    const thresholds = new Map(rows.map(row => [row.id, Number(row.minimum)]));
+    const under = entries.filter(item => {
+      const threshold = thresholds.get(item.productId);
+      if (threshold == null || threshold <= 0) return false;
+      const amount = platform === 'ozon' ? Number(item.price?.replace(',', '.'))
+        : result.products.find(row => row.id === item.productId)?.limit;
+      return amount == null || !Number.isFinite(amount) || amount < threshold;
+    });
+    if (under.length) { res.status(409).json({ error: 'Изменились допустимые цены. Проверьте минимум товаров.', products: under.map(item => item.productId) }); return; }
+    const operation = actionProductBatch(platform, action, result.products, entries);
+    if (!operation) { res.status(409).json({ error: 'Проверьте пороги цен и доступность выбранных товаров.' }); return; }
+    const receipts = await submitActionProductCommands(platform, decryptCredentials(store.credentialsCiphertext), operation, 'add',
+      entries.map(item => item.productId), url => reserveMarketplaceRequest(store, url));
+    if (receipts.some(item => item.accepted || !item.rejected)) await queueActionProductsRefresh(store, actionId).catch(() => undefined);
+    res.json({ receipts });
+  } catch (error) {
+    res.status(error instanceof SyncDeferred ? 429 : error instanceof SyncRejected ? 409 : 502).json({ error: errorMessage(error) });
   }
 });
 

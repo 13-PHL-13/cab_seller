@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 
 test('WB order feed separates refusals from cancellations and keeps the original order on return', async t => {
   const { applyWbOrderFeed, loadWbOrderFeed, safeOrderPage, wbOrderFeedWindow } = await import('./marketplace-orders.ts');
@@ -131,6 +133,65 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     assert.deepEqual(requestedPages, ['first', 'second']);
     const resumed = await sharedDataset<{ pages: { cursor: string }[] }>(connection, 'snapshot', restartWindow);
     assert.deepEqual(resumed.pages, [{ cursor: 'first' }, { cursor: 'second' }]);
+    await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');
+    const crashWindow = { from: 'process-restart', to: 'process-restart' };
+    await assert.rejects(sharedDataset(connection, 'snapshot', crashWindow), SyncDeferred);
+    const startProcess = (mode: 'stop-after-first' | 'resume') => spawn(process.execPath, [
+      '--experimental-strip-types', '--import', './scripts/test-ts-loader.mjs', '--input-type=module', '--eval', `
+        import { workOne } from './src/lib/marketplace-sync.ts';
+        import { providerFetch } from './src/lib/sync-context.ts';
+        import { pool } from '@workspace/db';
+        const mode = ${JSON.stringify(mode)};
+        globalThis.fetch = async url => {
+          const cursor = new URL(url).searchParams.get('dateFrom');
+          process.stdout.write('REQUEST:' + cursor + '\\n');
+          return Response.json({ cursor });
+        };
+        const page = async cursor => (await providerFetch(
+          'https://statistics-api.wildberries.ru/api/v1/supplier/sales?dateFrom=' + cursor, {}
+        )).json();
+        await workOne({ snapshot: async () => {
+          const first = await page('first-process');
+          if (mode === 'stop-after-first') {
+            process.stdout.write('PAGE_PERSISTED\\n');
+            await new Promise(() => {});
+          }
+          return { pages: [first, await page('second-process')] };
+        } });
+        await pool.end();
+      `,
+    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const firstWorker = startProcess('stop-after-first');
+    const firstExit = once(firstWorker, 'exit');
+    let phaseOne = '';
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error('Worker did not persist the first page')), 10_000);
+        firstWorker.stdout.on('data', chunk => {
+          phaseOne += chunk.toString();
+          if (phaseOne.includes('PAGE_PERSISTED')) { clearTimeout(timeout); resolve(); }
+        });
+        firstWorker.once('exit', code => { clearTimeout(timeout); reject(new Error('Initial worker stopped: ' + code)); });
+      });
+      assert.match(phaseOne, /REQUEST:first-process/);
+      assert.equal((await pool.query("SELECT count(*)::int AS count FROM marketplace_sync_pages")).rows[0].count, 1);
+    } finally {
+      if (firstWorker.exitCode === null) firstWorker.kill('SIGKILL');
+      await firstExit;
+    }
+    // Skip the normal lease and retry interval without changing their stored values in production.
+    await pool.query(`UPDATE marketplace_sync_jobs SET lease_until=now()-interval '1 second';
+      UPDATE marketplace_sync_budgets SET next_allowed_at=now()-interval '1 second'`);
+    const restartedWorker = startProcess('resume');
+    let phaseTwo = '', workerError = '';
+    restartedWorker.stdout.on('data', chunk => { phaseTwo += chunk.toString(); });
+    restartedWorker.stderr.on('data', chunk => { workerError += chunk.toString(); });
+    const [exitCode] = await once(restartedWorker, 'close');
+    assert.equal(exitCode, 0, workerError);
+    assert.doesNotMatch(phaseTwo, /REQUEST:first-process/);
+    assert.match(phaseTwo, /REQUEST:second-process/);
+    const recoveredProcess = await sharedDataset<{ pages: { cursor: string }[] }>(connection, 'snapshot', crashWindow);
+    assert.deepEqual(recoveredProcess.pages, [{ cursor: 'first-process' }, { cursor: 'second-process' }]);
     // A terminal failure in one source must not stop good sources refreshing,
     // and its HTTP request must never be automatically replayed.
     await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');

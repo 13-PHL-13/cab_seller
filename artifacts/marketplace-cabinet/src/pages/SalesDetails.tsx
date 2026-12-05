@@ -454,6 +454,8 @@ function rankAbcOrders(rows: Row[], from: string, to: string, covered: boolean) 
       ? Math.sqrt(weeks.reduce((sum, units) => sum + (units - mean) ** 2, 0) / fullWeeks) / mean : null;
     return { ...item, position: index + 1, share: covered && total ? item.units / total : null,
       cumulative: covered && total ? cumulative / total : null, mean, variation,
+      fullWeeks: covered ? fullWeeks : null,
+      zeroDays: covered ? days.length - new Set(item.rows.map(row => row.date)).size : null,
       abc: covered && total ? lowerShare < .8 ? "A" : lowerShare < .95 ? "B" : "C" : null,
       xyz: variation === null ? null : variation <= .1 ? "X" : variation <= .25 ? "Y" : "Z" };
   });
@@ -529,8 +531,11 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
   if (showAbc) columns.push(
     { key: "share", title: "Доля количества", value: item => item.share, render: item => pct(item.share), numeric: true },
     { key: "cumulative", title: "Накопленная доля", value: item => item.cumulative, render: item => pct(item.cumulative), numeric: true },
-    { key: "abc", title: "ABC", value: item => item.abc },
+    { key: "abc", title: "ABC", value: item => item.abc, render: item => item.abc &&
+      <span title={item.abc === "A" ? "Заметный вклад в количество заказов" : item.abc === "B" ? "Средний вклад в количество заказов" : "Небольшой вклад в количество заказов"}>{item.abc}</span> },
   );
+  if (full) columns.push({ key: "zero-days", title: "Дней без заказов", value: item => item.zeroDays, numeric: true });
+  if (full && mode !== "ABC") columns.push({ key: "weeks", title: "Полных недель", value: item => item.fullWeeks, numeric: true });
   if (showMean) columns.push({ key: "mean", title: "В среднем за неделю, шт.", value: item => item.mean, render: item => item.mean === null ? "—" : quantity(item.mean), numeric: true });
   if (showXyz) columns.push(
     { key: "variation", title: "Колебание спроса", value: item => item.variation, render: item => pct(item.variation), numeric: true },

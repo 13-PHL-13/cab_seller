@@ -218,7 +218,8 @@ export function SupportRegistry() {
   }
 
   return <div className="support-page">
-    <header className="support-heading"><h1>Пользователи</h1><Link href="/support" className="btn">К поддержке</Link></header>
+    <header className="support-heading"><h1>Пользователи</h1><Link href="/support/users/health" className="btn">Здоровье сервиса</Link>
+      <Link href="/support" className="btn">К поддержке</Link></header>
     <label className="support-engagement-period">Период сводки <select className="input" value={period} onChange={event => setPeriod(event.target.value)}>
       {periodOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
     </select></label>
@@ -296,6 +297,59 @@ function SupportVisits({ userId, period }: { userId: string; period: string }) {
               <time dateTime={event.at}>{formatSupportDate(event.at)}</time></li>)}</ul>}
         </details>)}
   </section>;
+}
+
+export function SupportHealth() {
+  type Source = { storeId: number; storeName: string; marketplace: string; kind: string; issues: number; saved: number;
+    lastResult: string | null; nextAttempt: string | null };
+  type Health = { checkedAt: string; queue: { queued: number; running: number; waiting: number; blocked: number;
+    due: number; oldestDue: string | null }; sources: Source[] };
+  const [data, setData] = useState<Health>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    const refresh = () => {
+      if (document.hidden) return;
+      void supportRequest<Health>('/users/health', { signal: controller.signal })
+        .then(result => { if (!controller.signal.aborted) { setData(result); setError(''); } })
+        .catch(reason => { if (!controller.signal.aborted) setError(reason.message); });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 60_000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, []);
+  return <div className="support-page">
+    <header className="support-heading"><h1>Здоровье сервиса</h1><Link href="/support/users" className="btn">К пользователям</Link></header>
+    {error && <p role="alert" className="support-error">{error}</p>}
+    {!data && !error && <p role="status">Проверяем очередь…</p>}
+    {data && <>
+      <section className="card support-card">
+        <h2>Очередь загрузок</h2>
+        <dl className="support-properties">
+          <dt>В очереди</dt><dd>{data.queue.queued}</dd>
+          <dt>В работе</dt><dd>{data.queue.running}</dd>
+          <dt>Ожидают повтора</dt><dd>{data.queue.waiting}</dd>
+          <dt>Требуют проверки</dt><dd>{data.queue.blocked}</dd>
+          <dt>Уже пора выполнить</dt><dd>{data.queue.due}</dd>
+          <dt>Самая ранняя задержка</dt><dd>{formatSupportDate(data.queue.oldestDue)}</dd>
+        </dl>
+        <p className="support-muted">Проверено {formatSupportDate(data.checkedAt)}</p>
+      </section>
+      <section className="card support-card">
+        <h2>Источники по магазинам</h2>
+        <SortableTable label="Источники данных магазинов" rows={data.sources} rowKey={source => source.storeId + ':' + source.kind}
+          columns={[
+            { key: 'shop', title: 'Магазин', value: source => (source.marketplace === 'ozon' ? 'Ozon' : 'ВБ') + ' · ' + source.storeName },
+            { key: 'kind', title: 'Источник', value: source => sectionNames[source.kind] ?? source.kind },
+            { key: 'issues', title: 'С проблемой', value: source => source.issues, numeric: true },
+            { key: 'saved', title: 'С выгрузкой', value: source => source.saved, numeric: true },
+            { key: 'updated', title: 'Последний результат', value: source => source.lastResult, render: source => formatSupportDate(source.lastResult) },
+            { key: 'next', title: 'Следующий повтор', value: source => source.nextAttempt, render: source => formatSupportDate(source.nextAttempt) },
+          ]} />
+        <Link className="btn btn-card-action" href="/settings/integrations">Открыть журнал текущей компании →</Link>
+      </section>
+    </>}
+  </div>;
 }
 
 export function SupportUserPage({ userId }: { userId: string }) {

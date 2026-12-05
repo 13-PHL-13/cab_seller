@@ -689,6 +689,7 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const picker = useRef<HTMLDialogElement>(null);
+  const batchPicker = useRef<HTMLDialogElement>(null);
   const [candidate, setCandidate] = useState("");
   const [query, setQuery] = useState("");
   const shopId = shop.id;
@@ -716,6 +717,7 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
   const candidates = products.filter(product => !product.inAction && product.commands?.includes("add"));
   const currentCandidate = candidates.find(product => product.id === candidate);
   const commandUrl = basePath + "/command?" + new URLSearchParams({ storeId: String(shop.id) });
+  const canBatch = !details.voucher && candidates.length > 1;
   const showBoost = !wb && products.some(product => product.boost != null || product.minBoost != null || product.maxBoost != null);
   return <>
     {details.sync?.stale && <p role="status" className="card-sub">Показан сохранённый список. Действия появятся после обновления.</p>}
@@ -724,6 +726,12 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
     {candidates.length > 0 && <button className="btn btn-card-action" type="button" onClick={() => {
       setQuery(""); setCandidate(""); picker.current?.showModal();
     }}>Добавить товары</button>}
+    {canBatch && <button className="btn btn-outline" type="button" onClick={() => batchPicker.current?.showModal()}>
+      Добавить сразу несколько товаров
+    </button>}
+    {canBatch && <ActionBatchPicker dialog={batchPicker} shop={shop} products={candidates}
+      url={basePath + "/batch-add?" + new URLSearchParams({ storeId: String(shop.id) })}
+      onSaved={() => setRefreshKey(key => key + 1)} />}
     <dialog ref={picker} className="campaign-picker" aria-label="Добавить товары в акцию">
       <h3>Товары, подходящие для акции</h3>
       <input type="search" className="input" aria-label="Поиск товара для акции" placeholder="Название или артикул" value={query} onChange={event => setQuery(event.target.value)} />
@@ -776,6 +784,72 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
             url={commandUrl} onSaved={() => setRefreshKey(key => key + 1)} /> }] : []),
       ]} />}
   </>;
+}
+
+function ActionBatchPicker({ dialog, shop, products, url, onSaved }: {
+  dialog: { current: HTMLDialogElement | null }; shop: Shop; products: ActionProduct[]; url: string; onSaved: () => void;
+}) {
+  const wb = shop.marketplace === "wildberries";
+  const [selected, setSelected] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
+  const [review, setReview] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [receipts, setReceipts] = useState<Record<string, string>>({});
+  const chosen = products.filter(item => selected.includes(item.id));
+  const actionPrice = (item: ActionProduct) => wb ? item.limit : item.limit && Math.min(item.limit, item.price && item.price > 0 ? item.price : item.limit);
+  const threshold = (item: ActionProduct) => Math.round(Number(item.minimum) * 100) / 100;
+  const blocked = chosen.some(item => actionPrice(item) == null || actionPrice(item)! <= 0 || actionPrice(item)! < threshold(item));
+  async function confirm() {
+    if (!review || !chosen.length || blocked || busy || Object.keys(receipts).length > 0) return;
+    setError(""); setBusy(true);
+    try {
+      const result = await workspaceRequest<{ receipts: { productId: string; accepted: boolean; rejected?: string; uploadId?: string }[] }>(url, {
+        method: "POST", body: JSON.stringify({ confirmed: true, items: chosen.map(item => ({
+          productId: item.id, ...(wb ? {} : { price: actionPrice(item)!.toFixed(2) }),
+        })) }),
+      });
+      setReceipts(Object.fromEntries(result.receipts.map(item => [item.productId, item.accepted ?
+        item.uploadId ? "ВБ принял задачу № " + item.uploadId : "Ozon подтвердил изменение" :
+        item.rejected ?? "Результат неизвестен. Проверьте участие перед повтором."])));
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Не удалось подтвердить результат."); }
+    finally { setBusy(false); }
+  }
+  function close() {
+    const submitted = Object.keys(receipts).length > 0 || Boolean(error);
+    setSelected([]); setReview(false); setReceipts({}); setQuery(""); setError("");
+    if (submitted) onSaved();
+  }
+  return <dialog ref={dialog} className="campaign-picker" aria-label="Добавить несколько товаров в акцию"
+    onClose={close} onCancel={event => { if (busy) event.preventDefault(); }}>
+    <h3>{review ? "Проверьте цены перед добавлением" : "Добавить несколько товаров"}</h3>
+    <p className="card-sub">{shopLabel(shop)} · выбрано {selected.length} из 20</p>
+    {review ? <ul>{chosen.map(item => <li key={item.id}>
+      <strong>{item.name || item.sku || item.id}</strong>
+      <p>Сейчас {money(item.price)} → в акции {money(actionPrice(item))} · Наш минимум {money(Number(item.minimum) || null)}</p>
+      {actionPrice(item) == null || actionPrice(item)! < threshold(item) ? <p role="alert">Цена ниже минимума или неизвестна.</p> : null}
+      {receipts[item.id] && <p role="status">{receipts[item.id]}</p>}
+    </li>)}</ul> : <>
+      <input type="search" className="input" aria-label="Найти товар в акции" value={query} onChange={event => setQuery(event.target.value)} />
+      <ul>{products.filter(item => [item.name, item.sku, item.id].join(" ").toLowerCase().includes(query.trim().toLowerCase()))
+        .map(item => <li key={item.id}><label><input type="checkbox" checked={selected.includes(item.id)}
+          disabled={!selected.includes(item.id) && selected.length >= 20}
+          onChange={event => setSelected(event.target.checked ? [...selected, item.id] : selected.filter(id => id !== item.id))} />
+          {[item.name, item.sku, item.id].filter(Boolean).join(" · ")}
+        </label></li>)}</ul>
+    </>}
+    {error && <p role="alert">{error}</p>}
+    <div className="header-actions">
+      {!review ? <button type="button" className="btn btn-primary" disabled={!chosen.length} onClick={() => setReview(true)}>Проверить выбранные товары</button>
+        : Object.keys(receipts).length === 0 && <>
+          <button type="button" className="btn btn-outline" disabled={busy || Boolean(error)} onClick={() => setReview(false)}>Назад</button>
+          <button type="button" className="btn btn-primary" disabled={busy || blocked || Boolean(error)} onClick={() => void confirm()}>
+            {busy ? "Ждём ответ площадки…" : "Подтвердить добавление"}
+          </button>
+        </>}
+      <button type="button" className="btn btn-outline" disabled={busy} onClick={() => dialog.current?.close()}>Закрыть</button>
+    </div>
+  </dialog>;
 }
 
 export default function Promotion({ view = "overview", storeId, campaignId, actionId }: { view?: View; storeId?: string; campaignId?: string; actionId?: string }) {

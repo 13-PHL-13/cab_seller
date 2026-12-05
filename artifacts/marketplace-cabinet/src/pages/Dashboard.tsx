@@ -941,6 +941,10 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         }
         current={currentPoints}
         currentDay={today}
+        dayReportHref={kind === "orders" ? (day: string) => "/sales/report/orders?" + new URLSearchParams({
+          from: day, to: day, platform: own.length > 0 && own.every(shop => shop.marketplace === own[0].marketplace) ? own[0].marketplace : "all",
+          ...(own.length === 1 ? { store: String(own[0].id) } : {}),
+        }) : undefined}
         previous={previousPoints.map((p,index)=>Object.fromEntries(Object.entries(p).map(([key,value])=>[key,key==='date'||comparable(key as DashboardMetric,index)?value:null])) as DashboardPoint)}
         unit={kind === "funnel" ? "count" : unit}
         bar={kind === "bought" || (aggregate && kind === "orders")}
@@ -967,11 +971,19 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
           ] as const
         ).map(([key, label]) => {
           const period = platformPeriodMetric(own, chartWindow, key, true);
+          const previousStep = ({ carts: ["views", "корзины / переходы"], orders: ["carts", "заказы / корзины"],
+            bought: ["orders", "выкупы / заказы"] } as const)[key as "carts" | "orders" | "bought"];
+          const denominator = previousStep ? platformPeriodMetric(own, chartWindow, previousStep[0], true) : null;
+          const conversion = period.value != null && !period.partial && denominator?.value != null && !denominator.partial && denominator.value > 0
+            ? period.value / denominator.value * 100 : null;
           return (
           <span className="legend-item" key={key}>
             <span className={"stage-dot " + key} />
             {label}
             {[...new Set(selectedStores.map(store=>chartWindow.stores.find(item=>item.id===store.id)?.data.reasons?.[key]).filter((reason):reason is string=>!!reason&&/Требуется Premium/.test(reason)))].map(reason=><small key={reason} className="card-sub" style={{display:'block'}}>{key==='views'?'Просмотры':label} — {reason.replace('Требуется','требуется')}</small>)}
+            {previousStep && <small className="card-sub" style={{display:'block'}}>
+              {conversion === null ? "Конверсия недоступна" : quantity(conversion) + "% · " + previousStep[1]}
+            </small>}
             <div className="metric-periods">
               <div>
                 <span>{calendarDays(chartWindow.from, chartWindow.to).length} дн.</span>

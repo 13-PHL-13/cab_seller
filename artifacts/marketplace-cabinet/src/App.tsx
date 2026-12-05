@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Switch, useLocation, useSearch } from 'wouter';
 import CollaborationProvider, { useCollaboration } from '@/components/CollaborationProvider';
 import { InvitationLink, InvitationProvider, ReceivedInvitations } from "@/components/InvitationInbox";
@@ -7,30 +7,11 @@ import { ArrowLeft, BarChart3, ChevronDown, CircleUserRound, LayoutGrid, LifeBuo
 import type { LucideIcon } from 'lucide-react';
 import { BrandLogo } from '@/components/Logo';
 import DashboardPage from '@/pages/Dashboard';
-import MarketplacesPage from '@/pages/Marketplaces';
-import MarketplaceDetailPage from '@/pages/MarketplaceDetail';
-import ProductsPage from '@/pages/Products';
-import Promotion from '@/pages/Promotion';
-import Inbox from '@/pages/Inbox';
 import { useSupportEngagement } from '@/lib/support-engagement';
 import Inventory from '@/pages/Inventory';
-import InventorySupply from '@/pages/InventorySupply';
-import Finance from '@/pages/Finance';
-import Quality from '@/pages/Quality';
-import StoreEvents, { IntegrationStatus } from '@/pages/StoreEvents';
-import { UnitPage } from '@/pages/Commerce';
-import StoreCatalog from '@/pages/StoreCatalog';
-import WbPhotoTests from '@/pages/WbPhotoTests';
-import ProductBarcodes from '@/pages/ProductBarcodes';
-import OzonPlacement from '@/pages/OzonPlacement';
 import { SalesAbcXyzPage, SalesProductPage, SalesReportPage } from '@/pages/SalesDetails';
-import ProductDocuments from '@/pages/ProductDocuments';
-import SettingsPage from '@/pages/Settings';
 import NotFoundPage from '@/pages/NotFound';
-import TeamPage from '@/pages/Team';
 import TasksPage from '@/pages/Tasks';
-import SupportPage from '@/pages/Support';
-import { SupportRegistry, SupportUserPage } from '@/pages/SupportRegistry';
 import { switchCompany } from '@/lib/workspace-api';
 import { getMarketplaceStores } from '@/lib/marketplace-api';
 
@@ -39,6 +20,29 @@ import { parentPage } from '@/lib/parent-page';
 import { supportRequest } from '@/lib/support-api';
 import { EMPTY_SUB_NAV, isSidebarPath, SUB_NAV, useCurrentSubsection } from '@/components/sidebar-navigation';
 import './index.css';
+
+const MarketplacesPage = lazy(() => import('@/pages/Marketplaces'));
+const MarketplaceDetailPage = lazy(() => import('@/pages/MarketplaceDetail'));
+const ProductsPage = lazy(() => import('@/pages/Products'));
+const Promotion = lazy(() => import('@/pages/Promotion'));
+const Inbox = lazy(() => import('@/pages/Inbox'));
+const InventorySupply = lazy(() => import('@/pages/InventorySupply'));
+const Finance = lazy(() => import('@/pages/Finance'));
+const Quality = lazy(() => import('@/pages/Quality'));
+const StoreEvents = lazy(() => import('@/pages/StoreEvents'));
+const IntegrationStatus = lazy(() => import('@/pages/StoreEvents').then(module => ({ default: module.IntegrationStatus })));
+const UnitPage = lazy(() => import('@/pages/Commerce').then(module => ({ default: module.UnitPage })));
+const StoreCatalog = lazy(() => import('@/pages/StoreCatalog'));
+const WbPhotoTests = lazy(() => import('@/pages/WbPhotoTests'));
+const ProductBarcodes = lazy(() => import('@/pages/ProductBarcodes'));
+const OzonPlacement = lazy(() => import('@/pages/OzonPlacement'));
+const ProductDocuments = lazy(() => import('@/pages/ProductDocuments'));
+const SettingsPage = lazy(() => import('@/pages/Settings'));
+const TeamPage = lazy(() => import('@/pages/Team'));
+const SupportPage = lazy(() => import('@/pages/Support'));
+const SupportRegistry = lazy(() => import('@/pages/SupportRegistry').then(module => ({ default: module.SupportRegistry })));
+const SupportHealth = lazy(() => import('@/pages/SupportRegistry').then(module => ({ default: module.SupportHealth })));
+const SupportUserPage = lazy(() => import('@/pages/SupportRegistry').then(module => ({ default: module.SupportUserPage })));
 
 type NavItem = {
   label: string;
@@ -370,7 +374,8 @@ export default function App({ onLogout }: { onLogout: () => void }) {
     };
   }, []);
 
-  return <ErrorBoundary><CollaborationProvider><InvitationProvider><AiProvider><Workspace onLogout={onLogout}><Switch>
+  return <ErrorBoundary><CollaborationProvider><InvitationProvider><AiProvider><Workspace onLogout={onLogout}>
+    <Suspense fallback={<p role="status" className="card-sub">Открываем раздел…</p>}><Switch>
     <Route path="/"><DashboardPage /></Route>
     <Route path="/dashboard/:storeId">{({ storeId }) => <DashboardPage key={storeId} storeId={storeId} />}</Route>
     <Route path="/sales"><DashboardPage view="sales" /></Route>
@@ -421,10 +426,11 @@ export default function App({ onLogout }: { onLogout: () => void }) {
     <Route path="/tasks" component={TasksPage} />
     <Route path="/support" component={SupportPage} />
     <Route path="/support/users" component={SupportRegistry} />
+    <Route path="/support/users/health" component={SupportHealth} />
     <Route path="/support/users/:userId">{({ userId }) => <SupportUserPage key={userId} userId={userId} />}</Route>
     <Route path="/chats" component={ChatsPage} />
     <Route path="/invitations/accept" component={TeamPage} />
     <Route path="/invitations"><ReceivedInvitations /></Route>
     <Route component={NotFoundPage} />
-  </Switch></Workspace></AiProvider></InvitationProvider></CollaborationProvider></ErrorBoundary>;
+  </Switch></Suspense></Workspace></AiProvider></InvitationProvider></CollaborationProvider></ErrorBoundary>;
 }
