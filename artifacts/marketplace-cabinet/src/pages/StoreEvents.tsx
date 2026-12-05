@@ -1,4 +1,5 @@
 import SortableTable from '@/components/SortableTable';
+import type { SortColumn } from '@/components/SortableTable';
 import { useEffect, useState } from 'react';
 import { Link, useSearch } from 'wouter';
 import { workspaceRequest } from '@/lib/collaboration-api';
@@ -7,7 +8,8 @@ type Notice = { id: string; title: string; body: string; date: string };
 type Shop = { id: number; name: string; marketplace: string; error?: string; waiting?: boolean; notices?: Notice[];
   sync?: { updatedAt: string | null; stale: boolean; state: string } };
 type Dataset = { storeId: number; storeName: string; marketplace: string; kind: string; source?: string | null; state: string;
-  sourceUpdatedAt: string | null; nextAttemptAt: string; hasSavedResult: boolean; error?: string | null };
+  from?: string | null; to?: string | null; lastRequestedAt?: string;
+  sourceUpdatedAt: string | null; nextAttemptAt: string; hasSavedResult: boolean; hasPartialProgress?: boolean; error?: string | null };
 const readDate = (value?: string | null) => value
   ? /^\d{4}-\d{2}-\d{2}$/.test(value) ? value.split('-').reverse().join('.') : new Date(value).toLocaleString('ru-RU')
   : '—';
@@ -37,8 +39,51 @@ const diagnose = (item: Dataset) => {
   if (item.marketplace === 'wildberries' && item.source === 'platform-stock' && detail?.includes('403')) {
     return 'ВБ отклонил отчёт по складам (HTTP 403). Для детализации нужен ключ «Аналитика»: персональный, сервисный или базовый с секретом.';
   }
+  if (item.marketplace === 'wildberries' && item.source === 'seller-stock' && detail?.includes('403')) {
+    return 'ВБ отклонил детализацию остатков продавца. Для этого метода нужен персональный или сервисный ключ «Аналитика».';
+  }
   return detail;
 };
+const apiDate = (value?: string | null) => value && !/^\d{4}-\d{2}-\d{2}$/.test(value)
+  ? new Date(value).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' }) : readDate(value);
+const sourceKey = (item: Dataset) => [item.storeId, item.kind, item.source ?? ''].join(':');
+const isSubscription = (item: Dataset) => item.marketplace === 'ozon' && /ограничения подписки/i.test(item.error ?? '');
+const statusText = (item: Dataset) => isSubscription(item) ? 'Ограничение тарифа'
+  : item.state === 'ready' && item.error ? 'Часть данных недоступна'
+  : stage[item.state] ?? 'Состояние неизвестно';
+const retryTime = (item: Dataset) => ['ready', 'blocked'].includes(item.state) && !isSubscription(item) ? null : item.nextAttemptAt;
+
+function currentDatasets(datasets: Dataset[]) {
+  const groups = new Map<string, Dataset>();
+  for (const item of datasets) {
+    const key = sourceKey(item);
+    const existing = groups.get(key);
+    const itemDate = item.to ?? item.from ?? '';
+    const existingDate = existing?.to ?? existing?.from ?? '';
+    const itemTime = Date.parse(item.lastRequestedAt ?? item.sourceUpdatedAt ?? '') || 0;
+    const existingTime = Date.parse(existing?.lastRequestedAt ?? existing?.sourceUpdatedAt ?? '') || 0;
+    if (!existing || itemDate > existingDate || (itemDate === existingDate && itemTime > existingTime)) groups.set(key, item);
+  }
+  return [...groups.values()];
+}
+
+const integrationColumns: SortColumn<Dataset>[] = [
+  { key: 'shop', title: 'Магазин', value: item => nameOf(item.marketplace) + ' · ' + item.storeName },
+  { key: 'data', title: 'Источник', value: item => (item.source && sourceName[item.source]) || datasetName[item.kind] || item.kind },
+  { key: 'period', title: 'Период запроса', value: item => item.to ?? item.from,
+    render: item => item.from && item.to && item.from !== item.to ? readDate(item.from) + ' — ' + readDate(item.to) : readDate(item.to ?? item.from) },
+  { key: 'state', title: 'Состояние', value: statusText, render: item => <>
+    {statusText(item)}
+    {diagnose(item) && <small className="integration-detail">{diagnose(item)}</small>}
+    {item.state !== 'ready' && item.hasSavedResult && <small className="integration-detail">Предыдущие данные сохранены</small>}
+    {item.hasPartialProgress && <small className="integration-detail">Есть частичный результат</small>}
+  </> },
+  { key: 'loaded', title: 'Последняя загрузка', value: item => item.sourceUpdatedAt, render: item => apiDate(item.sourceUpdatedAt) },
+  { key: 'retry', title: 'Следующая попытка', value: retryTime, render: item => <>
+    {apiDate(retryTime(item))}
+    {isSubscription(item) && <small className="integration-detail">Повторная проверка доступа</small>}
+  </> },
+];
 
 function useStoreReport<T>(path: string, shouldRetry?: (value: T) => boolean) {
   const [result, setResult] = useState<{ path: string; value?: T; error?: string }>();
@@ -82,7 +127,7 @@ function NoticeList({ path, label, details }: { path: string; label: string; det
         <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{notice.body}</p>
       </details>)}
     </section>)}
-    {details && <Link className="btn btn-card-action" href={details}>Подробнее →</Link>}
+    {details && <Link className="btn btn-card-action" href={details}>Открыть «{label}» →</Link>}
   </section>;
 }
 
@@ -105,26 +150,31 @@ const pendingDatasets = ({ datasets }: { datasets: Dataset[] }) => datasets.some
 
 export function IntegrationStatus() {
   const result = useStoreReport<{ datasets: Dataset[] }>('/api/marketplace/integrations/status', pendingDatasets);
+  const datasets = result?.value?.datasets ?? [];
+  const current = currentDatasets(datasets);
+  const overdueThreshold = Date.now() - 10 * 60_000;
+  const delayed = current.filter(item => ['queued', 'waiting'].includes(item.state)
+    && Date.parse(item.nextAttemptAt) < overdueThreshold && !isSubscription(item));
   return <>
     <div className="page-header"><h1>Состояние интеграций</h1></div>
     <section className="card">
-      <h2>Загрузки за последние сутки</h2>
+      <h2>Текущее состояние источников</h2>
+      <p className="card-sub">Время по Москве. Период относится к запросу, дата последней загрузки — к сохранённому результату.</p>
       {!result && <p role="status">Получаем состояние загрузок…</p>}
       {result?.error && <p role="status">{result.error}</p>}
       {result?.value?.datasets.length === 0 && <p>За последние сутки загрузок не было.</p>}
-      {!!result?.value?.datasets.length && <SortableTable label="Загрузки за последние сутки" rows={result.value.datasets}
-        rowKey={item => item.storeId + ':' + item.kind + ':' + result.value!.datasets.indexOf(item)}
-        columns={[
-          { key: 'shop', title: 'Магазин', value: item => nameOf(item.marketplace) + ' · ' + item.storeName },
-          { key: 'data', title: 'Данные', value: item => (item.source && sourceName[item.source]) || datasetName[item.kind] || item.kind },
-          { key: 'state', title: 'Состояние', value: item => stage[item.state],
-            render: item => <>{item.state === 'ready' && item.error ? 'Часть данных недоступна' : stage[item.state] ?? 'Состояние неизвестно'}
-              {diagnose(item) && <small className="integration-detail">{diagnose(item)}</small>}
-              {item.state !== 'ready' && item.hasSavedResult && <small className="integration-detail">Предыдущие данные сохранены</small>}</> },
-          { key: 'loaded', title: 'Последняя загрузка', value: item => item.sourceUpdatedAt, render: item => readDate(item.sourceUpdatedAt) },
-          { key: 'retry', title: 'Следующая попытка', value: item => item.state === 'ready' || item.state === 'blocked' ? null : item.nextAttemptAt,
-            render: item => item.state === 'ready' || item.state === 'blocked' ? '—' : readDate(item.nextAttemptAt) },
-        ]} />}
+      {datasets.length > 0 && <>
+        {delayed.length > 0 && <p role="status" className="card-sub">Запланированное время повтора прошло более 10 минут назад. Заданий в ожидании: {delayed.length}.</p>}
+        <SortableTable label="Текущее состояние источников" rows={current} rowKey={sourceKey} columns={integrationColumns} />
+        <details>
+          <summary className="btn btn-card-action">
+            <span className="card-details-closed">Открыть историю загрузок за последние сутки · {datasets.length}</span>
+            <span className="card-details-open">Свернуть историю загрузок</span>
+          </summary>
+          <SortableTable label="Загрузки за последние сутки" rows={datasets}
+            rowKey={item => sourceKey(item) + ':' + datasets.indexOf(item)} columns={integrationColumns} />
+        </details>
+      </>}
     </section>
     <NoticeList path="/api/marketplace/integrations/notices" label="Изменения API ВБ и Ozon" />
   </>;

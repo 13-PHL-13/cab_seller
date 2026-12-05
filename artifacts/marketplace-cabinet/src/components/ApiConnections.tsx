@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'wouter';
 import { Check, Eye, EyeOff, Plus, ShieldCheck, X } from 'lucide-react';
 import { connectMarketplace, deleteMarketplaceStore, formatApiError, getMarketplaceStores, updateOzonPerformance, type MarketplaceStore } from '@/lib/marketplace-api';
 import ApiGuide from './ApiGuide';
@@ -72,7 +73,12 @@ export default function ApiConnections() {
   const [deleting, setDeleting] = useState<number | null>(null), [busy, setBusy] = useState(false), [message, setMessage] = useState('');
   async function refresh() { const result = await getMarketplaceStores(); setStores(result.stores); window.dispatchEvent(new Event('marketplace-stores-updated')); }
   useEffect(() => { let current = true; void getMarketplaceStores().then(result => { if (current) setStores(result.stores); }).catch(err => { if (current) setError(formatApiError(err)); }).finally(() => { if (current) setLoading(false); }); return () => { current = false; }; }, []);
-  async function saved() { await refresh(); setAdding(null); setEditing(null); setMessage('Доступ проверен, ключи сохранены на сервере.'); }
+  async function saved() {
+    setAdding(null); setEditing(null);
+    setMessage('Доступ проверен, ключи сохранены. Первые заказы и отчёты появятся по мере загрузки.');
+    try { await refresh(); }
+    catch (error) { setError('Не удалось обновить список магазинов. ' + formatApiError(error)); }
+  }
   async function remove(id: number) {
     setBusy(true); setError('');
     try { await deleteMarketplaceStore(id); await refresh(); setDeleting(null); setMessage('Магазин отключён.'); }
@@ -83,6 +89,7 @@ export default function ApiConnections() {
   return <div className="api-connections">
     <div className="info-banner"><ShieldCheck size={20} /><div><strong>Несколько магазинов — одна компания</strong><p>Добавляйте каждый магазин отдельно со своими ключами. Уже добавленные магазины перечислены ниже — повторно подключать их не нужно.</p></div></div>
     {error && <p className="connection-error" role="alert">{error}</p>}{message && <p className="connection-success" role="status">{message}</p>}
+    <p className="card-sub">После подключения проверьте первую выгрузку заказов в состоянии интеграций. Как только она появится, откройте дашборд магазина.</p>
     {loading ? <p role="status">Загружаем магазины…</p> : (['wb', 'ozon'] as const).map(platform => {
       const own = stores.filter(store => store.marketplace === (platform === 'wb' ? 'wildberries' : 'ozon'));
       return <section className="conn-card connection-platform" key={platform} aria-label={platform === 'wb' ? 'Wildberries' : 'Ozon'}>
@@ -92,6 +99,7 @@ export default function ApiConnections() {
           {platform === 'ozon' && <p>{store.performanceConnected ? 'Seller API и Performance API: ключи сохранены.' : 'Seller API подключён. Добавьте Performance API для функций рекламы.'}</p>}
           <div className="connection-buttons">{platform === 'ozon' && <button className="btn btn-outline" onClick={() => { setEditing(store.id); setAdding(null); }}>{store.performanceConnected ? 'Обновить Performance API' : 'Добавить Performance API'}</button>}<button className="link connection-disconnect" onClick={() => setDeleting(store.id)}>Отключить магазин</button></div>
           {deleting === store.id && <div role="alert" className="connection-confirm"><p>Отключить магазин «{store.storeName}»? Он перестанет предоставлять данные в кабинет.</p><button className="btn btn-danger" disabled={busy} onClick={() => void remove(store.id)}>Да, отключить</button> <button className="btn" disabled={busy} onClick={() => setDeleting(null)}>Отмена</button></div>}
+          <Link className="btn btn-card-action" href={'/dashboard/' + store.id}>Открыть дашборд магазина →</Link>
         </article>)}</div>}
         <ApiGuide platform={platform} />
       </section>;

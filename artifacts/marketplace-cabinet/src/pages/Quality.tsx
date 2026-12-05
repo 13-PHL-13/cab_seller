@@ -103,13 +103,13 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
     {error && <p role="status">{error}</p>}
     {result?.shops.length === 0 && <p>Подключите магазин {source.platform === 'ozon' ? 'Ozon' : 'ВБ'}, чтобы увидеть отчёт.</p>}
     {result?.shops.map(shop => <div key={shop.id} className="section-data-action">
-      <h3>{shop.name}</h3>
+      <h3>{source.platform === 'ozon' ? 'Ozon' : 'ВБ'} · {shop.name}</h3>
       {shop.error && <p role="status">{shop.error}</p>}
       {shop.sync?.stale && shop.sync.updatedAt && <p className="card-sub">Последняя загрузка {new Date(shop.sync.updatedAt).toLocaleString('ru-RU')}</p>}
       {shop.rows?.length === 0 && <p>В отчёте нет записей.</p>}
       {!!shop.rows?.length && (preview ? <ul>{shop.rows.slice(0, 3).map((row, index) =>
         <li key={row.id + ':' + index}>{row.title}{row.value !== undefined && ' · ' + number.format(row.value) + (row.unit ? ' ' + row.unit : '')}</li>)}</ul>
-        : <SortableTable label={source.label + ' · ' + shop.name} rows={shop.rows} limit={limit}
+        : <SortableTable label={source.label + ' · ' + shop.name} rows={shop.rows} limit={limit} sticky
           rowKey={row => row.id + ':' + shop.rows!.indexOf(row)} columns={([
             { key: 'title', title: 'Показатель или запись', value: row => row.title },
             { key: 'date', title: 'Дата', value: row => row.date, render: row => row.date ? formatDate(row.date) : '—' },
@@ -133,7 +133,7 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
         />)}
       {shop.truncated && <p className="card-sub">Площадка передала первую страницу. Полный отчёт доступен в кабинете продавца.</p>}
     </div>)}
-    {preview && <Link className="btn btn-card-action" href={preview}>Подробнее →</Link>}
+    {preview && <Link className="btn btn-card-action" href={preview}>Открыть «{source.label}» →</Link>}
     {!preview && result?.shops.some(shop => (shop.rows?.length ?? 0) > limit)
       && <button type="button" className="btn btn-card-action" onClick={() => setLimit(current => current + 30)}>Показать ещё</button>}
   </section>;

@@ -5,7 +5,7 @@ import { applyOzonPostings, projectOzonPeriod,type MarketplaceSnapshot } from '.
 import type { OzonBuyouts } from './ozon-buyouts';
 import {metricAccessReason,safeSellerInfo,type OzonSubscription} from './ozon-subscription';
 import { completedFinanceWindows, dashboardWindow, moscowDate } from './dashboard-layout';
-import { SyncDeferred, SyncRejected, syncContext, syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, providerTransportFailure, type SyncContext } from './sync-context';
+import { SyncDeferred, SyncRejected, syncContext, syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, providerTransportFailure, deferredRetryAt, type SyncContext } from './sync-context';
 import { moscowOrderDate, orderUnitsByDay, safeOrderPage, wbOrderFeedWindow, type OrderSource } from './marketplace-orders';
 import { ozonPlanningWindow } from './wb-campaign-planning';
 import { applyCatalogSnapshot } from './store-catalog';
@@ -107,6 +107,7 @@ export async function datasetStatuses(connectionIds: number[]) {
   if (!connectionIds.length) return [];
   const {rows}=await pool.query(`SELECT connection_id AS "storeId",kind,params,state,
     updated_at AS "sourceUpdatedAt",next_attempt_at AS "nextAttemptAt",last_error AS error,
+    accessed_at AS "lastRequestedAt",
     result IS NOT NULL AS "hasSavedResult",partial_result IS NOT NULL AS "hasPartialProgress"
     FROM marketplace_sync_jobs WHERE connection_id=ANY($1::integer[]) AND accessed_at>now()-interval '1 day'
       AND (kind <> 'wb-order-feed' OR params->>'sourceVersion'='2')
@@ -729,7 +730,8 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   const ozonPickupReturns = job.kind === 'inventory' && job.params.inventorySource === 'ozon-pvz-returns' && path === '/v1/returns/list';
   try { response = await fetch(url, { ...init, signal: AbortSignal.timeout(ozonPickupReturns ? 45_000 : 30_000), redirect: 'error' }); }
   catch (error) {
-    const detail = ozonPickupReturns ? 'Ozon · возвраты к получению: ' + providerTransportFailure(error) : `${source}: площадка не ответила.`;
+    const detail = ozonPickupReturns ? 'Ozon · возвраты к получению: ' + providerTransportFailure(error)
+      : `${source}: ${providerTransportFailure(error)}`;
     throw new SyncDeferred(Date.now() + Math.max(60_000, policy.interval), 'network', detail);
   }
   if (response.status === 429 || response.status === 408 || response.status >= 500) {
@@ -802,10 +804,11 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
       ((state IN ('queued','waiting') AND next_attempt_at<=now()) OR (state='running' AND lease_until<now()))
       ORDER BY (state='running') DESC,
         CASE WHEN kind='orders' AND params->>'sourceVersion'='4' THEN 0
-        WHEN kind='inventory' AND params->>'inventorySource' IN ('wb-warehouse-remains','ozon-pvz-returns','wb-stock-summary') THEN 1
+        WHEN kind='orders' AND params->>'to'=$4 THEN 1
+        WHEN kind='inventory' AND params->>'inventorySource' IN ('platform-stock','seller-stock','wb-pvz-returns','wb-warehouse-remains','ozon-pvz-returns','wb-stock-summary','ozon-sellable-stock') THEN 1
         WHEN kind='wb-funnel-week' THEN 1
         WHEN kind='finance' AND params @> $3::jsonb THEN 1 ELSE 2 END,
-        next_attempt_at,accessed_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`, [token, Object.keys(handlers), completedFinanceWindows().current]);
+        next_attempt_at,accessed_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`, [token, Object.keys(handlers), completedFinanceWindows().current, moscowDate()]);
   const job = rows[0] as Job | undefined;
   if (!job) return false;
   const heartbeat = setInterval(() => { void pool.query("UPDATE marketplace_sync_jobs SET lease_until=now()+interval '2 minutes' WHERE id=$1 AND lease_token=$2", [job.id, token]).catch(() => {}); }, 20_000);
@@ -873,15 +876,15 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
     const subscription=error instanceof SyncRejected && error.reason==='subscription';
     const deferred = error instanceof SyncDeferred || context.deferredUntil.length > 0 || subscription;
     const failures = subscription ? 0 : error instanceof SyncDeferred && error.reason === 'budget' ? job.failures : job.failures + 1;
-    const retryAt = subscription ? Date.now()+6*3600_000 : error instanceof SyncDeferred ? error.retryAt : context.deferredUntil.length ? Math.min(...context.deferredUntil) : Date.now() + 3600_000;
+    const now = Date.now();
     console.warn('Marketplace dataset deferred or blocked', { connectionId: job.connection_id, kind: job.kind, deferred, failures });
-    const pickupRetry = job.kind === 'inventory' && job.params.inventorySource === 'ozon-pvz-returns' && error instanceof SyncDeferred;
-    const backoff = pickupRetry
-      ? Date.now() + Math.min(30, 2 ** Math.min(Math.max(0, failures - 1), 5)) * 60_000
-      : failures > 8 ? Date.now() + 24 * 3600_000 : 0;
+    const pickupRetry = job.kind === 'inventory' && job.params.inventorySource === 'ozon-pvz-returns';
+    const retryAt = subscription ? now + 6 * 3600_000
+      : error instanceof SyncDeferred ? deferredRetryAt(error, failures, now, pickupRetry ? 30 : 120)
+      : context.deferredUntil.length ? Math.min(...context.deferredUntil) : now + (failures > 8 ? 24 : 1) * 3600_000;
     await pool.query(`UPDATE marketplace_sync_jobs SET state=$3,next_attempt_at=$4,lease_until=NULL,lease_token=NULL,failures=$5,last_error=$6 WHERE id=$1 AND lease_token=$2`,
-      [job.id, token, deferred ? 'waiting' : 'blocked', new Date(Math.max(retryAt, backoff)), failures,
-        subscription ? error.message : deferred ? context.deferredMessages?.at(-1)??(error instanceof SyncDeferred?error.message:'Ожидание доступного интервала площадки.') : error instanceof SyncRejected ? error.message : error instanceof Error && /^(Ozon|ВБ):/.test(error.message) ? error.message : 'Не удалось обработать ответ площадки.']);
+      [job.id, token, deferred ? 'waiting' : 'blocked', new Date(retryAt), failures,
+        subscription ? error.message : deferred ? context.deferredMessages?.at(-1)??(error instanceof SyncDeferred?error.message:'Ожидание доступного интервала площадки.') : error instanceof SyncRejected ? error.message : error instanceof Error && /^(Ozon|ВБ)(:| ·)/.test(error.message) ? error.message : 'Не удалось обработать ответ площадки.']);
   } finally { clearInterval(heartbeat); }
   return true;
 }

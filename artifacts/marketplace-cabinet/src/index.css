@@ -449,6 +449,13 @@ main [id] { scroll-margin-top: 96px; }
 .btn.btn-card-action:focus-visible { outline: 2px solid #176b58; outline-offset: 2px; }
 summary.btn-card-action::marker { content: ""; }
 summary.btn-card-action::-webkit-details-marker { display: none; }
+.public-cabinet-password { display: grid; gap: 6px; }
+.public-cabinet-password-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.public-cabinet-password-row input { min-width: 0; width: 100%; }
+.landing-report-example { margin-top: 24px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: #f2f8f5; }
+.landing-report-example h2 { margin: 0 0 8px; font-size: 1rem; }
+.landing-report-example p { margin: 8px 0 0; }
+.landing-report-example .landing-schedule-summary { margin: 0; }
 .card-details-open, details[open] > summary .card-details-closed { display: none; }
 details[open] > summary .card-details-open { display: inline; }
 

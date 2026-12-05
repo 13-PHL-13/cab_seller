@@ -1,18 +1,19 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { PublicCabinetLanding } from "@/components/PublicCabinetLanding";
-import App from "./App";
 import { BrandLogo } from "@/components/Logo";
 import { ErrorBoundary } from "@/components/error-boundary";
 import "./index.css";
 
 type User = { id: string; email: string };
 type AuthMode = "login" | "register" | "forgot";
+const App = lazy(() => import("./App"));
 
 function AuthScreen({ onAuthenticated, showOverview }: { onAuthenticated: (user: User) => void; showOverview: boolean }) {
   const [mode, setMode] = useState<AuthMode>("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -45,6 +46,9 @@ function AuthScreen({ onAuthenticated, showOverview }: { onAuthenticated: (user:
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error ?? "Не удалось выполнить запрос.");
       if (mode === "login") onAuthenticated(payload.user);
+      else if (mode === "register") setMessage(
+        "Проверьте почту " + email.trim() + ". Откройте письмо, подтвердите адрес по ссылке и войдите в кабинет.",
+      );
       else setMessage(payload.message ?? "Проверьте почту.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Ошибка соединения с сервером.");
@@ -53,6 +57,7 @@ function AuthScreen({ onAuthenticated, showOverview }: { onAuthenticated: (user:
 
   function changeMode(next: AuthMode) {
     setMode(next);
+    setShowPassword(false);
     setError("");
     setMessage("");
   }
@@ -73,8 +78,17 @@ function AuthScreen({ onAuthenticated, showOverview }: { onAuthenticated: (user:
           <button type="button" className="btn" aria-pressed={mode === "register"} disabled={busy} onClick={() => changeMode("register")}>Регистрация</button>
         </div>}
         <label>Электронная почта<input type="email" autoComplete="email" required value={email} onChange={e => setEmail(e.target.value)} /></label>
-        {mode !== "forgot" && <label>Пароль<input type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={12} maxLength={128} required value={password} onChange={e => setPassword(e.target.value)} /></label>}
-        {mode === "register" && <small>Пароль от 12 символов. Для входа подтвердите почту по ссылке из письма.{invitingCompany && " Приглашение появится в кабинете после входа."}</small>}
+        {mode !== "forgot" && <div className="public-cabinet-password">
+          <label htmlFor="cabinet-auth-password">Пароль</label>
+          <div className="public-cabinet-password-row">
+            <input id="cabinet-auth-password" type={showPassword ? "text" : "password"} autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={12} maxLength={128} required value={password} onChange={e => setPassword(e.target.value)}
+              aria-describedby={mode === "register" ? "cabinet-auth-password-help" : undefined} />
+            <button type="button" className="btn btn-outline" aria-controls="cabinet-auth-password" aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}>
+              {showPassword ? "Скрыть" : "Показать"}<span className="sr-only"> пароль</span>
+            </button>
+          </div>
+          {mode === "register" && <small id="cabinet-auth-password-help">От 12 до 128 символов. Для входа подтвердите почту по ссылке из письма.{invitingCompany && " Приглашение появится в кабинете после входа."}</small>}
+        </div>}
         {mode === "forgot" && <small>Если аккаунт существует, мы отправим ссылку для восстановления пароля.</small>}
         {error && <p className="public-cabinet-form-error" role="alert">{error}</p>}
         {message && <p className="public-cabinet-form-success" role="status">{message}</p>}
@@ -157,7 +171,9 @@ function Root() {
   if (loading) return <div className="empty-state">Загрузка личного кабинета…</div>;
   if (window.location.pathname === "/reset-password") return <ResetPasswordScreen />;
   if (!user) return <><AuthScreen onAuthenticated={setUser} showOverview={window.location.pathname === "/" && !verifyMessage && !verifyError} />{(verifyMessage || verifyError) && <div role="status" style={{ position: "fixed", bottom: 20, left: 20, right: 20, textAlign: "center" }}>{verifyError || verifyMessage}</div>}</>;
-  return <ErrorBoundary><App onLogout={logout} /></ErrorBoundary>;
+  return <ErrorBoundary><Suspense fallback={<div className="empty-state" role="status">Открываем личный кабинет…</div>}>
+    <App onLogout={logout} />
+  </Suspense></ErrorBoundary>;
 }
 
 createRoot(document.getElementById("root")!, {

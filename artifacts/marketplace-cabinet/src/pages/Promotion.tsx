@@ -357,6 +357,9 @@ function ShopSearchTerms({ shop, period }: { shop: Shop; period: "current" | "pr
   }
   return <section>
     <h3>{isOzon ? "Поисковые запросы по товару" : "Поисковые кластеры рекламы ВБ"}</h3>
+    <p className="card-sub">{isOzon
+      ? "Запросы, которые Ozon связал с выбранным товаром. Показы рекламы по всем размещениям показаны отдельно."
+      : "Кластеры из рекламного отчёта ВБ. Один кластер может объединять несколько поисковых фраз."}</p>
     {isOzon && Boolean(report?.products.length) && <select className="select" aria-label="Товар для поисковых запросов"
       value={sku || report?.sku || ""} onChange={event => {
         setSku(event.target.value);
@@ -546,7 +549,7 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
           onClick={() => setOverrides((state) => ({ ...state, [campaign.id]: !open }))}>{open ? "Свернуть графики" : "Развернуть графики"}</button>
         {open && <CampaignDetails shop={shop} previous={previous} campaign={campaign} full={false} embedded
           finance={finance} dates={dates} previousDates={previousDates} period={period} />}
-        <Link className="btn btn-card-action" href={promotionLink(`/promotion/campaigns/${shop.id}/${campaign.id}`, period)}>Подробнее →</Link>
+        <Link className="btn btn-card-action" href={promotionLink(`/promotion/campaigns/${shop.id}/${campaign.id}`, period)}>Открыть настройки кампании →</Link>
       </article>;
   };
   const renderTypes = (campaigns: Campaign[]) => {
@@ -835,8 +838,7 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
           </>
           : <Chart title={graphTitle} dates={actionShops.map(shop => String(shop.id))} categoryLabels={actionShops.map(shopLabel)}
             data={actionShops.map(shop => shop.actions.length)} />}
-        <Link className="btn btn-card-action" aria-label={`Подробнее о разделе «${label}»`}
-          href={promotionLink(`/promotion/${id}`, period)}>Подробнее →</Link></article>;
+        <Link className="btn btn-card-action" href={promotionLink(`/promotion/${id}`, period)}>Открыть «{label}» →</Link></article>;
     })}
     {view === "campaigns" && !campaignId && shops.map(shop => <article className="card" key={shop.id}>
       <div className="card-head"><h2>{shopLabel(shop)}</h2></div>
@@ -845,8 +847,8 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
         amounts={{ dates, current: series(shop.days, "orderAmount", dates), comparison: series(previousShops.get(shop.id)?.days ?? [], "orderAmount", previousDates) }} />
       {data?.canSeeFinance && <Chart title="Расходы на рекламу" unit="money" inverse dates={dates} data={series(shop.days, "expense", dates)}
         previous={series(previousShops.get(shop.id)?.days ?? [], "expense", previousDates)} />}
-      {!storeId && <Link className="btn btn-card-action" aria-label={`Подробнее о продвижении магазина «${shop.name}»`}
-        href={promotionLink(`/promotion/campaigns/${shop.id}`, period)}>Подробнее →</Link>}
+      {!storeId && <Link className="btn btn-card-action" aria-label={`Открыть кампании магазина «${shop.name}»`}
+        href={promotionLink(`/promotion/campaigns/${shop.id}`, period)}>Открыть кампании магазина →</Link>}
     </article>)}
     {view === "campaigns" && storeId && !campaignId && shops[0]?.marketplace === "wildberries" &&
       <section className="card" id="promotion-wb-funnel"><DashboardPage storeId={storeId} view="funnel" embedded /></section>}

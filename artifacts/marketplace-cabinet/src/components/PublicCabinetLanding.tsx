@@ -70,14 +70,22 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
       <div className="landing-wrap">
         <section className="cabinet-landing-hero" aria-labelledby="landing-hero-title">
           <div className="landing-hero-copy">
-            <h1 id="landing-hero-title">Магазины Ozon и Wildberries в одном кабинете</h1>
-            <p>Сравнивайте продажи и расходы, управляйте рекламой по расписанию и следите за товарами и остатками.</p>
+            <h1 id="landing-hero-title">Продажи, расходы и остатки в одном кабинете</h1>
+            <p>Для магазинов Ozon и Wildberries. Сравнивайте результаты магазинов, проверяйте остатки и управляйте рекламой по расписанию.</p>
             <div className="landing-hero-actions">
               <button type="button" aria-controls="cabinet-auth" disabled={authBusy} onClick={() => openForm("register")}>
                 Создать аккаунт <ArrowRight size={18} aria-hidden="true" />
               </button>
               <a href="#cabinet-features">Посмотреть возможности</a>
             </div>
+            <section className="landing-report-example" aria-labelledby="landing-report-title">
+              <h2 id="landing-report-title">Пример финансовой сводки</h2>
+              <dl className="landing-schedule-summary">
+                <div><dt>Выручка</dt><dd>320 000 ₽</dd></div>
+                <div><dt>Расходы площадки</dt><dd>340 000 ₽</dd></div>
+              </dl>
+              <p>Расходы выше выручки на 20 000 ₽ до учёта себестоимости.</p>
+            </section>
           </div>
           <SchedulePreview />
         </section>

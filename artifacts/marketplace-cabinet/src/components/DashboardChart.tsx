@@ -63,6 +63,7 @@ export default function DashboardChart({
   categoryLabels,
   metricOnly = false,
   metricNotes,
+  currentDay,
 }: {
   title: string;
   dates: string[];
@@ -75,6 +76,7 @@ export default function DashboardChart({
   categoryLabels?: string[];
   metricOnly?: boolean;
   metricNotes?: Array<string | null>;
+  currentDay?: string;
 }) {
   const container = useRef<HTMLDivElement>(null),
     [width, setWidth] = useState(800),
@@ -136,6 +138,9 @@ export default function DashboardChart({
   const formatPercent = (value: number) => chartNumber(value) + "%";
   const metricValue = (value: number | null) => unit === "money" ? money(value)
     : unit === "percent" && value !== null ? formatPercent(value) : quantity(value);
+  const currentDayIndex = currentDay ? dates.indexOf(currentDay) : -1;
+  const currentDayStatus = currentDayIndex < 0 ? null : series.some(item => !item.previous && item.values[currentDayIndex] != null)
+    ? "Сегодня · день ещё идёт" : "Сегодня · ожидаем данные";
   const valueLabels = placeValueLabels(series.flatMap((line, lineIndex) => {
     const last = line.values.findLastIndex(value => value !== null && Number.isFinite(value));
     const peak = line.values.reduce<number>((max, value) => value === null ? max : Math.max(max, value), -Infinity);
@@ -183,6 +188,7 @@ export default function DashboardChart({
     <div
       className="dashboard-chart"
     >
+      {currentDayStatus && <p className="chart-day-status card-sub">{currentDayStatus} · МСК</p>}
       <div className="plot" ref={container}>
         <svg
           className="time-chart"
@@ -229,6 +235,8 @@ export default function DashboardChart({
               </text>
             </g>
           ))}
+          {currentDayStatus?.includes("ожидаем") && <rect x={left + currentDayIndex * step} y={top}
+            width={step} height={bottom - top} fill="#d8ad56" opacity=".14" aria-hidden="true" />}
           {dates.map((date, i) => (
             <g key={date}>
               <line
@@ -324,7 +332,8 @@ export default function DashboardChart({
               className={"chart-date-hit " + (active === i ? "is-active" : "")}
               tabIndex={0}
               role="button"
-              aria-label={slotLabel(i) + (metricOnly ? ": показать показатели" : ": показать все показатели")}
+              aria-label={slotLabel(i) + (i === currentDayIndex && currentDayStatus ? " · " + currentDayStatus : "")
+                + (metricOnly ? ": показать показатели" : ": показать все показатели")}
               onPointerEnter={event => { if (event.pointerType !== "touch") setActive(i); }}
               onClick={() => setActive(i)}
               onFocus={() => setActive(i)}
@@ -377,6 +386,7 @@ export default function DashboardChart({
           >
             <div className="chart-detail-header">
               <strong>{slotLabel(active, true)}</strong>
+              {active === currentDayIndex && currentDayStatus && <span>{currentDayStatus} · МСК</span>}
               {!metricOnly && <span>Изменение к предыдущему дню</span>}
             </div>
             <div className="chart-tooltip-rows">

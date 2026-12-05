@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Switch, useLocation, useSearch } from 'wouter';
 import CollaborationProvider, { useCollaboration } from '@/components/CollaborationProvider';
 import { InvitationLink, InvitationProvider, ReceivedInvitations } from "@/components/InvitationInbox";
@@ -104,7 +104,7 @@ function AccountMenu({ onLogout }: { onLogout: () => void }) {
 function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout: () => void }) {
   const collaboration = useCollaboration();
   const receivedCount = collaboration.tasks.filter(task => task.assigneeUserId === collaboration.workspace?.currentUserId && !['completed','archived'].includes(task.status)).length;
-  const [location] = useLocation();
+  const [location, navigate] = useLocation();
   useSupportEngagement(location);
   const search = useSearch();
   const backLink = parentPage(location, search);
@@ -127,6 +127,10 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   const workspace = collaboration.workspace;
   const [stores, setStores] = useState<Array<{ id: number; marketplace: string; storeName: string }>>([]);
   const [activeStoreId, setActiveStoreId] = useState(() => localStorage.getItem('navigator-active-store-id') ?? '');
+  const storeInQuery = /^\/(?:finance|inventory|sales\/(?:products|abc-xyz|report\/[^/]+)|products(?:\/(?:catalog|prices|archive|minimum))?)$/.test(location);
+  const displayedStoreId = storeInQuery ? pageParams.get('store') ?? activeStoreId : activeStoreId;
+  const showGlobalStore = stores.length > 0 && location !== '/' && !location.startsWith('/dashboard/')
+    && location !== '/sales' && location !== '/promotion/funnel';
   useEffect(() => {
     const query = window.matchMedia(MOBILE_NAVIGATION);
     const resize = (event: MediaQueryListEvent) => {
@@ -316,10 +320,32 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
       <main ref={main} className="main" inert={!!activePanel}>
         <div className={backLink && /^\/promotion\/campaigns\/\d+\/\d+\/?$/.test(location) ? "app-topbar app-topbar-campaign" : "app-topbar"}>
           {backLink && <Link href={backLink} className="btn btn-outline app-back-link"><ArrowLeft size={16} aria-hidden="true" /> Назад</Link>}
-          <div className="account-bar">{workspace && workspace.companies.length > 1 && <select aria-label="Активная компания" value={workspace.activeCompanyId} onChange={(event) => void changeCompany(event.target.value)}>{workspace.companies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select>}{stores.length > 0 && location !== '/' && !location.startsWith('/dashboard/') && location !== '/sales' && location !== '/promotion/funnel' && <select aria-label="Фильтр по магазину" value={activeStoreId} onChange={(event) => { const id = event.target.value; if (id) localStorage.setItem('navigator-active-store-id', id); else localStorage.removeItem('navigator-active-store-id'); setActiveStoreId(id); window.location.reload(); }}><option value="">Все магазины</option>{stores.map((store) => <option key={store.id} value={store.id}>{store.storeName} · {store.marketplace === 'ozon' ? 'Ozon' : 'Wildberries'}</option>)}</select>}<AccountMenu onLogout={onLogout} /></div>
+          <div className="account-bar">
+            {workspace && workspace.companies.length > 1 && <select aria-label="Активная компания" value={workspace.activeCompanyId} onChange={(event) => void changeCompany(event.target.value)}>
+              {workspace.companies.map(company => <option key={company.id} value={company.id}>{company.name}</option>)}
+            </select>}
+            {showGlobalStore && <select aria-label="Фильтр по магазину" value={displayedStoreId} onChange={event => {
+              const id = event.target.value;
+              if (id) localStorage.setItem('navigator-active-store-id', id);
+              else localStorage.removeItem('navigator-active-store-id');
+              setActiveStoreId(id);
+              if (storeInQuery) {
+                const filters = new URLSearchParams(search);
+                filters.set('store', id);
+                if (id && filters.get('platform') && filters.get('platform') !== 'all') {
+                  filters.set('platform', stores.find(store => String(store.id) === id)?.marketplace ?? 'all');
+                }
+                navigate(location + '?' + filters + window.location.hash);
+              }
+            }}>
+              <option value="">Все магазины</option>
+              {stores.map(store => <option key={store.id} value={store.id}>{store.marketplace === 'ozon' ? 'Ozon' : 'ВБ'} · {store.storeName}</option>)}
+            </select>}
+            <AccountMenu onLogout={onLogout} />
+          </div>
         </div>
         {location === "/" && <ReceivedInvitations compact />}
-        {children}
+        <Fragment key={showGlobalStore ? activeStoreId : ''}>{children}</Fragment>
       </main>
       <AiPanel mobileOpen={activePanel === 'assistant'} onClose={closePanel} />
     </div>

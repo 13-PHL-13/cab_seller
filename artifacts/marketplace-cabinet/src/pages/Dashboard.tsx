@@ -538,14 +538,15 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
   const coverage = selected.map((item) => {
     const data = currentWindow?.stores.find((entry) => entry.id === item.id)?.data;
     const byDate = new Map(data?.daily.map((point) => [point.date, point]));
-    const missing = dates.filter((date) => {
+    const missing = dates.filter(date => byDate.get(date)?.orders == null);
+    const buyoutDays = dates.filter(date => byDate.get(date)?.bought != null).length;
+    const funnelDays = dates.filter(date => {
       const point = byDate.get(date);
-      return !point || point.orders === null || (item.marketplace === "wildberries" &&
-        view !== "sales" && [point.views, point.carts, point.bought].some((value) => value === null));
-    });
+      return point?.views != null && point.carts != null && point.orders != null;
+    }).length;
     const sync = currentWindow?.syncByStore?.[item.id];
     const retry = sync?.stale && missing.length && sync.state !== "blocked" ? Date.parse(sync.nextAttemptAt) : NaN;
-    return { item, missing, retry, through: dates[missing.length ? dates.indexOf(missing[0]) - 1 : dates.length - 1] };
+    return { item, missing, retry, buyoutDays, funnelDays, through: dates[missing.length ? dates.indexOf(missing[0]) - 1 : dates.length - 1] };
   });
   const coverageDates = coverage.map((entry) => entry.through).filter(Boolean).sort();
   const fullThrough = coverageDates.length === coverage.length ? coverageDates[0] : undefined;
@@ -939,6 +940,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
             : series
         }
         current={currentPoints}
+        currentDay={today}
         previous={previousPoints.map((p,index)=>Object.fromEntries(Object.entries(p).map(([key,value])=>[key,key==='date'||comparable(key as DashboardMetric,index)?value:null])) as DashboardPoint)}
         unit={kind === "funnel" ? "count" : unit}
         bar={kind === "bought" || (aggregate && kind === "orders")}
@@ -1121,19 +1123,23 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
           <p role="status">Загружаем данные подключённых магазинов…</p>
         )}
         {!loading && selected.length > 0 && <div className="dashboard-source-status">
-          <p>{fullThrough ? "Полные данные по " + dateLabel(fullThrough) : "Данные загружены частично"}
+          <p>{fullThrough ? "Данные по заказам до " + dateLabel(fullThrough) : "Заказы загружены частично"}
             {Number.isFinite(nextRetry) && " · Следующая попытка " + retryLabel(nextRetry)}</p>
           <details>
           <summary className="btn btn-card-action">
             <span className="card-details-closed">Подробнее о загрузке данных</span>
             <span className="card-details-open">Свернуть сведения о загрузке</span>
           </summary>
-          {coverage.map(({ item, missing, through, retry }) => <div key={item.id}>
-            <p><strong>{platformName(item.marketplace)} · {item.storeName}</strong> · {through ? "Данные по " + dateLabel(through) : "Начало периода не покрыто"}</p>
+          {coverage.map(({ item, missing, through, retry, buyoutDays, funnelDays }) => <div key={item.id}>
+            <p><strong>{platformName(item.marketplace)} · {item.storeName}</strong> · {through ? "Заказы по " + dateLabel(through) : "Начало периода не покрыто"}</p>
             {missing.length > 0 && <p>Неполные дни: {missing.map(dateLabel).join(", ")}</p>}
+            {view !== "sales" && <p>Выкупы · {buyoutDays} из {dates.length} дн.
+              {item.marketplace === "wildberries" && <> · Воронка · {funnelDays} из {dates.length} дн.</>}
+            </p>}
             {retry > Date.now() && <p>Следующая попытка {retryLabel(retry)}</p>}
           </div>)}
           {coverage.some(({ missing }) => missing.length > 0) && <p>Время завершения загрузки пока неизвестно.</p>}
+          <p className="card-sub">У выкупов и финансов свои источники. Покрытие и причины ожидания указаны в соответствующих карточках.</p>
           {errors.map(error => <p key={error}>{error}</p>)}
           </details>
         </div>}
@@ -1143,8 +1149,8 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
       {!storeId && !loading && !stores.length && (
         <div className="acc-empty">
           <h3>Начнём с магазина</h3>
-          <p>Подключите магазин или попросите владельца открыть доступ.</p>
-          <a href="/settings">Магазины и подключения →</a>
+          <p>Если вас пригласили в компанию, примите приглашение в кабинете. Для своего магазина сначала добавьте ключ API. После первой загрузки здесь появится график заказов.</p>
+          <Link href="/settings?section=api" className="btn btn-card-action">Подключить магазин →</Link>
         </div>
       )}
       {view === "dashboard" && selected.length > 0 && <SalesAttention dashboard platform={platform} store={store}
@@ -1401,7 +1407,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                       })}
                     </div>
                   )}
-                  {key !== 'extra' && selected.some(s=>finances[s.id]?.[key]===null || finances[s.id]?.[key]===undefined) && <p className="dashboard-coverage">Итог без данных: {selected.filter(s=>finances[s.id]?.[key]==null).map(s=>`${platformName(s.marketplace)} · ${s.storeName}`).join(', ')}.</p>}
+                  {key !== 'extra' && selected.some(s=>finances[s.id]?.[key]===null || finances[s.id]?.[key]===undefined) && <p className="dashboard-coverage">Показатель пока недоступен: {selected.filter(s=>finances[s.id]?.[key]==null).map(s=>`${platformName(s.marketplace)} · ${s.storeName}`).join(', ')}.</p>}
                 </Block>
               ))}
             </div>
@@ -1457,6 +1463,9 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                           <Change value={finance.revenue} previous={financeBaseline([s],'revenue')} title={financeComparisonTitle} />
                         </p>
                         <StoreBalanceSummary result={comparison} />
+                        {storeMargin?.cost != null && marginValue != null && marginValue < 0 && <p className="store-finance-note store-balance-deficit">
+                          С учётом себестоимости расходы выше выручки на {money(-marginValue)}.
+                        </p>}
                         {isOzon && comparison.costEstimate && <p className="store-finance-note">
                           Оценка маржи по дате начисления · {money(comparison.costEstimate.margin)}.
                           Себестоимость {money(comparison.costEstimate.cost)} · учтено {comparison.costEstimate.days} из {comparison.totalDays} дн.
@@ -1500,6 +1509,8 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                           <FinanceValue value={finance.expenses} />
                           {change(finance.expenses, financeBaseline([s], "expenses")) !== null && <Change value={finance.expenses} previous={financeBaseline([s], "expenses")} inverse title={financeComparisonTitle} />}
                         </div>
+                        <ExpenseDriver rows={comparison.rows.map(row => ({ ...row, label: row.title }))}
+                          currentTotal={finance.expenses} previousTotal={financeBaseline([s], "expenses")} />
                         {[...comparison.rows].sort((a, b) => b.amount - a.amount).map(({ key, title: label, amount: value, previous }) => {
                           const share = comparison.breakdownTotal > 0 ? value / comparison.breakdownTotal * 100 : null;
                           const isAdvertising = key === "ads";
@@ -1513,6 +1524,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                                 <span className="expense-amount">
                                   <FinanceValue value={value} />
                                   {change(value, previous) !== null && <Change value={value} previous={previous} inverse title={financeComparisonTitle} />}
+                                  <ExpenseVariance value={value} previous={previous} share={share} previousTotal={comparison.previousBreakdownTotal} />
                                   {share !== null && <small>
                                     Доля в расшифровке{" "}
                                     {share.toLocaleString("ru-RU", {
@@ -1648,23 +1660,28 @@ function OzonExpenseDetails({ breakdown, current, previous, from, to, comparison
     ...breakdown.articles,
     ...(breakdown.ads === null ? [] : [{ key: "ads", label: "Реклама", amount: breakdown.ads, details: [] }]),
     ...(breakdown.fbo === null ? [] : [{ key: "fbo", label: "Услуги FBO", amount: breakdown.fbo, details: breakdown.fboDetails ?? [] }]),
-  ].sort((a, b) => b.amount - a.amount);
+  ].map(article => {
+    const valueOn = (day?: OzonExpenseBreakdown) => !day ? null : article.key === "ads" ? day.ads :
+      article.key === "fbo" ? day.fbo : day.articles.find(entry => entry.key === article.key)?.amount ?? (day.complete ? 0 : null);
+    const measured = currentDays.length === priorDays.length ? completeSum(currentDays.map(valueOn)) : null;
+    const previous = measured !== null && Math.round(measured * 100) === Math.round(article.amount * 100) ? completeSum(priorDays.map(valueOn)) : null;
+    return { ...article, previous };
+  }).sort((a, b) => b.amount - a.amount);
   return <>
     <div className="expenses-total">
       <FinanceValue value={amount} />
       {breakdown.complete && change(amount, previousExpense) !== null && <Change value={amount} previous={previousExpense} inverse title={comparisonTitle} />}
       {!breakdown.complete && amount !== null && <small>По подтверждённым начислениям</small>}
     </div>
+    {breakdown.complete && <ExpenseDriver rows={articles} currentTotal={amount} previousTotal={previousExpense} />}
     {articles.map(article => {
-      const valueOn = (day?: OzonExpenseBreakdown) => !day ? null : article.key === "ads" ? day.ads :
-        article.key === "fbo" ? day.fbo : day.articles.find(entry => entry.key === article.key)?.amount ?? (day.complete ? 0 : null);
-      const measured = currentDays.length === priorDays.length ? completeSum(currentDays.map(valueOn)) : null;
-      const prior = measured !== null && Math.round(measured * 100) === Math.round(article.amount * 100) ? completeSum(priorDays.map(valueOn)) : null;
+      const prior = article.previous;
       const share = amount !== null && amount > 0 ? article.amount / amount * 100 : null;
       if (!article.details.length && article.key !== "ads" && article.key !== "fbo") return <div className="expense-item" key={article.key}>
         <div className="expense-line"><span>{article.label}</span><span className="expense-amount">
           <FinanceValue value={article.amount} />
           {change(article.amount, prior) !== null && <Change value={article.amount} previous={prior} inverse title={comparisonTitle} />}
+          <ExpenseVariance value={article.amount} previous={prior} share={share} previousTotal={previousExpense} />
           {share !== null && <small>Доля расходов {quantity(share)}%</small>}
         </span></div>
         {share !== null && share > 0 && <div className="expense-progress"><span style={{ width: Math.min(100, share) + "%", background: platformColor("ozon") }} /></div>}
@@ -1676,6 +1693,7 @@ function OzonExpenseDetails({ breakdown, current, previous, from, to, comparison
           <span className="expense-amount">
             <FinanceValue value={article.amount} />
             {change(article.amount, prior) !== null && <Change value={article.amount} previous={prior} inverse title={comparisonTitle} />}
+            <ExpenseVariance value={article.amount} previous={prior} share={share} previousTotal={previousExpense} />
             {share !== null && <small>Доля подтверждённых статей {share.toLocaleString("ru-RU", { maximumFractionDigits: 1 })}%</small>}
           </span>
           </span>
@@ -1693,6 +1711,28 @@ function OzonExpenseDetails({ breakdown, current, previous, from, to, comparison
     {!breakdown.complete && <p className="store-finance-note">Для полного итога нужна сверка начислений Ozon.</p>}
     {breakdown.complete && amount === 0 && !breakdown.articles.length && <p className="store-finance-note">За этот период расходов нет.</p>}
   </>;
+}
+
+function ExpenseDriver({ rows, currentTotal, previousTotal }: {
+  rows: { label: string; amount: number; previous: number | null }[]; currentTotal: number | null; previousTotal: number | null;
+}) {
+  if (currentTotal === null || previousTotal === null || rows.some(row => row.previous === null)
+      || sumAmounts(rows.map(row => row.amount)) !== currentTotal || sumAmounts(rows.map(row => row.previous!)) !== previousTotal) return null;
+  const [largest] = rows.map(row => ({ label: row.label, change: sumAmounts([row.amount, -row.previous!]) }))
+    .sort((a, b) => Math.abs(b.change) - Math.abs(a.change));
+  if (!largest?.change) return null;
+  return <p className="store-finance-note">Сильнее всего изменилась статья «{largest.label}» · {largest.change > 0 ? "+" : "−"}{money(Math.abs(largest.change))} к прошлому периоду.</p>;
+}
+
+function ExpenseVariance({ value, previous, share, previousTotal }: { value: number; previous: number | null;
+  share: number | null; previousTotal: number | null }) {
+  if (previous === null) return null;
+  const amountChange = sumAmounts([value, -previous]);
+  const shareChange = share !== null && previousTotal !== null && previousTotal > 0 ? share - previous / previousTotal * 100 : null;
+  const rounded = shareChange === null ? null : Math.round(shareChange * 10) / 10;
+  return <small>Изменение {amountChange > 0 ? "+" : ""}{money(amountChange)}
+    {rounded !== null && <> · доля {rounded > 0 ? "+" : ""}{quantity(rounded)} п. п.</>}
+  </small>;
 }
 
 function StoreBalanceSummary({ result }: { result: ReturnType<typeof shopExpenseComparison> }) {

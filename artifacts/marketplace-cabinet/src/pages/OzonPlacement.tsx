@@ -12,6 +12,7 @@ type Report = {
   to?: string;
   status?: string;
   nextAttemptAt?: string;
+  sync?: { updatedAt: string | null; stale: boolean };
   stockAt?: string;
   stockPartial?: boolean;
   rows?: { sku: string; sellerSku: string; name: string; amount: number; available?: number | null; inTransit?: number | null }[];
@@ -90,7 +91,8 @@ export default function OzonPlacement({ storeId }: { storeId: string }) {
         <label>Поиск <input className="input" type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Название, артикул или SKU" /></label>
       </div>
       {report.from && report.to && <h2>{date(report.from)} — {date(report.to)} · {money(total)}</h2>}
-      {report.stockAt && <p className="card-sub">Остатки FBO на {new Date(report.stockAt).toLocaleString("ru-RU")}{report.stockPartial ? " · по доступным данным" : ""}</p>}
+      {report.sync?.updatedAt && <p className="card-sub">Начисления загружены {new Date(report.sync.updatedAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} МСК{report.sync.stale ? " · обновляются" : ""}</p>}
+      {report.stockAt && <p className="card-sub">Остатки FBO на {new Date(report.stockAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} МСК{report.stockPartial ? " · по доступным данным" : ""}</p>}
       <p className="card-sub">Начисления взяты из отчёта за выбранный период. Прогноз и дату начала платного размещения можно сверить в Ozon Seller.</p>
       <a className="btn btn-card-action" href="https://seller.ozon.ru/app/analytics/fulfillment-reports/products-warehousing-cost" target="_blank" rel="noopener noreferrer">Открыть стоимость размещения в Ozon →</a>
       {rows.length ? <SortableTable label="Стоимость размещения по товарам" rows={rows}

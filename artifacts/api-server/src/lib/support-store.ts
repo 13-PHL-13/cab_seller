@@ -84,6 +84,8 @@ export async function loadSupportActivity(period: number) {
     today: string;
     currentTotal: number;
     previousTotal: number;
+    currentClosedTotal: number;
+    previousClosedTotal: number;
     days: Array<{ date: string; active: number }>;
   }>(`
     WITH limits AS (
@@ -96,9 +98,11 @@ export async function loadSupportActivity(period: number) {
       GROUP BY activity_day
     ), totals AS (
       SELECT (count(DISTINCT user_id) FILTER (WHERE activity_day>today-$1::integer))::integer AS current_total,
-        (count(DISTINCT user_id) FILTER (WHERE activity_day<=today-$1::integer))::integer AS previous_total
+        (count(DISTINCT user_id) FILTER (WHERE activity_day<=today-$1::integer AND activity_day>today-($1::integer*2)))::integer AS previous_total,
+        (count(DISTINCT user_id) FILTER (WHERE activity_day>=today-$1::integer AND activity_day<today))::integer AS current_closed_total,
+        (count(DISTINCT user_id) FILTER (WHERE activity_day<today-$1::integer))::integer AS previous_closed_total
       FROM support_user_activity_days, limits
-      WHERE activity_day>today-($1::integer*2) AND activity_day<=today
+      WHERE activity_day>=today-($1::integer*2) AND activity_day<=today
     )
     SELECT (SELECT count(DISTINCT activity.user_id)::integer
       FROM support_user_activity_days activity JOIN users ON users.id=activity.user_id
@@ -106,6 +110,7 @@ export async function loadSupportActivity(period: number) {
         AND users.status='active') AS online,
       started_on::text AS "startedOn", today::text AS today,
       totals.current_total AS "currentTotal", totals.previous_total AS "previousTotal",
+      totals.current_closed_total AS "currentClosedTotal", totals.previous_closed_total AS "previousClosedTotal",
       coalesce((SELECT json_agg(daily ORDER BY date) FROM daily), '[]'::json) AS days
     FROM limits CROSS JOIN totals`, [period, supportActivityTimezone]);
   return result.rows[0];

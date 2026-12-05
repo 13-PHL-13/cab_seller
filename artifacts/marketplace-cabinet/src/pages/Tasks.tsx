@@ -29,7 +29,7 @@ export default function TasksPage() {
         <h2>{section.label} <span className="task-count">{tasks.length}</span></h2>
         {tasks.length ? <ul>{tasks.slice(0, 3).map(task => <li key={task.id}>{task.title} · {taskStatuses[task.status]}</li>)}</ul>
           : <p className="task-empty">Поручений пока нет</p>}
-        <Link className="btn btn-card-action" href={'/tasks?view=' + section.id}>Подробнее →</Link>
+        <Link className="btn btn-card-action" href={'/tasks?view=' + section.id}>Открыть «{section.label}» →</Link>
       </section>;
     })}
     {current && (['received', 'issued'] as const).map(key => {

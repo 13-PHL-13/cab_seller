@@ -15,6 +15,8 @@ type Activity = {
   today: string;
   currentTotal: number;
   previousTotal: number;
+  currentClosedTotal?: number;
+  previousClosedTotal?: number;
   days: Array<{ date: string; active: number }>;
 };
 type ActiveScreenshot = Pick<SupportShare, 'id' | 'section' | 'createdAt' | 'expiresAt'> & { description: string; companyId: string };
@@ -69,6 +71,7 @@ function SupportActivity({ period }: { period: number }) {
   const activeOn = (date: string) => activity?.startedOn && date >= activity.startedOn ? (totalsByDay.get(date) ?? 0) : null;
   const previous = dates.map(date => activeOn(offsetDay(date, -period)));
   const comparable = previous.every(value => value !== null);
+  const comparableClosed = !!activity?.startedOn && activity.startedOn <= offsetDay(activity.today, -period * 2);
   return <section className="card support-card support-activity">
     <div className="support-activity-heading">
       <div><h2>Активность пользователей</h2><p className="support-muted">Уникальные аккаунты по дням. Время Екатеринбурга.</p></div>
@@ -80,9 +83,13 @@ function SupportActivity({ period }: { period: number }) {
     {!activity && !error && <p role="status" className="support-muted">Загружаем статистику…</p>}
     {activity && !activity.startedOn && <p className="support-muted">График появится после первого посещения кабинета.</p>}
     {activity?.startedOn && <>
-      <p className="support-activity-total"><strong>{counts.format(activity.currentTotal)}</strong> активных аккаунтов за {period} дн.
-        {comparable && <> <Change value={activity.currentTotal} previous={activity.previousTotal} /> к предыдущему периоду</>}
+      <p className="support-activity-total"><strong>{counts.format(activity.currentTotal)}</strong> активных аккаунтов за {period} дн., включая текущий неполный день.
+        {comparable && activity.currentClosedTotal === undefined && <> <Change value={activity.currentTotal} previous={activity.previousTotal} /> к предыдущему периоду</>}
       </p>
+      {comparableClosed && activity.currentClosedTotal !== undefined && activity.previousClosedTotal !== undefined &&
+        <p className="support-muted">{counts.format(activity.currentClosedTotal)} за {period} завершённых дн.
+          {activity.previousClosedTotal > 0 && <> · <Change value={activity.currentClosedTotal} previous={activity.previousClosedTotal} /> к предыдущим {period} дн.</>}
+        </p>}
       <div className="prototype-dashboard"><DashboardChart title="Активность по дням" dates={dates} metricOnly bar
         series={[
           { key: 'activity', label: 'Активные аккаунты', color: '#227c70', values: dates.map(activeOn) },
@@ -140,7 +147,7 @@ function SupportEngagement({ period, userId }: { period: string; userId?: string
   };
   return <section className="card support-card support-activity">
     <h2>{userId ? 'Время пользователя в кабинете' : 'Время в кабинете по разделам'}</h2>
-    <p className="support-muted">Считаем время в активной вкладке до минуты без действий. Время Екатеринбурга.</p>
+    <p className="support-muted">Считаем время во вкладке в фокусе до минуты без действий. Одновременная работа в нескольких вкладках учитывается один раз. Время Екатеринбурга.</p>
     {error && <p role="status" className="support-muted">Не удалось обновить время в кабинете.</p>}
     {!data && !error && <p role="status">Загружаем время в кабинете…</p>}
     {data && (!data.startedOn || !data.total) && <p className="support-muted">За этот период время ещё не зафиксировано.</p>}
@@ -161,7 +168,7 @@ function SupportEngagement({ period, userId }: { period: string; userId?: string
             values: dates.map(date => minutesOn(offsetDay(date, -length))) }] : []),
         ]} /></div>
       <SortableTable label="Активное время по разделам" rows={data.sections.filter(row => row.seconds > 0 || (comparable && row.previous > 0))}
-        rowKey={row => row.section} columns={[
+        rowKey={row => row.section} initialSort={{ key: userId ? 'time' : 'users', ascending: false }} columns={[
           { key: 'name', title: 'Раздел', value: row => sectionNames[row.section] ?? row.section },
           { key: 'time', title: 'Активное время', value: row => row.seconds, numeric: true, render: row => duration(row.seconds) },
           { key: 'share', title: 'Доля времени', value: row => row.seconds, numeric: true,
@@ -218,7 +225,11 @@ export function SupportRegistry() {
     <div className="support-stats">
       <section className="card support-card"><h2>Всего аккаунтов</h2><strong>{data ? counts.format(data.totals.total) : '—'}</strong></section>
       <section className="card support-card"><h2>Зарегистрировались за период</h2><strong>{data ? counts.format(data.totals.registered) : '—'}</strong></section>
-      <section className="card support-card"><h2>Из них подтвердили почту</h2><strong>{data ? counts.format(data.totals.confirmed) : '—'}</strong></section>
+      <section className="card support-card"><h2>Из них подтвердили почту</h2><strong>{data ? counts.format(data.totals.confirmed) : '—'}</strong>
+        {!!data?.totals.registered && <p className="support-muted">
+          {hourFormat.format(100 * data.totals.confirmed / data.totals.registered)}% от зарегистрировавшихся за {period} дн.
+        </p>}
+      </section>
     </div>
     <SupportActivity key={period} period={Number(period)} />
     <SupportEngagement key={period} period={period} />
@@ -305,8 +316,8 @@ export function SupportUserPage({ userId }: { userId: string }) {
         <section className="card support-card">
           <h2>Последние ошибки сервиса</h2>
           {data.errors.length === 0 ? <p className="support-muted">Серверных ошибок за 30 дней нет в журнале.</p> :
-            <ul className="support-history">{data.errors.map(entry => <li key={entry.companyId}>
-              <span>{company(entry.companyId)} · {entry.section} · HTTP {entry.status}<small>Запрос {entry.requestRef || '—'}</small></span>
+            <ul className="support-history">{data.errors.map((entry, index) => <li key={entry.companyId + ':' + entry.occurredAt + ':' + index}>
+              <span>{company(entry.companyId)} · {sectionNames[entry.section] ?? entry.section} · HTTP {entry.status}<small>Запрос {entry.requestRef || '—'}</small></span>
               <time dateTime={entry.occurredAt}>{formatSupportDate(entry.occurredAt)}</time>
             </li>)}</ul>}
         </section>

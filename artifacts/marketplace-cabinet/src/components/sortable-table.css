@@ -9,6 +9,14 @@
 .sortable-table .sortable-numeric { text-align: end; font-variant-numeric: tabular-nums; }
 .sortable-table td.sortable-numeric { white-space: nowrap; }
 .sortable-detail td { background: #f5faf7; }
+.sortable-table-sticky { max-height: min(68vh, 40rem); overflow: auto; }
+.sortable-table-sticky table { border-collapse: separate; border-spacing: 0; }
+.sortable-table-sticky thead th { position: sticky; top: 0; z-index: 2; background: #f2f8f5; }
+.sortable-table-sticky :is(th, td)[data-pinned] {
+  position: sticky; left: 0; border-right: 1px solid var(--border);
+}
+.sortable-table-sticky thead th[data-pinned] { z-index: 3; }
+.sortable-table-sticky tbody td[data-pinned] { z-index: 1; background: var(--card, #fff); }
 @media (max-width: 620px) {
   .sortable-table th, .sortable-table td { padding: 8px 9px; }
   .sortable-table th:first-child { min-width: 145px; }

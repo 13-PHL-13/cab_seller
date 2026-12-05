@@ -124,6 +124,8 @@ export function shopExpenseComparison(data: FinanceOverview | undefined, shop: F
     previous: comparable ? sumAmounts(paired.flatMap(day => day?.articles.filter(item => item.key === key).map(item => item.amount) ?? [])) : null,
   })).sort((a, b) => b.amount - a.amount);
   const breakdownTotal = sumAmounts(rows.map(item => item.amount));
+  const previousBreakdownTotal = comparable
+    ? sumAmounts(paired.flatMap(day => day?.articles.map(article => article.amount) ?? [])) : null;
   const days = current.filter(day => day.revenue !== null);
   const revenue = days.length ? sumAmounts(days.map(day => day.revenue!)) : null;
   const expenses = days.length ? sumAmounts(days.map(day => day.expenses!)) : null;
@@ -133,7 +135,7 @@ export function shopExpenseComparison(data: FinanceOverview | undefined, shop: F
     margin: sumAmounts(estimated.flatMap(day => [day.revenue!, -day.expenses!, -day.estimatedCost!])),
     days: estimated.length,
   } : null;
-  return { rows, breakdownTotal, revenue, expenses, days: days.length, totalDays: currentDates.length, costEstimate };
+  return { rows, breakdownTotal, previousBreakdownTotal, revenue, expenses, days: days.length, totalDays: currentDates.length, costEstimate };
 }
 
 export function bankStatement(text: string) {

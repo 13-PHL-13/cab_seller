@@ -1,6 +1,6 @@
 import SortableTable from '@/components/SortableTable';
 import { useEffect, useState, type FormEvent } from "react";
-import { Link, useSearch } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import { LabelList, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { chartNumber, useChartValueLabels } from "@/components/chart-value-labels";
 import { CostsPage } from "@/pages/Commerce";
@@ -162,8 +162,13 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
   sellerSku?: string;
 }) {
   const [data, setData] = useState<Catalog | null>(null);
+  const [location, navigate] = useLocation();
   const query = new URLSearchParams(useSearch());
-  const [filter, setFilter] = useState(() => query.get('article') ?? "");
+  const filter = query.get('article') ?? "";
+  const setFilter = (value: string) => {
+    if (value) query.set('article', value); else query.delete('article');
+    navigate(location + (query.size ? '?' + query : '') + window.location.hash, { replace: true });
+  };
   const [shop, setShop] = useState(() => query.get('store') ?? "");
   const [sorting, setSorting] = useState("stock");
   const [loadingError, setLoadingError] = useState("");
@@ -289,7 +294,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
         <h2>{branch.title}</h2><p className="card-sub">{branch.detail}</p>
         {branch.path === "/products/catalog" && <ul>{[...groups.values()].slice(0, 5).map(([card]) =>
           <li key={cardKey(card!)}>{card!.productName ?? card!.cardName} · {card!.productSku ?? card!.sellerSku}</li>)}</ul>}
-        <Link className="btn btn-card-action" href={branch.path}>Подробнее →</Link>
+        <Link className="btn btn-card-action" href={branch.path}>Открыть «{branch.title}» →</Link>
       </section>)}
     </div>;
   }
@@ -339,7 +344,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
         {view === "catalog" && !shop && data.products.filter(product => !data.cards.some(card => card.productId === product.id)).filter(product =>
           [product.name, product.sku].some(value => value.toLocaleLowerCase("ru").includes(needle))
         ).map(product => <div key={product.id}><Link href={`/products/card/${product.id}`}>{product.name} · {product.sku}</Link></div>)}
-        {view === "prices" && data.canSeeFinance && visible.length > 0 && <SortableTable label="Цены товаров" rows={visible} rowKey={cardKey}
+        {view === "prices" && data.canSeeFinance && visible.length > 0 && <SortableTable label="Цены товаров" rows={visible} rowKey={cardKey} sticky
           columns={[
             { key: "product", title: "Товар", value: card => card.productName ?? card.cardName },
             { key: "sku", title: "Артикул", value: card => card.sellerSku },

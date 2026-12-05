@@ -219,13 +219,14 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
         <h4>{shop.marketplace === 'ozon' ? 'Ozon' : 'ВБ'} · {shop.name}</h4>
         {shop.error && <p className="card-sub" role="status">{shop.error}</p>}
         {shop.aggregate && <p className="card-sub">Сводный остаток по всем складам ВБ. Детализация по складам сейчас недоступна.</p>}
+        {!shop.sync?.stale && shop.sync?.updatedAt && <p className="card-sub">Последняя загрузка · {inventoryDate(shop.sync.updatedAt)}</p>}
         {shop.sync?.stale && <p className="card-sub" role="status">Последняя успешная выгрузка · {inventoryDate(shop.sync.updatedAt)}. {shop.sync.issue ?? (shop.sync.state === 'blocked' ? 'Обновление недоступно.' : 'Отчёт обновляется.')}</p>}
         {source === 'ozon-pvz-returns' && shop.sync?.stale && shop.sync.state !== 'blocked' && shop.sync.nextAttemptAt &&
           <p className="card-sub">Следующая проверка · {inventoryDate(shop.sync.nextAttemptAt)}</p>}
         {rows?.length === 0 && <p className="card-sub">{shop.sync?.stale ? 'В последней выгрузке записей не было.' : 'Записей по этому отбору нет.'}</p>}
         {source === 'ozon-pvz-returns' && Boolean(rows?.length || shop.error || shop.sync?.stale) && (workspace?.role === 'owner' || workspace?.role === 'admin') &&
           <PickupBarcode shop={shop} />}
-        {rows && rows.length > 0 && <SortableTable label={title + ' · ' + shop.name} rows={rows}
+        {rows && rows.length > 0 && <SortableTable label={title + ' · ' + shop.name} rows={rows} sticky={!overview && visibleColumns.length > 5}
           rowKey={row => rows.indexOf(row)} limit={overview ? 5 : limit}
           columns={[
             ...visibleColumns.map(([key, name]): SortColumn<Row> => ({
@@ -368,7 +369,7 @@ export function SellerDeliveryReports({ store }: { store: string }) {
 export default function Inventory() {
   const [, navigate] = useLocation();
   const query = new URLSearchParams(useSearch());
-  const store = query.get('store') ?? '';
+  const store = query.get('store') ?? localStorage.getItem('navigator-active-store-id') ?? '';
   const region = query.get('region') ?? '';
   const article = query.get('article') ?? '';
   const section = query.get('section') ?? (region || article ? 'supplies' : window.location.hash.slice(11));
@@ -411,7 +412,7 @@ export default function Inventory() {
         'inventory-pickup-returns': 'Товары, которые можно забрать в пункте выдачи',
         'inventory-removal': 'Заявки и товары к вывозу',
       }[id]}</p>
-      <Link className="btn btn-card-action" href={'/inventory?' + new URLSearchParams({ section: id.slice(10), ...(store ? { store } : {}) })}>Подробнее →</Link>
+      <Link className="btn btn-card-action" href={'/inventory?' + new URLSearchParams({ section: id.slice(10), ...(store ? { store } : {}) })}>Открыть «{title}» →</Link>
     </section>)}
     {selectedSection === "inventory-stock" && <section className="card" id="inventory-stock">
       <h2>Остатки</h2>

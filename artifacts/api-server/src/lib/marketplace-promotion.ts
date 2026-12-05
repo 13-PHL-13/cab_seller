@@ -177,25 +177,26 @@ export async function loadCampaignDetails(platform: 'ozon' | 'wildberries', cred
   const headers = await performanceHeaders(credentials);
   const root = 'https://api-performance.ozon.ru/api/client/campaign/' + campaignId;
   if (mode !== 'products') {
-    const response = await request(root + '/objects', headers);
+    const response = await request(root + '/objects', headers, 'Проверьте доступ Performance API и тип кампании.');
     const data = record(await response.json());
-    if (!Array.isArray(data.list)) throw new Error('Ozon не вернул список объектов кампании.');
+    if (!Array.isArray(data.list)) throw new Error('Ozon: ответ по объектам кампании не содержит список. Проверьте тип кампании и доступ Performance API.');
     return { items: list(data.list).map(row => text(row.id)).filter(Boolean).map(id => ({ id, settings: [] })) };
   }
   const items = new Map<string, CampaignItem>();
   for (let page = 1; page <= 60; page++) {
-    const response = await request(root + '/v2/products?' + new URLSearchParams({ page: String(page), pageSize: '100' }), headers);
+    const response = await request(root + '/v2/products?' + new URLSearchParams({ page: String(page), pageSize: '100' }), headers,
+      'Проверьте доступ Performance API и тип кампании.');
     const data = record(await response.json());
-    if (!Array.isArray(data.products)) throw new Error('Ozon не вернул товары кампании.');
+    if (!Array.isArray(data.products)) throw new Error('Ozon: ответ по товарам кампании получен в неизвестном формате.');
     for (const item of ozonCampaignItems(data.products, strategy)) items.set(item.id, item);
     if (data.products.length < 100) return { items: [...items.values()] };
   }
-  throw new Error('Ozon не вернул полный список товаров кампании.');
+  throw new Error('Ozon: достигнут предел страниц при получении товаров кампании.');
 }
 
-async function request(url: string, headers: Record<string, string>): Promise<Response> {
+async function request(url: string, headers: Record<string, string>, accessDetail = 'Проверьте доступ API.'): Promise<Response> {
   const result = await providerFetch(url, { headers, signal: AbortSignal.timeout(25_000), redirect: 'error' });
-  if (!result.ok) throw new Error(`Площадка отклонила запрос (HTTP ${result.status}). Проверьте доступ API.`);
+  if (!result.ok) throw new SyncRejected(result.status, 'other', accessDetail);
   return result;
 }
 

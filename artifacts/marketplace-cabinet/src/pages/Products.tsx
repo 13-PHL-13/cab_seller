@@ -96,6 +96,7 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
   const [sending, setSending] = useState(false);
   const [publishBusy, setPublishBusy] = useState(false);
   const [publishError, setPublishError] = useState("");
+  const [targetPriceError, setTargetPriceError] = useState("");
   const [minPriceReport, setMinPriceReport] = useState<CogsMinPriceResult | null>(null);
   const [minPriceMargin, setMinPriceMargin] = useState("0");
   const [minPriceBusy, setMinPriceBusy] = useState(false);
@@ -332,11 +333,14 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
     setTargetPrice(prior?.input.storePrice ?? "");
     setPublishSchema(null);
     setPublishError("");
+    setTargetPriceError("");
     setPublishTarget({ product, marketplace, storeId });
   }
 
   async function submitPublishProduct() {
     if (!publishTarget || !publishSchema) return;
+    setPublishError("");
+    setTargetPriceError("");
     const { product, marketplace, storeId } = publishTarget;
     const { categoryId, typeId } = targetDraft;
     if (!categoryId || marketplace === "ozon" && !typeId) {
@@ -356,7 +360,8 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
       const storePrice = targetPrice.trim().replace(",", ".");
       if (!store || !/^\d{1,12}(?:\.\d{1,2})?$/.test(storePrice) || Number(storePrice) <= 0 ||
           marketplace === "wildberries" && !Number.isInteger(Number(storePrice))) {
-        setPublishError(marketplace === "wildberries" ? "Укажите цену в целых рублях для этого магазина." : "Укажите цену для этого магазина больше нуля."); return;
+        setTargetPriceError(marketplace === "wildberries" ? "Укажите цену больше нуля в целых рублях." : "Укажите цену больше нуля, до двух знаков после запятой.");
+        return;
       }
       if (marketplace === "ozon") {
         const pack = input.package;
@@ -411,8 +416,10 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
     finally { setPublishing(null); }
   }
   const set = (key: keyof ProductForm, value: string) => setForm(current => ({ ...current, [key]: value }));
-  const field = (label: string, key: keyof ProductForm, placeholder = "", type = "text") => (
-    <div className="field"><label>{label}</label><input className="input" type={type} value={String(form[key])} placeholder={placeholder} onChange={e => set(key, e.target.value)} /></div>
+  const field = (label: string, key: keyof ProductForm, placeholder = "", type = "text", maxLength?: number) => (
+    <label className="field">{label}{maxLength && " *"}<input className="input" type={type} value={String(form[key])}
+      placeholder={placeholder} required={maxLength !== undefined} maxLength={maxLength} pattern={maxLength ? ".*\\S.*" : undefined}
+      onChange={e => set(key, e.target.value)} /></label>
   );
   return <>
     <div className="page-header">
@@ -429,8 +436,8 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
         {selected && !editing && <Link className="btn btn-card-action" href={"/products/barcodes?productId=" + encodeURIComponent(selected.id)}>Подготовить этикетку или получить штрихкод →</Link>}
         {editing || !selected ? <form onSubmit={submit} style={{display:"grid",gap:16}}>
           <section><h3>Основная информация</h3><div className="grid-2-even">
-            {field("Наименование товара", "productName", "Например, коврик для ванной")}
-            {field("Артикул продавца / SKU", "sellerSku", "Ваш внутренний артикул")}
+            {field("Наименование товара", "productName", "Например, коврик для ванной", "text", 240)}
+            {field("Артикул продавца / SKU", "sellerSku", "Ваш внутренний артикул", "text", 120)}
             {field("Характеристика", "characteristics", "Размер, цвет, материал")}
             {field("Единица измерения", "unit", "шт.")}
             {field("Страна производства", "countryOfOrigin", "Россия")}
@@ -672,8 +679,12 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
       <section className="publish-dialog" role="dialog" aria-modal="true" aria-labelledby="publish-dialog-title">
         <header><div><h2 id="publish-dialog-title">Публикация на {publishTarget.marketplace === "ozon" ? "Ozon" : "Wildberries"}</h2><p>{publishTarget.product.productName}</p></div><button className="btn btn-outline btn-sm" disabled={publishBusy} onClick={() => setPublishTarget(null)}>Закрыть</button></header>
         {publishTarget.storeId && <label className="field">
-          Цена продажи, ₽ · {storeCatalog?.shops.find(item => item.id === publishTarget.storeId)?.name}
-          <input className="input" inputMode="decimal" value={targetPrice} onChange={event => setTargetPrice(event.target.value)} />
+          Цена продажи, ₽ * · {storeCatalog?.shops.find(item => item.id === publishTarget.storeId)?.name}
+          <input className="input" inputMode="decimal" value={targetPrice} aria-required="true"
+            aria-invalid={Boolean(targetPriceError)} aria-describedby={targetPriceError ? 'publish-price-error' : 'publish-price-hint'}
+            onChange={event => { setTargetPrice(event.target.value); setTargetPriceError(""); }} />
+          {targetPriceError ? <small id="publish-price-error" role="alert">{targetPriceError}</small>
+            : <small id="publish-price-hint">{publishTarget.marketplace === 'ozon' ? 'Можно указать копейки.' : 'Укажите цену в целых рублях.'}</small>}
         </label>}
         <ProductPlatformFields key={publishTarget.marketplace + ":" + (publishTarget.storeId ?? "")}
           platform={publishTarget.marketplace} storeId={publishTarget.storeId} draft={targetDraft} onChange={setTargetDraft} onSchema={setPublishSchema} />
