@@ -4,9 +4,10 @@ import { db, companyMembershipsTable, companyTaskMessagesTable, companyTasksTabl
 import { requireUser } from '../middlewares/requireUser';
 import { requireCompanySection } from '../middlewares/requireCompanyAccess';
 import { taskTransition, validateDeadline, type TaskAction } from '../lib/task-policy';
-import { parseTaskBlock, mayReceiveBlock } from '../lib/task-block';
+import { parseTaskBlock, mayReceiveBlock, visibleTaskContext } from '../lib/task-block';
 const router: IRouter = Router();
 router.use('/tasks', requireUser, requireCompanySection('tasks'));
+router.use('/tasks', (_req, res, next) => { res.setHeader('Cache-Control', 'private, no-store'); next(); });
 const uuid = (id: unknown): id is string => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
 const canIssue = (req: import('express').Request) => req.companyRole === 'owner' || req.companyRole === 'admin' || Boolean(req.companyPermissions?.canIssueTasks);
 const involved = (task: {createdBy:string;assigneeUserId:string|null;delegators:string[]}, id:string) => task.createdBy === id || task.assigneeUserId === id || task.delegators.includes(id);
@@ -17,7 +18,7 @@ router.get('/tasks', async(req,res,next)=>{
   const messages=ids.length?await db.select().from(companyTaskMessagesTable).where(inArray(companyTaskMessagesTable.taskId,ids)).orderBy(companyTaskMessagesTable.createdAt):[];
   const users=await db.select({id:usersTable.id,email:usersTable.email}).from(usersTable).innerJoin(companyMembershipsTable,eq(usersTable.id,companyMembershipsTable.userId)).where(eq(companyMembershipsTable.companyId,req.companyId!));
   const names=new Map(users.map(u=>[u.id,u.email]));
-  res.json({tasks:rows.map(t=>({...t,creatorEmail:names.get(t.createdBy),assigneeEmail:names.get(t.assigneeUserId??''),messages:messages.filter(m=>m.taskId===t.id).map(m=>({...m,authorEmail:names.get(m.authorUserId)}))}))});
+  res.json({tasks:rows.map(t=>({...t,...visibleTaskContext(req.companyPermissions,t.context),creatorEmail:names.get(t.createdBy),assigneeEmail:names.get(t.assigneeUserId??''),messages:messages.filter(m=>m.taskId===t.id).map(m=>({...m,authorEmail:names.get(m.authorUserId)}))}))});
  }catch(error){next(error);}
 });
 router.post('/tasks',async(req,res,next)=>{
@@ -61,7 +62,8 @@ router.patch('/tasks/:id',async(req,res,next)=>{
    }
    if(body)await tx.insert(companyTaskMessagesTable).values({taskId:task.id,authorUserId:req.userId!,body});
    await tx.insert(companyTaskMessagesTable).values({taskId:task.id,authorUserId:req.userId!,body:system,type:'status'});
-   const [updated]=await tx.update(companyTasksTable).set(update).where(eq(companyTasksTable.id,task.id)).returning();return {code:200,task:updated};
+   const [updated]=await tx.update(companyTasksTable).set(update).where(eq(companyTasksTable.id,task.id)).returning();
+   return {code:200,task:{...updated,...visibleTaskContext(req.companyPermissions,updated.context)}};
   });
   res.status(result.code).json(result.error?{error:result.error}:result.task);
  }catch(error){next(error);}

@@ -17,6 +17,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   const { default: express } = await import('express');
   const { default: supportRouter } = await import('../routes/support.ts');
   const { default: workspaceRouter } = await import('../routes/workspace.ts');
+  const { default: tasksRouter } = await import('../routes/tasks.ts');
   const { ensureCollaborationSchema } = await import('./collaboration-schema.ts');
   const { campaignActivity, observeCampaignActivity, recordCampaignCommand } = await import('./campaign-activity.ts');
   const { runDueCampaignSchedules, saveCampaignSchedule } = await import('./campaign-schedule.ts');
@@ -25,6 +26,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   const host = express();
   host.use('/api', supportRouter);
   host.use('/api', express.json(), workspaceRouter);
+  host.use('/api', tasksRouter);
   const server = host.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -35,7 +37,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   const company = randomUUID();
   const otherCompany = randomUUID();
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRwcAAAAASUVORK5CYII=';
-  const request = (path: string, token?: string, options?: RequestInit) => fetch(origin + '/api' + (path.startsWith('/workspace') ? '' : '/support') + path, {
+  const request = (path: string, token?: string, options?: RequestInit) => fetch(origin + '/api' + (/^\/(workspace|tasks)(?:\/|$)/.test(path) ? '' : '/support') + path, {
     ...options,
     headers: {
       Origin: origin,
@@ -61,7 +63,12 @@ test('support registry and temporary screens enforce account access in PostgreSQ
         role text NOT NULL, sections jsonb, store_access jsonb, can_see_finance bool, can_edit_cogs bool, can_approve_prices bool,
         can_issue_tasks bool, token_limit integer, token_hash text NOT NULL, expires_at timestamptz NOT NULL,
         accepted_at timestamptz, revoked_at timestamptz, created_by uuid NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
-      CREATE TABLE company_tasks (id uuid PRIMARY KEY, status text);
+      CREATE TABLE company_tasks (id uuid PRIMARY KEY, company_id uuid NOT NULL, title text NOT NULL,
+        description text NOT NULL DEFAULT '', status text NOT NULL DEFAULT 'open', priority text NOT NULL DEFAULT 'normal',
+        due_date text, assignee_user_id uuid, created_by uuid NOT NULL,
+        created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());
+      CREATE TABLE company_task_messages (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), task_id uuid NOT NULL,
+        author_user_id uuid NOT NULL, body text NOT NULL, type text NOT NULL DEFAULT 'comment', created_at timestamptz DEFAULT now());
       CREATE TABLE ai_conversations (id uuid PRIMARY KEY);
       CREATE TABLE marketplace_connections (id serial PRIMARY KEY, company_id uuid NOT NULL, owner_id text NOT NULL DEFAULT 'fixture',
         marketplace text NOT NULL, store_name text NOT NULL, credentials_ciphertext text NOT NULL DEFAULT '',
@@ -402,6 +409,30 @@ test('support registry and temporary screens enforce account access in PostgreSQ
         assert.ok(wbEvents.some(row => row.kind === 'campaign-state' && row.value === 'running'));
         assert.ok(wbEvents.some(row => row.kind === 'campaign-command' && row.value === 'pause'));
       } finally { wbFetch.mock.restore(); }
+    });
+    await t.test('task attachments are withheld after revocation while the task remains usable', async () => {
+      const taskId = randomUUID();
+      const context = { section: 'Отчёт', stores: 'Магазин', period: 'Период', storeIds: ['11'],
+        reference: '/?store=11', image: { dataUrl: 'data:image/png;base64,' + png, width: 120, height: 80, at: new Date().toISOString() } };
+      await pool.query(`INSERT INTO company_tasks(id,company_id,title,assignee_user_id,created_by,context)
+        VALUES($1,$2,'Проверить отчёт',$3,$4,$5)`, [taskId, company, reporter, operator, context]);
+      await pool.query(`UPDATE company_memberships SET role='employee',sections='["tasks","dashboard"]',
+        store_access='["11"]',can_see_finance=true WHERE user_id=$1 AND company_id=$2`, [reporter, company]);
+      const reportResponse = await request('/tasks', 'client-fixture');
+      assert.equal(reportResponse.headers.get('cache-control'), 'private, no-store');
+      const reportTasks = await reportResponse.json() as { tasks: Array<{ context: typeof context | null }> };
+      assert.deepEqual(reportTasks.tasks[0]?.context, context);
+      await pool.query(`UPDATE company_memberships SET can_see_finance=false WHERE user_id=$1 AND company_id=$2`, [reporter, company]);
+      const limited = await (await request('/tasks', 'client-fixture')).json() as {
+        tasks: Array<{ title: string; context: typeof context | null; contextUnavailable: boolean }>
+      };
+      assert.equal(limited.tasks[0]?.title, 'Проверить отчёт');
+      assert.equal(limited.tasks[0]?.context, null);
+      assert.equal(limited.tasks[0]?.contextUnavailable, true);
+      const update = await request('/tasks/' + taskId, 'client-fixture', { method: 'PATCH', body: JSON.stringify({ action: 'start' }) });
+      assert.equal(update.status, 200);
+      const body = await update.json() as { status: string; context: typeof context | null; contextUnavailable: boolean };
+      assert.deepEqual([body.status, body.context, body.contextUnavailable], ['in_progress', null, true]);
     });
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));

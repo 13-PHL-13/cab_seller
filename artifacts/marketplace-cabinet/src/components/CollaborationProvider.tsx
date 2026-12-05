@@ -2,6 +2,7 @@ import type {BlockContext} from '@/lib/dashboard-model';
 import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react';
 import { getWorkspace,type Workspace } from '@/lib/workspace-api';
 import { workspaceRequest as request,type Task } from '@/lib/collaboration-api';
+import { visibleTaskContext } from "../../../api-server/src/lib/task-block";
 import TaskDialogs from './TaskDialogs';
 import './collaboration.css';
 interface Collaboration {workspace:Workspace|null;tasks:Task[];error:string;refresh:()=>Promise<void>;openTask:(id:string)=>void;createTask:(context?:BlockContext)=>void;canCreate:boolean}
@@ -12,7 +13,11 @@ export default function CollaborationProvider({children}:{children:ReactNode}){
  const refresh=useCallback(async()=>{
   const ws=await getWorkspace();setWorkspace(ws);
   const member=ws.members.find(m=>m.userId===ws.currentUserId),allowed=ws.role==='owner'||ws.role==='admin'||member?.sections.includes('tasks');
-  if(allowed){const result=await request<{tasks:Task[]}>('/api/tasks');setTasks(result.tasks);}else setTasks([]);
+  if(allowed){
+   setTasks(existing=>existing.map(task=>task.context ? {...task,...visibleTaskContext(member,task.context)} : task));
+   const result=await request<{tasks:Task[]}>('/api/tasks');
+   setTasks(result.tasks);
+  }else setTasks([]);
  },[]);
  useEffect(() => {
   let active = true;

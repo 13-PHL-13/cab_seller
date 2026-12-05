@@ -49,7 +49,7 @@ export default function TasksPage() {
           columns={[
             { key: 'task', title: 'Поручение', value: task => task.title, render: task => <>
               <button className="task-title-link" onClick={() => openTask(task.id)}>{task.title}</button>
-              <small>{task.context?.section ?? 'Свободное поручение'}</small></> },
+              <small>{task.contextUnavailable ? 'Поручение с ограниченным доступом к отчёту' : task.context?.section ?? 'Свободное поручение'}</small></> },
             { key: 'person', title: key === 'received' ? 'Кто поручил' : 'Исполнитель',
               value: task => (key === 'received' ? task.creatorEmail : task.assigneeEmail) ?? 'Участник' },
             { key: 'store', title: 'Магазин', value: task => task.context?.stores },
