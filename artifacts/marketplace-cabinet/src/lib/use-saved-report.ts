@@ -6,6 +6,7 @@ type Report<T> = {
   data?: T;
   receivedAt?: number;
   error?: string;
+  retrying?: boolean;
 };
 
 export function useSavedReport<T>(path: string, shouldRefresh?: (data: T) => boolean, revision = 0) {
@@ -26,8 +27,8 @@ export function useSavedReport<T>(path: string, shouldRefresh?: (data: T) => boo
         const retryAt = error instanceof WorkspaceRequestError ? error.retryAt : undefined;
         const message = error instanceof Error ? error.message : "Не удалось получить отчёт.";
         setReport(previous => temporary && previous?.path === path && previous.data !== undefined
-          ? { ...previous, error: message }
-          : { path, error: message });
+          ? { ...previous, error: message, retrying: true }
+          : { path, error: message, retrying: temporary });
         if (temporary) {
           const delay = Math.min(2_147_483_647, Math.max(30_000, (retryAt ?? 0) - Date.now()));
           timer = window.setTimeout(load, delay);

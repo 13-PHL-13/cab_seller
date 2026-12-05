@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseOzonSubscription,safeSellerInfo,metricAccessReason,PREMIUM_REQUIRED} from './ozon-subscription.ts';
+import {parseOzonSubscription,safeSellerInfo,metricAccessReason,PREMIUM_REQUIRED,loadOzonInboxCounter} from './ozon-subscription.ts';
+import {syncContext} from './sync-context.ts';
 
 test('seller-info distinguishes the exact Ozon subscription tiers',()=>{
   for(const [type,label,advanced] of [['UNSPECIFIED','Без Премиум',false],['PREMIUM_LITE','Premium Lite',false],['PREMIUM','Premium',false],['PREMIUM_PLUS','Premium Plus',true],['PREMIUM_PRO','Premium Pro',true]] as const){
@@ -25,4 +26,21 @@ test('subscription labels cannot conceal permissions, rate limits or transport f
   assert.equal(metricAccessReason(undefined,'subscription gate',true),PREMIUM_REQUIRED);
   assert.notEqual(metricAccessReason(plus,'subscription gate',true),PREMIUM_REQUIRED);
   assert.equal(metricAccessReason(undefined,'Ozon не передал показатель.'),'Ozon не передал показатель.');
+});
+
+test('Ozon reviews and questions use their separate counters and preserve zero', async () => {
+  const requests: string[] = [];
+  await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
+    requests.push(new URL(url).pathname);
+    assert.equal(init.method, 'POST');
+    assert.equal(init.body, '{}');
+    return url.endsWith('/review/count')
+      ? Response.json({ total: 4, new: 0, unprocessed: 99 })
+      : Response.json({ all: 0, new: '0', unprocessed: 0 });
+  } }, async () => {
+    const credential = { clientId: 'mock', apiKey: 'mock' };
+    assert.deepEqual(await loadOzonInboxCounter(credential, 'reviews'), { count: 4, newCount: 0, unprocessedCount: undefined });
+    assert.deepEqual(await loadOzonInboxCounter(credential, 'questions'), { count: 0, newCount: undefined, unprocessedCount: 0 });
+  });
+  assert.deepEqual(requests, ['/v2/review/count', '/v1/question/count']);
 });
