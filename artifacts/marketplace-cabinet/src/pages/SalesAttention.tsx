@@ -19,6 +19,9 @@ const title = (kind: Group["kind"]) => kind === "cancellations" ? "Отмены 
 const shopName = (shop: Shop) => `${shop.marketplace === "ozon" ? "Ozon" : "ВБ"} · ${shop.name}`;
 const dateLabel = (day: string) => day.split("-").reverse().join(".");
 const hasNoRequests = (group: Group) => group.total === 0 && group.items.length === 0 && !group.error;
+const requestCount = (group: Group) => group.error ? "не удалось получить заявки"
+  : group.total ?? (group.items.length ? `Показано ${group.items.length}` : "Количество уточняется");
+const savedRequests = "Показаны заявки из последней выгрузки.";
 
 function PlacementLine({ shop }: { shop: Shop }) {
   if (!shop.placement) return null;
@@ -48,11 +51,15 @@ export default function SalesAttention({ dashboard, platform, store, financeAler
     return () => { active = false; window.clearInterval(timer); };
   }, [dashboard, platform, store]);
   if (dashboard) {
-    const byStore = shops?.map(shop => ({
-      shop,
-      requests: shop.groups.filter(group => !hasNoRequests(group)),
-      clear: shop.groups.filter(hasNoRequests),
-    })) ?? [];
+    const byStore = shops?.map(shop => {
+      const saved = Boolean(error || shop.sync?.stale);
+      return {
+        shop,
+        saved,
+        requests: saved ? shop.groups : shop.groups.filter(group => !hasNoRequests(group)),
+        clear: saved ? [] : shop.groups.filter(hasNoRequests),
+      };
+    }) ?? [];
     const alerts = byStore.filter(({ shop, requests }) => requests.length || shop.error || shop.sync?.stale || shop.missingCosts || shop.belowMinimum ||
       (shop.placement && (shop.placement.amount !== 0 || shop.placement.detail)) ||
       (shop.pickup && (shop.pickup.count !== 0 || shop.pickup.partial)));
@@ -61,15 +68,15 @@ export default function SalesAttention({ dashboard, platform, store, financeAler
       <h2 className="attention-heading"><CircleAlert size={20} aria-hidden="true" />Требует внимания</h2>
       {error && <p className="card-sub" role="status">{error}</p>}
       {!shops && !error && <p className="card-sub" role="status">Проверяем заявки магазинов…</p>}
-      {shops && !alerts.length && !financeAlerts.length && <p className="card-sub">По доступным данным срочных действий нет.</p>}
+      {shops && !error && !alerts.length && !financeAlerts.length && <p className="card-sub">По доступным данным срочных действий нет.</p>}
       {financeAlerts.map(item => <div className="attention-line" key={item.id}>
         <Link href={item.href}>{item.name} · расходы выше выручки →</Link>
         <span>{money(item.amount)} · {item.period}</span>
       </div>)}
-      {alerts.map(({ shop, requests }) => <div className="attention-shop" key={shop.id}>
+      {alerts.map(({ shop, requests, saved }) => <div className="attention-shop" key={shop.id}>
         <h3>{shopName(shop)}</h3>
         {shop.error && <p className="card-sub">{shop.error}</p>}
-        {shop.sync?.stale && <p className="card-sub">Заявки обновляются.</p>}
+        {saved && requests.some(group => !group.error) && <p className="card-sub">{savedRequests}</p>}
         {!!shop.missingCosts && <div className="attention-line">
           <Link href={"/products/minimum?tab=upload&scope=" + (shop.marketplace === "wildberries" ? "wb" : "ozon")}>Укажите себестоимость товаров →</Link>
           <span>Без себестоимости · {shop.missingCosts}</span>
@@ -83,7 +90,7 @@ export default function SalesAttention({ dashboard, platform, store, financeAler
           <span>{shop.pickup.count === null ? shop.pickup.detail : shop.pickup.partial ? `В последней доступной выгрузке · ${shop.pickup.count}` : shop.pickup.count}</span>
         </div>}
         {requests.map(group => <div className="attention-line" key={group.kind}>
-          <span>{title(group.kind)} · {group.error ? "Нет данных" : group.total ?? (group.items.length ? `Показано ${group.items.length}` : "Уточняем количество")}</span>
+          <span>{title(group.kind)} · {requestCount(group)}</span>
           {group.error && <span className="card-sub">{group.error}</span>}
           {group.items.length > 0 && <Link href={"/sales?" + new URLSearchParams({ platform: shop.marketplace, store: String(shop.id), block: "sales-attention" })}>Открыть заявки →</Link>}
         </div>)}
@@ -106,15 +113,15 @@ export default function SalesAttention({ dashboard, platform, store, financeAler
     {shops?.map(shop => <div key={shop.id}>
       <h3>{shopName(shop)}</h3>
       {shop.error && <p className="card-sub">{shop.error}</p>}
-      {shop.sync?.stale && <p className="card-sub">Заявки обновляются.</p>}
+      {(error || shop.sync?.stale) && shop.groups.some(group => !group.error) && <p className="card-sub">{savedRequests}</p>}
       {shop.groups.map(group => <div className="section-data-action" key={group.kind}>
-        <p>{title(group.kind)} · {group.error ? "Нет данных" : group.total ?? `Показано ${group.items.length}`}</p>
+        <p>{title(group.kind)} · {requestCount(group)}</p>
         {group.error && <p className="card-sub">{group.error}</p>}
         {group.items.length > 0 && <SortableTable label={title(group.kind)} rows={group.items} rowKey={item => item.id}
           columns={[
             { key: "date", title: "Дата", value: item => item.date, render: item => item.date.slice(0, 10) },
             { key: "article", title: shop.marketplace === "ozon" ? "Отправление" : "Артикул ВБ", value: item => item.article },
-            { key: "name", title: "Сведения", value: item => item.name, render: item => item.name || "Нет данных" },
+            { key: "name", title: "Сведения", value: item => item.name, render: item => item.name || "Площадка не указала" },
           ]} />}
       </div>)}
     </div>)}
