@@ -261,12 +261,18 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
     return <li key={cardKey(card)} className="catalog-store-card">
       <CatalogPhoto image={card.image} />
       <span>{platformName(location.marketplace)} · {location.name}</span>
-      <span>{card.sellerSku} {card.manual && <small>Связь задана вручную</small>}</span>
+      <span>Артикул продавца · {card.sellerSku} {card.manual && <small>Связь задана вручную</small>}</span>
+      <small>{card.archived ? location.marketplace === 'ozon' ? 'В архиве Ozon' : 'В корзине ВБ' : 'Есть в каталоге площадки'}
+        {card.visibilityChangedAt && card.archived ? ' · изменено ' + date.format(new Date(card.visibilityChangedAt))
+          : card.catalogUpdatedAt ? ' · проверено ' + date.format(new Date(card.catalogUpdatedAt)) : ''}</small>
       {location.marketplace === "ozon" && <small>{codes.length ? "Штрихкоды Ozon · " + codes.join(" · ") : "Ozon пока не передал штрихкод"}</small>}
       {withStock && <span>Доступно {card.availableStock == null ? "—" : card.availableStock + " шт."}{card.stockPartial && card.availableStock != null && " · по доступным складам"}</span>}
       {url && <a href={url} target="_blank" rel="noopener noreferrer">Открыть на витрине ↗</a>}
       {!card.archived && <Link className="btn btn-outline btn-sm" href={"/products/barcodes?" +
         new URLSearchParams({ store: String(card.storeId), sku: card.sellerSku })}>Штрихкоды и этикетки</Link>}
+      {location.marketplace === 'ozon' && <Link className="btn btn-outline btn-sm" href={'/products/documents?' + new URLSearchParams({
+        store: String(card.storeId), article: card.sellerSku,
+      })}>Документы магазина</Link>}
       {data?.canEdit && !card.archived && /^[1-9]\d{0,15}$/.test(card.externalId) &&
         <Link className="btn btn-outline btn-sm" href={"/products/photo-tests?" + new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId })}>Сравнить два фото</Link>}
       {data?.canEdit && <button type="button" className="btn btn-outline btn-sm" onClick={() => { setInteractionError(""); setEdit({ card, type: "link", value: card.productId ?? "" }); }}>

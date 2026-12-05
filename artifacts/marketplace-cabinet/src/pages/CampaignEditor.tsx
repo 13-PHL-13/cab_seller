@@ -22,7 +22,7 @@ const actions = {
   stop: "Завершить кампанию",
 } as const;
 export type CampaignAction = keyof typeof actions;
-const placementLabels = { search: "Поиск", recommendations: "Рекомендации", combined: "Единая ставка" };
+const placementLabels: Record<string, string> = { search: "Поиск", recommendations: "Рекомендации", combined: "Единая ставка" };
 
 type EditorProps = {
   shop: { id: number; name: string; marketplace: string }; campaign?: EditableCampaign;
@@ -120,6 +120,7 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline }: 
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Result>();
   const [error, setError] = useState("");
+  const [review, setReview] = useState<{ body: Record<string, unknown>; label: string; products: number; amount?: string }>();
   const actionLabel = command === "create" ? "Создать кампанию" : command === "budget" && wb ? "Пополнить бюджет" : actions[command];
   const products = command === "add" || command === "remove" || command === "bid" || (command === "create" && wb);
   const placements = wb && (command === "create" || command === "placements");
@@ -132,7 +133,8 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline }: 
       : topPosition ? "Позиция в поиске"
         : command === "bid" ? "Ставка, ₽" : wb ? "Сумма пополнения, ₽"
           : campaign?.budgetMode === "daily" ? "Дневной бюджет, ₽" : "Недельный бюджет, ₽";
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  const chooseProducts = (ids: string[]) => { setSelected(ids); setReview(undefined); };
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || (result && !result.accepted)) return;
     const form = new FormData(event.currentTarget);
@@ -141,24 +143,33 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline }: 
     if (products && !productIds.length) { setError("Выберите хотя бы один товар."); return; }
     if (placements && !form.getAll("zones").length) { setError("Выберите место показов."); return; }
     if (command === "dates" && !form.get("from") && !form.get("to")) { setError("Укажите новую дату начала или окончания."); return; }
-    const amount = form.get("amount");
-    const details = [campaign?.name ?? form.get("title"), amount ? amountLabel + " — " + amount : "", products ? `Товаров: ${productIds.length}` : ""].filter(Boolean);
-    if (!window.confirm(`${actionLabel}\n${shop.name}\n${details.join("\n")}`)) return;
+    const amount = String(form.get("amount") ?? "");
+    setError("");
+    setReview({
+      body: { ...Object.fromEntries(form), productIds, placements: form.getAll("zones"), command, campaignId: campaign?.id, confirmed: true },
+      label: campaign?.name ?? String(form.get("title") ?? ""),
+      products: productIds.length,
+      ...(amount ? { amount } : {}),
+    });
+  }
+  async function send() {
+    if (!review || busy) return;
     setBusy(true);
     setError("");
     setResult(undefined);
     try {
       const next = await workspaceRequest<Result>("/api/marketplace/promotion/campaign-command?" + new URLSearchParams({ storeId: String(shop.id) }), {
         method: "POST",
-        body: JSON.stringify({ ...Object.fromEntries(form), productIds, placements: form.getAll("zones"), command, campaignId: campaign?.id, confirmed: true }),
+        body: JSON.stringify(review.body),
       });
       setResult(next);
+      setReview(undefined);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Проверьте кампанию в кабинете площадки.");
     } finally { setBusy(false); }
   }
 
-  return <form className="form-grid campaign-edit-form" onSubmit={submit}>
+  return <form className="form-grid campaign-edit-form" onSubmit={submit} onChange={() => setReview(undefined)}>
       {campaign && !inline && <h4>{actionLabel}</h4>}
       {(command === "create" || command === "rename") && <label>Название <input name="title" maxLength={100} defaultValue={campaign?.name} required /></label>}
       {command === "create" && wb && <label>Оплата <select name="payment"><option value="cpc">За клик</option><option value="cpm">За показы</option></select></label>}
@@ -177,9 +188,9 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline }: 
         <label><input type="checkbox" name="zones" value="search" defaultChecked={campaign?.placements?.includes("search") ?? true} /> Поиск</label>
         <label><input type="checkbox" name="zones" value="recommendations" defaultChecked={campaign?.placements?.includes("recommendations") ?? false} /> Рекомендации</label>
       </fieldset>}
-      {command === "add" && campaign && <CampaignPicker shop={shop} campaign={campaign} selected={selected} onSelect={setSelected} />}
+      {command === "add" && campaign && <CampaignPicker shop={shop} campaign={campaign} selected={selected} onSelect={chooseProducts} />}
       {command === "create" && wb && <>
-        <CampaignPicker shop={shop} selected={selected} onSelect={setSelected} />
+        <CampaignPicker shop={shop} selected={selected} onSelect={chooseProducts} />
         <details><summary>Указать артикулы ВБ вручную</summary><label>Артикулы ВБ (nmID)
           <textarea name="products" placeholder="Через пробел или с новой строки" rows={3} />
         </label></details>
@@ -209,7 +220,24 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline }: 
       {command === "add" && targetDrr && <label>{amountLabel} <input name="amount" inputMode="decimal" placeholder="По умолчанию у площадки" /></label>}
       {error && <p role="alert" className="info-banner">{error}</p>}
       {result && <p role="status">{result.message}</p>}
-      <button type="submit" className="btn btn-primary" disabled={busy || Boolean(result)}>{busy ? "Ждём ответ площадки…" : inline && !["start", "pause", "stop", "add", "remove"].includes(command) ? "Сохранить" : actionLabel}</button>
+      {review ? <section className="section-data-action" aria-label="Что отправим площадке">
+        <h4>{actionLabel} · {shop.name}</h4>
+        {review.label && <p>{review.label}</p>}
+        {review.amount && <p>{amountLabel} · {review.amount}</p>}
+        {review.products > 0 && <p>Товаров · {review.products}</p>}
+        {Array.isArray(review.body.placements) && review.body.placements.length > 0 &&
+          <p>Места показов · {review.body.placements.map(key => placementLabels[String(key)] ?? String(key)).join(' · ')}</p>}
+        {command === "dates" && <p>{[review.body.from, review.body.to].filter(Boolean).map(String).join(' — ')}</p>}
+        {command === "create" && !wb && <p className="card-sub">После создания откройте кампанию и добавьте товары.</p>}
+        <div className="header-actions">
+          <button type="button" disabled={busy} className="btn btn-outline" onClick={() => setReview(undefined)}>Вернуться к настройкам</button>
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void send()}>
+            {busy ? "Ждём ответ площадки…" : "Подтвердить и отправить"}
+          </button>
+        </div>
+      </section> : <button type="submit" className="btn btn-primary" disabled={busy || Boolean(result)}>
+        {inline && !["start", "pause", "stop", "add", "remove"].includes(command) ? "Проверить изменения" : actionLabel}
+      </button>}
       {result?.accepted && result.campaignId && onCreated && <button type="button" className="btn btn-outline" onClick={() => onCreated(result.campaignId!)}>Открыть созданную кампанию</button>}
       {result && (campaign || result.campaignId === null) && <button type="button" className="btn btn-outline" onClick={() => setResult(undefined)}>Подготовить новое действие</button>}
     </form>;

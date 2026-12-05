@@ -833,6 +833,7 @@ router.get("/cogs/store-catalog", async (req, res): Promise<void> => {
       l.item->>'productName' AS "cardName",l.item->'images'->>0 AS image,l.item->>'marketplaceData' AS "marketplaceData",
       (l.item->>'marketplaceData')::jsonb->>'ozonSku' AS "ozonSku",
       COALESCE((l.item->>'archived')::boolean,false) AS archived,
+      l.updated_at AS "catalogUpdatedAt",l.visibility_changed_at AS "visibilityChangedAt",
       CASE WHEN $3 THEN l.item->>'price' END AS "sellerPrice",
       CASE WHEN $3 THEN m.minimum_price::text END AS "minimumPrice",
       CASE WHEN $3 THEN h.prices END AS history

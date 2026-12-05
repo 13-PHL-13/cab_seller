@@ -447,15 +447,26 @@ export default function Finance() {
         {!!readiness?.length && <section className="finance-rows">
           <h3>Готовность расчёта по магазинам</h3>
           {readiness.map(({ shop, result: storeResult, hasMissingSource }) => {
-            const total = calendarDays(data.current.from, data.current.to).length;
+            const calendar = calendarDays(data.current.from, data.current.to);
+            const covered = new Set(shop.current.days.filter(day => day.revenue != null && day.expenses != null).map(day => day.date));
+            const missing = calendar.filter(day => !covered.has(day));
+            const missingSkus = [...new Set(shop.current.days.flatMap(day => day.missingCost.map(item => item.sku)).filter(Boolean))];
             const scope = new URLSearchParams({ store: String(shop.id), tab: "upload" });
             return <div className="section-data-action" key={shop.id}>
               <strong>{shopName(shop)}</strong>
-              <p className="card-sub">Сопоставимые начисления · {storeResult.days} из {total} дн.</p>
+              <p className="card-sub">Сопоставимые начисления · {storeResult.days} из {calendar.length} дн.</p>
               {shop.current.sync?.updatedAt && <p className="card-sub">
                 Последняя выгрузка · {new Date(shop.current.sync.updatedAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} МСК
               </p>}
               {shop.current.detail && <p className="card-sub">{shop.current.detail}</p>}
+              {!!missing.length && <details>
+                <summary>Даты без полной выгрузки · {missing.length}</summary>
+                <p className="card-sub">{missing.map(dateLabel).join(' · ')}</p>
+              </details>}
+              {!!missingSkus.length && <details>
+                <summary>Артикулы без себестоимости · {missingSkus.length}</summary>
+                <p className="card-sub">{missingSkus.join(' · ')}</p>
+              </details>}
               {!storeResult.complete || hasMissingSource ? <Link className="btn btn-card-action" href={details('finance-accruals', String(shop.id))}>
                 Проверить начисления магазина →
               </Link> : null}

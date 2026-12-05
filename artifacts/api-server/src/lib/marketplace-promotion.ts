@@ -37,6 +37,7 @@ export function savedPromotionDays(
 }
 export type ActionProduct = {
   id: string; inAction: boolean; price: number | null; limit: number | null;
+  currentPrice?: number | null; recommendedStock?: number | null; quarantined?: boolean;
   stock?: number | null; minStock?: number | null; boost?: number | null; minBoost?: number | null; maxBoost?: number | null;
   addMode?: string; minElastic?: number | null; maxElastic?: number | null;
 };
@@ -542,6 +543,8 @@ async function actionProductsPage(marketplace: 'ozon' | 'wildberries', credentia
         const id = text(item.id ?? item.product_id);
         if (id) products.push({
           id, inAction, price: ozonMoney(item.action_price), limit: ozonMoney(item.max_action_price),
+          currentPrice: ozonMoney(item.price), recommendedStock: number(item.recommended_stock),
+          ...(typeof item.is_quarantined === 'boolean' && { quarantined: item.is_quarantined }),
           boost: number(item.current_boost), minBoost: number(item.min_boost), maxBoost: number(item.max_boost),
           addMode: text(item.add_mode),
           minElastic: ozonMoney(item.price_min_elastic), maxElastic: ozonMoney(item.price_max_elastic),

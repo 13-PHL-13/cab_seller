@@ -38,6 +38,7 @@ type ActionDetail = {
 };
 type ActionProduct = {
   id: string; name: string | null; sku: string | null; inAction: boolean; price: number | null; limit: number | null; minimum: string | null;
+  currentPrice?: number | null; recommendedStock?: number | null; quarantined?: boolean;
   placementAmount?: number | null; boost?: number | null; minBoost?: number | null; maxBoost?: number | null;
   stock?: number | null; minStock?: number | null; commands?: Array<"price" | "add" | "remove">;
   addMode?: string; minElastic?: number | null; maxElastic?: number | null;
@@ -711,7 +712,7 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
     return () => { active = false; window.clearTimeout(timer); };
   }, [shopId, basePath, period, refreshKey]);
   if (error) return <p role="alert">{error}</p>;
-  if (!details || details.nextAttemptAt) return <p role="status">Товары акции загружаются в фоне.</p>;
+  if (!details || (details.nextAttemptAt && !details.products.length)) return <p role="status">Товары акции загружаются в фоне.</p>;
   const products = [...details.products].sort((a, b) => (b.placementAmount ?? 0) - (a.placementAmount ?? 0));
   const canManage = products.some(product => product.commands?.some(command => command !== "add"));
   const candidates = products.filter(product => !product.inAction && product.commands?.includes("add"));
@@ -720,7 +721,7 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
   const canBatch = !details.voucher && candidates.length > 1;
   const showBoost = !wb && products.some(product => product.boost != null || product.minBoost != null || product.maxBoost != null);
   return <>
-    {details.sync?.stale && <p role="status" className="card-sub">Показан сохранённый список. Действия появятся после обновления.</p>}
+    {(details.sync?.stale || details.nextAttemptAt) && <p role="status" className="card-sub">Показан сохранённый список. Действия появятся после обновления.</p>}
     {wb && products.length > 0 && <p className="card-sub">Календарь ВБ принимает добавление товаров по условиям акции. Цену продавца можно менять в разделе «Цены».</p>}
     {details.errors.map(item => <p className="card-sub" key={String(item.inAction)}>{item.inAction === undefined ? "" : item.inAction ? "Участвуют · " : "Можно добавить · "}{item.detail}</p>)}
     {candidates.length > 0 && <button className="btn btn-card-action" type="button" onClick={() => {
@@ -753,12 +754,17 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
         { key: "sku", title: "Артикул", value: product => product.sku },
         { key: "participation", title: "Участие", value: product => product.inAction ? "Участвует" : "Можно добавить",
           render: product => <>{product.inAction ? "Участвует" : "Можно добавить"}
+            {product.quarantined && <p className="card-sub">Ozon указал карантин товара</p>}
             {/AUTO/i.test(product.addMode ?? "") && <p className="card-sub">{product.inAction ? "Автодобавлен" : "Автодобавление"}</p>}</> },
         { key: "otherActions", title: "Другие акции", value: product => product.otherActions?.map(action => action.name).join(", "),
           render: product => product.otherActions?.length ? <ul className="action-product-links">{product.otherActions.map(action => <li key={action.id}>
             <Link href={promotionLink("/promotion/actions/" + shop.id + "/" + action.id, period === "previous" ? "previous" : "current")}>{action.name}</Link>
           </li>)}</ul> : details.otherActionsComplete ? "Нет участия" : details.otherActionsWaiting ? "Участие уточняется" : "Данные неполные" },
         ...(finance ? [
+          ...(!wb && products.some(product => product.currentPrice != null) ? [{
+            key: "current", title: "Текущая цена Ozon", value: (product: ActionProduct) => product.currentPrice, numeric: true,
+            render: (product: ActionProduct) => money(product.currentPrice ?? null),
+          }] : []),
           { key: "price", title: wb ? "Цена по акции" : "Предельная цена Ozon", value: (product: ActionProduct) => product.price, numeric: true,
             render: (product: ActionProduct) => money(product.price && product.price > 0 ? product.price : null) },
           { key: "limit", title: "Порог акции", value: (product: ActionProduct) => product.limit, numeric: true,
@@ -773,6 +779,12 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
                 </p>}</>;
             } },
         ] : []),
+        ...(!wb && products.some(product => product.stock != null || product.minStock != null || product.recommendedStock != null) ? [{
+          key: "stock", title: "Остаток для акции", value: (product: ActionProduct) => product.stock, numeric: true,
+          render: (product: ActionProduct) => <>{product.stock == null ? '—' : quantity(product.stock) + ' шт.'}
+            {product.minStock != null && <p className="card-sub">Минимум · {quantity(product.minStock)} шт.</p>}
+            {product.recommendedStock != null && <p className="card-sub">Рекомендация Ozon · {quantity(product.recommendedStock)} шт.</p>}</>,
+        }] : []),
         ...(showBoost ? [{ key: "boost", title: "Бустинг Ozon", value: (product: ActionProduct) => product.boost, numeric: true,
           render: (product: ActionProduct) => <>{product.boost == null ? "—" : quantity(product.boost) + "%"}
             {product.minBoost != null && product.maxBoost != null && <small className="card-sub"> · {quantity(product.minBoost)}–{quantity(product.maxBoost)}%</small>}

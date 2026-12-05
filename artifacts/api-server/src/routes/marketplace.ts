@@ -2054,6 +2054,7 @@ router.get('/marketplace/promotion/actions/:actionId', async (req, res): Promise
     res.json({ ...result, voucher, otherActionsComplete, otherActionsWaiting, products: result.products.map(product => {
       const card = catalog.get(product.id);
       return { ...product, price: canSeeFinance ? product.price : null, limit: canSeeFinance ? product.limit : null,
+        currentPrice: canSeeFinance ? product.currentPrice : null,
         minElastic: canSeeFinance ? product.minElastic : null, maxElastic: canSeeFinance ? product.maxElastic : null,
         name: card?.name ?? null, sku: card?.sku ?? null, minimum: card?.minimum ?? null, placementAmount: paid.get(product.id) ?? null,
         otherActions: otherByProduct.get(product.id) ?? [],
