@@ -36,6 +36,7 @@ export default function OzonPlacement({ storeId }: { storeId: string }) {
   const reportStatus = report?.nextAttemptAt
     ? report.status?.split(/Следующая попытка\s*:?/i)[0].trim() || "Ozon готовит отчёт о размещении."
     : report?.status;
+  const sellerReportLink = <a className="btn btn-card-action" href="https://seller.ozon.ru/app/analytics/fulfillment-reports/products-warehousing-cost" target="_blank" rel="noopener noreferrer">Открыть стоимость размещения в Ozon →</a>;
   async function requestFile(mode: "columns" | "products" | "supplies") {
     if (fileLoading) return;
     setFileLoading(true);
@@ -85,7 +86,7 @@ export default function OzonPlacement({ storeId }: { storeId: string }) {
       {report.sync?.updatedAt && <p className="card-sub">Начисления загружены {new Date(report.sync.updatedAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} МСК{report.sync.stale ? " · обновляются" : ""}</p>}
       {report.stockAt && <p className="card-sub">Остатки FBO на {new Date(report.stockAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} МСК{report.stockPartial ? " · по доступным данным" : ""}</p>}
       <p className="card-sub">Начисления взяты из отчёта за выбранный период. Прогноз и дату начала платного размещения можно сверить в Ozon Seller.</p>
-      <a className="btn btn-card-action" href="https://seller.ozon.ru/app/analytics/fulfillment-reports/products-warehousing-cost" target="_blank" rel="noopener noreferrer">Открыть стоимость размещения в Ozon →</a>
+      {sellerReportLink}
       {rows.length ? <SortableTable label="Стоимость размещения по товарам" rows={rows}
         rowKey={row => row.sku || row.sellerSku} initialSort={{ key: "amount", ascending: false }} columns={[
           { key: "name", title: "Товар", value: row => row.name, render: row => row.name || "Название недоступно" },
@@ -98,6 +99,7 @@ export default function OzonPlacement({ storeId }: { storeId: string }) {
     </section>}
     <section className="card">
       <h2>Исходные отчёты Ozon за 30 завершённых дней</h2>
+      {!report?.rows && (result?.error || reportStatus) && sellerReportLink}
       <button className="btn btn-card-action" type="button" disabled={fileLoading} onClick={() => void requestFile("products")}>
         Скачать отчёт по товарам
       </button>
