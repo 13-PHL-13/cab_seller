@@ -44,7 +44,7 @@ export default function PriceEditor({ card, storeName, onClose }: { card: StoreC
         expectedPrice: quote.current, expectedDiscount: quote.discount, requestId: requestId.current,
         allowBelowMinimum: belowAccepted, verifiedInCabinet: verified });
       setQuote({ ...quote, current: result.status === "applied" ? Number(result.requestedPrice) : quote.current, receipt: result });
-      setInput("");
+      if (result.status === "applied" || result.status === "pending") setInput("");
       setVerified(false);
       requestId.current = crypto.randomUUID();
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Проверьте статус перед повтором."); }

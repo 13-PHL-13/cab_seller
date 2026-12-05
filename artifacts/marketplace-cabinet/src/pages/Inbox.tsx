@@ -79,7 +79,7 @@ function Overview({ store }: { store: string }) {
         const value = tab === 'chats' ? shop.chats?.length : shop.unanswered;
         return <div className="inbox-store-count" key={shop.id}>
           <Link href={url(tab, String(shop.id))}>
-            <span>{shop.name}</span><strong>{value ?? (shop.waiting ? 'Загрузка' : 'Нет данных')}</strong>
+            <span>ВБ · {shop.name}</span><strong>{value ?? (shop.waiting ? 'Загрузка' : 'Нет данных')}</strong>
           </Link>
           <Status shop={shop} />
         </div>;

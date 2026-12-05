@@ -45,7 +45,7 @@ function TeamOverview({ workspace, canManage, storeOptions, companyName, self, p
     {items.map(([href, title, Icon], index) => <section className="card team-overview-card" id={href.slice(1)} key={href}>
       <h2><Icon size={19} aria-hidden="true" />{title}</h2>
       {summaries[index] && <p className="card-sub">{summaries[index]}</p>}
-      <Link className="btn btn-card-action" aria-label={title + " · Подробнее"} href={"/team?section=" + destinations[index]}>Подробнее →</Link>
+      <Link className="btn btn-card-action" href={"/team?section=" + destinations[index]}>Открыть «{title}» →</Link>
     </section>)}
   </div>;
 }

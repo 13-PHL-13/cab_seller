@@ -26,9 +26,19 @@ type Shop = {
 type Row = Line & { shop: Shop };
 type Result = { finance: boolean; shops: Shop[] };
 type Summary = { key: string; name: string; sku: string; units: number; amount: number | null; rows: Row[] };
+const selectedStore = (params: URLSearchParams) => params.get('store') ?? localStorage.getItem('navigator-active-store-id') ?? '';
 const platformLabel = (value: string) => value === "ozon" ? "Ozon" : "ВБ";
 const shopLabel = (shop: Shop) => platformLabel(shop.marketplace) + " · " + shop.name;
 const productKey = (row: Row) => row.productId ?? row.shop.id + ":" + (row.sku || row.id);
+
+function useProductSearch() {
+  const [location, navigate] = useLocation();
+  const params = new URLSearchParams(useSearch());
+  return [params.get('q') ?? '', (value: string) => {
+    if (value) params.set('q', value); else params.delete('q');
+    navigate(location + (params.size ? '?' + params : '') + window.location.hash, { replace: true });
+  }] as const;
+}
 
 function useOrders({ from, to, platform, store }: Filters, enabled = true) {
   const query = new URLSearchParams({ from, to, marketplace: platform, ...(store ? { storeId: store } : {}) }).toString();
@@ -266,7 +276,7 @@ const orderView = [
 
 function OrdersTable({ items, finance, preview }: { items: Row[]; finance: boolean; preview?: boolean }) {
   const [status, setStatus] = useState<(typeof orderView)[number]["id"]>("all");
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useProductSearch();
   const [limit, setLimit] = useState(50);
   const filtered = items.filter(row => (status === "all" ? row.category !== "return"
     : status === "active" ? activeOrderStatuses.has(row.status)
@@ -282,7 +292,7 @@ function OrdersTable({ items, finance, preview }: { items: Row[]; finance: boole
       <input className="input" aria-label="Поиск по заказу или товару" placeholder="Номер заказа, артикул или товар" value={query} onChange={event => { setQuery(event.target.value); setLimit(50); }} />
     </div>}
     {filtered.length ? <>
-      <SortableTable label="Все заказы" rows={filtered} limit={preview ? 5 : limit}
+      <SortableTable label="Все заказы" rows={filtered} limit={preview ? 5 : limit} sticky={!preview}
         rowKey={row => row.shop.id + ":" + row.source + ":" + row.id} columns={[
           { key: "date", title: "Дата", value: row => row.date },
           { key: "shop", title: "Магазин", value: row => shopLabel(row.shop),
@@ -460,7 +470,7 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
   const [hide, setHide] = useState(false);
   const [defaultPeriod, setDefaultPeriod] = useState(period);
   const [mode, setMode] = useState(initialMode === "ABC" || initialMode === "XYZ" ? initialMode : "ABC/XYZ");
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useProductSearch();
   const [classFilter, setClassFilter] = useState(() => new URLSearchParams(window.location.search).get("class") ?? "");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const from = new Date(Date.parse(filters.to) - (period - 1) * 86400_000).toISOString().slice(0, 10);
@@ -544,6 +554,7 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
     showXyz ? ["AX", "AY", "AZ", "BX", "BY", "BZ", "CX", "CY", "CZ"] : ["A", "B", "C"];
   return <section className="card" id="sales-abc-xyz">
     {full ? <h1>ABC/XYZ-анализ</h1> : <h2>ABC/XYZ-анализ</h2>}
+      <p className="card-sub">ABC показывает вклад по количеству заказов. XYZ показывает устойчивость спроса. Например, AZ — высокий вклад при нерегулярном спросе.</p>
       <div className="header-actions">
         <select className="select" aria-label="Период ABC и XYZ" value={period} onChange={event => {
           setPeriod(Number(event.target.value));
@@ -590,7 +601,7 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
       {full && ranked.length > 0 && <>
         <p className="card-sub">ABC показывает вклад товара в заказанное количество. XYZ оценивает стабильность заказов по полным неделям.</p>
         <label>Найти товар <input className="select" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название или артикул" /></label>
-        {filtered.length ? <SortableTable label="Таблица ABC/XYZ" rows={filtered} columns={columns} rowKey={item => item.key}
+        {filtered.length ? <SortableTable label="Таблица ABC/XYZ" rows={filtered} columns={columns} rowKey={item => item.key} sticky="product"
           initialSort={{ key: "position", ascending: true }} expanded={item => expanded.has(item.key) && breakdown(item.key)} />
           : <p>Товары по этому запросу не найдены.</p>}
       </>}
@@ -662,7 +673,7 @@ export function SalesProductPage() {
   if (!from || !to || !valid(from) || !valid(to) || from > to) {
     return <div className="card"><h1>Продажи по всем товарам</h1><Link href="/sales">Выбрать период в продажах →</Link></div>;
   }
-  return <FullProductTable filters={{ from, to, platform: params.get("platform") ?? "all", store: params.get("store") ?? "" }} />;
+  return <FullProductTable filters={{ from, to, platform: params.get("platform") ?? "all", store: selectedStore(params) }} />;
 }
 
 export function SalesAbcXyzPage() {
@@ -670,7 +681,7 @@ export function SalesAbcXyzPage() {
   const [, navigate] = useLocation();
   const [stores, setStores] = useState<MarketplaceStore[]>([]);
   const platform = params.get("platform") ?? "all";
-  const store = params.get("store") ?? "";
+  const store = selectedStore(params);
   useEffect(() => {
     let active = true;
     void getMarketplaceStores().then(result => { if (active) setStores(result.stores); }).catch(() => undefined);
@@ -717,7 +728,7 @@ export function SalesReportPage({ name }: { name: string }) {
     return <section className="card"><h1>Продажи</h1><Link className="btn btn-card-action" href="/sales">Выбрать период и отчёт →</Link></section>;
   }
   return <SalesDetails detail={name as SalesReport} from={from} to={to}
-    platform={params.get("platform") ?? "all"} store={params.get("store") ?? ""} period={params.get("period") ?? "current"} />;
+    platform={params.get("platform") ?? "all"} store={selectedStore(params)} period={params.get("period") ?? "current"} />;
 }
 
 export default function SalesDetails({ period = "current", detail, ...filters }: Filters & { period?: string; detail?: SalesReport }) {
@@ -744,7 +755,7 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
         rows: item.rows,
         title: item.name,
       }))} />}
-      <Link className="btn btn-card-action" href={"/sales/products?" + new URLSearchParams({ ...filters, period })}>Подробнее →</Link>
+      <Link className="btn btn-card-action" href={"/sales/products?" + new URLSearchParams({ ...filters, period })}>Открыть продажи по товарам →</Link>
     </section>
     <section className="card" id="sales-products">
       <h2>Продажи по товарам</h2>
@@ -760,22 +771,22 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
     {(!detail || detail === "returns") && <section className="card" id="returns">{!detail && <h2>{salesReports.returns}</h2>}
       <p className="card-sub">{filters.from} — {filters.to} · {calendarDays(filters.from, filters.to).length} дн.</p>
       {all.some(row => row.category !== "order") ? <Reasons items={all} preview={!detail} /> : <p className="card-sub">Доступных записей за выбранный период нет.</p>}
-      {!detail && <Link className="btn btn-card-action" href={reportLink("returns")}>Подробнее →</Link>}
+      {!detail && <Link className="btn btn-card-action" href={reportLink("returns")}>Открыть отчёт по возвратам и отменам →</Link>}
     </section>}
     {!detail && <AbcXyz filters={filters} salesPeriod={period} />}
     {(!detail || detail === "geography") && <section className="card" id="sales-geography">
       {!detail && <h2>{salesReports.geography}</h2>}
       <Geography items={orders} period={chartPeriod} shops={value?.shops ?? []} />
-      {!detail && <Link className="btn btn-card-action" href={reportLink("geography")}>Подробнее →</Link>}
+      {!detail && <Link className="btn btn-card-action" href={reportLink("geography")}>Открыть географию продаж →</Link>}
     </section>}
     {(!detail || detail === "delivery") && <section className="card" id="sales-delivery">{!detail && <h2>{salesReports.delivery}</h2>}
       {!detail ? <p className="card-sub">Доставка покупателям и самовывоз по данным магазинов</p> : filters.platform === "ozon" ? <p className="card-sub">Забор отправлений курьером Ozon доступен в разделе «Склады и фулфилмент».</p>
         : <SellerDeliveryReports store={filters.store} />}
-      {!detail && <Link className="btn btn-card-action" href={reportLink("delivery")}>Подробнее →</Link>}
+      {!detail && <Link className="btn btn-card-action" href={reportLink("delivery")}>Открыть отчёт о доставке →</Link>}
     </section>}
     {(!detail || detail === "orders") && <section className="card" id="all-orders">{!detail && <h2>{salesReports.orders}</h2>}
       <OrdersTable items={all} finance={Boolean(value?.finance)} preview={!detail} />
-      {!detail && <Link className="btn btn-card-action" href={reportLink("orders")}>Подробнее →</Link>}
+      {!detail && <Link className="btn btn-card-action" href={reportLink("orders")}>Открыть все заказы →</Link>}
     </section>}
   </div>;
 }

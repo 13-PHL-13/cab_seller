@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import MarketplaceActivity, { type MarketplaceActivityEvent } from "./MarketplaceActivity";
+import { campaignEarlyMinutes, campaignScheduleTiming } from "../../../api-server/src/lib/campaign-schedule-timing";
 import "./wb-tools.css";
 
 type Plan = { from?: string; to?: string; schedule?: number[] | null; hours?: number[]; updatedAt?: string | null;
@@ -47,6 +48,11 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
   const earlyMinutes = earlyDraft ?? plan?.earlyMinutes ?? (plan?.earlyStart ? 15 : 0);
   const exampleStart = startChoices.find(choice => choice.minutes === earlyMinutes)?.example ?? "08:00";
   const selectedSet = new Set(selected);
+  const nextSchedule = campaignScheduleTiming(selected, campaignEarlyMinutes(earlyMinutes) ?? 0);
+  const nextWindow = nextSchedule.scheduled ? nextSchedule
+    : campaignScheduleTiming(selected, campaignEarlyMinutes(earlyMinutes) ?? 0, nextSchedule.nextAt);
+  const nextStart = nextSchedule.scheduled ? nextWindow.since : nextSchedule.nextAt;
+  const lastConfirmation = plan?.history?.find(event => event.kind === "campaign-state");
   const toggleSlots = (slots: number[]) => {
     const next = new Set(selectedSet);
     const remove = slots.every(slot => next.has(slot));
@@ -69,7 +75,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
       setDraft(undefined);
       setAutoDraft(undefined);
       setEarlyDraft(undefined);
-      setFeedback(result.enabled ? "Расписание сохранено. Показы по времени включены." :
+      setFeedback(result.enabled ? "Расписание сохранено. Автоуправление включено. Фактическое состояние кампании появится после сверки с площадкой." :
         "Расписание сохранено. Автоуправление выключено.");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не удалось сохранить расписание.");
@@ -136,6 +142,13 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
           </button>;
         }}
       </HeatGrid>
+      {!!selected.length && <div className="campaign-schedule-status" aria-label="Расчёт расписания">
+        <strong>{enabled ? "Ближайший интервал по расписанию" : "Предпросмотр. Автоуправление выключено"}</strong>
+        {selected.length === 168 ? <span>Показы все часы недели, без запланированной паузы.</span>
+          : nextStart !== null && <span>{nextSchedule.scheduled ? "Текущий интервал с " : "Ближайший запуск "}
+            {moscowDateTime.format(nextStart)} · пауза {moscowDateTime.format(nextWindow.nextAt)} МСК</span>}
+      </div>}
+      {lastConfirmation && <p className="card-sub">Последнее подтверждённое состояние площадки · {moscowDateTime.format(new Date(lastConfirmation.at))} МСК. Подробности в журнале кампании.</p>}
       {feedback && <p className="campaign-schedule-feedback" role="status">{feedback}</p>}
       <div className="header-actions">
         {plan.editable && <button type="button" className="btn btn-primary" onClick={() => void save()}

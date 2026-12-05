@@ -15,9 +15,10 @@ type Test = {
   report: ({ a: Metrics; b: Metrics; higher: "a" | "b" | null; mode?: undefined } |
     { a: OrderMetrics; b: OrderMetrics; higher: "a" | "b" | null; mode: "orders" }) | null; samples: Record<string, "a" | "b">;
 };
-type Screen = { tests: Test[]; card: { name: string; sellerSku: string; storeName: string; quantity: number | null; confirmed: boolean; sale: boolean | null } | null;
+type Screen = { tests: Test[]; card: { name: string; sellerSku: string; storeName: string; quantity: number | null; confirmed: boolean; sale: boolean | null; updatedAt?: string | null } | null;
   marketplace?: "ozon" | "wildberries"; editable: boolean; detail?: string };
-type Stock = { id: number; amounts: Record<string, number | null>; confirmed: boolean; saleChecked: boolean; inSale?: Record<string, number | null>; detail?: string };
+type Stock = { id: number; amounts: Record<string, number | null>; confirmed: boolean; saleChecked: boolean; inSale?: Record<string, number | null>;
+  updatedAt?: string | null; saleUpdatedAt?: string | null; detail?: string };
 type Action = "stop" | "apply" | "restore" | "close";
 const path = "/api/marketplace/wb-photo-tests";
 const status: Record<string, string> = { queued: "Ожидает запуска", running: "Идёт тест", restoring: "Возвращаем исходное фото",
@@ -26,6 +27,7 @@ const actionLabels: Record<Action, string> = { stop: "Остановить и в
   restore: "Вернуть исходное фото", close: "Завершить после ручной проверки" };
 const label = { a: "Фото А", b: "Фото Б", original: "Исходное фото" };
 const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+const moscowTime = new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short", timeZone: "Europe/Moscow" });
 
 function PhotoTestPicker() {
   const [catalog, setCatalog] = useState<StoreCatalog>();
@@ -64,8 +66,10 @@ function PhotoTestPicker() {
       ozon && stock?.saleChecked && !Object.hasOwn(stock.inSale ?? {}, "offer:" + card.sellerSku) ? "Карточка Ozon вне продажи" :
       !confirmed || units === null ? stock?.detail ?? "Остаток пока не подтверждён" :
       ozon && !stock?.saleChecked ? "Проверяем, есть ли товар в продаже" : null;
+    const checkedAt = typeof saleUnits === "number" ? stock?.saleUpdatedAt : stock?.updatedAt;
     return { card, reason, stockLabel: (ozon ? "Ozon FBO" : "ВБ FBW") + " · " + (shop?.name ?? "Магазин") + " · " +
-      (units === null ? "Остаток неизвестен" : number.format(units) + " шт." + (confirmed ? "" : " по последней выгрузке")) };
+      (units === null ? "Остаток неизвестен" : number.format(units) + " шт." + (confirmed ? "" : " по последней выгрузке")) +
+      (checkedAt ? " · выгрузка " + moscowTime.format(new Date(checkedAt)) + " МСК" : "") };
   });
   const products = evaluated.filter(item => item.reason === null);
   const unavailable = evaluated.filter(item => item.reason !== null);
@@ -191,6 +195,7 @@ export default function WbPhotoTests() {
     {cardMode && data?.card && <section className="card">
       <h2>{data.card.name} · {data.card.sellerSku}</h2>
       <p>{platform} · {data.card.storeName} · {data.card.quantity === null ? "Остаток неизвестен" : number.format(data.card.quantity) + " шт. на складах площадки"}{!data.card.confirmed && data.card.quantity !== null && " по последней выгрузке"}</p>
+      {data.card.updatedAt && <p className="card-sub">Данные об остатке получены · {moscowTime.format(new Date(data.card.updatedAt))} МСК</p>}
       <p className="card-sub">Варианты чередуются каждые два дня по Москве. Для сравнения берём полные дни с подтверждённым фото и одинаковыми днями недели.</p>
       {active ? <p>У этой карточки уже идёт тест.</p>
         : data.editable && (data.card.sale && data.card.confirmed && (data.card.quantity ?? 0) > 0 ? <form className="wb-photo-form" onSubmit={submit}>

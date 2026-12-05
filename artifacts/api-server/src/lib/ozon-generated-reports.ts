@@ -100,7 +100,16 @@ export function isOzonReportFile(value: string) {
 
 export async function downloadReport(file: string) {
   if (!isOzonReportFile(file)) throw new Error('Ozon: адрес файла отчёта не распознан.');
-  const response = await fetch(file, { redirect: 'error', signal: AbortSignal.timeout(45_000) });
+  const deferredDownload = (error: unknown) => new SyncDeferred(Date.now() + 60_000, 'network',
+    `Ozon: скачивание отчёта прервалось, ${providerTransportFailure(error)}.`);
+  const response = await fetch(file, { redirect: 'error', signal: AbortSignal.timeout(45_000) }).catch(error => {
+    throw deferredDownload(error);
+  });
+  if (response.status === 429 || response.status >= 500) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new SyncDeferred(retryAtFromHeaders(response.headers, Date.now(), 60_000), 'provider',
+      `Ozon: хранилище отчёта временно недоступно (HTTP ${response.status}).`);
+  }
   if (!response.ok || !response.body) throw new Error('Ozon: отчёт сформирован, но файл недоступен.');
   if (Number(response.headers.get('Content-Length')) > LIMIT) {
     await response.body.cancel();
@@ -110,7 +119,7 @@ export async function downloadReport(file: string) {
   const chunks: Uint8Array[] = [];
   let size = 0;
   while (true) {
-    const { value, done } = await reader.read();
+    const { value, done } = await reader.read().catch(error => { throw deferredDownload(error); });
     if (done) break;
     size += value.length;
     if (size > LIMIT) { await reader.cancel(); throw new Error('Ozon: файл отчёта превышает допустимый размер.'); }
@@ -139,7 +148,12 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
         body: JSON.stringify(body),
       });
     } catch (error) {
-      if (kind !== 'realization-check') throw error;
+      if (kind !== 'realization-check') {
+        const detail = 'Ozon: ' + providerTransportFailure(error) + ' при ' +
+          (path.endsWith('/info') ? 'проверке готовности отчёта.' : 'запросе формирования отчёта.');
+        if (path.endsWith('/info')) throw new SyncDeferred(Date.now() + 60_000, 'network', detail);
+        throw new Error(detail + ' Подтверждение создания не получено.');
+      }
       const stage = path.endsWith('/list') ? 'запрос списка отчётов'
         : path.endsWith('/create') ? 'запрос формирования отчёта' : 'запрос статуса отчёта';
       const reason = error instanceof OzonCheckTransportError ? error.message : providerTransportFailure(error);
@@ -181,14 +195,18 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
       throw new SyncDeferred(retry, 'provider', 'Ozon: достигнут лимит создания отчётов.');
     }
     if (!response.ok) {
-      if (kind !== 'realization-check') throw new SyncRejected(response.status);
+      if (kind !== 'realization-check') {
+        if (response.status >= 400 && response.status < 500) {
+          await pool.query('UPDATE marketplace_generated_reports SET requested_at=NULL WHERE id=$1 AND code IS NULL', [key]);
+        }
+        throw new SyncRejected(response.status, 'other', 'Ozon отклонил создание отчёта.');
+      }
       if (response.status < 500) {
         await pool.query('UPDATE marketplace_generated_reports SET requested_at=NULL WHERE id=$1 AND code IS NULL', [key]);
       }
       throw new OzonRealizationCheckError('формирование позаказного отчёта', response.status);
     }
-    const result = await response.json().catch(error => {
-      if (kind !== 'realization-check') throw error;
+    const result = await response.json().catch(() => {
       throw new Error('Ozon: ответ при формировании отчёта не в формате JSON.');
     }) as { code?: unknown; result?: { code?: unknown } } | null;
     const token = result?.code ?? result?.result?.code;
@@ -204,8 +222,7 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
     if (kind === 'realization-check') throw new OzonRealizationCheckError('статус сформированного отчёта', response.status);
     throw new SyncRejected(response.status);
   }
-  const payload = await response.json().catch(error => {
-    if (kind !== 'realization-check') throw error;
+  const payload = await response.json().catch(() => {
     throw new Error('Ozon: статус отчёта получен в неизвестном формате.');
   }) as { result?: { status?: string; file?: string; report_type?: string } } | null;
   const report = payload?.result;
@@ -225,6 +242,7 @@ export async function loadOzonGeneratedReport(connection: MarketplaceConnection,
   try {
     return { from, to, rows: parseOzonTableAmounts(await downloadReport(file), kind) };
   } catch (error) {
+    if (error instanceof SyncDeferred) throw error;
     if (error instanceof Error && /(?:Столб|столб|XLSX|CSV|суммы|цены|файл)/.test(error.message)) throw new Error('Ozon: ' + error.message.replace(/^Ozon: /, ''));
     throw new Error('Ozon: не удалось прочитать файл отчёта.');
   }
@@ -259,6 +277,7 @@ export async function checkOzonRealizationReport(connection: MarketplaceConnecti
     return { number: entry.number };
   });
   const bytes = await downloadReport(file).catch(error => {
+    if (error instanceof SyncDeferred) throw error;
     if (error instanceof Error && error.message.startsWith('Ozon:')) throw error;
     throw new Error('Ozon сформировал отчёт, но скачивание файла прервалось.');
   });

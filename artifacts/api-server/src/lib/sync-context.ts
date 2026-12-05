@@ -85,6 +85,12 @@ export function retryAtFromHeaders(headers: Headers, now: number, fallbackMs: nu
   return now + Math.max(fallbackMs, reset && Number.isFinite(Number(reset)) ? Number(reset) * 1000 : 0);
 }
 
+export function deferredRetryAt(error: SyncDeferred, failures: number, now: number, capMinutes: number): number {
+  if (error.reason === 'budget') return error.retryAt;
+  const backoffMinutes = Math.min(capMinutes, 2 ** Math.min(Math.max(0, failures - 1), 7));
+  return Math.max(error.retryAt, now + backoffMinutes * 60_000);
+}
+
 export function syncPolicy(url: string): { group: string; interval: number; ttl: number } {
   const { hostname, pathname } = new URL(url);
   // Conservative ordinary Basic profiles, official snapshot 2026-10-18.

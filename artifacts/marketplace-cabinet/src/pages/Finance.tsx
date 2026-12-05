@@ -56,7 +56,7 @@ type Balance = {
 };
 const balanceLoading = (data: Balance) => Boolean(data.waiting);
 
-function BalancePanel({ shops, store }: { shops: FinanceOverview['shops']; store: string }) {
+function BalancePanel({ shops, store, accrualsHref }: { shops: FinanceOverview['shops']; store: string; accrualsHref: (selected: string) => string }) {
   const [choice, setChoice] = useState(store || (shops.length === 1 ? String(shops[0].id) : ''));
   const [entries, setEntries] = useState<ReturnType<typeof bankStatement> | null>(null);
   const [error, setError] = useState('');
@@ -110,10 +110,12 @@ function BalancePanel({ shops, store }: { shops: FinanceOverview['shops']; store
               <div><dt>По выписке</dt><dd>{money(bank)}</dd></div>
               <div><dt>Разница</dt><dd>{signedMoney(delta)}</dd></div>
             </dl>
+            {delta !== null && delta !== 0 && <p className="card-sub" role="note">Расхождение {money(Math.abs(delta))} за {windowLabel(row)}. Проверьте даты поступлений в выписке и период отчёта Ozon.</p>}
             {deposits?.map((item, index) => <p key={index}>{dateLabel(item.date)} · {money(item.amount)}</p>)}
           </details>;
         })}
       </div>
+      {entries !== null && <Link className="btn btn-card-action" href={accrualsHref(choice)}>Открыть начисления для сверки →</Link>}
     </>}
   </>;
 }
@@ -320,9 +322,15 @@ export default function Finance() {
   const { workspace } = useCollaboration();
   const [, navigate] = useLocation();
   const query = new URLSearchParams(useSearch());
-  const store = query.get('store') ?? '';
+  const store = query.get('store') ?? localStorage.getItem('navigator-active-store-id') ?? '';
   const section = sections.find(([id]) => id === 'finance-' + query.get('section'))?.[0];
-  const details = (id: string) => '/finance?' + new URLSearchParams({ platform, ...(store ? { store } : {}), section: id.slice(8) });
+  const details = (id: string, selected = store) => {
+    const filters = new URLSearchParams(query);
+    filters.set('platform', platform);
+    filters.set('store', selected);
+    filters.set('section', id.slice(8));
+    return '/finance?' + filters;
+  };
   const platform = query.get('platform') ?? 'all';
   const [refresh, setRefresh] = useState(0);
   const [stores, setStores] = useState<Array<{ id: number; marketplace: string; storeName: string }>>([]);
@@ -341,6 +349,7 @@ export default function Finance() {
     .map(expense => Number(expense.amount))) : null;
   const result = data ? alignedFinanceResult(data, own) : null;
   const profit = result?.margin ?? null;
+  const expenseGap = result?.revenue != null && result.expenses != null ? sumAmounts([result.expenses, -result.revenue]) : null;
   const margin = result?.profitability ?? null;
   const estimated = profit !== null && (!result?.complete || result.cost === null || result.ownIncluded === null);
   const estimatedCost = result?.cost == null && result?.knownCost != null;
@@ -375,6 +384,10 @@ export default function Finance() {
     {(!section || section === 'finance-overview') && <section className="card" id="finance-overview">
       <h2>Обзор и прибыль</h2>
       {data && <>
+        {expenseGap !== null && expenseGap > 0 && <p className="finance-cost-warning" role="note">
+          <strong>Расходы площадок выше выручки на {money(expenseGap)}.</strong>
+          {' '}До учёта себестоимости и собственных расходов · {result?.days} дн. с сопоставимыми начислениями.
+        </p>}
         <dl className="finance-kpis">
           <div><dt>{estimated ? "Предварительный результат до налогов" : "Прибыль до налогов"}</dt><dd>{profit === null ? 'Пока не рассчитана' : money(profit)}</dd></div>
           <div><dt>Выручка после возвратов</dt><dd>{money(revenue?.current ?? null)}</dd></div>
@@ -444,12 +457,13 @@ export default function Finance() {
         'finance-unit': 'Маржа товаров и минимальная цена',
         'finance-documents': 'Отчёты и документы ВБ и Ozon',
       }[id]}</p>
-      <Link className="btn btn-card-action" href={details(id)}>Подробнее →</Link>
+      <Link className="btn btn-card-action" href={details(id)}>Открыть «{title}» →</Link>
     </section>)}
     {section === 'finance-accruals' && <section className="card" id="finance-accruals">
       <h2>Начисления и удержания</h2>
       {data?.shops.map(shop => <div className="section-data-action" key={shop.id}>
         <h3>{shopName(shop)}</h3>
+        <p className="card-sub">Источник · финансовый отчёт площадки · {windowLabel(data.current)}</p>
         {[shop.current, shop.previous].map((period, index) => period.detail
           ? <p className="card-sub" key={index} role="status">{windowLabel(index === 0 ? data.current : data.previous)} · {period.detail}</p> : null)}
         {shop.current.days.length > 0 && <>
@@ -465,7 +479,8 @@ export default function Finance() {
     </section>}
     {section === 'finance-balance' && <section className="card" id="finance-balance">
       <h2>Баланс, выплаты и сверка</h2>
-      {data && <BalancePanel key={data.shops.map(shop => shop.id).join(',') + ':' + store} shops={data.shops} store={store} />}
+      {data && <BalancePanel key={data.shops.map(shop => shop.id).join(',') + ':' + store} shops={data.shops} store={store}
+        accrualsHref={selected => details('finance-accruals', selected)} />}
     </section>}
     {section === 'finance-cost' && <section className="card" id="finance-cost">
       <h2>Себестоимость и собственные расходы</h2>

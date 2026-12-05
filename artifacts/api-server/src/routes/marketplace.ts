@@ -736,7 +736,8 @@ async function photoStock(connection: MarketplaceConnection) {
   ]);
   const inSale = sale && !sale.more && !sale.sync.stale ? platformStockAmounts(sale, connection.marketplace) : undefined;
   return { amounts: report ? platformStockAmounts(report, connection.marketplace) : new Map<string, number | null>(),
-    confirmed: Boolean(report && !report.more && !report.sync.stale), saleChecked: !ozon || Boolean(inSale), inSale };
+    confirmed: Boolean(report && !report.more && !report.sync.stale), saleChecked: !ozon || Boolean(inSale), inSale,
+    updatedAt: report?.sync.updatedAt ?? null, saleUpdatedAt: sale?.sync.updatedAt ?? null };
 }
 
 function photoAvailability(stock: Awaited<ReturnType<typeof photoStock>>, listing: { campaignItemId: string | null; card: { sellerSku: string } }, ozon: boolean) {
@@ -746,6 +747,7 @@ function photoAvailability(stock: Awaited<ReturnType<typeof photoStock>>, listin
     quantity: saleQuantity ?? stock.amounts.get('sku:' + listing.campaignItemId) ?? (ozon ? stock.amounts.get(offer) : null) ?? null,
     confirmed: typeof saleQuantity === 'number' || stock.confirmed,
     sale: !ozon || (stock.saleChecked ? Boolean(stock.inSale?.has(offer)) : null),
+    updatedAt: typeof saleQuantity === 'number' ? stock.saleUpdatedAt : stock.updatedAt,
   };
 }
 
@@ -762,7 +764,7 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
       try {
         const stock = await photoStock(connection);
         return { id, amounts: Object.fromEntries(stock.amounts), confirmed: stock.confirmed, saleChecked: stock.saleChecked,
-          inSale: stock.inSale && Object.fromEntries(stock.inSale) };
+          updatedAt: stock.updatedAt, saleUpdatedAt: stock.saleUpdatedAt, inSale: stock.inSale && Object.fromEntries(stock.inSale) };
       } catch (error) { return { id, amounts: {}, confirmed: false, saleChecked: false, detail: errorMessage(error) }; }
     }));
     res.json({ shops }); return;
@@ -770,7 +772,7 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
   const [store] = stores;
   const ozon = store?.marketplace === 'ozon';
   let historyId = storeId && validWbPhotoId(nmId) ? nmId : null;
-  let card: { name: string; sellerSku: string; storeName: string; quantity: number | null; confirmed: boolean; sale: boolean | null } | null = null;
+  let card: { name: string; sellerSku: string; storeName: string; quantity: number | null; confirmed: boolean; sale: boolean | null; updatedAt?: string | null } | null = null;
   let detail: string | undefined;
   if (storeId && store && validWbPhotoId(nmId)) {
     try {
@@ -1341,7 +1343,8 @@ router.get('/marketplace/integrations/status', async (req, res): Promise<void> =
     const source = row.kind === 'inventory' ? params.inventorySource
       : row.kind === 'campaign-details' ? params.campaignMode ?? null : row.kind === 'ozon-inbox-access' ? params.inboxTab : null;
     const store = stores.find(item => item.id === row.storeId);
-    return store ? [{ ...row, source, storeName: store.storeName, marketplace: store.marketplace }] : [];
+    return store ? [{ ...row, source, storeName: store.storeName, marketplace: store.marketplace,
+      from: params.from ?? null, to: params.to ?? null }] : [];
   });
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ datasets });

@@ -1,7 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadWbCatalogPrices } from './marketplace-catalog.ts';
-import { syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, syncContext, providerFetch, SyncDeferred, mergeSyncStatuses, providerTransportFailure } from './sync-context.ts';
+import { syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, syncContext, providerFetch, SyncDeferred, mergeSyncStatuses, providerTransportFailure, deferredRetryAt } from './sync-context.ts';
+import { campaignScheduleTiming } from './campaign-schedule-timing.ts';
+
+test('early starts form one uninterrupted Moscow interval across midnight and the week boundary', () => {
+  const start = Date.parse('2026-12-06T19:15:00Z');
+  const end = Date.parse('2026-12-06T23:00:00Z');
+  const slots = [167, 0, 1];
+  assert.equal(campaignScheduleTiming(slots, 45, start - 1).nextAt, start);
+  for (const now of [start, start + 45 * 60_000, end - 1]) {
+    assert.deepEqual(campaignScheduleTiming(slots, 45, now), { scheduled: true, since: start, nextAt: end });
+  }
+  assert.equal(campaignScheduleTiming(slots, 45, end).scheduled, false);
+});
+
+test('transient returns failures back off without shortening marketplace limits', () => {
+  const now = Date.parse('2026-12-05T07:00:00Z');
+  const minute = 60_000;
+  assert.equal(deferredRetryAt(new SyncDeferred(now + minute, 'network'), 3, now, 30), now + 4 * minute);
+  assert.equal(deferredRetryAt(new SyncDeferred(now + minute, 'network'), 12, now, 30), now + 30 * minute);
+  assert.equal(deferredRetryAt(new SyncDeferred(now + 60 * minute, 'provider'), 12, now, 30), now + 60 * minute);
+  assert.equal(deferredRetryAt(new SyncDeferred(now + minute, 'budget'), 12, now, 30), now + minute);
+});
 
 test('transport diagnostics distinguish connection failures without exposing error details', () => {
   const failure = new TypeError('secret query string', { cause: new AggregateError([

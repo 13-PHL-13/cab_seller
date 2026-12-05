@@ -99,11 +99,11 @@ export default function SettingsPage() {
 
       {!tab && sections.map(item => <section className="card" key={item.id}>
         <h2>{item.title}</h2><p className="card-sub">{item.text}</p>
-        <Link className="btn btn-card-action" href={'/settings?section=' + item.id}>Подробнее →</Link>
+        <Link className="btn btn-card-action" href={'/settings?section=' + item.id}>Открыть «{item.title}» →</Link>
       </section>)}
       {!tab && <section className="card">
         <h2>Состояние интеграций</h2><p className="card-sub">Последние загрузки и время следующих попыток</p>
-        <Link className="btn btn-card-action" href="/settings/integrations">Подробнее →</Link>
+        <Link className="btn btn-card-action" href="/settings/integrations">Открыть состояние интеграций →</Link>
       </section>}
 
       {tab === 'api' && <>

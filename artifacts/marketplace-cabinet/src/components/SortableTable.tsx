@@ -21,7 +21,7 @@ function compare(a: SortValue, b: SortValue, ascending: boolean) {
   return ascending ? delta : -delta;
 }
 
-export default function SortableTable<Row>({ label, rows, columns, rowKey, rowClassName, initialSort, expanded, limit }: {
+export default function SortableTable<Row>({ label, rows, columns, rowKey, rowClassName, initialSort, expanded, limit, sticky = false }: {
   label: string;
   rows: readonly Row[];
   columns: readonly SortColumn<Row>[];
@@ -30,18 +30,20 @@ export default function SortableTable<Row>({ label, rows, columns, rowKey, rowCl
   initialSort?: Sort;
   expanded?: (row: Row) => ReactNode;
   limit?: number;
+  sticky?: boolean | string;
 }) {
   const [sort, setSort] = useState<Sort | undefined>(initialSort);
   const column = columns.find(item => item.key === sort?.key);
+  const pinnedColumn = sticky === true ? columns[0]?.key : sticky;
   const ordered = column && sort
     ? [...rows].sort((a, b) => compare(column.value(a), column.value(b), sort.ascending))
     : rows;
-  return <div className="table-wrap sortable-table-wrap" role="region" aria-label={label} tabIndex={0}>
+  return <div className={"table-wrap sortable-table-wrap" + (sticky ? " sortable-table-sticky" : "")} role="region" aria-label={label} tabIndex={0}>
     <table className="table sortable-table">
       <thead><tr>{columns.map(item => {
         const active = sort?.key === item.key;
         const Icon = active ? (sort.ascending ? ArrowUp : ArrowDown) : ArrowDownUp;
-        return <th scope="col" key={item.key} className={item.numeric ? "sortable-numeric" : undefined}
+        return <th scope="col" key={item.key} className={item.numeric ? "sortable-numeric" : undefined} data-pinned={item.key === pinnedColumn || undefined}
           aria-sort={active ? (sort.ascending ? "ascending" : "descending") : undefined}>
           {item.sortable === false ? item.title : <button type="button" onClick={() => setSort({ key: item.key, ascending: active ? !sort.ascending : !item.numeric })}>
             {item.title}<Icon size={13} aria-hidden="true" />
@@ -51,7 +53,7 @@ export default function SortableTable<Row>({ label, rows, columns, rowKey, rowCl
       <tbody>{(limit === undefined ? ordered : ordered.slice(0, limit)).map(row => {
         const detail = expanded?.(row);
         return <Fragment key={rowKey(row)}>
-          <tr className={rowClassName?.(row)}>{columns.map(item => <td key={item.key} className={item.numeric ? "sortable-numeric" : undefined}>
+          <tr className={rowClassName?.(row)}>{columns.map(item => <td key={item.key} className={item.numeric ? "sortable-numeric" : undefined} data-pinned={item.key === pinnedColumn || undefined}>
             {item.render ? item.render(row) : item.value(row) ?? "—"}
           </td>)}</tr>
           {detail && <tr className="sortable-detail"><td colSpan={columns.length}>{detail}</td></tr>}

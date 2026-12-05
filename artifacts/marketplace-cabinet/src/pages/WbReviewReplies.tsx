@@ -69,7 +69,7 @@ export default function WbReviewReplies({ stores }: { stores: { id: number; stor
         <legend>{rule.article ? "Ответ для товара" : rule.storeId === null ? "Общий ответ" : "Ответ для магазина"}</legend>
         <div className="wb-review-scope">
           <label>Магазин <select value={rule.storeId ?? ""} onChange={event => update(index, { storeId: event.target.value ? Number(event.target.value) : null })}>
-            <option value="">Все магазины ВБ</option>{stores.map(store => <option key={store.id} value={store.id}>{store.storeName}</option>)}
+            <option value="">Все магазины ВБ</option>{stores.map(store => <option key={store.id} value={store.id}>ВБ · {store.storeName}</option>)}
           </select></label>
           <label>Артикул продавца <input value={rule.article} maxLength={160} placeholder="Пустое поле — для всех товаров"
             onChange={event => update(index, { article: event.target.value })} /></label>
@@ -80,10 +80,11 @@ export default function WbReviewReplies({ stores }: { stores: { id: number; stor
           <button className="btn btn-outline" type="button" onClick={() => insertName(index)}>Вставить имя</button>
           <small className="card-sub">{rule.text.length} / 4 000</small>
         </div>
-        {rule.text.trim() && <details className="wb-review-preview">
-          <summary>Предпросмотр ответа</summary>
+        {rule.text.trim() && <div className="wb-review-preview">
+          <p className="card-sub">Предпросмотр {rule.article ? "ответа для товара " + rule.article : rule.storeId ? "ответа для магазина" : "общего ответа"}</p>
           <p>{rule.text.replaceAll("{имя}", "Алексей")}</p>
-        </details>}
+          {rule.text.includes("{имя}") && <p className="card-sub">При скрытом имени: {rule.text.replaceAll("{имя}", "Дорогой клиент")}</p>}
+        </div>}
         <button className="btn btn-outline wb-review-remove" type="button"
           onClick={() => setRules(current => current.filter((_, position) => position !== index))}>Удалить шаблон</button>
       </fieldset>)}
