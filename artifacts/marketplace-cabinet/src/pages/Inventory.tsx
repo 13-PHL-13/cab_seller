@@ -5,6 +5,8 @@ import { useCollaboration } from '@/components/CollaborationProvider';
 import { workspaceRequest } from '@/lib/collaboration-api';
 import { formatMoscowDateTime } from '@/lib/format';
 import DataNotice from '@/components/DataNotice';
+import ReportRefreshError from '@/components/ReportRefreshError';
+import { useSavedReport } from '@/lib/use-saved-report';
 import { WbSupplyDrafts } from './WbSupplyDrafts';
 import { OzonDirectDraft } from './OzonDirectDraft';
 
@@ -103,29 +105,13 @@ function replenishment(rows: Row[], days: number): Replenishment[] {
   }).sort((a, b) => b.quantity - a.quantity);
 }
 
+const inventoryPending = (data: Result) => data.shops.some(shop => shop.waiting || shop.acceptanceWaiting ||
+  (shop.sync?.stale && shop.sync.state !== 'blocked'));
+
 function useInventory(source: string, store: string, revision: number) {
   const key = String(new URLSearchParams({ source, ...(store ? { storeId: store } : {}) }));
-  const [state, setState] = useState<{ key: string; data?: Result; error?: string }>();
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer: number | undefined;
-    async function load() {
-      try {
-        const path = ['wb-pickup', 'wb-dbs', 'wb-dbw'].includes(source) ? '/api/marketplace/sales/delivery' : '/api/marketplace/inventory';
-        const data = await workspaceRequest<Result>(path + '?' + key, { signal: controller.signal });
-        if (controller.signal.aborted) return;
-        setState({ key, data });
-        if (data.shops.some(shop => shop.waiting || shop.acceptanceWaiting || (shop.sync?.stale && shop.sync.state !== 'blocked'))) {
-          timer = window.setTimeout(load, 30_000);
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) setState({ key, error: error instanceof Error ? error.message : 'Не удалось загрузить отчёт.' });
-      }
-    }
-    void load();
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [key, revision, source]);
-  return state?.key === key ? state : undefined;
+  const path = ['wb-pickup', 'wb-dbs', 'wb-dbw'].includes(source) ? '/api/marketplace/sales/delivery' : '/api/marketplace/inventory';
+  return useSavedReport<Result>(path + '?' + key, inventoryPending, revision);
 }
 
 function StockEdit({ shop, row, close, refresh }: { shop: Shop; row: Row; close: () => void; refresh: () => void }) {
@@ -205,7 +191,7 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
   const [editing, setEditing] = useState<{ shop: Shop; row: Row }>();
   const result = useInventory(source, store, revision);
   const { workspace } = useCollaboration();
-  const editable = source === 'seller-stock' && (workspace?.role === 'owner' || workspace?.role === 'admin');
+  const editable = source === 'seller-stock' && !result?.error && (workspace?.role === 'owner' || workspace?.role === 'admin');
   const { title, columns } = reports[source]!;
   const returns = source === 'ozon-pvz-returns' || source === 'wb-pvz-returns';
   const canFilterActions = !overview && (source === 'supplies' || returns);
@@ -225,7 +211,7 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
       </select>
     </label>}
     {!result && <DataNotice state="loading" text={"Загружаем отчёт «" + title + "»…"} />}
-    {result?.error && <DataNotice state="error" text={result.error} />}
+    <ReportRefreshError report={result} />
     {result?.data?.from && <p className="card-sub">{result.data.from} — {result.data.to}</p>}
     {displayedShops?.length === 0 && <DataNotice state="unavailable" text="Для этого отчёта нет доступных магазинов в выбранном отборе." />}
     {displayedShops?.map(shop => {
@@ -316,7 +302,7 @@ function WbReplenishment({ store, article }: { store: string; article?: string }
     </div>
     <p className="card-sub">Расчёт по выкупам за 28 полных дней и доступному остатку на складах ВБ.</p>
     {!result && <p role="status">Загружаем остатки и выкупы ВБ…</p>}
-    {result?.error && <p role="status">{result.error}</p>}
+    <ReportRefreshError report={result} />
     {result?.data?.shops.length === 0 && <p>Выберите магазин ВБ.</p>}
     {result?.data?.shops.map(shop => {
       const rows = (shop.rows ?? []).flatMap(row => {
@@ -379,7 +365,7 @@ function FboReplenishment({ store, region, article }: { store: string; region?: 
     <p className="card-sub">Потребность за выбранные дни считаем по среднесуточным продажам Ozon в кластере за 28 дней. Вычитаем доступный остаток и поставки в пути.</p>
     {!valid && <p role="status">Укажите горизонт от 1 до 90 дней и страховой запас от 0 до 30 дней.</p>}
     {!result && <p role="status">Загружаем остатки и продажи Ozon…</p>}
-    {result?.error && <p role="status">{result.error}</p>}
+    <ReportRefreshError report={result} />
     {shops?.length === 0 && <p>Для расчёта выберите подключённый магазин Ozon.</p>}
     {valid && shops?.map(shop => {
       const available = shop.rows?.filter(row => match(row.region, region) && match(row.article, article));

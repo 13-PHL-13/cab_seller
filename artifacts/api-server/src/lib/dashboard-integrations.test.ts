@@ -9,7 +9,17 @@ import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { inspectOzonRealizationReport, parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
 import { campaignActivityState, campaignEarlyMinutes, campaignOrderHours, campaignScheduleAction, campaignScheduleHours, campaignScheduleTiming, latestCampaignStatus, moscowHourSlot, ozonPlanningWindow } from './wb-campaign-planning.ts';
-import { photoCatalogCard, photoPlan, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
+import { photoCatalogCard, photoPlan, photoSize, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
+
+test('photo uploads require readable dimensions rather than only a signature or filename', () => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR5sAAAAASUVORK5CYII=', 'base64');
+  assert.deepEqual(photoSize(png), { width: 1, height: 1 });
+  assert.equal(photoSize(png.subarray(0, 24)), null);
+  assert.equal(photoSize(Buffer.from('text disguised as a photo.jpg')), null);
+  const jpeg = Buffer.from('ffd8ffc0001108038402bc03011100021100031100ffd9', 'hex');
+  assert.deepEqual(photoSize(jpeg), { width: 700, height: 900 });
+  assert.equal(photoSize(jpeg.subarray(0, -2)), null);
+});
 import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat } from './ozon-photo-contract.ts';
 import { loadMarketplaceOrders, orderUnitsByDay, type OrderLine } from './marketplace-orders.ts';
 import { applyOzonPostings } from './marketplace-data.ts';

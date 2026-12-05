@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getStorePriceQuote, setMarketplacePrice, type StoreCatalog, type StoreCatalogCard, type StorePriceQuote } from "@/lib/cogs-api";
-import { trackSupportAction } from "@/lib/support-engagement";
+import { trackSupportAction, useSupportOperation } from "@/lib/support-engagement";
 
 type Row = { card: StoreCatalogCard; quote?: StorePriceQuote; next?: number; requestId?: string; state: "ready" | "blocked" | "sent" | "review"; detail: string };
 const rubles = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB" });
@@ -30,6 +30,7 @@ export default function BulkPrices({ shop, cards, onClose }: { shop: StoreCatalo
   const [mode, setMode] = useState("price");
   const [busy, setBusy] = useState(false);
   const [rows, setRows] = useState<Row[]>([]);
+  const beginSendingPrices = useSupportOperation("bulk-price");
   const [search, setSearch] = useState("");
   useEffect(() => { dialog.current?.showModal(); }, []);
   const amount = Number(input.replace(",", "."));
@@ -60,9 +61,10 @@ export default function BulkPrices({ shop, cards, onClose }: { shop: StoreCatalo
   }
   async function send() {
     if (busy || !ready.length) return;
+    const finish = beginSendingPrices();
     setBusy(true);
+    let sent = 0;
     try {
-      let sent = false;
       for (const row of ready) {
         let next: Row;
         try {
@@ -71,14 +73,17 @@ export default function BulkPrices({ shop, cards, onClose }: { shop: StoreCatalo
             requestId: row.requestId!, allowBelowMinimum: false, verifiedInCabinet: false });
           next = { ...row, state: receipt.status === "rejected" ? "blocked" : "sent",
             detail: receipt.message ?? (receipt.status === "applied" ? "Цена подтверждена." : "Заявка передана. Статус доступен в карточке цены.") };
-          if (receipt.status === "applied" || receipt.status === "pending") sent = true;
+          if (receipt.status === "applied" || receipt.status === "pending") sent++;
         } catch {
           next = { ...row, state: "review", detail: "Отправка не подтверждена. Проверьте заявку в карточке цены перед повтором." };
         }
         setRows(current => current.map(item => item === row ? next : item));
       }
       if (sent) trackSupportAction("prices-submitted");
-    } finally { setBusy(false); }
+    } finally {
+      finish(sent === ready.length ? "sent" : sent ? "partial" : "failed");
+      setBusy(false);
+    }
   }
 
   return <dialog ref={dialog} className="card catalog-price-dialog" aria-labelledby="bulk-price-title"

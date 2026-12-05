@@ -130,10 +130,22 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     assert.equal((await timing('arbitrary-url', 100)).status, 400);
     assert.equal((await timing('products', 1200)).status, 204);
     assert.equal((await timing('products', 2800)).status, 204);
+    const operationId = randomUUID();
+    const attempt = (number: number, outcome: string, id: string = operationId) => request('/operation', 'client-fixture', {
+      method: 'POST', body: JSON.stringify({ operationId: id, kind: 'ad-schedule', attempt: number, outcome }),
+    });
+    assert.equal((await attempt(1, 'failed')).status, 204);
+    assert.equal((await attempt(2, 'sent')).status, 204);
+    assert.equal((await attempt(2, 'started')).status, 204);
+    assert.equal((await attempt(1, 'failed')).status, 204);
+    assert.equal((await attempt(1, 'invalid')).status, 400);
+    assert.equal((await attempt(1, 'started', 'not-an-operation')).status, 400);
     const health = await (await request('/users/health', 'operator-fixture')).json() as {
       sources: Array<{ saved: number; completed: number; incomplete: number }>;
       speed: Array<{ section: string; averageMs: number; samples: number; slow: number }>;
+      operations: Array<{ kind: string; started: number; sent: number; retried: number; failed: number }>;
     };
+    assert.deepEqual(health.operations, [{ kind: 'ad-schedule', started: 1, retried: 1, sent: 1, partial: 0, failed: 0, unfinished: 0 }]);
     assert.deepEqual([health.sources[0].saved, health.sources[0].completed, health.sources[0].incomplete], [1, 3, 1]);
     assert.deepEqual(health.speed, [{ section: 'products', averageMs: 2000, samples: 2, slow: 1 }]);
     const result = await (await request('/users?search=client&period=7', 'operator-fixture')).json() as {

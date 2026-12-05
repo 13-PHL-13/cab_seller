@@ -4,7 +4,7 @@ import { json, Router, type IRouter, type Request } from 'express';
 import { requireUser } from '../middlewares/requireUser';
 import { isSupportId, isSupportOperator, readSupportScreenshot, SUPPORT_SCREENSHOT_HOURS } from '../lib/support-policy';
 import { engagementSections, listSignupSubmissions, loadSupportActivation, loadSupportActivity, loadSupportEngagement, loadSupportVisits, recordPageSpeed, recordSupportActivity,
-  recordSupportEngagement, recordSupportEvent, supportActivityTimezone, supportEventSections } from '../lib/support-store';
+  loadSupportOperations, recordSupportEngagement, recordSupportEvent, recordSupportOperation, supportActivityTimezone, supportEventSections } from '../lib/support-store';
 import { requireSameOrigin } from './auth';
 
 const router: IRouter = Router();
@@ -61,6 +61,18 @@ router.post('/support/page-speed', requireSameOrigin, json({ limit: '1kb' }), as
     return;
   }
   await recordPageSpeed(stage === 'interface' ? section : stage + ':' + section, milliseconds);
+  res.sendStatus(204);
+});
+
+router.post('/support/operation', requireSameOrigin, json({ limit: '1kb' }), async (req, res) => {
+  const { operationId, kind, attempt, outcome } = req.body ?? {};
+  if (!req.companyId || typeof operationId !== 'string' || !isSupportId(operationId) ||
+    !['photo', 'ad-schedule', 'bulk-price'].includes(kind) ||
+    !Number.isInteger(attempt) || attempt < 1 || attempt > 100 ||
+    !['started', 'sent', 'partial', 'failed'].includes(outcome)) {
+    res.sendStatus(400); return;
+  }
+  await recordSupportOperation(req.userId!, req.companyId, operationId, kind, attempt, outcome);
   res.sendStatus(204);
 });
 
@@ -133,7 +145,7 @@ router.get('/support/users/:userId/visits', async (req, res) => {
 });
 
 router.get('/support/users/health', async (_req, res) => {
-  const [queue, sources, speed] = await Promise.all([
+  const [queue, sources, speed, operations] = await Promise.all([
     pool.query(`
       SELECT count(*) FILTER (WHERE state='queued')::int AS queued,
         count(*) FILTER (WHERE state='running')::int AS running,
@@ -164,8 +176,9 @@ router.get('/support/users/health', async (_req, res) => {
       round(sum(total_ms)::numeric/sum(samples))::int AS "averageMs"
       FROM support_page_speed WHERE day >= (now() AT TIME ZONE 'Europe/Moscow')::date - 6
       GROUP BY section ORDER BY "averageMs" DESC,section`),
+    loadSupportOperations(),
   ]);
-  res.json({ queue: queue.rows[0], sources: sources.rows, speed: speed.rows, checkedAt: new Date().toISOString() });
+  res.json({ queue: queue.rows[0], sources: sources.rows, speed: speed.rows, operations, checkedAt: new Date().toISOString() });
 });
 
 router.get('/support/users', async (req, res) => {

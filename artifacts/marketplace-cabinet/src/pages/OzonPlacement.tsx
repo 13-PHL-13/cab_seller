@@ -1,7 +1,8 @@
 import SortableTable from '@/components/SortableTable';
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "wouter";
-import { workspaceRequest } from "@/lib/collaboration-api";
+import ReportRefreshError from "@/components/ReportRefreshError";
+import { useSavedReport } from "@/lib/use-saved-report";
 import { downloadAttachment } from "@/lib/download-attachment";
 import { formatMoscowDateTime } from "@/lib/format";
 import { money } from "@/lib/dashboard-model";
@@ -19,30 +20,15 @@ type Report = {
   rows?: { sku: string; sellerSku: string; name: string; amount: number; available?: number | null; inTransit?: number | null }[];
 };
 const date = (value: string) => value.split("-").reverse().join(".");
+const waitingForPlacement = (report: Report) => Boolean(report.nextAttemptAt);
 
 export default function OzonPlacement({ storeId }: { storeId: string }) {
-  const [report, setReport] = useState<Report>();
-  const [error, setError] = useState("");
+  const result = useSavedReport<Report>("/api/marketplace/dashboard/placement?" + new URLSearchParams({ storeId }), waitingForPlacement);
+  const report = result?.data;
   const [search, setSearch] = useState("");
   const [fileLoading, setFileLoading] = useState(false);
   const [fileStatus, setFileStatus] = useState("");
   const [columns, setColumns] = useState<string[]>([]);
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer: number | undefined;
-    const refresh = () => void workspaceRequest<Report>(
-      "/api/marketplace/dashboard/placement?" + new URLSearchParams({ storeId }), { signal: controller.signal }
-    ).then(value => {
-      if (controller.signal.aborted) return;
-      setReport(value);
-      setError("");
-      if (value.nextAttemptAt) timer = window.setTimeout(refresh, 35_000);
-    }).catch(reason => {
-      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Отчёт недоступен.");
-    });
-    refresh();
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [storeId]);
   const rows = useMemo(() => (report?.rows ?? []).filter(row =>
     [row.name, row.sellerSku, row.sku].some(value => value.toLowerCase().includes(search.trim().toLowerCase()))
   ).sort((a, b) => b.amount - a.amount), [report, search]);
@@ -83,8 +69,8 @@ export default function OzonPlacement({ storeId }: { storeId: string }) {
     <header className="page-header"><div><h1>Стоимость размещения Ozon FBO</h1>
       {report && <p>Ozon · {report.store.name}</p>}
     </div><Link href={`/dashboard/${storeId}`}>К дашборду магазина →</Link></header>
-    {error && <p role="alert">{error}</p>}
-    {!report && !error && <p role="status">Проверяем отчёт о размещении…</p>}
+    <ReportRefreshError report={result} />
+    {!result && <p role="status">Проверяем отчёт о размещении…</p>}
     {reportStatus && <p role="status">{reportStatus}</p>}
     {report?.nextAttemptAt && <p className="card-sub">Следующая попытка {formatMoscowDateTime(report.nextAttemptAt)}.</p>}
     {report?.rows && <section className="card">
@@ -118,7 +104,7 @@ export default function OzonPlacement({ storeId }: { storeId: string }) {
       <button className="btn btn-card-action" type="button" disabled={fileLoading} onClick={() => void requestFile("supplies")}>
         Скачать отчёт по поставкам
       </button>
-      {error && <button className="btn btn-outline" type="button" disabled={fileLoading} onClick={() => void requestFile("columns")}>
+      {result?.error && <button className="btn btn-outline" type="button" disabled={fileLoading} onClick={() => void requestFile("columns")}>
         Проверить заголовки файла
       </button>}
       {fileStatus && <p role="status">{fileStatus}</p>}
