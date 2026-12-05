@@ -563,15 +563,21 @@ router.route('/marketplace/promotion/:planning/:campaignId')
       `, [connection.id, campaign.id]);
       const history = await campaignActivity(connection.id, campaign.id);
       const details = ozon ? await visibleCampaignDetails(connection, campaign, false) : null;
-      const catalog = await placementCatalog(connection);
-      const items = new Set((ozon ? details?.itemKind === 'products' ? details.items : undefined : campaign.items)?.map(item => item.id) ?? []);
+      const campaignItems = !ozon ? campaign.items : details?.itemKind === 'products' ? details.items : undefined;
+      const items = new Set(campaignItems?.map(item => item.id));
+      const products = campaignItems ? items.size : null;
       const base = { from, to, schedule: saved?.hours ?? null, updatedAt: saved?.updated_at ?? null,
-        editable: photoCanEdit(req), products: items.size, history,
+        editable: photoCanEdit(req), products, history,
         enabled: saved?.enabled ?? false, earlyMinutes: saved?.early_minutes ?? 0, earlyStart: Boolean(saved?.early_minutes),
         skip: saved?.skip_from && saved.skip_until && saved.skip_until.getTime() > Date.now()
           ? { from: saved.skip_from.getTime(), until: saved.skip_until.getTime() } : null,
         scheduleDetail: saved?.detail, lastCheckedAt: saved?.last_checked_at, nextCheckAt: saved?.next_at, canEnable: canScheduleCampaign(platform, campaign) };
-      if (!items.size) { res.json({ ...base, detail: details?.detail ?? 'Площадка пока не передала товары, которые можно сопоставить с заказами.', pending: details?.pending }); return; }
+      if (!items.size) {
+        res.json({ ...base, stale: details?.stale, pending: details?.pending, detail: details?.detail ??
+          (products === 0 ? 'В выгрузке площадки нет товаров кампании.' : 'Состав кампании пока нельзя сопоставить с заказами.') });
+        return;
+      }
+      const catalog = await placementCatalog(connection);
       const articles = new Set(catalog.filter(item => items.has(ozon ? item.sku : item.nmId) && item.sellerSku).map(item => item.sellerSku));
       try {
         const query = ozon ? planning.query : { from, to, sourceVersion: 2 };
