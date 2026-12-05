@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 
 test('WB order feed separates refusals from cancellations and keeps the original order on return', async t => {
   const { applyWbOrderFeed, loadWbOrderFeed, safeOrderPage, wbOrderFeedWindow } = await import('./marketplace-orders.ts');
@@ -48,7 +49,7 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
   const { encryptCredentials } = await import('./marketplace-credentials.ts');
   const { datasetStatuses, ensureMarketplaceSyncSchema, sharedDataset, sharedPromotion, sharedSnapshot, startMarketplaceSync, workOne } = await import('./marketplace-sync.ts');
   const { providerFetch, SyncDeferred } = await import('./sync-context.ts');
-  const { ensureGeneratedReportsSchema, isOzonReportFile } = await import('./ozon-generated-reports.ts');
+  const { ensureGeneratedReportsSchema, isOzonReportFile, ozonPlacementReportParams } = await import('./ozon-generated-reports.ts');
   assert.ok(isOzonReportFile('https://ir.ozone.ru/s3/item-picture-6/example.csv'));
   assert.ok(!isOzonReportFile('https://ir.ozone.ru.example.invalid/example.csv'));
   assert.ok(!isOzonReportFile('https://user@ir.ozone.ru/example.csv'));
@@ -276,6 +277,62 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
         WHERE connection_id=$1 AND code IS NULL AND requested_at IS NOT NULL`, [ozonId]);
       await assert.rejects(supplies(), /подтверждение создания отчёта отсутствует/);
       assert.equal(supplyCreates, 1);
+    });
+    await t.test('startup repairs a previous FBO connection timeout for the exact report window', async legacyTest => {
+      const { loadOzonPlacementFile } = await import('./ozon-generated-reports.ts');
+      const reportStore = { id: ozonId, companyId, marketplace: 'ozon', credentialsCiphertext: ozonCiphertext } as typeof connection;
+      const window = ozonPlacementReportParams();
+      const key = createHash('sha256').update(JSON.stringify([ozonId, ozonCiphertext, 'placement', window.from, window.to])).digest('hex');
+      const markFailure = (error: string) => pool.query(`UPDATE marketplace_sync_jobs SET state='blocked',
+        next_attempt_at=now()+interval '58 minutes',failures=1,last_error=$2,last_problem='provider'
+        WHERE connection_id=$1 AND kind='placement'`, [ozonId, error]);
+      const job = async () => (await pool.query(
+        "SELECT state,next_attempt_at,last_error FROM marketplace_sync_jobs WHERE connection_id=$1 AND kind='placement'", [ozonId],
+      )).rows[0];
+      const report = async () => (await pool.query('SELECT requested_at,retry_at,code FROM marketplace_generated_reports WHERE id=$1', [key])).rows[0];
+      const known = 'Ozon: таймаут подключения (UND_ERR_CONNECT_TIMEOUT) при запросе формирования отчёта. Подтверждение создания не получено.';
+      await assert.rejects(sharedDataset(reportStore, 'placement', window), SyncDeferred);
+      await pool.query(`INSERT INTO marketplace_generated_reports (id,connection_id,requested_at,retry_at)
+        VALUES($1,$2,now()-interval '3 minutes',now()+interval '1 minute')`, [key, ozonId]);
+      await markFailure(known.replace('UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT'));
+      await ensureGeneratedReportsSchema();
+      assert.equal((await job()).state, 'blocked');
+      assert.ok((await report()).requested_at);
+      await markFailure(known);
+      await pool.query('UPDATE marketplace_generated_reports SET requested_at=now() WHERE id=$1', [key]);
+      await ensureGeneratedReportsSchema();
+      assert.equal((await job()).state, 'blocked');
+      assert.ok((await report()).requested_at);
+      await pool.query("UPDATE marketplace_generated_reports SET requested_at=now()-interval '3 minutes' WHERE id=$1", [key]);
+      await Promise.all([ensureGeneratedReportsSchema(), ensureGeneratedReportsSchema()]);
+      const queued = await job();
+      const released = await report();
+      assert.equal(queued.state, 'queued');
+      assert.equal(queued.last_error, null);
+      assert.equal(released.requested_at, null);
+      assert.ok(queued.next_attempt_at.getTime() >= released.retry_at.getTime());
+      let creates = 0;
+      legacyTest.mock.method(globalThis, 'fetch', async (url: string) => {
+        const path = new URL(url).pathname;
+        if (path.endsWith('/by-products/create')) {
+          creates++;
+          return Response.json({ code: 'legacy-retry-fixture' });
+        }
+        if (path.endsWith('/info')) return Response.json({ result: {
+          status: 'success', report_type: 'seller_placement_by_products', file: 'https://s3.ozone.ru/legacy-fixture.csv',
+        } });
+        assert.equal(path, '/legacy-fixture.csv');
+        return new Response('Артикул;Стоимость\nFIXTURE;12');
+      });
+      const products = () => loadOzonPlacementFile(reportStore, false, window);
+      await assert.rejects(products(), SyncDeferred);
+      assert.equal(creates, 0);
+      await pool.query('UPDATE marketplace_generated_reports SET retry_at=now() WHERE id=$1', [key]);
+      await products();
+      await ensureGeneratedReportsSchema();
+      await products();
+      assert.equal(creates, 1);
+      assert.equal((await report()).code, 'legacy-retry-fixture');
     });
     await pool.query('DELETE FROM marketplace_connections WHERE id=$1', [ozonId]);
     // A terminal failure in one source must not stop good sources refreshing,
