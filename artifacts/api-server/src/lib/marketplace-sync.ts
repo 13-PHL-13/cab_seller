@@ -6,7 +6,7 @@ import type { OzonBuyouts } from './ozon-buyouts';
 import { describeOzonConnectivity } from './ozon-transport-diagnostics';
 import {metricAccessReason,safeSellerInfo,type OzonSubscription} from './ozon-subscription';
 import { completedFinanceWindows, dashboardWindow, moscowDate } from './dashboard-layout';
-import { SyncDeferred, SyncRejected, syncContext, syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, providerTransportFailure, deferredRetryAt, type SyncContext } from './sync-context';
+import { SyncDeferred, SyncRejected, syncContext, syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, providerTransportFailure, deferredRetryAt, savedSyncProblem, type SyncContext } from './sync-context';
 import { moscowOrderDate, orderUnitsByDay, safeOrderPage, wbOrderFeedWindow, type OrderSource } from './marketplace-orders';
 import { ozonPlanningWindow } from './wb-campaign-planning';
 import { applyCatalogSnapshot } from './store-catalog';
@@ -15,7 +15,7 @@ import type { ImportedMarketplaceProduct } from './marketplace-catalog';
 import { safeAttentionPage } from './marketplace-attention';
 import { safeInboxPage } from './marketplace-inbox';
 import { safeInventoryPage, wbDeliverySources, wbStockSummaryWindow, type InventorySource, type SupplyDetailSource, type loadInventory } from './marketplace-inventory';
-import { savedPromotionDays, type MarketingData } from './marketplace-promotion';
+import { savedPromotionDays, type loadActionProducts, type MarketingData } from './marketplace-promotion';
 import { qualitySources, safeQualityPage, type QualitySource } from './marketplace-quality';
 import { safeNoticePage } from './marketplace-notices';
 import { safeSellerActionsPage } from './ozon-seller-actions';
@@ -881,12 +881,18 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
         await pool.query(`UPDATE marketplace_sync_jobs SET state='queued',next_attempt_at=now() WHERE connection_id=$1 AND revision=$2 AND state IN ('waiting','blocked') AND last_error='Ozon: данные не загружены из-за ограничения подписки. Требуется Premium Plus или Premium Pro.'`,[connection.id,job.revision]);
       }
     }
+    type ActionProducts = Awaited<ReturnType<typeof loadActionProducts>>;
+    const actionErrors = job.kind === 'action-products' ? (value as ActionProducts).errors : [];
+    const hasCompleteActionReport = actionErrors.length > 0 && job.result &&
+      unpackSyncResult<ActionProducts>(job.result).errors.length === 0;
+    const actionWarning = actionErrors[0]?.detail;
     const serialized = packSyncResult(value);
     if (context.deferredUntil.length && job.kind === 'catalog') throw new SyncDeferred(Math.min(...context.deferredUntil));
-    if (context.deferredUntil.length) {
+    if (context.deferredUntil.length || hasCompleteActionReport) {
       const pending = context.deferredErrors?.at(-1);
+      const retryAt = context.deferredUntil.length ? Math.min(...context.deferredUntil) : Date.now() + datasetTtl(job.kind, job.params);
       await pool.query(`UPDATE marketplace_sync_jobs SET partial_result=$3,state='waiting',next_attempt_at=$4,updated_at=CASE WHEN result IS NULL THEN $5 ELSE updated_at END,lease_until=NULL,lease_token=NULL,last_error=$6,last_problem=$7 WHERE id=$1 AND lease_token=$2`,
-        [job.id, token, serialized, new Date(Math.min(...context.deferredUntil)), sourceAt, pending?.message ?? null, pending?.problem ?? null]);
+        [job.id, token, serialized, new Date(retryAt), sourceAt, pending?.message ?? actionWarning ?? null, pending?.problem ?? savedSyncProblem(actionWarning)]);
     } else {
       if (job.kind === 'catalog') await applyCatalogSnapshot(connection, value as ImportedMarketplaceProduct[], sourceAt.toISOString());
       const ttl = job.kind === 'finance' && connection.marketplace === 'wildberries' ? 24 * 3600_000 : datasetTtl(job.kind, job.params);

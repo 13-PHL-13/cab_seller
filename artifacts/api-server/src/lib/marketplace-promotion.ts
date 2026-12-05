@@ -511,11 +511,14 @@ function ozonMoney(value: unknown) {
   return number(amount.amount ?? amount.value ?? value);
 }
 
-async function actionProductsPage(marketplace: 'ozon' | 'wildberries', credentials: OzonStoreCredentials, actionId: number, inAction: boolean) {
-  const products: ActionProduct[] = [];
+async function actionProductsPage(marketplace: 'ozon' | 'wildberries', credentials: OzonStoreCredentials, actionId: number,
+  inAction: boolean, products: Map<string, ActionProduct>) {
+  const incomplete = () => new Error('Площадка не вернула полный список товаров акции.');
+  const cursors = new Set<string>();
   let cursor = '';
   for (let page = 0; page < 100; page++) {
     let items: Json[];
+    const previouslyLoaded = products.size;
     if (marketplace === 'wildberries') {
       const params = new URLSearchParams({ promotionID: String(actionId), inAction: String(inAction), limit: '1000', offset: String(page * 1000) });
       const response = await request('https://dp-calendar-api.wildberries.ru/api/v1/calendar/promotions/nomenclatures?' + params, { Authorization: credentials.apiKey });
@@ -524,11 +527,12 @@ async function actionProductsPage(marketplace: 'ozon' | 'wildberries', credentia
       items = list(data.nomenclatures);
       for (const item of items) {
         const id = text(item.id);
-        if (!id) continue;
+        if (!id) throw incomplete();
         const rubles = !item.currencyCode || item.currencyCode === 'RUB';
-        products.push({ id, inAction, price: rubles && inAction ? number(item.price) : null, limit: rubles ? number(item.planPrice) : null });
+        products.set(id, { id, inAction, price: rubles && inAction ? number(item.price) : null, limit: rubles ? number(item.planPrice) : null });
       }
-      if (items.length < 1000) return products;
+      if (items.length > 0 && products.size === previouslyLoaded) throw incomplete();
+      if (items.length < 1000) return;
     } else {
       const response = await providerFetch('https://api-seller.ozon.ru/v2/actions/' + (inAction ? 'products' : 'candidates'), {
         method: 'POST', headers: { 'Client-Id': credentials.clientId, 'Api-Key': credentials.apiKey, 'Content-Type': 'application/json' },
@@ -541,7 +545,8 @@ async function actionProductsPage(marketplace: 'ozon' | 'wildberries', credentia
       items = list(result.products);
       for (const item of items) {
         const id = text(item.id ?? item.product_id);
-        if (id) products.push({
+        if (!id) throw incomplete();
+        products.set(id, {
           id, inAction, price: ozonMoney(item.action_price), limit: ozonMoney(item.max_action_price),
           currentPrice: ozonMoney(item.price), recommendedStock: number(item.recommended_stock),
           ...(typeof item.is_quarantined === 'boolean' && { quarantined: item.is_quarantined }),
@@ -552,25 +557,37 @@ async function actionProductsPage(marketplace: 'ozon' | 'wildberries', credentia
         });
       }
       const next = text(result.last_id);
-      if (!next && items.length < 100) return products;
-      if (!items.length) return products;
-      if (!next || next === cursor) break;
+      const total = number(result.total);
+      if (!next || !items.length) {
+        if (total !== null ? products.size !== total : items.length >= 100) throw incomplete();
+        return;
+      }
+      if (cursors.has(next) || products.size === previouslyLoaded) throw incomplete();
+      cursors.add(next);
       cursor = next;
     }
   }
-  throw new Error('Площадка не вернула полный список товаров акции.');
+  throw incomplete();
 }
 
 export async function loadActionProducts(
   marketplace: 'ozon' | 'wildberries', credentials: OzonStoreCredentials, actionId: number,
 ) {
-  const groups = await Promise.allSettled([true, false].map(inAction => actionProductsPage(marketplace, credentials, actionId, inAction)));
+  const participants = new Map<string, ActionProduct>(), candidates = new Map<string, ActionProduct>();
+  const groups = await Promise.allSettled([
+    actionProductsPage(marketplace, credentials, actionId, true, participants),
+    actionProductsPage(marketplace, credentials, actionId, false, candidates),
+  ]);
   return {
-    products: groups.flatMap(group => group.status === 'fulfilled' ? group.value : []),
+    products: [...participants.values(), ...candidates.values()],
     errors: groups.flatMap((group, index) => group.status === 'rejected' ? [{
       inAction: index === 0, detail: group.reason instanceof Error ? group.reason.message : 'Площадка не ответила.',
     }] : []),
   };
+}
+
+export function actionProductListReady(report: Pick<Awaited<ReturnType<typeof loadActionProducts>>, 'errors'> & { sync: { stale: boolean } }) {
+  return !report.sync.stale && report.errors.length === 0;
 }
 
 export async function loadMarketing(

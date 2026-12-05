@@ -38,7 +38,7 @@ type ActionDetail = {
   otherActionsWaiting?: boolean;
   errors: { inAction?: boolean; detail: string }[];
   nextAttemptAt?: string;
-  sync?: { stale: boolean; state?: string };
+  sync?: { stale: boolean; state?: string; issue?: string };
 };
 const actionNeedsRefresh = (report: ActionDetail) => Boolean(report.nextAttemptAt || report.otherActionsWaiting ||
   (report.sync?.stale && report.sync.state !== "blocked"));
@@ -684,7 +684,7 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
     : <DataNotice state="loading" text="Проверяем участников акции и товары, которые можно добавить…" />;
   if (details.nextAttemptAt && !details.products.length) return <DataNotice state="loading"
     text={"Площадка ещё не передала список товаров. Следующая попытка " + formatMoscowDateTime(details.nextAttemptAt) + "."} />;
-  const operationsReady = !report?.error && !details.nextAttemptAt && !details.sync?.stale;
+  const operationsReady = !report?.error && !details.nextAttemptAt && !details.sync?.stale && !details.errors.length;
   const products = details.products.map(product => operationsReady ? product : { ...product, commands: [] })
     .sort((a, b) => (b.placementAmount ?? 0) - (a.placementAmount ?? 0));
   const canManage = products.some(product => product.commands?.some(command => command !== "add"));
@@ -696,9 +696,13 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
   return <>
     <ReportRefreshError report={report} />
     <p className="card-sub">Участвуют · {quantity(products.filter(product => product.inAction).length)} из загруженных.
-      {" "}Можно добавить · {operationsReady && !details.errors.some(item => item.inAction !== true)
-        ? quantity(candidates.length) : "список кандидатов не подтверждён"}.</p>
-    {(details.sync?.stale || details.nextAttemptAt) && <p role="status" className="card-sub">Показан сохранённый список. Действия появятся после обновления.</p>}
+      {" "}Кандидаты · {quantity(products.filter(product => !product.inAction).length)} из загруженных.</p>
+    {(details.sync?.stale || details.nextAttemptAt) && !details.errors.length && <p role="status" className="card-sub">
+      Показан сохранённый список. Действия появятся после обновления.{details.sync?.issue && " " + details.sync.issue}
+    </p>}
+    {details.errors.some(item => item.inAction !== undefined) && <p role="status" className="card-sub">
+      Выгрузка товаров неполная. Изменения доступны после полной загрузки.
+    </p>}
     {wb && products.length > 0 && <p className="card-sub">Календарь ВБ принимает добавление товаров по условиям акции. Цену продавца можно менять в разделе «Цены».</p>}
     {details.errors.map(item => <p className="card-sub" key={String(item.inAction)}>{item.inAction === undefined ? "" : item.inAction ? "Участвуют · " : "Можно добавить · "}{item.detail}</p>)}
     {candidates.length > 0 && <button className="btn btn-card-action" type="button" onClick={() => {
