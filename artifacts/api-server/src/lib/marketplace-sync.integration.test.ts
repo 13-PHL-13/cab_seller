@@ -229,6 +229,51 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     assert.match(phaseTwo, /REQUEST:second-process/);
     const recoveredProcess = await sharedDataset<{ pages: { cursor: string }[] }>(connection, 'snapshot', crashWindow);
     assert.deepEqual(recoveredProcess.pages, [{ cursor: 'first-process' }, { cursor: 'second-process' }]);
+    await t.test('Ozon retries placement creation only after a confirmed connection failure', async reportTest => {
+      const { loadOzonPlacementFile } = await import('./ozon-generated-reports.ts');
+      const reportStore = { id: ozonId, companyId, marketplace: 'ozon', credentialsCiphertext: ozonCiphertext } as typeof connection;
+      const productsWindow = { from: '2026-11-01', to: '2026-11-30' };
+      let productCreates = 0;
+      let supplyCreates = 0;
+      reportTest.mock.method(globalThis, 'fetch', async (url: string) => {
+        const path = new URL(url).pathname;
+        if (path.endsWith('/by-products/create')) {
+          if (++productCreates === 1) throw new TypeError('fetch failed', {
+            cause: Object.assign(new Error('connection timeout'), { code: 'UND_ERR_CONNECT_TIMEOUT' }),
+          });
+          return Response.json({ code: 'retry-report-fixture' });
+        }
+        if (path.endsWith('/by-supplies/create')) {
+          supplyCreates++;
+          throw new DOMException('request timed out', 'TimeoutError');
+        }
+        if (path.endsWith('/info')) return Response.json({ result: {
+          status: 'success', report_type: 'seller_placement_by_products', file: 'https://s3.ozone.ru/retry-fixture.csv',
+        } });
+        assert.equal(path, '/retry-fixture.csv');
+        return new Response('Артикул;Стоимость\nFIXTURE;12');
+      });
+      const products = () => loadOzonPlacementFile(reportStore, false, productsWindow);
+      await assert.rejects(products(), (error: unknown) => error instanceof SyncDeferred &&
+        error.reason === 'network' && error.retryAt > Date.now());
+      const pending = await pool.query(`SELECT requested_at,retry_at FROM marketplace_generated_reports
+        WHERE connection_id=$1 AND code IS NULL`, [ozonId]);
+      assert.equal(pending.rows.length, 1);
+      assert.equal(pending.rows[0].requested_at, null);
+      assert.ok(pending.rows[0].retry_at.getTime() > Date.now());
+      await assert.rejects(products(), (error: unknown) => error instanceof SyncDeferred && error.reason === 'budget');
+      assert.equal(productCreates, 1);
+      await pool.query(`UPDATE marketplace_generated_reports SET retry_at=now()
+        WHERE connection_id=$1 AND code IS NULL AND requested_at IS NULL`, [ozonId]);
+      assert.match((await products()).toString('utf8'), /FIXTURE/);
+      await products();
+      assert.equal(productCreates, 2);
+
+      const supplies = () => loadOzonPlacementFile(reportStore, true, productsWindow);
+      await assert.rejects(supplies(), /Подтверждение создания не получено/);
+      await assert.rejects(supplies(), /подтверждение создания отчёта отсутствует/);
+      assert.equal(supplyCreates, 1);
+    });
     await pool.query('DELETE FROM marketplace_connections WHERE id=$1', [ozonId]);
     // A terminal failure in one source must not stop good sources refreshing,
     // and its HTTP request must never be automatically replayed.

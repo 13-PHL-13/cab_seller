@@ -152,6 +152,11 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
         const detail = 'Ozon: ' + providerTransportFailure(error) + ' при ' +
           (path.endsWith('/info') ? 'проверке готовности отчёта.' : 'запросе формирования отчёта.');
         if (path.endsWith('/info')) throw new SyncDeferred(Date.now() + 60_000, 'network', detail);
+        const cause = error instanceof Error ? error.cause : undefined;
+        if (path === definition.create && (kind === 'placement' || kind === 'placement-supplies') &&
+            cause instanceof Error && 'code' in cause && cause.code === 'UND_ERR_CONNECT_TIMEOUT') {
+          throw new SyncDeferred(Date.now() + 60_000, 'network', 'Ozon: соединение для запроса отчёта о размещении не установилось.');
+        }
         throw new Error(detail + ' Подтверждение создания не получено.');
       }
       const stage = path.endsWith('/list') ? 'запрос списка отчётов'
@@ -188,7 +193,13 @@ async function prepareOzonReport(connection: MarketplaceConnection, kind: Report
       }
       throw new Error('Ozon: подтверждение создания отчёта отсутствует. Номер отчёта уточняется при следующем обновлении периода.');
     }
-    const response = await seller(definition.create, request);
+    const response = await seller(definition.create, request).catch(async error => {
+      if (error instanceof SyncDeferred) {
+        await pool.query(`UPDATE marketplace_generated_reports SET requested_at=NULL,retry_at=$2
+          WHERE id=$1 AND code IS NULL`, [key, new Date(error.retryAt)]);
+      }
+      throw error;
+    });
     if (response.status === 429) {
       const retry = retryAtFromHeaders(response.headers, Date.now(), 60 * 60_000);
       await pool.query('UPDATE marketplace_generated_reports SET requested_at=NULL,retry_at=$2 WHERE id=$1', [key, new Date(retry)]);
