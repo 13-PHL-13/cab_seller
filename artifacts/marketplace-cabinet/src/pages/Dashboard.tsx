@@ -50,6 +50,7 @@ import DashboardChart, {
   type ChartSeries,
 } from "@/components/DashboardChart";
 import { storeFinanceBars } from "@/lib/store-finance-model";
+import { trackSupportAction } from "@/lib/support-engagement";
 import "./dashboard-prototype.css";
 const platformName = (platform: string) =>
   platform === "ozon" ? "Ozon" : "ВБ";
@@ -535,6 +536,14 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     dates = calendarDays(chosen.from, chosen.to);
   const wbStores = selected.filter((item) => item.marketplace === "wildberries");
   const currentWindow = windows[period];
+  const recordedReport = useRef(false);
+  const hasOrderHistory = currentWindow?.stores.some(entry =>
+    entry.data?.daily.some(point => point.orders != null)) ?? false;
+  useEffect(() => {
+    if (view !== "dashboard" || !hasOrderHistory || recordedReport.current) return;
+    recordedReport.current = true;
+    trackSupportAction("first-report");
+  }, [view, hasOrderHistory]);
   const coverage = selected.map((item) => {
     const data = currentWindow?.stores.find((entry) => entry.id === item.id)?.data;
     const byDate = new Map(data?.daily.map((point) => [point.date, point]));

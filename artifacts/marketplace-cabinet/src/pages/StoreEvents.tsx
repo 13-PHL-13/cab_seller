@@ -37,7 +37,7 @@ const sourceName: Record<string, string> = {
 const diagnose = (item: Dataset) => {
   const detail = item.error?.split('Данные загружаются в фоне.')[0].trim();
   if (item.marketplace === 'wildberries' && item.source === 'platform-stock' && detail?.includes('403')) {
-    return 'ВБ отклонил отчёт по складам (HTTP 403). Для детализации нужен ключ «Аналитика»: персональный, сервисный или базовый с секретом.';
+    return 'ВБ отклонил отчёт по складам (HTTP 403). Для детализации нужен ключ «Аналитика»: персональный, сервисный или базовый с секретом. При доступной резервной сводке остатки показаны по товару целиком.';
   }
   if (item.marketplace === 'wildberries' && item.source === 'seller-stock' && detail?.includes('403')) {
     return 'ВБ отклонил детализацию остатков продавца. Для этого метода нужен персональный или сервисный ключ «Аналитика».';
@@ -52,6 +52,25 @@ const statusText = (item: Dataset) => isSubscription(item) ? 'Ограничен
   : item.state === 'ready' && item.error ? 'Часть данных недоступна'
   : stage[item.state] ?? 'Состояние неизвестно';
 const retryTime = (item: Dataset) => ['ready', 'blocked'].includes(item.state) && !isSubscription(item) ? null : item.nextAttemptAt;
+const integrationAction = (item: Dataset) => {
+  if (!item.error) return null;
+  if (isSubscription(item)) {
+    return <small className="integration-detail">Проверка доступа выполняется автоматически. Данные из доступных источников остаются в отчётах.</small>;
+  }
+  if (/HTTP (401|403)/.test(item.error)) {
+    return <Link className="integration-detail" href="/settings?section=api">Проверить подключение этого магазина →</Link>;
+  }
+  if (item.state === 'waiting' && /интервал|HTTP 429/i.test(item.error)) {
+    return <small className="integration-detail">Сервис повторит загрузку после разрешённого интервала.</small>;
+  }
+  if (item.source === 'ozon-pvz-returns' && /тайм|DNS|сетев|TLS|TCP|истекло/i.test(item.error)) {
+    return <small className="integration-detail">Проверка соединения и повтор выполняются автоматически.</small>;
+  }
+  if (item.state === 'blocked') {
+    return <Link className="integration-detail" href="/support">Открыть поддержку →</Link>;
+  }
+  return null;
+};
 
 function currentDatasets(datasets: Dataset[]) {
   const groups = new Map<string, Dataset>();
@@ -77,6 +96,7 @@ const integrationColumns: SortColumn<Dataset>[] = [
     {diagnose(item) && <small className="integration-detail">{diagnose(item)}</small>}
     {item.state !== 'ready' && item.hasSavedResult && <small className="integration-detail">Предыдущие данные сохранены</small>}
     {item.hasPartialProgress && <small className="integration-detail">Есть частичный результат</small>}
+    {integrationAction(item)}
   </> },
   { key: 'loaded', title: 'Последняя загрузка', value: item => item.sourceUpdatedAt, render: item => apiDate(item.sourceUpdatedAt) },
   { key: 'retry', title: 'Следующая попытка', value: retryTime, render: item => <>
@@ -85,12 +105,12 @@ const integrationColumns: SortColumn<Dataset>[] = [
   </> },
 ];
 
-function useStoreReport<T>(path: string, shouldRetry?: (value: T) => boolean) {
+function useStoreReport<T>(path: string, shouldRetry?: (value: T) => boolean, storeId?: string) {
   const [result, setResult] = useState<{ path: string; value?: T; error?: string }>();
   useEffect(() => {
     const abort = new AbortController();
     let timer: number | undefined;
-    const filter = localStorage.getItem('navigator-active-store-id');
+    const filter = storeId ?? localStorage.getItem('navigator-active-store-id');
     async function load() {
       try {
         const value = await workspaceRequest<T>(path + (filter ? '?' + new URLSearchParams({ storeId: filter }) : ''), { signal: abort.signal });
@@ -103,7 +123,7 @@ function useStoreReport<T>(path: string, shouldRetry?: (value: T) => boolean) {
     }
     void load();
     return () => { abort.abort(); window.clearTimeout(timer); };
-  }, [path, shouldRetry]);
+  }, [path, shouldRetry, storeId]);
   return result?.path === path ? result : undefined;
 }
 
@@ -149,7 +169,8 @@ export default function StoreEvents() {
 const pendingDatasets = ({ datasets }: { datasets: Dataset[] }) => datasets.some(item => ['queued', 'running', 'waiting'].includes(item.state));
 
 export function IntegrationStatus() {
-  const result = useStoreReport<{ datasets: Dataset[] }>('/api/marketplace/integrations/status', pendingDatasets);
+  const filter = new URLSearchParams(useSearch()).get('storeId') ?? undefined;
+  const result = useStoreReport<{ datasets: Dataset[] }>('/api/marketplace/integrations/status', pendingDatasets, filter);
   const datasets = result?.value?.datasets ?? [];
   const current = currentDatasets(datasets);
   const overdueThreshold = Date.now() - 10 * 60_000;

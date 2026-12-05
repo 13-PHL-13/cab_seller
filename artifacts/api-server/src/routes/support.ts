@@ -3,7 +3,7 @@ import { pool } from '@workspace/db';
 import { json, Router, type IRouter, type Request } from 'express';
 import { requireUser } from '../middlewares/requireUser';
 import { isSupportId, isSupportOperator, readSupportScreenshot, SUPPORT_SCREENSHOT_HOURS } from '../lib/support-policy';
-import { engagementSections, loadSupportActivity, loadSupportEngagement, loadSupportVisits, recordSupportActivity,
+import { engagementSections, loadSupportActivation, loadSupportActivity, loadSupportEngagement, loadSupportVisits, recordSupportActivity,
   recordSupportEngagement, recordSupportEvent, supportActivityTimezone, supportEventSections } from '../lib/support-store';
 import { requireSameOrigin } from './auth';
 
@@ -102,6 +102,12 @@ router.get('/support/users/engagement', async (req, res) => {
   const user = req.query.user;
   if (user !== undefined && !isSupportId(user)) { res.sendStatus(404); return; }
   res.json(await loadSupportEngagement(registryPeriod(req.query.period), typeof user === 'string' ? user : undefined));
+});
+
+router.get('/support/users/activation', async (req, res) => {
+  const user = req.query.user;
+  if (user !== undefined && !isSupportId(user)) { res.sendStatus(404); return; }
+  res.json(await loadSupportActivation(registryPeriod(req.query.period), typeof user === 'string' ? user : undefined));
 });
 
 router.get('/support/users/:userId/visits', async (req, res) => {

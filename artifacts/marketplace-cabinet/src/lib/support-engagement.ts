@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { supportRequest } from './support-api';
 
-export function trackSupportAction(event: 'photo-ready' | 'photo-queued' | 'schedule-saved' | 'price-previewed' | 'prices-submitted') {
+export function trackSupportAction(event: 'photo-ready' | 'photo-queued' | 'schedule-saved' | 'price-previewed' | 'prices-submitted' | 'first-report') {
   void supportRequest('/events', { method: 'POST', keepalive: true, body: JSON.stringify({ event }) }).catch(() => undefined);
 }
 

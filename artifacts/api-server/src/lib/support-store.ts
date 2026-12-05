@@ -62,6 +62,8 @@ export async function ensureSupportSchema(): Promise<void> {
       );
       CREATE INDEX IF NOT EXISTS support_visit_activity_recent_idx ON support_visit_activity(user_id, bucket DESC);
       CREATE INDEX IF NOT EXISTS support_visit_activity_expiry_idx ON support_visit_activity(bucket);
+      CREATE UNIQUE INDEX IF NOT EXISTS support_visit_first_report_idx
+        ON support_visit_activity(user_id) WHERE kind='first-report';
     `);
     await client.query('COMMIT');
   } catch (error) {
@@ -74,7 +76,7 @@ export async function ensureSupportSchema(): Promise<void> {
 
 export async function purgeExpiredSupportScreenshots(): Promise<void> {
   await pool.query("UPDATE support_screenshots SET image=NULL, description='' WHERE image IS NOT NULL AND expires_at<=now()");
-  await pool.query("DELETE FROM support_visit_activity WHERE bucket<extract(epoch FROM now()-interval '90 days')::bigint / 60");
+  await pool.query("DELETE FROM support_visit_activity WHERE kind<>'first-report' AND bucket<extract(epoch FROM now()-interval '90 days')::bigint / 60");
 }
 
 export const supportActivityTimezone = 'Asia/Yekaterinburg';
@@ -139,13 +141,43 @@ export const supportEventSections = {
   'schedule-saved': 'campaigns',
   'price-previewed': 'prices',
   'prices-submitted': 'prices',
+  'first-report': 'dashboard',
 } as const;
 
 export async function recordSupportEvent(userId: string, event: keyof typeof supportEventSections) {
   await pool.query(`
     INSERT INTO support_visit_activity(user_id,section,kind,bucket)
-    VALUES($1,$2,$3,extract(epoch FROM statement_timestamp())::bigint / 60)
+    VALUES($1,$2,$3,floor(extract(epoch FROM statement_timestamp()) / 60)::bigint)
     ON CONFLICT DO NOTHING`, [userId, supportEventSections[event], event]);
+}
+
+export async function loadSupportActivation(period: number, userId?: string) {
+  const { rows } = await pool.query(`
+    WITH cohort AS (
+      SELECT u.id,u.created_at,u.email_verified_at
+      FROM users u
+      WHERE ($2::uuid IS NULL AND u.created_at>=now()-$1::int*interval '1 day') OR u.id=$2
+    ), milestones AS (
+      SELECT u.id,u.created_at,u.email_verified_at,shop.connected,report.opened
+      FROM cohort u
+      LEFT JOIN LATERAL (
+        SELECT min(c.created_at) AS connected FROM company_memberships m
+        JOIN marketplace_connections c ON c.company_id=m.company_id
+        WHERE m.user_id=u.id AND c.owner_id=u.id::text
+          AND c.marketplace IN ('ozon','wildberries') AND c.created_at>=u.email_verified_at
+      ) shop ON true
+      LEFT JOIN LATERAL (
+        SELECT min(greatest(to_timestamp(v.bucket*60),shop.connected)) AS opened FROM support_visit_activity v
+        WHERE v.user_id=u.id AND v.kind='first-report' AND v.section='dashboard'
+          AND v.bucket>=floor(extract(epoch FROM shop.connected)/60)::bigint
+      ) report ON true
+    )
+    SELECT count(*)::int AS registered,
+      count(email_verified_at)::int AS confirmed,count(connected)::int AS connected,count(opened)::int AS "openedReport",
+      round(percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM opened-created_at)))::int AS "medianSeconds",
+      min(created_at) AS "registeredAt",min(email_verified_at) AS "confirmedAt",min(connected) AS "connectedAt",min(opened) AS "openedAt"
+    FROM milestones`, [period, userId ?? null]);
+  return rows[0];
 }
 
 export async function loadSupportVisits(userId: string, period: number) {

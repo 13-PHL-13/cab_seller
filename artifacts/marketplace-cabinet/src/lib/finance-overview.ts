@@ -1,13 +1,15 @@
 import { calendarDays } from './dashboard-model.ts';
 
 export type Range = { from: string; to: string };
-type Article = { key: string; title: string; amount: number };
+type FinanceLine = { label: string; amount: number };
+type Article = { key: string; title: string; amount: number; details?: FinanceLine[] };
 export type FinanceDay = {
   date: string; sales: number | null; returns: number | null; revenue: number | null; expenses: number | null; cost: number | null;
   estimatedCost?: number;
   partialCost?: number;
   referenceCost?: boolean;
   articles: Article[]; missingCost: { sku: string; date: string; quantity: number }[];
+  unclassified?: FinanceLine[];
 };
 export type FinancePeriod = { days: FinanceDay[]; detail?: string; waiting?: boolean; sync?: { stale: boolean; state: string; updatedAt?: string } };
 export type FinanceShop = { id: number; name: string; marketplace: string; current: FinancePeriod; previous: FinancePeriod };

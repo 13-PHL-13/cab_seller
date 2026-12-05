@@ -2,12 +2,38 @@ import { useEffect, useState } from "react";
 import { Link } from "wouter";
 import { Plug, RefreshCw } from "lucide-react";
 import { formatMoney, formatNumber } from "@/lib/format";
-import { getMarketplaceConnections, getMarketplaceDashboard, formatApiError } from "@/lib/marketplace-api";
-import type { MarketplaceConnection, MarketplaceDashboard } from "@/lib/marketplace-api";
+import { getMarketplaceConnections, getMarketplaceDashboard, getMarketplaceStores, formatApiError } from "@/lib/marketplace-api";
+import type { MarketplaceConnection, MarketplaceDashboard, MarketplaceStore } from "@/lib/marketplace-api";
+import { workspaceRequest } from "@/lib/collaboration-api";
+
+type StoreDataset = { storeId: number; kind: string; state: string; hasSavedResult: boolean; hasPartialProgress?: boolean };
+
+function StoreProgress({ stores, datasets }: { stores: MarketplaceStore[]; datasets?: StoreDataset[] }) {
+  if (!stores.length) return null;
+  return <ul className="mp-store-progress">{stores.map(store => {
+    const orders = datasets?.find(row => row.storeId === store.id && row.kind === 'orders' && row.hasSavedResult);
+    const snapshot = datasets?.find(row => row.storeId === store.id && row.kind === 'snapshot' && row.hasSavedResult);
+    const active = datasets?.find(row => row.storeId === store.id && row.kind === 'orders');
+    return <li key={store.id}>
+      <div><strong>{store.storeName}</strong>
+        <small>Ключ проверен</small>
+        <small>{orders ? 'Заказы загружены' : active?.state === 'blocked' ? 'Загрузка заказов требует проверки'
+          : active ? 'Первая выгрузка заказов выполняется' : datasets ? 'В журнале за сутки нет записи о заказах' : 'Состояние выгрузки в журнале'}</small>
+        <small>{snapshot ? 'Отчёт доступен' : 'Состояние отчёта в журнале загрузок'}</small>
+      </div>
+      <div className="header-actions">
+        <Link className="btn btn-outline" href={'/dashboard/' + store.id}>Дашборд магазина →</Link>
+        <Link className="btn btn-outline" href={'/settings/integrations?storeId=' + store.id}>Загрузки →</Link>
+      </div>
+    </li>;
+  })}</ul>;
+}
 
 export default function MarketplacesPage() {
   const [connections, setConnections] = useState<MarketplaceConnection[]>([]);
   const [dashboard, setDashboard] = useState<MarketplaceDashboard | null>(null);
+  const [stores, setStores] = useState<MarketplaceStore[]>([]);
+  const [datasets, setDatasets] = useState<StoreDataset[]>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
@@ -15,12 +41,18 @@ export default function MarketplacesPage() {
     setLoading(true);
     setError("");
     try {
-      const [connectionRows, stats] = await Promise.all([
+      const [rows, stats, storeRows, progress] = await Promise.allSettled([
         getMarketplaceConnections(),
         getMarketplaceDashboard("30d", "all"),
+        getMarketplaceStores(),
+        workspaceRequest<{ datasets: StoreDataset[] }>('/api/marketplace/integrations/status'),
       ]);
-      setConnections(connectionRows);
-      setDashboard(stats);
+      if (rows.status === "fulfilled") setConnections(rows.value);
+      if (stats.status === "fulfilled") setDashboard(stats.value);
+      if (storeRows.status === "fulfilled") setStores(storeRows.value.stores);
+      if (progress.status === "fulfilled") setDatasets(progress.value.datasets);
+      const failure = [rows, stats, storeRows].find(result => result.status === "rejected");
+      if (failure?.status === "rejected") setError(formatApiError(failure.reason));
     } catch (reason) {
       setError(formatApiError(reason));
     } finally {
@@ -55,10 +87,11 @@ export default function MarketplacesPage() {
               {connection?.lastSyncAt ? <span className="badge badge-blue">Обновлено {new Date(connection.lastSyncAt).toLocaleString("ru-RU")}</span> : null}
             </div>
             <div className="mp-stats">
-              <div className="mp-stat"><div className="l">Выручка</div><div className="v">{loading ? "…" : formatMoney(revenue)}</div></div>
-              <div className="mp-stat"><div className="l">Заказы</div><div className="v">{formatNumber(funnel?.orders ?? 0)}</div></div>
-              <div className="mp-stat"><div className="l">Выкуплено, шт.</div><div className="v">{formatNumber(funnel?.purchases ?? 0)}</div></div>
+              <div className="mp-stat"><div className="l">Выручка</div><div className="v">{dashboard && connected ? formatMoney(revenue) : '—'}</div></div>
+              <div className="mp-stat"><div className="l">Заказы</div><div className="v">{funnel?.orders != null ? formatNumber(funnel.orders) : '—'}</div></div>
+              <div className="mp-stat"><div className="l">Выкуплено, шт.</div><div className="v">{funnel?.purchases != null ? formatNumber(funnel.purchases) : '—'}</div></div>
             </div>
+            <StoreProgress stores={stores.filter(store => store.marketplace === id)} datasets={datasets} />
             <Link href={"/marketplace/" + (id === "ozon" ? "ozon" : "wb")} className="btn btn-card-action">Подробнее →</Link>
           </div>;
         })}

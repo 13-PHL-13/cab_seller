@@ -526,15 +526,28 @@ export default function Finance() {
       {data?.shops.map(shop => <div className="section-data-action" key={shop.id}>
         <h3>{shopName(shop)}</h3>
         <p className="card-sub">Источник · финансовый отчёт площадки · {windowLabel(data.current)}</p>
+        {shop.current.sync?.updatedAt && <p className="card-sub">Получено {new Date(shop.current.sync.updatedAt)
+          .toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' })} МСК</p>}
         {[shop.current, shop.previous].map((period, index) => period.detail
           ? <p className="card-sub" key={index} role="status">{windowLabel(index === 0 ? data.current : data.previous)} · {period.detail}</p> : null)}
         {shop.current.days.length > 0 && <>
           <p className="card-sub">{shop.current.days.length} дн. с данными{shop.current.sync?.stale && ' · Идёт обновление'}</p>
-          {shop.current.days.filter(day => day.articles.length).slice().reverse().map(day => <details key={day.date}>
+          {shop.current.days.filter(day => day.articles.length || day.unclassified?.length).slice().reverse().map(day => <details key={day.date}>
             <summary>{dateLabel(day.date)} · {money(day.expenses)}</summary>
-            <dl className="finance-article-list">{day.articles.map(article => <div key={article.key}>
-              <dt>{article.title}</dt><dd>{money(article.amount)}</dd>
-            </div>)}</dl>
+            {day.articles.map(article => article.details?.length
+              ? <details className="section-data-action" key={article.key}>
+                  <summary>{article.title} · {money(article.amount)}</summary>
+                  <dl className="finance-article-list">{article.details.map(line => <div key={line.label}>
+                    <dt>{line.label}</dt><dd>{money(line.amount)}</dd>
+                  </div>)}</dl>
+                </details>
+              : <dl className="finance-article-list" key={article.key}><div><dt>{article.title}</dt><dd>{money(article.amount)}</dd></div></dl>)}
+            {!!day.unclassified?.length && <details className="section-data-action">
+              <summary>Начисления, которые требуют сверки · {money(sumAmounts(day.unclassified.map(line => line.amount)))}</summary>
+              <dl className="finance-article-list">{day.unclassified.map(line => <div key={line.label}>
+                <dt>{line.label}</dt><dd>{money(line.amount)}</dd>
+              </div>)}</dl>
+            </details>}
           </details>)}
         </>}
       </div>)}

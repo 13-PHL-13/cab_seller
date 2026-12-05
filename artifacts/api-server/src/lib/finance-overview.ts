@@ -6,7 +6,8 @@ type CostEntry = { productId: string; effectiveAt: Date; unitCost: string };
 type ProductLink = { id: string; sku: string; externalId: string; costSku?: string };
 type ReferenceCosts = ReadonlyMap<string, number>;
 type DateWindow = { from: string; to: string };
-type FinanceArticle = { key: string; title: string; amount: number };
+type FinanceLine = { label: string; amount: number };
+type FinanceArticle = { key: string; title: string; amount: number; details?: FinanceLine[] };
 export type FinanceOverviewDay = {
   date: string;
   sales: number | null;
@@ -18,6 +19,7 @@ export type FinanceOverviewDay = {
   referenceCost?: boolean;
   estimatedCost?: number;
   articles: FinanceArticle[];
+  unclassified?: FinanceLine[];
   missingCost: Array<{ sku: string; date: string; quantity: number }>;
 };
 const round = (value: number) => Math.round(value * 100) / 100;
@@ -93,7 +95,10 @@ export function financeOverviewDays(report: WildberriesFinanceResult | OzonFinan
       ...(estimate?.cost != null && { estimatedCost: estimate.cost }),
       ...(estimate?.partialCost != null && { partialCost: estimate.partialCost, referenceCost: estimate.referenceCost }),
       missingCost: estimate?.missingCost ?? [],
-      articles: day.expenseBreakdown?.articles.map(article => ({ key: article.key, title: article.label, amount: article.amount })) ?? [],
+      articles: day.expenseBreakdown?.articles.map(article => ({
+        key: article.key, title: article.label, amount: article.amount, details: article.details,
+      })) ?? [],
+      ...(day.expenseBreakdown?.unclassified.length ? { unclassified: day.expenseBreakdown.unclassified } : {}),
     };
   }) ?? [];
 }

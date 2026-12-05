@@ -3,6 +3,7 @@ import { pool, type MarketplaceConnection } from '@workspace/db';
 import { decryptCredentials } from './marketplace-credentials';
 import { applyOzonPostings, projectOzonPeriod,type MarketplaceSnapshot } from './marketplace-data';
 import type { OzonBuyouts } from './ozon-buyouts';
+import { describeOzonConnectivity } from './ozon-transport-diagnostics';
 import {metricAccessReason,safeSellerInfo,type OzonSubscription} from './ozon-subscription';
 import { completedFinanceWindows, dashboardWindow, moscowDate } from './dashboard-layout';
 import { SyncDeferred, SyncRejected, syncContext, syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, providerTransportFailure, deferredRetryAt, type SyncContext } from './sync-context';
@@ -734,11 +735,14 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   catch(error){if(error instanceof SyncDeferred)throw new SyncDeferred(error.retryAt,'budget',`${source}: соблюдаем интервал запросов.`);throw error;}
   let response: Response;
   const ozonPickupReturns = job.kind === 'inventory' && job.params.inventorySource === 'ozon-pvz-returns' && path === '/v1/returns/list';
+  const requestStarted = performance.now();
   try { response = await fetch(url, { ...init, signal: AbortSignal.timeout(ozonPickupReturns ? 45_000 : 30_000), redirect: 'error' }); }
   catch (error) {
-    const detail = ozonPickupReturns ? 'Ozon · возвраты к получению: ' + providerTransportFailure(error)
+    const elapsed = Math.round(performance.now() - requestStarted);
+    const detail = ozonPickupReturns ? `Ozon · возвраты к получению · ${elapsed} мс до сбоя: ${providerTransportFailure(error)}.`
       : `${source}: ${providerTransportFailure(error)}`;
-    throw new SyncDeferred(Date.now() + Math.max(60_000, policy.interval), 'network', detail);
+    const control = ozonPickupReturns && process.env.NODE_ENV === 'production' ? ' ' + await describeOzonConnectivity() : '';
+    throw new SyncDeferred(Date.now() + Math.max(60_000, policy.interval), 'network', detail + control);
   }
   if (response.status === 429 || response.status === 408 || response.status >= 500) {
     const retryAt = retryAtFromHeaders(response.headers, Date.now(), response.status === 429 ? policy.interval : 60_000);
@@ -773,7 +777,8 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   let payload: string;
   try { payload = response.status === 204 ? '' : await response.text(); }
   catch (error) {
-    if (ozonPickupReturns) throw new SyncDeferred(Date.now() + 60_000, 'network', 'Ozon · возвраты к получению: ' + providerTransportFailure(error));
+    if (ozonPickupReturns) throw new SyncDeferred(Date.now() + 60_000, 'network',
+      `Ozon · возвраты к получению · HTTP ${response.status}, сбой при чтении выгрузки через ${Math.round(performance.now() - requestStarted)} мс. ${providerTransportFailure(error)}.`);
     throw error;
   }
   if (response.status !== 204 && !csv) {
