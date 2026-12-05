@@ -6,7 +6,9 @@ export const marketplaceSyncTime = (time: number | string) => {
   return Number.isFinite(date.getTime()) ? moscowTime.format(date) + ' МСК' : '—';
 };
 
-export function savedSyncProblem(message: string | null | undefined) {
+export type SyncProblem = 'subscription' | 'credential' | 'permission' | 'rate-limit' | 'transport' | 'provider';
+
+export function savedSyncProblem(message: string | null | undefined): SyncProblem | null {
   if (!message) return null;
   if (/ограничени[ея] подписки|требуется premium/i.test(message)) return 'subscription';
   if (/HTTP 401|ключ (?:отклон[её]н|просрочен)/i.test(message)) return 'credential';
@@ -19,26 +21,30 @@ export function savedSyncProblem(message: string | null | undefined) {
 export class SyncDeferred extends Error {
   readonly retryAt: number;
   readonly reason: 'budget' | 'provider' | 'network';
-  constructor(retryAt: number, reason: 'budget' | 'provider' | 'network' = 'budget', detail?:string) {
+  readonly problem: SyncProblem;
+  constructor(retryAt: number, reason: 'budget' | 'provider' | 'network' = 'budget', detail?: string, problem?: SyncProblem) {
     super(`${detail ? detail+' ' : ''}Данные загружаются в фоне. Следующая попытка: ${marketplaceSyncTime(retryAt)}.`);
     this.retryAt = retryAt;
     this.reason = reason;
+    this.problem = problem ?? (reason === 'budget' ? 'rate-limit' : reason === 'network' ? 'transport' : 'provider');
   }
 }
 export class SyncRejected extends Error {
   readonly status: number;
   readonly reason: 'subscription' | 'other';
+  readonly problem: SyncProblem;
   constructor(status: number,reason:'subscription'|'other'='other', diagnostic?: string) {
     super(reason==='subscription' ? 'Ozon: данные не загружены из-за ограничения подписки. Требуется Premium Plus или Premium Pro.' : `Площадка отклонила запрос (HTTP ${status}).` + (diagnostic ? ` ${diagnostic}` : ''));
     this.status=status;
     this.reason=reason;
+    this.problem = reason === 'subscription' ? 'subscription' : status === 401 ? 'credential' : status === 403 ? 'permission' : 'provider';
   }
 }
 
 export type SyncContext = {
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   deferredUntil: number[];
-  deferredMessages?:string[];
+  deferredErrors?: SyncDeferred[];
   sourceTimes?: number[];
 };
 export const syncContext = new AsyncLocalStorage<SyncContext>();

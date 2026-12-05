@@ -46,7 +46,7 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
   process.env.SESSION_SECRET = 'isolated-sync-test-fixture';
   const { pool } = await import('@workspace/db');
   const { encryptCredentials } = await import('./marketplace-credentials.ts');
-  const { ensureMarketplaceSyncSchema, sharedDataset, sharedPromotion, sharedSnapshot, startMarketplaceSync, workOne } = await import('./marketplace-sync.ts');
+  const { datasetStatuses, ensureMarketplaceSyncSchema, sharedDataset, sharedPromotion, sharedSnapshot, startMarketplaceSync, workOne } = await import('./marketplace-sync.ts');
   const { providerFetch, SyncDeferred } = await import('./sync-context.ts');
   const { ensureGeneratedReportsSchema, isOzonReportFile } = await import('./ozon-generated-reports.ts');
   assert.ok(isOzonReportFile('https://ir.ozone.ru/s3/item-picture-6/example.csv'));
@@ -98,9 +98,15 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     assert.ok((await pool.query("SELECT 1 FROM marketplace_sync_budgets WHERE next_allowed_at>now()+interval '2 hours'")).rowCount);
     assert.equal(calls,2);
     assert.match((await pool.query("SELECT last_error FROM marketplace_sync_jobs WHERE state='waiting' ORDER BY next_attempt_at DESC LIMIT 1")).rows[0].last_error,/HTTP 429/);
+    assert.ok((await datasetStatuses([connection])).some(row => row.problem === 'rate-limit' && row.currentConfiguration));
     assert.deepEqual(await health(), beforeLimited);
     // Rotated credentials cannot read the old result. Updating lastSyncAt can.
-    await assert.rejects(sharedDataset({...connection,credentialsCiphertext:encryptCredentials({apiKey:'rotated-fixture'})},'snapshot',{from:'a',to:'b'}),SyncDeferred);
+    const rotated = { ...connection, credentialsCiphertext: encryptCredentials({ apiKey: 'rotated-fixture' }) };
+    await assert.rejects(sharedDataset(rotated,'snapshot',{from:'a',to:'b'}),SyncDeferred);
+    const statusAfterRotation = await datasetStatuses([rotated]);
+    assert.ok(statusAfterRotation.some(row => row.problem === 'rate-limit' && !row.currentConfiguration));
+    assert.ok(statusAfterRotation.some(row => row.currentConfiguration && row.state === 'queued' && row.problem === null));
+    assert.ok(statusAfterRotation.every(row => row.storeId === connection.id && !('revision' in row)));
     // Model a stop after saving the first page, before writing a dataset result.
     await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');
     const requestedPages: string[] = [];

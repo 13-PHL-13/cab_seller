@@ -439,7 +439,7 @@ router.get('/marketplace/sync-status', requireCompanySection('dashboard'), async
     findConnections(companyIdFromRequest(req), marketplace, storeIdFromRequest(req), allowedStoreIds(req))
   ))).flatMap(connections=>connections??[]);
   res.setHeader('Cache-Control','private, no-store');
-  res.json({datasets:await datasetStatuses(visible.map(connection=>connection.id))});
+  res.json({datasets:await datasetStatuses(visible)});
 });
 
 router.get('/marketplace/sales', async (req, res): Promise<void> => {
@@ -1405,13 +1405,13 @@ router.get('/marketplace/integrations/status', async (req, res): Promise<void> =
   const stores = (await Promise.all((['ozon', 'wildberries'] as const).map(platform =>
     findConnections(companyIdFromRequest(req), platform, storeId, allowedStoreIds(req))
   ))).flatMap(group => group ?? []);
-  const rows = await datasetStatuses(stores.map(store => store.id));
+  const rows = await datasetStatuses(stores);
   const datasets = rows.flatMap(({ params, ...row }) => {
     const source = row.kind === 'inventory' ? params.inventorySource
       : row.kind === 'campaign-details' ? params.campaignMode ?? null : row.kind === 'ozon-inbox-access' ? params.inboxTab : null;
     const store = stores.find(item => item.id === row.storeId);
     return store ? [{ ...row, source, storeName: store.storeName, marketplace: store.marketplace,
-      problem: savedSyncProblem(row.error),
+      problem: row.problem ?? savedSyncProblem(row.error),
       from: params.from ?? null, to: params.to ?? null }] : [];
   });
   res.setHeader('Cache-Control', 'private, no-store');

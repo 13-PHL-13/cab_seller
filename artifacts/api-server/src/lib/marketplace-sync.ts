@@ -104,16 +104,21 @@ async function getWbDays(connection: MarketplaceConnection, dates: string[]) {
   return { days: rows, weekPending };
 }
 
-export async function datasetStatuses(connectionIds: number[]) {
-  if (!connectionIds.length) return [];
+export async function datasetStatuses(connections: Pick<MarketplaceConnection, 'id' | 'credentialsCiphertext'>[]) {
+  if (!connections.length) return [];
+  const revisions = JSON.stringify(connections.map(({ id, credentialsCiphertext }) => ({ id, revision: revisionOf(credentialsCiphertext) })));
   const {rows}=await pool.query(`SELECT connection_id AS "storeId",kind,params,state,
     updated_at AS "sourceUpdatedAt",next_attempt_at AS "nextAttemptAt",last_error AS error,
     accessed_at AS "lastRequestedAt",
+    CASE WHEN last_error IS NOT NULL THEN last_problem END AS problem,
+    marketplace_sync_jobs.revision = active.revision AS "currentConfiguration",
     result IS NOT NULL AS "hasSavedResult",partial_result IS NOT NULL AS "hasPartialProgress"
-    FROM marketplace_sync_jobs WHERE connection_id=ANY($1::integer[]) AND accessed_at>now()-interval '1 day'
+    FROM marketplace_sync_jobs JOIN jsonb_to_recordset($1::jsonb) AS active(id integer,revision text)
+      ON active.id=connection_id
+    WHERE accessed_at>now()-interval '1 day'
       AND (kind <> 'wb-order-feed' OR params->>'sourceVersion'='2')
       AND (COALESCE(params->>'inventorySource','') <> 'ozon-campaign-stock' OR params->>'sourceVersion'='2')
-    ORDER BY connection_id,kind,next_attempt_at`,[connectionIds]);
+    ORDER BY connection_id,kind,next_attempt_at`,[revisions]);
   return rows;
 }
 
@@ -480,7 +485,7 @@ export async function ensureMarketplaceSyncSchema(): Promise<void> {
       state text NOT NULL DEFAULT 'queued', result text, partial_result text,
       generation timestamptz NOT NULL DEFAULT now(), updated_at timestamptz,
       next_attempt_at timestamptz NOT NULL DEFAULT now(), lease_until timestamptz, lease_token text,
-      failures integer NOT NULL DEFAULT 0, last_error text, accessed_at timestamptz NOT NULL DEFAULT now()
+      failures integer NOT NULL DEFAULT 0, last_error text, last_problem text, accessed_at timestamptz NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS marketplace_sync_due ON marketplace_sync_jobs(next_attempt_at) WHERE state IN ('queued','waiting','running');
     CREATE TABLE IF NOT EXISTS marketplace_sync_health_days (
@@ -497,6 +502,7 @@ export async function ensureMarketplaceSyncSchema(): Promise<void> {
       id text PRIMARY KEY, next_allowed_at timestamptz NOT NULL DEFAULT now(),request_day text,request_count integer NOT NULL DEFAULT 0
     );
   `);
+  await pool.query('ALTER TABLE marketplace_sync_jobs ADD COLUMN IF NOT EXISTS last_problem text');
   await pool.query("DELETE FROM marketplace_sync_health_days WHERE day < (now() AT TIME ZONE 'Europe/Moscow')::date - 30");
   await pool.query('ALTER TABLE marketplace_sync_budgets ADD COLUMN IF NOT EXISTS request_day text; ALTER TABLE marketplace_sync_budgets ADD COLUMN IF NOT EXISTS request_count integer NOT NULL DEFAULT 0');
   // Upgrade old generic Ozon parser failures once; safe HTTP errors below get
@@ -748,7 +754,8 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
     const retryAt = retryAtFromHeaders(response.headers, Date.now(), response.status === 429 ? policy.interval : 60_000);
     const saved = await pool.query('UPDATE marketplace_sync_budgets SET next_allowed_at=GREATEST(next_allowed_at,$2) WHERE id=$1 RETURNING next_allowed_at', [budget, new Date(retryAt)]);
     await response.body?.cancel();
-    throw new SyncDeferred(saved.rows[0].next_allowed_at.getTime(), 'provider',`${source}: площадка вернула HTTP ${response.status}.`);
+    throw new SyncDeferred(saved.rows[0].next_allowed_at.getTime(), 'provider',
+      `${source}: площадка вернула HTTP ${response.status}.`, response.status === 429 ? 'rate-limit' : 'provider');
   }
   if (!response.ok) {
     const responseText=await response.text();
@@ -826,11 +833,11 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
   heartbeat.unref();
   const context: SyncContext = {
     deferredUntil: [],
-    deferredMessages:[],
+    deferredErrors: [],
     sourceTimes: [],
     fetch: async (url, init) => {
       try { return await pageFetch(job, connection!, url, init); }
-      catch (error) { if (error instanceof SyncDeferred) {context.deferredUntil.push(error.retryAt);context.deferredMessages?.push(error.message);} throw error; }
+      catch (error) { if (error instanceof SyncDeferred) {context.deferredUntil.push(error.retryAt);context.deferredErrors?.push(error);} throw error; }
     },
   };
   let connection: MarketplaceConnection | undefined;
@@ -874,7 +881,9 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
     const serialized = packSyncResult(value);
     if (context.deferredUntil.length && job.kind === 'catalog') throw new SyncDeferred(Math.min(...context.deferredUntil));
     if (context.deferredUntil.length) {
-      await pool.query(`UPDATE marketplace_sync_jobs SET partial_result=$3,state='waiting',next_attempt_at=$4,updated_at=CASE WHEN result IS NULL THEN $5 ELSE updated_at END,lease_until=NULL,lease_token=NULL,last_error=$6 WHERE id=$1 AND lease_token=$2`, [job.id, token, serialized, new Date(Math.min(...context.deferredUntil)),sourceAt,context.deferredMessages?.at(-1)??null]);
+      const pending = context.deferredErrors?.at(-1);
+      await pool.query(`UPDATE marketplace_sync_jobs SET partial_result=$3,state='waiting',next_attempt_at=$4,updated_at=CASE WHEN result IS NULL THEN $5 ELSE updated_at END,lease_until=NULL,lease_token=NULL,last_error=$6,last_problem=$7 WHERE id=$1 AND lease_token=$2`,
+        [job.id, token, serialized, new Date(Math.min(...context.deferredUntil)), sourceAt, pending?.message ?? null, pending?.problem ?? null]);
     } else {
       if (job.kind === 'catalog') await applyCatalogSnapshot(connection, value as ImportedMarketplaceProduct[], sourceAt.toISOString());
       const ttl = job.kind === 'finance' && connection.marketplace === 'wildberries' ? 24 * 3600_000 : datasetTtl(job.kind, job.params);
@@ -883,7 +892,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
       await pool.query(`
         WITH written AS (
           UPDATE marketplace_sync_jobs SET result=$3,partial_result=NULL,state='ready',updated_at=$5,next_attempt_at=$4,
-            lease_until=NULL,lease_token=NULL,failures=0,last_error=$6
+            lease_until=NULL,lease_token=NULL,failures=0,last_error=$6,last_problem=NULL
           WHERE id=$1 AND lease_token=$2 RETURNING connection_id,kind
         )
         INSERT INTO marketplace_sync_health_days AS health(day,connection_id,kind,completed,incomplete)
@@ -904,17 +913,20 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
     const retryAt = subscription ? now + 6 * 3600_000
       : error instanceof SyncDeferred ? deferredRetryAt(error, failures, now, pickupRetry ? 30 : 120)
       : context.deferredUntil.length ? Math.min(...context.deferredUntil) : now + (failures > 8 ? 24 : 1) * 3600_000;
+    const pending = context.deferredErrors?.at(-1) ?? (error instanceof SyncDeferred ? error : undefined);
+    const problem = subscription ? error.problem : deferred ? pending?.problem ?? 'rate-limit'
+      : error instanceof SyncRejected ? error.problem : 'provider';
     await pool.query(`
       WITH written AS (
-        UPDATE marketplace_sync_jobs SET state=$3,next_attempt_at=$4,lease_until=NULL,lease_token=NULL,failures=$5,last_error=$6
+        UPDATE marketplace_sync_jobs SET state=$3,next_attempt_at=$4,lease_until=NULL,lease_token=NULL,failures=$5,last_error=$6,last_problem=$8
         WHERE id=$1 AND lease_token=$2 RETURNING connection_id,kind
       )
       INSERT INTO marketplace_sync_health_days AS health(day,connection_id,kind,incomplete)
       SELECT (now() AT TIME ZONE 'Europe/Moscow')::date,connection_id,kind,1 FROM written WHERE $7::boolean
       ON CONFLICT (day,connection_id,kind) DO UPDATE SET incomplete=health.incomplete+1`,
       [job.id, token, deferred ? 'waiting' : 'blocked', new Date(retryAt), failures,
-        subscription ? error.message : deferred ? context.deferredMessages?.at(-1)??(error instanceof SyncDeferred?error.message:'Ожидание доступного интервала площадки.') : error instanceof SyncRejected ? error.message : error instanceof Error && /^(Ozon|ВБ)(:| ·)/.test(error.message) ? error.message : 'Не удалось обработать ответ площадки.',
-        !subscription && (!deferred || (error instanceof SyncDeferred && error.reason === 'network'))]);
+        subscription ? error.message : deferred ? pending?.message ?? 'Ожидание доступного интервала площадки.' : error instanceof SyncRejected ? error.message : error instanceof Error && /^(Ozon|ВБ)(:| ·)/.test(error.message) ? error.message : 'Не удалось обработать ответ площадки.',
+        !subscription && (!deferred || (error instanceof SyncDeferred && error.reason === 'network')), problem]);
   } finally { clearInterval(heartbeat); }
   return true;
 }

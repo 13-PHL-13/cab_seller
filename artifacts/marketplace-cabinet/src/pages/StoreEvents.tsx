@@ -13,6 +13,7 @@ type Shop = { id: number; name: string; marketplace: string; error?: string; wai
 type Dataset = { storeId: number; storeName: string; marketplace: string; kind: string; source?: string | null; state: string;
   problem?: 'subscription' | 'credential' | 'permission' | 'rate-limit' | 'transport' | 'provider' | null;
   from?: string | null; to?: string | null; lastRequestedAt?: string;
+  currentConfiguration?: boolean;
   sourceUpdatedAt: string | null; nextAttemptAt: string; hasSavedResult: boolean; hasPartialProgress?: boolean; error?: string | null };
 const readDate = (value?: string | null) => value
   ? /^\d{4}-\d{2}-\d{2}$/.test(value) ? value.split('-').reverse().join('.') : new Date(value).toLocaleString('ru-RU')
@@ -62,17 +63,19 @@ const statusText = (item: Dataset) => isSubscription(item) ? 'Ограничен
   : stage[item.state] ?? 'Состояние неизвестно';
 const retryTime = (item: Dataset) => ['ready', 'blocked'].includes(item.state) && !isSubscription(item) ? null : item.nextAttemptAt;
 const integrationAction = (item: Dataset) => {
-  if (!item.error) return null;
+  const error = item.error ?? '';
+  if (!error && !item.problem) return null;
   if (isSubscription(item)) {
     return <small className="integration-detail">Проверка доступа выполняется автоматически. Данные из доступных источников остаются в отчётах.</small>;
   }
-  if (item.problem === 'credential' || item.problem === 'permission' || /HTTP (401|403)/.test(item.error)) {
+  if (item.problem === 'credential' || item.problem === 'permission' || !item.problem && /HTTP (401|403)/.test(error)) {
     return <Link className="integration-detail" href={'/settings?section=api#connection-store-' + item.storeId}>Проверить подключение этого магазина →</Link>;
   }
-  if (item.state === 'waiting' && /интервал|HTTP 429/i.test(item.error)) {
+  if (item.state === 'waiting' && (item.problem === 'rate-limit' || !item.problem && /интервал|HTTP 429/i.test(error))) {
     return <small className="integration-detail">Сервис повторит загрузку после разрешённого интервала.</small>;
   }
-  if (item.state === 'waiting' && (item.problem === 'transport' || item.source === 'ozon-pvz-returns' && /тайм|DNS|сетев|TLS|TCP|истекло/i.test(item.error))) {
+  if (item.state === 'waiting' && (item.problem === 'transport' || !item.problem &&
+    item.source === 'ozon-pvz-returns' && /тайм|DNS|сетев|TLS|TCP|истекло/i.test(error))) {
     return <small className="integration-detail">Проверка соединения и повтор выполняются автоматически.</small>;
   }
   if (item.state === 'blocked') {
@@ -105,7 +108,8 @@ const integrationColumns: SortColumn<Dataset>[] = [
     {diagnose(item) && <small className="integration-detail">{diagnose(item)}</small>}
     {item.state !== 'ready' && item.hasSavedResult && <small className="integration-detail">Предыдущие данные сохранены</small>}
     {item.hasPartialProgress && <small className="integration-detail">Есть частичный результат</small>}
-    {integrationAction(item)}
+    {item.currentConfiguration === false
+      ? <small className="integration-detail">Предыдущие настройки подключения</small> : integrationAction(item)}
   </> },
   { key: 'loaded', title: 'Последняя загрузка', value: item => item.sourceUpdatedAt, render: item => apiDate(item.sourceUpdatedAt) },
   { key: 'retry', title: 'Следующая попытка', value: retryTime, render: item => <>
@@ -187,13 +191,14 @@ export default function StoreEvents() {
   </>;
 }
 
-const pendingDatasets = ({ datasets }: { datasets: Dataset[] }) => datasets.some(item => ['queued', 'running', 'waiting'].includes(item.state));
+const pendingDatasets = ({ datasets }: { datasets: Dataset[] }) =>
+  datasets.some(item => item.currentConfiguration !== false && ['queued', 'running', 'waiting'].includes(item.state));
 
 export function IntegrationStatus() {
   const filter = new URLSearchParams(useSearch()).get('storeId') ?? undefined;
   const result = useStoreReport<{ datasets: Dataset[] }>('/api/marketplace/integrations/status', pendingDatasets, filter);
   const datasets = result?.data?.datasets ?? [];
-  const current = currentDatasets(datasets);
+  const current = currentDatasets(datasets.filter(item => item.currentConfiguration !== false));
   const overdueThreshold = Date.now() - 10 * 60_000;
   const delayed = current.filter(item => ['queued', 'waiting'].includes(item.state)
     && Date.parse(item.nextAttemptAt) < overdueThreshold && !isSubscription(item));
@@ -207,7 +212,8 @@ export function IntegrationStatus() {
       {result?.data?.datasets.length === 0 && <p>За последние сутки загрузок не было.</p>}
       {datasets.length > 0 && <>
         {delayed.length > 0 && <p role="status" className="card-sub">Запланированное время повтора прошло более 10 минут назад. Заданий в ожидании: {delayed.length}.</p>}
-        <SortableTable label="Текущее состояние источников" rows={current} rowKey={sourceKey} columns={integrationColumns} />
+        {current.length ? <SortableTable label="Текущее состояние источников" rows={current} rowKey={sourceKey} columns={integrationColumns} />
+          : <p>Для текущих настроек первая загрузка ещё не зарегистрирована.</p>}
         <details>
           <summary className="btn btn-card-action">
             <span className="card-details-closed">Открыть историю загрузок за последние сутки · {datasets.length}</span>

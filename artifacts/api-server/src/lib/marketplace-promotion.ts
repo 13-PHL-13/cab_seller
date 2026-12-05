@@ -587,7 +587,7 @@ export async function loadMarketing(
         const context = syncContext.getStore();
         if (context && !context.deferredUntil.includes(error.retryAt)) {
           context.deferredUntil.push(error.retryAt);
-          context.deferredMessages?.push(error.message);
+          context.deferredErrors?.push(error);
         }
       }
       errors.push(name + ' — ' + (error instanceof Error ? error.message : 'Нет ответа площадки.'));
