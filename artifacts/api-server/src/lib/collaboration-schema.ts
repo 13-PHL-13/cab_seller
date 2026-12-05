@@ -100,6 +100,10 @@ export async function ensureCollaborationSchema():Promise<void>{
    ALTER TABLE wb_campaign_schedules ADD COLUMN IF NOT EXISTS next_at timestamptz NOT NULL DEFAULT now();
    ALTER TABLE wb_campaign_schedules ADD COLUMN IF NOT EXISTS last_checked_at timestamptz;
    ALTER TABLE wb_campaign_schedules ADD COLUMN IF NOT EXISTS detail text;
+   ALTER TABLE wb_campaign_schedules ADD COLUMN IF NOT EXISTS skip_from timestamptz;
+   ALTER TABLE wb_campaign_schedules ADD COLUMN IF NOT EXISTS skip_until timestamptz;
+   ALTER TABLE ozon_campaign_schedules ADD COLUMN IF NOT EXISTS skip_from timestamptz;
+   ALTER TABLE ozon_campaign_schedules ADD COLUMN IF NOT EXISTS skip_until timestamptz;
    ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS finished_at timestamptz;
    CREATE TABLE IF NOT EXISTS marketplace_photo_activity (
      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -127,6 +131,7 @@ export async function ensureCollaborationSchema():Promise<void>{
      source text,
      accepted boolean
    );
+   ALTER TABLE marketplace_campaign_activity ADD COLUMN IF NOT EXISTS planned_at timestamptz;
    CREATE INDEX IF NOT EXISTS marketplace_campaign_activity_campaign_idx
      ON marketplace_campaign_activity(connection_id,campaign_id,occurred_at DESC);
    CREATE INDEX IF NOT EXISTS ozon_campaign_schedule_due_idx ON ozon_campaign_schedules(next_at) WHERE enabled;

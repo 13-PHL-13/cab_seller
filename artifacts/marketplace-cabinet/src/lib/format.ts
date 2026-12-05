@@ -39,6 +39,14 @@ export function formatDateTime(ms: number): string {
   });
 }
 
+const moscowDateTime = new Intl.DateTimeFormat('ru-RU', {
+  dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Moscow',
+});
+export function formatMoscowDateTime(value: number | string) {
+  const time = new Date(value);
+  return Number.isFinite(time.getTime()) ? moscowDateTime.format(time) + ' МСК' : '—';
+}
+
 /** «5 минут назад» по смещению в секундах. */
 export function timeAgo(secondsAgo: number): string {
   if (secondsAgo < 60) return 'только что';

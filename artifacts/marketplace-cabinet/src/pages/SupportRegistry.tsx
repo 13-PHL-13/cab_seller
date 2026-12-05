@@ -406,9 +406,14 @@ export function SupportHealth() {
       </section>
       <section className="card support-card">
         <h2>Скорость открытия разделов</h2>
-        <p className="support-muted">За 7 дней. Время от перехода до появления интерфейса. Загрузка данных площадок измеряется в очереди выше.</p>
+        <p className="support-muted">За 7 дней. Отдельные замеры до открытия раздела, сохранённых и актуальных данных.</p>
         {data.speed?.length ? <SortableTable label="Скорость открытия разделов" rows={data.speed} rowKey={row => row.section} columns={[
-          { key: 'section', title: 'Раздел', value: row => sectionNames[row.section] ?? row.section },
+          { key: 'section', title: 'Раздел', value: row => {
+            const part = row.section.split(':').at(-1) ?? row.section;
+            return sectionNames[part] ?? part;
+          } },
+          { key: 'stage', title: 'Что открыли', value: row => row.section.startsWith('saved:') ? 'Сохранённые данные'
+            : row.section.startsWith('current:') ? 'Актуальные данные' : 'Интерфейс' },
           { key: 'count', title: 'Замеров', numeric: true, value: row => row.samples },
           { key: 'average', title: 'В среднем', numeric: true, value: row => row.averageMs,
             render: row => counts.format(row.averageMs) + ' мс' },

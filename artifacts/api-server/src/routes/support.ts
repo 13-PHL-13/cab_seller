@@ -54,12 +54,13 @@ router.post('/support/events', requireSameOrigin, json({ limit: '1kb' }), async 
 });
 
 router.post('/support/page-speed', requireSameOrigin, json({ limit: '1kb' }), async (req, res) => {
-  const { section, milliseconds } = req.body ?? {};
-  if (!engagementSections.some(key => key === section) || !Number.isInteger(milliseconds) || milliseconds < 1 || milliseconds > 30_000) {
+  const { section, milliseconds, stage = 'interface' } = req.body ?? {};
+  if (!engagementSections.some(key => key === section) || !Number.isInteger(milliseconds) || milliseconds < 1 || milliseconds > 30_000 ||
+      !['interface', 'saved', 'current'].includes(stage)) {
     res.sendStatus(400);
     return;
   }
-  await recordPageSpeed(section, milliseconds);
+  await recordPageSpeed(stage === 'interface' ? section : stage + ':' + section, milliseconds);
   res.sendStatus(204);
 });
 

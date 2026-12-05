@@ -67,12 +67,16 @@ function ConnectionDialog({ platform, store, existingNames, onSaved, onClose, on
   </dialog>, document.body);
 }
 
-export default function ApiConnections() {
+export default function ApiConnections({ openPlatform }: { openPlatform?: Platform } = {}) {
   const [stores, setStores] = useState<MarketplaceStore[]>([]), [loading, setLoading] = useState(true), [error, setError] = useState('');
-  const [adding, setAdding] = useState<Platform | null>(null), [editing, setEditing] = useState<number | null>(null);
+  const [adding, setAdding] = useState<Platform | null>(openPlatform ?? null), [editing, setEditing] = useState<number | null>(null);
   const [deleting, setDeleting] = useState<number | null>(null), [busy, setBusy] = useState(false), [message, setMessage] = useState('');
   async function refresh() { const result = await getMarketplaceStores(); setStores(result.stores); window.dispatchEvent(new Event('marketplace-stores-updated')); }
   useEffect(() => { let current = true; void getMarketplaceStores().then(result => { if (current) setStores(result.stores); }).catch(err => { if (current) setError(formatApiError(err)); }).finally(() => { if (current) setLoading(false); }); return () => { current = false; }; }, []);
+  useEffect(() => {
+    if (loading || !/^#connection-store-\d+$/.test(window.location.hash)) return;
+    document.getElementById(window.location.hash.slice(1))?.scrollIntoView({ block: 'center' });
+  }, [loading]);
   async function saved() {
     setAdding(null); setEditing(null);
     setMessage('Доступ проверен, ключи сохранены. Первые заказы и отчёты появятся по мере загрузки.');
@@ -94,7 +98,7 @@ export default function ApiConnections() {
       const own = stores.filter(store => store.marketplace === (platform === 'wb' ? 'wildberries' : 'ozon'));
       return <section className="conn-card connection-platform" key={platform} aria-label={platform === 'wb' ? 'Wildberries' : 'Ozon'}>
         <header className="connection-heading"><div className="conn-title"><span className={`connection-logo ${platform}`}>{platform === 'wb' ? 'WB' : 'Ozon'}</span><div><h2>{platform === 'wb' ? 'Wildberries' : 'Ozon'}</h2><p>{platform === 'wb' ? 'Один API-токен на магазин' : 'Seller API и Performance API для одного магазина'}</p></div></div><button className="btn btn-primary" onClick={() => { setAdding(platform); setEditing(null); setMessage(''); }}><Plus size={16} />{own.length ? 'Добавить ещё магазин' : 'Добавить магазин'}</button></header>
-        {own.length > 0 && <div className="connection-stores"><h3>Уже добавленные магазины <span>{own.length}</span></h3>{own.map(store => <article className="connection-store" key={store.id}>
+        {own.length > 0 && <div className="connection-stores"><h3>Уже добавленные магазины <span>{own.length}</span></h3>{own.map(store => <article id={'connection-store-' + store.id} className="connection-store" key={store.id}>
           <div className="connection-store-heading"><div><strong>{store.storeName}</strong><p>Повторно добавлять не нужно</p></div><span className="badge badge-green"><Check size={14} /> Уже добавлен</span></div>
           {platform === 'ozon' && <p>{store.performanceConnected ? 'Seller API и Performance API: ключи сохранены.' : 'Seller API подключён. Добавьте Performance API для функций рекламы.'}</p>}
           <div className="connection-buttons">{platform === 'ozon' && <button className="btn btn-outline" onClick={() => { setEditing(store.id); setAdding(null); }}>{store.performanceConnected ? 'Обновить Performance API' : 'Добавить Performance API'}</button>}<button className="link connection-disconnect" onClick={() => setDeleting(store.id)}>Отключить магазин</button></div>

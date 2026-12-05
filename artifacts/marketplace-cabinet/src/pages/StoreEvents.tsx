@@ -2,13 +2,16 @@ import SortableTable from '@/components/SortableTable';
 import type { SortColumn } from '@/components/SortableTable';
 import { useEffect, useState } from 'react';
 import { Link, useSearch } from 'wouter';
-import { workspaceRequest } from '@/lib/collaboration-api';
+import { useSavedReport } from '@/lib/use-saved-report';
+import { formatMoscowDateTime } from '@/lib/format';
+import ReportRefreshError from '@/components/ReportRefreshError';
 import { getMarketplaceStores, type MarketplaceStore } from '@/lib/marketplace-api';
 
 type Notice = { id: string; title: string; body: string; date: string; orderNumber?: string; category?: string; action?: string };
 type Shop = { id: number; name: string; marketplace: string; error?: string; waiting?: boolean; notices?: Notice[];
   sync?: { updatedAt: string | null; stale: boolean; state: string } };
 type Dataset = { storeId: number; storeName: string; marketplace: string; kind: string; source?: string | null; state: string;
+  problem?: 'subscription' | 'credential' | 'permission' | 'rate-limit' | 'transport' | 'provider' | null;
   from?: string | null; to?: string | null; lastRequestedAt?: string;
   sourceUpdatedAt: string | null; nextAttemptAt: string; hasSavedResult: boolean; hasPartialProgress?: boolean; error?: string | null };
 const readDate = (value?: string | null) => value
@@ -46,10 +49,15 @@ const diagnose = (item: Dataset) => {
   return detail;
 };
 const apiDate = (value?: string | null) => value && !/^\d{4}-\d{2}-\d{2}$/.test(value)
-  ? new Date(value).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' }) : readDate(value);
+  ? formatMoscowDateTime(value) : readDate(value);
 const sourceKey = (item: Dataset) => [item.storeId, item.kind, item.source ?? ''].join(':');
-const isSubscription = (item: Dataset) => item.marketplace === 'ozon' && /ограничения подписки/i.test(item.error ?? '');
+const isSubscription = (item: Dataset) => item.problem === 'subscription' ||
+  (!item.problem && item.marketplace === 'ozon' && /ограничения подписки/i.test(item.error ?? ''));
 const statusText = (item: Dataset) => isSubscription(item) ? 'Ограничение тарифа'
+  : item.problem === 'credential' ? 'Площадка отклонила ключ'
+  : item.problem === 'permission' ? 'Не хватает доступа к источнику'
+  : item.problem === 'rate-limit' && item.state === 'waiting' ? 'Ждём разрешённый интервал'
+  : item.problem === 'transport' && item.state === 'waiting' ? 'Площадка не отвечает'
   : item.state === 'ready' && item.error ? 'Часть данных недоступна'
   : stage[item.state] ?? 'Состояние неизвестно';
 const retryTime = (item: Dataset) => ['ready', 'blocked'].includes(item.state) && !isSubscription(item) ? null : item.nextAttemptAt;
@@ -58,13 +66,13 @@ const integrationAction = (item: Dataset) => {
   if (isSubscription(item)) {
     return <small className="integration-detail">Проверка доступа выполняется автоматически. Данные из доступных источников остаются в отчётах.</small>;
   }
-  if (/HTTP (401|403)/.test(item.error)) {
-    return <Link className="integration-detail" href="/settings?section=api">Проверить подключение этого магазина →</Link>;
+  if (item.problem === 'credential' || item.problem === 'permission' || /HTTP (401|403)/.test(item.error)) {
+    return <Link className="integration-detail" href={'/settings?section=api#connection-store-' + item.storeId}>Проверить подключение этого магазина →</Link>;
   }
   if (item.state === 'waiting' && /интервал|HTTP 429/i.test(item.error)) {
     return <small className="integration-detail">Сервис повторит загрузку после разрешённого интервала.</small>;
   }
-  if (item.source === 'ozon-pvz-returns' && /тайм|DNS|сетев|TLS|TCP|истекло/i.test(item.error)) {
+  if (item.state === 'waiting' && (item.problem === 'transport' || item.source === 'ozon-pvz-returns' && /тайм|DNS|сетев|TLS|TCP|истекло/i.test(item.error))) {
     return <small className="integration-detail">Проверка соединения и повтор выполняются автоматически.</small>;
   }
   if (item.state === 'blocked') {
@@ -107,43 +115,32 @@ const integrationColumns: SortColumn<Dataset>[] = [
 ];
 
 function useStoreReport<T>(path: string, shouldRetry?: (value: T) => boolean, storeId?: string) {
-  const [result, setResult] = useState<{ path: string; value?: T; error?: string }>();
-  useEffect(() => {
-    const abort = new AbortController();
-    let timer: number | undefined;
-    const filter = storeId ?? localStorage.getItem('navigator-active-store-id');
-    async function load() {
-      try {
-        const value = await workspaceRequest<T>(path + (filter ? '?' + new URLSearchParams({ storeId: filter }) : ''), { signal: abort.signal });
-        if (abort.signal.aborted) return;
-        setResult({ path, value });
-        if (shouldRetry?.(value)) timer = window.setTimeout(load, 30_000);
-      } catch (error) {
-        if (!abort.signal.aborted) setResult({ path, error: error instanceof Error ? error.message : 'Не удалось получить данные.' });
-      }
-    }
-    void load();
-    return () => { abort.abort(); window.clearTimeout(timer); };
-  }, [path, shouldRetry, storeId]);
-  return result?.path === path ? result : undefined;
+  const filter = storeId ?? localStorage.getItem('navigator-active-store-id');
+  return useSavedReport<T>(path + (filter ? '?' + new URLSearchParams({ storeId: filter }) : ''), shouldRetry);
 }
 
 const pending = (result: { shops: Shop[] }) => result.shops.some(shop => shop.waiting || (shop.sync?.stale && shop.sync.state !== 'blocked'));
 
-function NoticeList({ path, label, details, storeId, platform }: {
-  path: string; label: string; details?: string; storeId?: string; platform?: string;
+function NoticeList({ path, label, details, storeId, platform, resetFilters }: {
+  path: string; label: string; details?: string; storeId?: string; platform?: string; resetFilters?: () => void;
 }) {
   const result = useStoreReport<{ shops: Shop[] }>(path, pending, storeId);
+  const visibleShops = result?.data?.shops.filter(shop => !platform || shop.marketplace === platform);
   return <section className="card" aria-label={label}>
     <h2>{label}</h2>
     {!result && <p role="status">Загружаем сообщения…</p>}
-    {result?.error && <p role="status">{result.error}</p>}
-    {result?.value?.shops.length === 0 && <p>Подключите магазин, чтобы увидеть сообщения.</p>}
-    {result?.value?.shops.filter(shop => !platform || shop.marketplace === platform).map(shop => <section key={shop.id} className="section-data-action">
+    <ReportRefreshError report={result} />
+    {visibleShops?.length === 0 && (platform || storeId ? <div>
+      <p>Для выбранной площадки или магазина сообщения пока недоступны.</p>
+      {resetFilters && <button className="btn btn-outline" type="button" onClick={resetFilters}>Сбросить фильтры сообщений</button>}
+    </div> : <p>Подключите магазин, чтобы увидеть сообщения.</p>)}
+    {visibleShops?.map(shop => <section key={shop.id} className="section-data-action">
       <h3>{nameOf(shop.marketplace)} · {shop.name}</h3>
       {shop.error && <p role="status">{shop.error}</p>}
       {shop.sync?.updatedAt && <p className="card-sub">Последняя загрузка {readDate(shop.sync.updatedAt)}</p>}
-      {shop.notices?.length === 0 && !shop.error && <p>За этот период сообщений нет.</p>}
+      {shop.notices?.length === 0 && !shop.error && !shop.waiting && !shop.sync?.stale && <p>За этот период сообщений нет.</p>}
+      {shop.notices?.length === 0 && !shop.error && (shop.waiting || shop.sync?.stale) &&
+        <p role="status">{shop.sync?.state === 'blocked' ? 'Не удалось обновить список сообщений.' : 'Ждём обновление списка сообщений.'}</p>}
       {details ? <ul>{shop.notices?.slice(0, 3).map(notice => <li key={notice.id}>{notice.title} · {readDate(notice.date)}</li>)}</ul>
         : shop.notices?.map(notice => <details key={notice.id + ':' + notice.category}>
         <summary>{notice.title} · {readDate(notice.date)} · {notice.action ? 'Нужно действие' : 'Информация'}</summary>
@@ -184,7 +181,7 @@ export default function StoreEvents() {
       </select></label>
     </div>
     {(selected ? [selected] : eventReports).map(report => <NoticeList key={report.tab} path={report.path} label={report.label}
-      storeId={storeId} platform={platform} details={selected ? undefined : '/events?' + new URLSearchParams({
+      storeId={storeId} platform={platform} resetFilters={() => { setPlatform(''); setStoreId(''); }} details={selected ? undefined : '/events?' + new URLSearchParams({
         tab: report.tab, platform, storeId,
       })} />)}
   </>;
@@ -195,7 +192,7 @@ const pendingDatasets = ({ datasets }: { datasets: Dataset[] }) => datasets.some
 export function IntegrationStatus() {
   const filter = new URLSearchParams(useSearch()).get('storeId') ?? undefined;
   const result = useStoreReport<{ datasets: Dataset[] }>('/api/marketplace/integrations/status', pendingDatasets, filter);
-  const datasets = result?.value?.datasets ?? [];
+  const datasets = result?.data?.datasets ?? [];
   const current = currentDatasets(datasets);
   const overdueThreshold = Date.now() - 10 * 60_000;
   const delayed = current.filter(item => ['queued', 'waiting'].includes(item.state)
@@ -206,8 +203,8 @@ export function IntegrationStatus() {
       <h2>Текущее состояние источников</h2>
       <p className="card-sub">Время по Москве. Период относится к запросу, дата последней загрузки — к сохранённому результату.</p>
       {!result && <p role="status">Получаем состояние загрузок…</p>}
-      {result?.error && <p role="status">{result.error}</p>}
-      {result?.value?.datasets.length === 0 && <p>За последние сутки загрузок не было.</p>}
+      <ReportRefreshError report={result} />
+      {result?.data?.datasets.length === 0 && <p>За последние сутки загрузок не было.</p>}
       {datasets.length > 0 && <>
         {delayed.length > 0 && <p role="status" className="card-sub">Запланированное время повтора прошло более 10 минут назад. Заданий в ожидании: {delayed.length}.</p>}
         <SortableTable label="Текущее состояние источников" rows={current} rowKey={sourceKey} columns={integrationColumns} />

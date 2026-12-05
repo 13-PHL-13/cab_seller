@@ -1,5 +1,5 @@
 import { createContext, Fragment, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, Route, Switch, useLocation, useSearch } from 'wouter';
+import { Link, Redirect, Route, Switch, useLocation, useSearch } from 'wouter';
 import CollaborationProvider, { useCollaboration } from '@/components/CollaborationProvider';
 import { InvitationLink, InvitationProvider, ReceivedInvitations } from "@/components/InvitationInbox";
 import ChatsPage, { AiProvider, AiPanel, useAiWorkspace } from '@/components/AiWorkspace';
@@ -379,6 +379,11 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   );
 }
 
+function LegacyReportRedirect({ path }: { path: string }) {
+  const query = useSearch();
+  return <Redirect to={path + (query ? '?' + query : '') + window.location.hash} replace />;
+}
+
 export default function App({ onLogout }: { onLogout: () => void }) {
   useEffect(() => {
     const controller = new AbortController();
@@ -434,6 +439,7 @@ export default function App({ onLogout }: { onLogout: () => void }) {
     <Route path="/events" component={StoreEvents} />
     <Route path="/settings/integrations" component={IntegrationStatus} />
     <Route path="/finance/unit" component={UnitPage} />
+    <Route path="/unit"><LegacyReportRedirect path="/finance/unit" /></Route>
     <Route path="/inventory/ozon-placement/:storeId">{({ storeId }) => <OzonPlacement key={storeId} storeId={storeId} />}</Route>
     <Route path="/products/prices/:storeId/:sellerSku">{({ storeId, sellerSku }) => <StoreCatalog view="history" storeId={storeId} sellerSku={sellerSku} />}</Route>
     <Route path="/products/prices"><StoreCatalog view="prices" /></Route>
@@ -442,6 +448,7 @@ export default function App({ onLogout }: { onLogout: () => void }) {
     <Route path="/products/documents"><ProductDocuments /></Route>
     <Route path="/products/minimum/:storeId/:sellerSku">{({ storeId, sellerSku }) => <StoreCatalog view="minimum" storeId={storeId} sellerSku={sellerSku} />}</Route>
     <Route path="/products/minimum"><StoreCatalog view="minimum" /></Route>
+    <Route path="/costs"><LegacyReportRedirect path="/products/minimum" /></Route>
     <Route path="/products/new"><ProductsPage newProduct /></Route>
     <Route path="/products/card/:productId">{({ productId }) => <ProductsPage key={productId} productId={productId} />}</Route>
     <Route path="/settings" component={SettingsPage} />

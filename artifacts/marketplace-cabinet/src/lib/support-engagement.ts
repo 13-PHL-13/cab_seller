@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { supportRequest } from './support-api';
 
 export function trackSupportAction(event: 'photo-ready' | 'photo-queued' | 'schedule-saved' | 'price-previewed' | 'prices-submitted' | 'first-report') {
@@ -26,6 +26,24 @@ export function sectionForEngagement(path: string) {
   if (root === 'marketplace') return 'marketplaces';
   if (subsections[root]?.includes(detail)) return detail;
   return Object.hasOwn(sectionNames, root) ? root : null;
+}
+
+export function useReportSpeed(section: 'dashboard' | 'sales' | 'finance', key: string, available: boolean, current: boolean) {
+  const measurement = useRef<{ key: string; start: number; saved: boolean; current: boolean } | undefined>(undefined);
+  useEffect(() => {
+    if (measurement.current?.key !== key) {
+      measurement.current = { key, start: performance.now(), saved: false, current: false };
+    }
+    if (!available || document.hidden) return;
+    const target = measurement.current;
+    const stage = current ? 'current' : 'saved';
+    if (target[stage]) return;
+    const milliseconds = Math.max(1, Math.round(performance.now() - target.start));
+    if (milliseconds > 30_000) return;
+    target[stage] = true;
+    void supportRequest('/page-speed', { method: 'POST', keepalive: true,
+      body: JSON.stringify({ section, stage, milliseconds }) }).catch(() => undefined);
+  }, [section, key, available, current]);
 }
 
 const idleAfter = 60;

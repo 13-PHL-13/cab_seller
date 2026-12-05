@@ -18,6 +18,10 @@ const leadOptions = [
   { minutes: 30, label: "За 30 мин", start: "07:30" },
   { minutes: 45, label: "За 45 мин", start: "07:15" },
 ];
+const exampleReports = {
+  ozon: { name: "Ozon", revenue: "320 000 ₽", expenses: "340 000 ₽", insight: "Расходы выше выручки на 20 000 ₽ до учёта себестоимости." },
+  wb: { name: "Wildberries", revenue: "180 000 ₽", expenses: "120 000 ₽", insight: "После расходов площадки остаётся 60 000 ₽ до учёта себестоимости." },
+};
 
 function SchedulePreview() {
   const [lead, setLead] = useState(leadOptions[2]);
@@ -57,6 +61,9 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
   authBusy: boolean;
   openForm: (mode: "login" | "register") => void;
 }) {
+  const [platform, setPlatform] = useState<keyof typeof exampleReports>(() =>
+    localStorage.getItem("navigator-first-marketplace") === "wb" ? "wb" : "ozon");
+  const example = exampleReports[platform];
   return (
     <main className="cabinet-landing">
       <header className="landing-wrap landing-nav">
@@ -73,7 +80,10 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
             <h1 id="landing-hero-title">Продажи, расходы и остатки в одном кабинете</h1>
             <p>Для магазинов Ozon и Wildberries. Сравнивайте результаты магазинов, проверяйте остатки и управляйте рекламой по расписанию.</p>
             <div className="landing-hero-actions">
-              <button type="button" aria-controls="cabinet-auth" disabled={authBusy} onClick={() => openForm("register")}>
+              <button type="button" aria-controls="cabinet-auth" disabled={authBusy} onClick={() => {
+                localStorage.setItem("navigator-first-marketplace", platform);
+                openForm("register");
+              }}>
                 Создать аккаунт <ArrowRight size={18} aria-hidden="true" />
               </button>
               <a href="#cabinet-report">Посмотреть пример отчёта</a>
@@ -82,11 +92,18 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
             <p className="landing-availability">После регистрации понадобится API-ключ магазина. Первый отчёт появится, когда площадка передаст данные.</p>
             <section className="landing-report-example" id="cabinet-report" aria-labelledby="landing-report-title">
               <h2 id="landing-report-title">Финансовая сводка на учебных данных</h2>
+              <div className="landing-schedule-controls" role="group" aria-label="Площадка учебного отчёта">
+                {(Object.keys(exampleReports) as Array<keyof typeof exampleReports>).map(item =>
+                  <button type="button" key={item} aria-pressed={item === platform} onClick={() => {
+                    setPlatform(item);
+                    localStorage.setItem("navigator-first-marketplace", item);
+                  }}>{exampleReports[item].name}</button>)}
+              </div>
               <dl className="landing-schedule-summary">
-                <div><dt>Выручка</dt><dd>320 000 ₽</dd></div>
-                <div><dt>Расходы площадки</dt><dd>340 000 ₽</dd></div>
+                <div><dt>Выручка</dt><dd>{example.revenue}</dd></div>
+                <div><dt>Расходы площадки</dt><dd>{example.expenses}</dd></div>
               </dl>
-              <p>Расходы выше выручки на 20 000 ₽ до учёта себестоимости.</p>
+              <p aria-live="polite">{example.insight}</p>
             </section>
           </div>
           <SchedulePreview />

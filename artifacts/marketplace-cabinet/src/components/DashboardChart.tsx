@@ -45,7 +45,7 @@ export function Change({
       }
     >
       {delta === null
-        ? "Нет данных"
+        ? "Сравнение недоступно"
         : (delta > 0 ? "+" : "") +
           delta.toLocaleString("ru-RU", { maximumFractionDigits: 1 }) +
           "%"}
@@ -323,7 +323,7 @@ export default function DashboardChart({
               textAnchor="middle"
               className="no-chart-data"
             >
-              Нет данных
+              Показатели пока недоступны
             </text>
           )}
           {dates.map((date, i) => (
@@ -426,6 +426,7 @@ export default function DashboardChart({
                 );
               })}
             </div>
+            {!metricOnly && metricNotes?.[active] && <p className="chart-tooltip-detail">{metricNotes[active]}</p>}
             {dayReportHref && <Link className="btn btn-card-action" href={dayReportHref(dates[active])}>
               Открыть заказы за этот день →
             </Link>}

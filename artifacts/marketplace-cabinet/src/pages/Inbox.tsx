@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import { useCollaboration } from '@/components/CollaborationProvider';
-import { workspaceRequest } from '@/lib/collaboration-api';
+import { workspaceRequest, WorkspaceRequestError } from '@/lib/collaboration-api';
 import { ChevronDown, CircleHelp, ExternalLink, MessagesSquare, Star } from 'lucide-react';
 import './inbox.css';
 
@@ -82,7 +82,7 @@ function Overview({ store }: { store: string }) {
         const value = tab === 'chats' ? shop.chats?.length : shop.unanswered;
         return <div className="inbox-store-count" key={shop.id}>
           <Link href={url(tab, String(shop.id))}>
-            <span>ВБ · {shop.name}</span><strong>{value ?? (shop.waiting ? 'Загрузка' : 'Нет данных')}</strong>
+            <span>ВБ · {shop.name}</span><strong>{value ?? (shop.waiting ? 'Ждём ответ ВБ' : 'Счётчик не получен')}</strong>
           </Link>
           <Status shop={shop} />
         </div>;
@@ -100,27 +100,59 @@ function Reply({ tab, shop, id, existing, answered, page, next }: {
   const [draft, setDraft] = useState<string>();
   const text = draft ?? (draftKey ? sessionStorage.getItem(draftKey) : null) ?? existing;
   const [confirming, setConfirming] = useState(false);
-  const [state, setState] = useState<'idle' | 'sending' | 'sent'>('idle');
+  const [state, setState] = useState<'idle' | 'sending' | 'sent' | 'checking'>('idle');
+  const [unconfirmedAt, setUnconfirmedAt] = useState(() => draftKey ? Number(sessionStorage.getItem(draftKey + ':attempt')) : 0);
   const [error, setError] = useState('');
   const maxLength = tab === 'chats' ? 1000 : 5000;
+  function setAttempt(time: number) {
+    setUnconfirmedAt(time);
+    if (!draftKey) return;
+    if (time) sessionStorage.setItem(draftKey + ':attempt', String(time));
+    else sessionStorage.removeItem(draftKey + ':attempt');
+  }
+  function markSent() {
+    if (draftKey) sessionStorage.removeItem(draftKey);
+    setAttempt(0);
+    setState('sent');
+  }
   function changeText(value: string) {
     setDraft(value);
     if (draftKey) sessionStorage.setItem(draftKey, value);
   }
   async function send() {
+    const attempted = Date.now();
     setState('sending');
+    setAttempt(attempted);
     setError('');
     try {
       await workspaceRequest('/api/marketplace/inbox/reply?storeId=' + shop, {
         method: 'POST', body: JSON.stringify({ tab, id, message: text, answered, page }),
       });
-      if (draftKey) sessionStorage.removeItem(draftKey);
-      setState('sent');
+      markSent();
     } catch (error) {
+      if (error instanceof WorkspaceRequestError && error.status < 500 && error.status !== 408) setAttempt(0);
       setError(error instanceof Error ? error.message : 'ВБ не подтвердил отправку.');
       setState('idle');
       setConfirming(false);
     }
+  }
+  async function checkReply() {
+    setState('checking');
+    setError('');
+    const query = new URLSearchParams({ tab, storeId: String(shop), ...(tab === 'chats' ? { chatId: id } : { answered: '1', page: String(page) }) });
+    try {
+      const result = await workspaceRequest<{ shops: Shop[] }>('/api/marketplace/inbox?' + query);
+      const snapshot = result.shops.find(item => item.id === shop);
+      const confirmed = tab === 'chats'
+        ? snapshot?.messages?.some(message => message.sender === 'seller' && message.text.trim() === text.trim()
+          && (message.timestamp ?? 0) >= unconfirmedAt - 1_000)
+        : snapshot?.items?.some(item => item.id === id && item.answer.trim() === text.trim());
+      if (confirmed) { markSent(); return; }
+      setError(snapshot?.error ?? 'По доступной истории подтверждения пока нет. Проверьте обращение в кабинете ВБ.');
+    } catch {
+      setError('Историю ВБ пока не удалось проверить. Черновик сохранён.');
+    }
+    setState('idle');
   }
   if (state === 'sent') return <>
     <p role="status">{tab === 'chats' ? 'Сообщение отправлено.' : 'ВБ принял ответ. Он появится после обработки площадкой.'}</p>
@@ -129,10 +161,10 @@ function Reply({ tab, shop, id, existing, answered, page, next }: {
   return <div className="inbox-list">
     <label className="form-field">
       <span>{tab === 'chats' ? 'Сообщение покупателю' : 'Ответ покупателю'}</span>
-      <textarea rows={3} value={text} maxLength={maxLength} disabled={confirming}
+      <textarea rows={3} value={text} maxLength={maxLength} disabled={confirming || unconfirmedAt > 0}
         onChange={event => changeText(event.target.value)} />
     </label>
-    {!text && !confirming && tab !== 'chats' && <label className="form-field">
+    {!text && !confirming && !unconfirmedAt && tab !== 'chats' && <label className="form-field">
       <span>Шаблон ответа</span>
       <select value="" onChange={event => changeText(event.target.value)}>
         <option value="">Выбрать шаблон</option>
@@ -141,7 +173,19 @@ function Reply({ tab, shop, id, existing, answered, page, next }: {
       </select>
     </label>}
     {error && <p role="alert">{error}</p>}
-    {confirming ? <div className="header-actions">
+    {unconfirmedAt > 0 && state !== 'sending' ? <div className="section-data-action">
+      <p>ВБ ещё не подтвердил отправку. Черновик сохранён.</p>
+      <div className="header-actions">
+        <button className="btn btn-primary" type="button" disabled={state === 'checking'} onClick={() => void checkReply()}>
+          {state === 'checking' ? 'Проверяем…' : 'Проверить отправку'}
+        </button>
+        <a className="btn btn-outline" href="https://seller.wildberries.ru/" target="_blank" rel="noreferrer">Открыть кабинет ВБ</a>
+      </div>
+      <details><summary>Ответа нет в кабинете ВБ</summary>
+        <button className="btn btn-outline" type="button" disabled={state === 'checking'}
+          onClick={() => { setAttempt(0); setError(''); }}>Подтверждаю, что проверил. Вернуться к черновику</button>
+      </details>
+    </div> : confirming ? <div className="header-actions">
       <button className="btn btn-primary" type="button" disabled={state === 'sending'} onClick={() => void send()}>
         {state === 'sending' ? 'Отправляем…' : 'Подтвердить отправку'}
       </button>

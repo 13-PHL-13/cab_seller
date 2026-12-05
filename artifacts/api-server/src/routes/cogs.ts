@@ -808,7 +808,7 @@ router.get("/cogs/store-catalog", async (req, res): Promise<void> => {
   const buyerStatus: { storeId: number; detail: string }[] = [];
   const withBuyerPrices = canSeeFinance && req.query.prices === "1";
   const promotions = new Map<number, MarketingData["actions"]>();
-  if (canSeeFinance) await Promise.all(connections.filter(connection => connection.marketplace === "ozon").map(async connection => {
+  if (canSeeFinance && req.query.base !== "1") await Promise.all(connections.filter(connection => connection.marketplace === "ozon").map(async connection => {
     const [priceResult, promotionResult, buyerResult] = await Promise.allSettled([
       sharedDataset<{ rows: Awaited<ReturnType<typeof loadOzonCatalogPrices>> }>(connection, "catalog-prices", {}),
       sharedDataset<MarketingData>(connection, "promotion", dashboardWindow("current")),

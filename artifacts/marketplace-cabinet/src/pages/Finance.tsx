@@ -4,10 +4,13 @@ import DashboardChart, { Change } from '@/components/DashboardChart';
 import { useCollaboration } from '@/components/CollaborationProvider';
 import { downloadAttachment } from '@/lib/download-attachment';
 import { workspaceRequest } from '@/lib/collaboration-api';
+import { useSavedReport } from '@/lib/use-saved-report';
+import ReportRefreshError from '@/components/ReportRefreshError';
 import { createSellerExpense } from '@/lib/marketplace-api';
 import { calendarDays, change, money } from '@/lib/dashboard-model';
 import { formatDate as dateLabel } from '@/lib/format';
 import { alignedFinanceResult, bankStatement, financeMetric, financeWeeks, shopExpenseComparison, sumAmounts, type AmountKey, type FinanceOverview, type Range } from '@/lib/finance-overview';
+import { useReportSpeed } from '@/lib/support-engagement';
 import './finance.css';
 import './dashboard-prototype.css';
 
@@ -24,29 +27,6 @@ const shopName = (shop: { name: string; marketplace: string }) => (shop.marketpl
 const signedMoney = (amount: number | null) => amount === null ? '—' : (amount > 0 ? '+' : '') + money(amount);
 const detailsUrl = (store: string) => store ? '?storeId=' + encodeURIComponent(store) : '';
 
-function useReport<T>(path: string, loading: (data: T) => boolean, refresh = 0) {
-  const [state, setState] = useState<{ path: string; data?: T; error?: string }>();
-  useEffect(() => {
-    if (!path) return;
-    const controller = new AbortController();
-    let timer: number | undefined;
-    async function load() {
-      try {
-        const data = await workspaceRequest<T>(path, { signal: controller.signal });
-        if (!controller.signal.aborted) {
-          setState({ path, data });
-          if (loading(data)) timer = window.setTimeout(load, 30_000);
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) setState({ path, error: error instanceof Error ? error.message : 'Не удалось загрузить отчёт.' });
-      }
-    }
-    void load();
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [path, loading, refresh]);
-  return state?.path === path ? state : undefined;
-}
-
 const overviewLoading = (data: FinanceOverview) => data.shops.some(shop => [shop.current, shop.previous]
   .some(period => period.waiting || period.sync?.stale && period.sync.state !== 'blocked'));
 
@@ -56,12 +36,16 @@ type Balance = {
 };
 const balanceLoading = (data: Balance) => Boolean(data.waiting);
 
-function BalancePanel({ shops, store, accrualsHref }: { shops: FinanceOverview['shops']; store: string; accrualsHref: (selected: string) => string }) {
+function BalancePanel({ shops, store, accrualsHref }: {
+  shops: Pick<FinanceOverview['shops'][number], 'id' | 'name' | 'marketplace'>[];
+  store: string;
+  accrualsHref: (selected: string) => string;
+}) {
   const [choice, setChoice] = useState(store || (shops.length === 1 ? String(shops[0].id) : ''));
   const [entries, setEntries] = useState<ReturnType<typeof bankStatement> | null>(null);
   const [confirmed, setConfirmed] = useState<Record<number, string>>({});
   const [error, setError] = useState('');
-  const result = useReport<Balance>(choice ? '/api/marketplace/finance/balance' + detailsUrl(choice) : '', balanceLoading);
+  const result = useSavedReport<Balance>(choice ? '/api/marketplace/finance/balance' + detailsUrl(choice) : '', balanceLoading);
   async function read(file: File | undefined) {
     if (!file) return;
     setError('');
@@ -82,7 +66,7 @@ function BalancePanel({ shops, store, accrualsHref }: { shops: FinanceOverview['
       </select>
     </label>
     {choice && !result && <p role="status">Загружаем баланс…</p>}
-    {result?.error && <p role="status">{result.error}</p>}
+    <ReportRefreshError report={result} />
     {result?.data?.detail && <p role="status">{result.data.detail}</p>}
     {result?.data?.marketplace === 'wildberries' && <dl className="finance-kpis">
       <div><dt>Текущий баланс</dt><dd>{money(result.data.current ?? null)}</dd></div>
@@ -316,7 +300,7 @@ function WbFinanceDocuments({ store }: { store: string }) {
   const [open, setOpen] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [status, setStatus] = useState('');
-  const report = useReport<FinanceDocumentsReport>(open ? '/api/marketplace/finance/documents' + detailsUrl(store) : '', documentsLoading);
+  const report = useSavedReport<FinanceDocumentsReport>(open ? '/api/marketplace/finance/documents' + detailsUrl(store) : '', documentsLoading);
   async function download(storeId: number, id: string, extension: string) {
     if (downloading) return;
     setDownloading(true);
@@ -333,7 +317,7 @@ function WbFinanceDocuments({ store }: { store: string }) {
     <summary>Документы ВБ за последние 30 дней</summary>
     {open && <>
       {!report && <p role="status">Загружаем список документов…</p>}
-      {report?.error && <p role="status">{report.error}</p>}
+      <ReportRefreshError report={report} />
       {report?.data && <p className="card-sub">{windowLabel(report.data)}</p>}
       {report?.data?.shops.length === 0 && <p>Нет подключённых магазинов ВБ для этого отбора.</p>}
       {report?.data?.shops.map(shop => <section key={shop.id}>
@@ -369,15 +353,28 @@ export default function Finance() {
   const platform = query.get('platform') ?? 'all';
   const [refresh, setRefresh] = useState(0);
   const [stores, setStores] = useState<Array<{ id: number; marketplace: string; storeName: string }>>([]);
+  const [storesState, setStoresState] = useState<{ loaded: boolean; error?: string }>({ loaded: false });
   useEffect(() => {
     const controller = new AbortController();
     void workspaceRequest<{ stores: typeof stores }>('/api/marketplace/stores', { signal: controller.signal })
-      .then(result => setStores(result.stores)).catch(() => undefined);
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setStores(result.stores);
+        setStoresState({ loaded: true });
+      }).catch(reason => {
+        if (!controller.signal.aborted) setStoresState({ loaded: true, error: reason instanceof Error ? reason.message : 'Не удалось получить магазины.' });
+      });
     return () => controller.abort();
   }, []);
-  const report = useReport<FinanceOverview>('/api/marketplace/finance/overview?' +
-    new URLSearchParams({ marketplace: platform, ...(store ? { storeId: store } : {}) }), overviewLoading, refresh);
+  const needsOverview = !section || section === 'finance-overview' || section === 'finance-accruals' || section === 'finance-cost';
+  const report = useSavedReport<FinanceOverview>(needsOverview ? '/api/marketplace/finance/overview?' +
+    new URLSearchParams({ marketplace: platform, ...(store ? { storeId: store } : {}) }) : '', overviewLoading, refresh);
+  const balanceShops = stores.filter(item => (platform === 'all' || item.marketplace === platform) && (!store || String(item.id) === store))
+    .map(item => ({ id: item.id, name: item.storeName, marketplace: item.marketplace }));
   const data = report?.data;
+  useReportSpeed('finance', [platform, store, section].join(':'),
+    data?.shops.some(shop => shop.current.days.some(day => day.revenue !== null || day.expenses !== null)) ?? false,
+    Boolean(data && !report?.error && !overviewLoading(data)));
   const revenue = data ? financeMetric(data, 'revenue') : null;
   const expenses = data ? financeMetric(data, 'expenses') : null;
   const own = data?.includeOwn ? sumAmounts(data.expenses.filter(expense => expense.date >= data.current.from && expense.date <= data.current.to)
@@ -419,8 +416,8 @@ export default function Finance() {
         </select></label>
       </div>
     </header>
-    {!report && <p role="status">Загружаем финансовые данные…</p>}
-    {report?.error && <p role="alert">{report.error}</p>}
+    {needsOverview && !report && <p role="status">Загружаем финансовые данные…</p>}
+    <ReportRefreshError report={report} />
     {(!section || section === 'finance-overview') && <section className="card" id="finance-overview">
       <h2>Обзор и прибыль</h2>
       {data && <>
@@ -565,7 +562,10 @@ export default function Finance() {
     </section>}
     {section === 'finance-balance' && <section className="card" id="finance-balance">
       <h2>Баланс, выплаты и сверка</h2>
-      {data && <BalancePanel key={data.shops.map(shop => shop.id).join(',') + ':' + store} shops={data.shops} store={store}
+      {!storesState.loaded && <p role="status">Загружаем список магазинов для сверки.</p>}
+      {storesState.error && <p role="alert">{storesState.error}</p>}
+      {storesState.loaded && !storesState.error && !balanceShops.length && <p>Для этого отбора нет доступных магазинов.</p>}
+      {balanceShops.length > 0 && <BalancePanel key={balanceShops.map(shop => shop.id).join(',') + ':' + store} shops={balanceShops} store={store}
         accrualsHref={selected => details('finance-accruals', selected)} />}
     </section>}
     {section === 'finance-cost' && <section className="card" id="finance-cost">

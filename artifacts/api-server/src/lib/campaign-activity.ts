@@ -9,11 +9,12 @@ export function isCampaignTimeCommand(value: unknown): value is CampaignTimeComm
 }
 
 export async function recordCampaignCommand(connectionId: number, campaignId: string, action: CampaignTimeCommand,
-  source: 'manual' | 'schedule', result: { accepted: boolean; requestedAt: string }) {
+  source: 'manual' | 'schedule', result: { accepted: boolean; requestedAt: string }, plannedAt: number | null = null) {
   await pool.query(`
-    INSERT INTO marketplace_campaign_activity(connection_id,campaign_id,kind,value,occurred_at,source,accepted)
-    VALUES($1,$2,'campaign-command',$3,$4,$5,$6)
-  `, [connectionId, campaignId, action, result.requestedAt, source, result.accepted]);
+    INSERT INTO marketplace_campaign_activity(connection_id,campaign_id,kind,value,occurred_at,source,accepted,planned_at)
+    VALUES($1,$2,'campaign-command',$3,$4,$5,$6,$7)
+  `, [connectionId, campaignId, action, result.requestedAt, source, result.accepted,
+    plannedAt === null ? null : new Date(plannedAt)]);
 }
 
 export async function lastAcceptedCampaignCommand(connectionId: number, campaignId: string, since: Date) {
@@ -59,11 +60,20 @@ export async function latestCampaignStates(connectionId: number, campaignId?: st
 }
 
 export async function campaignActivity(connectionId: number, campaignId: string) {
-  const { rows } = await pool.query(`
-    SELECT kind,value,occurred_at AS "at",source,accepted
+  const { rows } = await pool.query<{
+    kind: 'campaign-command' | 'campaign-state'; value: string; at: Date;
+    source: 'manual' | 'schedule' | null; accepted: boolean | null; plannedAt: Date | null;
+  }>(`
+    SELECT kind,value,occurred_at AS "at",source,accepted,planned_at AS "plannedAt"
     FROM marketplace_campaign_activity WHERE connection_id=$1 AND campaign_id=$2
     ORDER BY occurred_at DESC,id DESC LIMIT 80
   `, [connectionId, campaignId]);
-  return rows;
+  const confirmedStates = { start: 'running', pause: 'paused', stop: 'ended' };
+  return rows.map((event, index) => {
+    if (event.kind !== 'campaign-command' || !isCampaignTimeCommand(event.value)) return event;
+    const preceding = rows.slice(0, index).reverse().find(candidate =>
+      candidate.kind === 'campaign-command' || candidate.value === confirmedStates[event.value as CampaignTimeCommand]);
+    return { ...event, confirmedAt: preceding?.kind === 'campaign-state' ? preceding.at : null };
+  });
 }
 

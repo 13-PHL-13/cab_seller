@@ -1,10 +1,26 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+const moscowTime = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Moscow' });
+export const marketplaceSyncTime = (time: number | string) => {
+  const date = new Date(time);
+  return Number.isFinite(date.getTime()) ? moscowTime.format(date) + ' МСК' : '—';
+};
+
+export function savedSyncProblem(message: string | null | undefined) {
+  if (!message) return null;
+  if (/ограничени[ея] подписки|требуется premium/i.test(message)) return 'subscription';
+  if (/HTTP 401|ключ (?:отклон[её]н|просрочен)/i.test(message)) return 'credential';
+  if (/HTTP 403|недостаточно прав/i.test(message)) return 'permission';
+  if (/HTTP 429|интервал запросов|лимит запросов/i.test(message)) return 'rate-limit';
+  if (/тайм-?аут|сетев|DNS|TLS|TCP/i.test(message)) return 'transport';
+  return 'provider';
+}
+
 export class SyncDeferred extends Error {
   readonly retryAt: number;
   readonly reason: 'budget' | 'provider' | 'network';
   constructor(retryAt: number, reason: 'budget' | 'provider' | 'network' = 'budget', detail?:string) {
-    super(`${detail ? detail+' ' : ''}Данные загружаются в фоне. Следующая попытка: ${new Date(retryAt).toLocaleString('ru-RU', { timeZone: 'Asia/Yekaterinburg' })}.`);
+    super(`${detail ? detail+' ' : ''}Данные загружаются в фоне. Следующая попытка: ${marketplaceSyncTime(retryAt)}.`);
     this.retryAt = retryAt;
     this.reason = reason;
   }
