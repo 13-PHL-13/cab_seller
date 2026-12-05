@@ -17,7 +17,7 @@ import { financeOverviewDays, type FinanceBalance } from '../lib/finance-overvie
 import { routerBalance } from '../lib/ai-balance';
 import { completedFinanceWindows, dashboardWindow, dashboardStoreData } from '../lib/dashboard-layout';
 import { applyWbOrderFeed, wbOrderFeedWindow, type loadWbOrderFeed, type OrderSource } from '../lib/marketplace-orders';
-import { campaignEarlyMinutes, campaignOrderHours, campaignScheduleHours, latestCampaignStatus, ozonPlanningWindow, type CampaignEarlyMinutes } from '../lib/wb-campaign-planning';
+import { campaignEarlyMinutes, campaignOrderHours, campaignOrderSources, campaignScheduleHours, latestCampaignStatus, ozonPlanningWindow, type CampaignEarlyMinutes } from '../lib/wb-campaign-planning';
 import { campaignEarlyMinutesSql, campaignScheduleTable, canScheduleCampaign, disableCampaignSchedule, saveCampaignSchedule, withCampaignScheduleLock, type SchedulePlatform } from '../lib/campaign-schedule';
 import { nextCampaignInterval } from '../lib/campaign-schedule-timing';
 import { campaignActivity, isCampaignTimeCommand, latestCampaignStates, observeCampaignActivity, recordCampaignCommand } from '../lib/campaign-activity';
@@ -582,14 +582,17 @@ router.route('/marketplace/promotion/:planning/:campaignId')
       try {
         const query = ozon ? planning.query : { from, to, sourceVersion: 2 };
         const result = await sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', query);
-        const names = ozon ? ['Ozon FBO', 'Ozon FBS'] : ['ВБ'];
-        const sources = result.sources.filter(row => names.includes(row.source) && !row.error);
-        if (!sources.length) { res.json({ ...base, detail: 'Площадка пока не предоставила заказы за этот период.' }); return; }
-        const missing = names.filter(name => !sources.some(row => row.source === name));
-        res.json({ ...base, ...campaignOrderHours(sources.flatMap(row => row.lines), items, articles, ozon ? { from, to } : undefined),
-          stale: result.sync.stale, ...(missing.length ? { detail: 'Пока недоступны данные: ' + missing.join(', ') + '.' } : {}) });
+        const { available, ...availability } = campaignOrderSources(result.sources, platform, result.sync);
+        if (!available.length) { res.json({ ...base, ...availability }); return; }
+        const hourly = campaignOrderHours(available.flatMap(row => row.lines), items, articles, ozon ? { from, to } : undefined);
+        const empty = !availability.detail && !result.sync.stale && !hourly.missingHours && !hourly.hours.some(hour => hour > 0);
+        res.json({ ...base, ...availability, ...hourly, stale: result.sync.stale,
+          ...(empty ? { detail: 'По подтверждённой выгрузке заказов товаров кампании за этот период нет.' } : {}) });
       } catch (error) {
-        res.json({ ...base, detail: errorMessage(error), pending: error instanceof SyncDeferred });
+        const pending = error instanceof SyncDeferred;
+        const detail = errorMessage(error);
+        res.json({ ...base, pending, detail: pending ? detail.split('Следующая попытка:')[0]?.trim() : detail,
+          nextOrdersAttemptAt: pending ? new Date(error.retryAt).toISOString() : undefined });
       }
     } catch (error) { next(error); }
   })
