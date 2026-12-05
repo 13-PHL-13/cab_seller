@@ -434,6 +434,25 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     assert.equal(recovered.daily.find(point => point.date === missingDay)?.orders, 17);
     assert.equal(recovered.daily.find(point => point.date === weekStart)?.orders, 11);
 
+    // Card publication diagnostics use a read-only queue and omit unrelated response data.
+    await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');
+    const { loadWbPublicationErrors } = await import('./product-publication-status.ts');
+    const checkedAt = new Date().toISOString();
+    await assert.rejects(sharedDataset(connection, 'product-publication', {}), SyncDeferred);
+    t.mock.method(globalThis, 'fetch', async (address: string, init: RequestInit) => {
+      assert.equal(address, 'https://content-api.wildberries.ru/content/v2/cards/error/list');
+      assert.deepEqual(JSON.parse(String(init.body)), { cursor: { limit: 100 }, order: { ascending: false } });
+      return new Response(JSON.stringify({ error: false, data: {
+        items: [{ vendorCodes: ['fixture-sku'], updatedAt: checkedAt, errors: { 'fixture-sku': ['Проверьте наименование'] }, hidden: 'fixture-private' }],
+        cursor: { next: false },
+      } }));
+    });
+    await workOne({ ...handlers, 'product-publication': () => loadWbPublicationErrors({ apiKey: 'fixture' }) });
+    const publication = await sharedDataset<Awaited<ReturnType<typeof loadWbPublicationErrors>>>(connection, 'product-publication', {});
+    assert.deepEqual(publication.items, [{ sellerSku: 'fixture-sku', updatedAt: checkedAt, issues: [{ field: '', message: 'Проверьте наименование' }] }]);
+    assert.ok((await pool.query("SELECT 1 FROM marketplace_sync_budgets WHERE next_allowed_at>now()+interval '29 minutes'")).rowCount);
+    assert.doesNotMatch((await pool.query('SELECT payload FROM marketplace_sync_pages')).rows[0].payload, /fixture-private/);
+
     // Finance 400s must use the normal 12-hour interval. Repair only the
     // five-day delay produced by an old finance 400, preserving other waits.
     await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');

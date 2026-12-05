@@ -20,6 +20,7 @@ import { fetchFinanceBalance } from './finance-overview';
 import { loadOzonProductDocuments } from './marketplace-documents';
 import { loadOzonGeneratedReport } from './ozon-generated-reports';
 import { loadOzonAdvertisingPhrases } from './ozon-ad-phrases';
+import { loadOzonPublication, loadWbPublicationErrors } from './product-publication-status';
 
 const ozonReport = (kind: 'placement' | 'buyer-price') =>
   (connection: Parameters<typeof loadOzonGeneratedReport>[0], params: { from?: string; to?: string }) => {
@@ -28,6 +29,14 @@ const ozonReport = (kind: 'placement' | 'buyer-price') =>
   };
 
 export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
+  'product-publication': (connection, { taskId }) => {
+    const credentials = decryptCredentials<Record<string, string>>(connection.credentialsCiphertext);
+    if (connection.marketplace === 'wildberries') return loadWbPublicationErrors(credentials);
+    if (connection.marketplace === 'ozon' && taskId && /^[1-9]\d*$/.test(taskId) && Number.isSafeInteger(Number(taskId))) {
+      return loadOzonPublication(credentials, taskId);
+    }
+    throw new Error('Не задан номер задания Ozon.');
+  },
   'ozon-inbox-access': (connection, { inboxTab }) => {
     if (connection.marketplace !== 'ozon' || (inboxTab !== 'reviews' && inboxTab !== 'questions')) throw new Error('Ozon: проверка не найдена.');
     return loadOzonInboxCounter(decryptCredentials(connection.credentialsCiphertext), inboxTab);

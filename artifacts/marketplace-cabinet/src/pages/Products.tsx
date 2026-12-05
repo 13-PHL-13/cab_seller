@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "
 import { Link, useLocation } from "wouter";
 import UpdateMarketplaceCards from "./UpdateMarketplaceCards";
 import ProductPlatformFields, { requiredAttribute } from "./ProductPlatformFields";
+import { formatMoscowDateTime } from "@/lib/format";
 import { ArrowLeft, Clock3, Download, ExternalLink, ImagePlus, PackagePlus, Pencil, Plus, Save, Search, Trash2, Video } from "lucide-react";
 import {
   deleteCogsProduct,
@@ -17,11 +18,13 @@ import {
   uploadWildberriesProductMedia,
   getCogsMinPrices,
   getStoreCatalog,
+  getCogsPublications,
   type StoreCatalog,
   type CogsMarketplace,
   type CogsProduct,
   type CogsHistoryEntry,
   type CogsMinPriceResult,
+  type CogsPublicationReceipt,
   type MarketplaceAttribute,
   type ProductPlatform,
   type PublicationDraft,
@@ -34,11 +37,15 @@ type ProductForm = {
   publicationDrafts: Partial<Record<ProductPlatform, PublicationDraft>>;
 };
 type Prepared = {
+  productId: string;
   store: StoreCatalog["shops"][number];
   input: Parameters<typeof publishCogsProduct>[2];
   result?: { sent: boolean; message: string };
 };
 const emptyDraft: PublicationDraft = { attributes: [] };
+const publicationLabels: Record<string, string> = {
+  draft: "Черновик", submitted: "Отправлено на проверку", published: "В каталоге", imported: "Загружено с площадки",
+};
 const empty: ProductForm = {
   marketplaces: ["ozon", "wildberries"], marketplaceSkus: {}, sellerSku: "", productName: "", characteristics: "", unit: "шт.",
   countryOfOrigin: "", brand: "", salePrice: "0", unitCost: "0", description: "",
@@ -95,6 +102,8 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
   const [publishSchema, setPublishSchema] = useState<MarketplaceAttribute[] | null>(null);
   const [storeCatalog, setStoreCatalog] = useState<StoreCatalog | null>(null);
   const [prepared, setPrepared] = useState<Prepared[]>([]);
+  const [receiptState, setReceiptState] = useState<{ productId: string; rows?: CogsPublicationReceipt[]; error?: string }>();
+  const [receiptAttempt, setReceiptAttempt] = useState(0);
   const [sending, setSending] = useState(false);
   const [publishBusy, setPublishBusy] = useState(false);
   const [publishError, setPublishError] = useState("");
@@ -102,6 +111,27 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
   const [minPriceReport, setMinPriceReport] = useState<CogsMinPriceResult | null>(null);
   const [minPriceMargin, setMinPriceMargin] = useState("0");
   const [minPriceBusy, setMinPriceBusy] = useState(false);
+  const selectedId = selected?.id;
+  const receipts = receiptState?.productId === selectedId ? receiptState : undefined;
+  const preparedForProduct = prepared.filter(item => item.productId === selectedId);
+  const isUnsent = (item: Prepared) => !item.result?.sent &&
+    !receipts?.rows?.some(row => row.storeId === item.store.id) &&
+    !storeCatalog?.cards.some(card => card.storeId === item.store.id && card.productId === item.productId);
+
+  useEffect(() => {
+    if (!selectedId || !storeCatalog?.canEdit) return;
+    const controller = new AbortController();
+    void getCogsPublications(selectedId, controller.signal).then(result => {
+      if (!controller.signal.aborted) setReceiptState({ productId: selectedId, rows: result.submissions });
+    }).catch(reason => {
+      if (!controller.signal.aborted) setReceiptState(current => ({
+        productId: selectedId,
+        rows: current?.productId === selectedId ? current.rows : undefined,
+        error: reason instanceof Error ? reason.message : "Не удалось получить статусы публикации.",
+      }));
+    });
+    return () => controller.abort();
+  }, [selectedId, storeCatalog?.canEdit, receiptAttempt]);
 
   useEffect(() => {
     const urls = imageFiles.map((file) => URL.createObjectURL(file));
@@ -161,16 +191,20 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
     finally { setLoading(false); }
   }
   useEffect(() => {
+    let active = true;
     void refresh().then(rows => {
-      if (productId) setSelected(rows.find(row => row.id === productId) ?? null);
+      if (active && productId) setSelected(rows.find(row => row.id === productId) ?? null);
     });
+    return () => { active = false; };
   }, [productId]);
   useEffect(() => {
     if (!productId && !newProduct) return;
     const controller = new AbortController();
-    void getStoreCatalog(controller.signal).then(setStoreCatalog).catch(() => undefined);
+    void getStoreCatalog(controller.signal, false, false, true).then(catalog => {
+      if (!controller.signal.aborted) setStoreCatalog(catalog);
+    }).catch(() => undefined);
     return () => controller.abort();
-  }, [productId, newProduct]);
+  }, [productId, newProduct, receiptAttempt]);
   const visible = useMemo(() => products.filter(p => {
     const linked = p.marketplaces?.map((item) => item.marketplace) ?? (p.marketplace === "both" ? ["ozon", "wildberries"] : [p.marketplace]);
     const matchesFilter = filter === "all" || (filter === "both" ? linked.length === 2 : linked.includes(filter));
@@ -339,7 +373,7 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
     finally { setMinPriceBusy(false); }
   }
   function publishProduct(product: CogsProduct, marketplace: ProductPlatform, storeId?: number) {
-    const prior = prepared.find(item => item.store.id === storeId);
+    const prior = prepared.find(item => item.productId === product.id && item.store.id === storeId);
     const link = product.marketplaces?.find(item => item.marketplace === marketplace);
     setTargetDraft(prior?.input ?? savedDraft(link?.marketplaceData));
     setTargetPrice(prior?.input.storePrice ?? "");
@@ -384,7 +418,10 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
           setPublishError("Зачёркнутая цена должна быть выше предельной цены магазина."); return;
         }
       }
-      setPrepared(current => [...current.filter(item => item.store.id !== storeId), { store, input: { ...input, storePrice } }]);
+      setPrepared(current => [
+        ...current.filter(item => item.productId !== product.id || item.store.id !== storeId),
+        { productId: product.id, store, input: { ...input, storePrice } },
+      ]);
       setPublishTarget(null);
       return;
     }
@@ -403,7 +440,7 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
     setSending(true);
     try {
       // Send once per selected shop. A response from one shop must not undo another.
-      for (const target of prepared.filter(item => !item.result?.sent)) {
+      for (const target of preparedForProduct.filter(isUnsent)) {
         let result: NonNullable<Prepared["result"]>;
         try {
           await publishCogsProduct(product.id, target.store.marketplace, target.input, target.store.id);
@@ -411,9 +448,9 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
         } catch (error) {
           result = { sent: false, message: error instanceof Error ? error.message : "Ответ не получен. Проверьте статус в магазине." };
         }
-        setPrepared(current => current.map(item => item.store.id === target.store.id ? { ...item, result } : item));
+        setPrepared(current => current.map(item => item.productId === product.id && item.store.id === target.store.id ? { ...item, result } : item));
       }
-    } finally { setSending(false); }
+    } finally { setSending(false); setReceiptAttempt(value => value + 1); }
   }
 
   async function uploadWildberriesMedia(product: CogsProduct) {
@@ -643,7 +680,7 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
         </form> : (
           <div style={{display:"grid",gridTemplateColumns:"minmax(0,1fr) minmax(0,2fr)",gap:24}}>
             <div>{readImages(selected.images).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>{readImages(selected.images).map((url,i)=><img key={i} src={url} alt={selected.productName} style={{width:"100%",aspectRatio:"1",objectFit:"cover",borderRadius:10}}/> )}</div> : <div className="empty-state"><ImagePlus size={30}/><p>Фотографии пока не добавлены</p></div>}{selected.videoUrl && <a className="link" href={selected.videoUrl} target="_blank" rel="noreferrer"><Video size={14}/> Открыть видеообзор <ExternalLink size={12}/></a>}</div>
-            <div><h2>{selected.productName}</h2><p>{selected.characteristics}</p><div className="grid-2-even"><div><span className="card-sub">Артикул</span><b>{selected.sellerSku}</b></div><div><span className="card-sub">Бренд</span><b>{selected.brand || "—"}</b></div><div><span className="card-sub">Страна</span><b>{selected.countryOfOrigin || "—"}</b></div><div><span className="card-sub">Единица</span><b>{selected.unit || "шт."}</b></div><div><span className="card-sub">Цена продажи</span><b>{money(selected.salePrice ?? 0)}</b></div><div><span className="card-sub">Себестоимость</span><b>{money(selected.unitCost)}</b></div></div><h3>Описание</h3><p style={{whiteSpace:"pre-wrap"}}>{selected.description || "Описание не заполнено."}</p><h3>Площадки</h3>{(selected.marketplaces ?? []).map(link => <div key={link.marketplace} style={{display:"flex",alignItems:"center",gap:8,marginBottom:8,flexWrap:"wrap"}}><span className="badge badge-blue">{link.marketplace === "ozon" ? "Ozon" : "Wildberries"}: {link.publicationStatus}</span>{!productId && !newProduct && <button className="btn btn-outline btn-sm" disabled={Boolean(publishing) || ["submitted", "published"].includes(link.publicationStatus)} onClick={() => void publishProduct(selected, link.marketplace)}>{publishing === link.marketplace ? "Отправляем…" : link.publicationStatus === "published" ? "Уже в кабинете" : link.publicationStatus === "submitted" ? "Отправлено" : "Отправить карточку"}</button>}{link.marketplace === "wildberries" && link.publicationStatus === "submitted" && <button className="btn btn-outline btn-sm" disabled={Boolean(publishing)} onClick={() => void uploadWildberriesMedia(selected)}>Передать фото WB</button>}</div>)}{!selected.marketplaces?.length && <span className="badge badge-blue">{selected.marketplace === "both" ? "Ozon + WB" : selected.marketplace === "ozon" ? "Ozon" : "Wildberries"}</span>}<p className="card-sub">Выберите магазин и укажите его цену при подготовке карточки. Для отправки фото площадке нужны прямые общедоступные HTTPS-ссылки.</p></div>
+            <div><h2>{selected.productName}</h2><p>{selected.characteristics}</p><div className="grid-2-even"><div><span className="card-sub">Артикул</span><b>{selected.sellerSku}</b></div><div><span className="card-sub">Бренд</span><b>{selected.brand || "—"}</b></div><div><span className="card-sub">Страна</span><b>{selected.countryOfOrigin || "—"}</b></div><div><span className="card-sub">Единица</span><b>{selected.unit || "шт."}</b></div><div><span className="card-sub">Цена продажи</span><b>{money(selected.salePrice ?? 0)}</b></div><div><span className="card-sub">Себестоимость</span><b>{money(selected.unitCost)}</b></div></div><h3>Описание</h3><p style={{whiteSpace:"pre-wrap"}}>{selected.description || "Описание не заполнено."}</p><h3>Площадки</h3>{(selected.marketplaces ?? []).map(link => <div key={link.marketplace} style={{display:"flex",alignItems:"center",gap:8,marginBottom:8,flexWrap:"wrap"}}><span className="badge badge-blue">{link.marketplace === "ozon" ? "Ozon" : "Wildberries"}{!productId && " · " + (publicationLabels[link.publicationStatus] ?? "Статус уточняется")}</span>{!productId && !newProduct && <button className="btn btn-outline btn-sm" disabled={Boolean(publishing) || ["submitted", "published"].includes(link.publicationStatus)} onClick={() => void publishProduct(selected, link.marketplace)}>{publishing === link.marketplace ? "Отправляем…" : link.publicationStatus === "published" ? "Уже в кабинете" : link.publicationStatus === "submitted" ? "Отправлено" : "Отправить карточку"}</button>}{link.marketplace === "wildberries" && link.publicationStatus === "submitted" && <button className="btn btn-outline btn-sm" disabled={Boolean(publishing)} onClick={() => void uploadWildberriesMedia(selected)}>Передать фото WB</button>}</div>)}{!selected.marketplaces?.length && <span className="badge badge-blue">{selected.marketplace === "both" ? "Ozon + WB" : selected.marketplace === "ozon" ? "Ozon" : "Wildberries"}</span>}<p className="card-sub">Выберите магазин и укажите его цену при подготовке карточки. Для отправки фото площадке нужны прямые общедоступные HTTPS-ссылки.</p></div>
           </div>
         )}
       </div>
@@ -700,22 +737,44 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
     {selected && !editing && storeCatalog?.canEdit && <section className="card section-data-page">
       <h2>Карточки по магазинам</h2>
       <UpdateMarketplaceCards key={selected.id} productId={selected.id} catalog={storeCatalog} />
+      {!receipts && <p role="status">Проверяем статус публикации по магазинам…</p>}
+      {receipts?.error && <div>
+        <p role="alert">{receipts.error}</p>
+        <button type="button" className="btn btn-outline" onClick={() => setReceiptAttempt(value => value + 1)}>Повторить проверку публикации</button>
+      </div>}
+      {!!receipts?.rows?.length && !receipts.error && <button type="button" className="btn btn-outline"
+        disabled={sending} onClick={() => setReceiptAttempt(value => value + 1)}>Обновить статусы публикации</button>}
       {storeCatalog.shops.map(item => {
-        const current = prepared.find(target => target.store.id === item.id);
-        const connected = storeCatalog.cards.some(card => card.storeId === item.id && card.productId === selected.id);
+        const current = preparedForProduct.find(target => target.store.id === item.id);
+        const receipt = receipts?.rows?.find(target => target.storeId === item.id);
+        const connected = storeCatalog.cards.some(card => card.storeId === item.id &&
+          (card.productId === selected.id || receipt && card.sellerSku === receipt.sellerSku));
         return <div key={item.id} className="catalog-store-card">
           <strong>{item.marketplace === "ozon" ? "Ozon" : "ВБ"} · {item.name}</strong>
-          {connected ? <span>Карточка в магазине</span> : current?.result?.sent ? <span>{current.result.message}</span> : <>
-            <button type="button" className="btn btn-outline" disabled={sending} onClick={() => void publishProduct(selected, item.marketplace, item.id)}>
+          {connected ? <span>Карточка в каталоге площадки</span>
+            : receipt ? <>
+              <span>Отправлено {formatMoscowDateTime(receipt.submittedAt)}</span>
+              <span role="status">{receipt.status === "rejected" ? "Ozon отклонил карточку. Исправьте указанные поля в кабинете продавца."
+                : receipt.status === "issue" ? "ВБ передал ошибку по этому артикулу. Проверьте карточку в кабинете продавца."
+                  : receipt.status === "accepted" ? "Ozon подтвердил импорт. Ждём появления в каталоге."
+                    : "Ждём подтверждения площадки."}</span>
+              {!!receipt.issues?.length && <ul>{receipt.issues.map((issue, index) =>
+                <li key={index}>{issue.field && <strong>{issue.field} · </strong>}{issue.message}</li>)}</ul>}
+              {receipt.detail && <span className="card-sub">{receipt.detail}</span>}
+            </>
+            : current?.result?.sent ? <span role="status">{current.result.message}</span> : <>
+            <button type="button" className="btn btn-outline" disabled={sending || !receipts?.rows || !!receipts.error} onClick={() => void publishProduct(selected, item.marketplace, item.id)}>
               {current ? "Изменить перед отправкой" : "Подготовить карточку"}
             </button>
-            {current && <><span>{money(current.input.storePrice ?? "")}</span><button className="btn btn-outline btn-sm" type="button" disabled={sending} onClick={() => setPrepared(choices => choices.filter(target => target.store.id !== item.id))}>Исключить</button></>}
-            {current?.result && <span role="status">{current.result.message}</span>}
+            {current && <><span>{money(current.input.storePrice ?? "")}</span><button className="btn btn-outline btn-sm" type="button" disabled={sending}
+              onClick={() => setPrepared(choices => choices.filter(target => target.productId !== selected.id || target.store.id !== item.id))}>Исключить</button></>}
+            {current?.result && <span role="alert">{current.result.message}</span>}
           </>}
         </div>;
       })}
-      {prepared.some(item => !item.result?.sent) && <button type="button" className="btn btn-primary" disabled={sending} onClick={() => void submitToStores(selected)}>
-        {sending ? "Отправляем…" : prepared.some(item => item.result) ? "Повторить для магазинов с ошибкой" : "Отправить в выбранные магазины"}
+      {preparedForProduct.some(isUnsent) &&
+        <button type="button" className="btn btn-primary" disabled={sending || !receipts?.rows || !!receipts.error} onClick={() => void submitToStores(selected)}>
+        {sending ? "Отправляем…" : preparedForProduct.some(item => item.result) ? "Повторить для магазинов с ошибкой" : "Отправить в выбранные магазины"}
       </button>}
     </section>}
     {publishTarget && <div className="publish-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget && !publishBusy) setPublishTarget(null); }}>

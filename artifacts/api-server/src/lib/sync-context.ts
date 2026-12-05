@@ -118,6 +118,9 @@ export function syncPolicy(url: string): { group: string; interval: number; ttl:
   // Conservative ordinary Basic profiles, official snapshot 2026-10-18.
   // Response headers can extend these waits, never shorten them.
   if (hostname.endsWith('.wildberries.ru')) {
+    if (hostname === 'content-api.wildberries.ru' && ['/content/v2/cards/error/list', '/content/v2/cards/limits'].includes(pathname)) {
+      return { group: 'wb:card-limits', interval: 30 * 60_000, ttl: 2 * 3600_000 };
+    }
     if (pathname.includes('/sales-funnel/')) return { group: 'wb:funnel', interval: 30 * 60_000, ttl: 2 * 3600_000 };
     if (pathname === '/api/v1/supplier/sales') return { group: 'wb:sales', interval: 2 * 3600_000, ttl: 2 * 3600_000 };
     if (pathname === '/api/v1/supplier/orders') return { group: 'wb:orders', interval: 3 * 3600_000, ttl: 6 * 3600_000 };
@@ -167,6 +170,7 @@ export function syncPolicy(url: string): { group: string; interval: number; ttl:
     return { group: `wb:${hostname}`, interval: 60_000, ttl: 6 * 3600_000 };
   }
   if (hostname === 'api-seller.ozon.ru') {
+    if (pathname === '/v1/product/import/info') return { group: 'ozon:' + pathname, interval: 1000, ttl: 5 * 60_000 };
     if (pathname === '/v2/products/stocks') return { group: 'ozon:stock-edit', interval: 30_000, ttl: 3600_000 };
     if(pathname==='/v1/seller/info')return {group:'ozon:subscription',interval:1000,ttl:3600_000};
     if (pathname === '/v1/finance/accrual/types') {
@@ -251,9 +255,11 @@ export function assertReplaySafe(url: string, method: string): void {
     'POST https://finance-api.wildberries.ru/api/finance/v1/sales-reports/detailed',
     'GET https://finance-api.wildberries.ru/api/v1/account/balance',
     'POST https://content-api.wildberries.ru/content/v2/get/cards/list',
+    'POST https://content-api.wildberries.ru/content/v2/cards/error/list',
     'POST https://content-api.wildberries.ru/content/v2/get/cards/trash',
     'GET https://discounts-prices-api.wildberries.ru/api/v2/list/goods/filter',
     'POST https://api-seller.ozon.ru/v1/analytics/data',
+    'POST https://api-seller.ozon.ru/v1/product/import/info',
     'POST https://api-seller.ozon.ru/v1/analytics/product-queries/details',
     'POST https://api-seller.ozon.ru/v1/analytics/product-queries',
     'POST https://api-seller.ozon.ru/v1/seller/info',

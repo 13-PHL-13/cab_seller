@@ -27,7 +27,8 @@ const datasetName: Record<string, string> = { snapshot: 'Дашборд', financ
   'search-terms': 'Поисковые запросы', 'campaign-details': 'Настройки кампании', 'action-products': 'Товары акции',
   placement: 'Стоимость размещения FBO', 'buyer-price': 'Цены на витрине Ozon', subscription: 'Тариф Ozon', 'wb-finance-documents': 'Финансовые документы ВБ',
   'ozon-ad-phrases': 'Поисковые фразы рекламы Ozon', 'wb-cluster-settings': 'Ставки и минус-фразы ВБ',
-  'supply-detail': 'Карточка поставки', documents: 'Документы товаров Ozon', 'ozon-seller-actions': 'Акции продавца Ozon', buyouts: 'Выкупы' };
+  'supply-detail': 'Карточка поставки', 'product-publication': 'Проверка публикации товара', documents: 'Документы товаров Ozon',
+  'ozon-seller-actions': 'Акции продавца Ozon', buyouts: 'Выкупы' };
 
 const sourceName: Record<string, string> = {
   'platform-stock': 'Остатки на складах площадки', 'seller-stock': 'Остатки на складах продавца',
