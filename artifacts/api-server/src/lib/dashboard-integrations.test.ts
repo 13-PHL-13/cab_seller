@@ -10,7 +10,7 @@ import { loadInventory, loadOzonPickupBarcode, platformStockAmounts, safeInvento
 import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { inspectOzonRealizationReport, parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
-import { campaignActivityState, campaignEarlyMinutes, campaignOrderHours, campaignScheduleAction, campaignScheduleHours, campaignScheduleTiming, latestCampaignStatus, moscowHourSlot, ozonPlanningWindow } from './wb-campaign-planning.ts';
+import { campaignActivityState, campaignEarlyMinutes, campaignOrderHours, campaignOrderSources, campaignScheduleAction, campaignScheduleHours, campaignScheduleTiming, latestCampaignStatus, moscowHourSlot, ozonPlanningWindow } from './wb-campaign-planning.ts';
 import { photoCatalogCard, photoPlan, photoSize, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
 
 test('publication diagnostics keep the correct article, attempt and errors', async t => {
@@ -198,6 +198,23 @@ test('Ozon heatmap aligns FBO and FBS to Moscow and filters by advertising SKU a
   assert.equal(result.missingHours, 2);
   assert.deepEqual(ozonPlanningWindow(Date.parse('2026-12-06T22:05:00Z')),
     { from: '2026-11-07', to: '2026-12-06', query: { from: '2026-11-06', to: '2026-12-07', sourceVersion: 3 } });
+});
+
+test('campaign order coverage distinguishes a confirmed zero from missing orders and preserves a partial Ozon report', () => {
+  const retry = '2026-12-06T01:15:00.000Z';
+  const fallback = { state: 'waiting', nextAttemptAt: retry, issue: 'Очередь соблюдает лимит.' };
+  const waiting = campaignOrderSources([{ source: 'ВБ', lines: [], error: 'ВБ: лимит запросов. Данные загружаются в фоне. Следующая попытка: 04:15.' }], 'wildberries', fallback);
+  assert.deepEqual(waiting, { available: [], detail: 'Догружаются заказы: ВБ · лимит запросов.', pending: true, nextOrdersAttemptAt: retry });
+  const empty = { source: 'ВБ' as const, lines: [] };
+  const ready = { state: 'ready', nextAttemptAt: retry };
+  assert.deepEqual(campaignOrderSources([empty], 'wildberries', ready).available, [empty]);
+  assert.equal(campaignOrderSources([empty], 'wildberries', ready).detail, undefined);
+  const fbo = { source: 'Ozon FBO' as const, lines: [] };
+  const fbs = { source: 'Ozon FBS' as const, lines: [], error: 'Площадка отклонила запрос (HTTP 403).' };
+  const partial = campaignOrderSources([fbo, fbs], 'ozon', ready);
+  assert.deepEqual(partial.available, [fbo]);
+  assert.match(partial.detail ?? '', /Ozon FBS.*HTTP 403/);
+  assert.equal(partial.nextOrdersAttemptAt, undefined);
 });
 
 test('Ozon loads hourly order sources independently without requesting returns', async () => {

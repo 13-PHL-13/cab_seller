@@ -1,4 +1,4 @@
-import type { OrderLine } from "./marketplace-orders";
+import type { OrderLine, OrderSource } from "./marketplace-orders";
 import { photoTestDay } from './wb-photo-plan.ts';
 
 import { moscowHourSlot } from './campaign-schedule-timing.ts';
@@ -25,6 +25,24 @@ export function campaignOrderHours(lines: OrderLine[], items: Set<string>, artic
     hours[moscowHourSlot(date)]! += line.units;
   }
   return { hours, missingHours };
+}
+
+export function campaignOrderSources(sources: OrderSource[], platform: "ozon" | "wildberries",
+  sync: { state: string; nextAttemptAt: string; issue?: string }) {
+  const names = platform === "ozon" ? ["Ozon FBO", "Ozon FBS"] : ["ВБ"];
+  const relevant = sources.filter(source => names.includes(source.source));
+  const available = relevant.filter(source => !source.error);
+  const missing = names.filter(name => !available.some(source => source.source === name));
+  const pending = ["queued", "running", "waiting"].includes(sync.state);
+  const errors = missing.map(name => {
+    const issue = relevant.find(source => source.source === name)?.error?.split("Данные загружаются в фоне.")[0]?.trim();
+    return issue ? name + " · " + issue.replace(/^(?:ВБ|Ozon):\s*/, "") : name;
+  });
+  const explanation = sync.issue && errors.every(error => names.includes(error)) ? ". " + sync.issue : "";
+  const detail = errors.length
+    ? (pending ? "Догружаются заказы: " : "Заказы пока недоступны: ") + errors.join(" · ") + explanation
+    : undefined;
+  return { available, detail, pending, nextOrdersAttemptAt: pending ? sync.nextAttemptAt : undefined };
 }
 
 const wbStates: Record<string, string> = { '4': 'ready', '9': 'running', '11': 'paused', '7': 'ended', '8': 'ended', '-1': 'ended' };
