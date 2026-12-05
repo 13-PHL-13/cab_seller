@@ -55,20 +55,31 @@ export function sectionForEngagement(path: string) {
 }
 
 export function useReportSpeed(section: 'dashboard' | 'sales' | 'finance', key: string, available: boolean, current: boolean) {
-  const measurement = useRef<{ key: string; start: number; saved: boolean; current: boolean } | undefined>(undefined);
+  const measurement = useRef<{ key: string; visibleSince?: number; visibleMs: number; saved: boolean; current: boolean } | undefined>(undefined);
   useEffect(() => {
     if (measurement.current?.key !== key) {
-      measurement.current = { key, start: performance.now(), saved: false, current: false };
+      measurement.current = { key, visibleMs: 0, saved: false, current: false };
     }
-    if (!available || document.hidden) return;
     const target = measurement.current;
-    const stage = current ? 'current' : 'saved';
-    if (target[stage]) return;
-    const milliseconds = Math.max(1, Math.round(performance.now() - target.start));
-    if (milliseconds > 30_000) return;
-    target[stage] = true;
-    void supportRequest('/page-speed', { method: 'POST', keepalive: true,
-      body: JSON.stringify({ section, stage, milliseconds }) }).catch(() => undefined);
+    function measure() {
+      const now = performance.now();
+      if (document.hidden) {
+        if (target.visibleSince !== undefined) target.visibleMs += now - target.visibleSince;
+        target.visibleSince = undefined;
+        return;
+      }
+      target.visibleSince ??= now;
+      const stage = current ? 'current' : 'saved';
+      if (!available || target[stage]) return;
+      const milliseconds = Math.max(1, Math.round(target.visibleMs + now - target.visibleSince));
+      if (milliseconds > 86_400_000) return;
+      target[stage] = true;
+      void supportRequest('/page-speed', { method: 'POST', keepalive: true,
+        body: JSON.stringify({ section, stage, milliseconds }) }).catch(() => undefined);
+    }
+    measure();
+    document.addEventListener('visibilitychange', measure);
+    return () => document.removeEventListener('visibilitychange', measure);
   }, [section, key, available, current]);
 }
 

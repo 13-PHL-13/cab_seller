@@ -155,12 +155,20 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     assert.equal((await attempt(1, 'started', 'not-an-operation')).status, 400);
     const health = await (await request('/users/health', 'operator-fixture')).json() as {
       sources: Array<{ saved: number; completed: number; incomplete: number }>;
-      speed: Array<{ section: string; averageMs: number; samples: number; slow: number }>;
+      speed: Array<{ section: string; averageMs: number; samples: number; slow: number; buckets: number[] }>;
       operations: Array<{ kind: string; started: number; sent: number; retried: number; failed: number }>;
     };
     assert.deepEqual(health.operations, [{ kind: 'ad-schedule', started: 1, retried: 1, sent: 1, partial: 0, failed: 0, unfinished: 0 }]);
     assert.deepEqual([health.sources[0].saved, health.sources[0].completed, health.sources[0].incomplete], [1, 3, 1]);
-    assert.deepEqual(health.speed, [{ section: 'products', averageMs: 2000, samples: 2, slow: 1 }]);
+    assert.deepEqual(health.speed, [{ section: 'products', averageMs: 2000, samples: 2, slow: 1, buckets: [1, 1, 0, 0, 0] }]);
+    const speed = (stage: string) => request('/page-speed', 'client-fixture', {
+      method: 'POST', body: JSON.stringify({ section: 'finance', stage, milliseconds: 61_000 }),
+    });
+    assert.equal((await speed('interface')).status, 400);
+    assert.equal((await speed('current')).status, 204);
+    const measured = await (await request('/users/health', 'operator-fixture')).json() as typeof health;
+    assert.deepEqual(measured.speed.find(row => row.section === 'current:finance'),
+      { section: 'current:finance', averageMs: 61_000, samples: 1, slow: 1, buckets: [0, 0, 0, 1, 0] });
     const result = await (await request('/users?search=client&period=7', 'operator-fixture')).json() as {
       totals: unknown; users: Array<{ id: string; passwordHash?: string }>;
     };

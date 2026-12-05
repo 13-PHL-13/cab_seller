@@ -55,7 +55,8 @@ router.post('/support/events', requireSameOrigin, json({ limit: '1kb' }), async 
 
 router.post('/support/page-speed', requireSameOrigin, json({ limit: '1kb' }), async (req, res) => {
   const { section, milliseconds, stage = 'interface' } = req.body ?? {};
-  if (!engagementSections.some(key => key === section) || !Number.isInteger(milliseconds) || milliseconds < 1 || milliseconds > 30_000 ||
+  const max = stage === 'interface' ? 30_000 : 86_400_000;
+  if (!engagementSections.some(key => key === section) || !Number.isInteger(milliseconds) || milliseconds < 1 || milliseconds > max ||
       !['interface', 'saved', 'current'].includes(stage)) {
     res.sendStatus(400);
     return;
@@ -173,7 +174,9 @@ router.get('/support/users/health', async (_req, res) => {
       LEFT JOIN rates r ON r.connection_id=c.id AND r.kind=j.kind
       ORDER BY j.issues DESC,j."lastResult" DESC NULLS LAST,c.id,j.kind LIMIT 120`),
     pool.query(`SELECT section,sum(samples)::int AS samples,sum(over_two_seconds)::int AS slow,
-      round(sum(total_ms)::numeric/sum(samples))::int AS "averageMs"
+      round(sum(total_ms)::numeric/sum(samples))::int AS "averageMs",
+      ARRAY[sum(latency_buckets[1])::int, sum(latency_buckets[2])::int, sum(latency_buckets[3])::int,
+        sum(latency_buckets[4])::int, sum(latency_buckets[5])::int] AS buckets
       FROM support_page_speed WHERE day >= (now() AT TIME ZONE 'Europe/Moscow')::date - 6
       GROUP BY section ORDER BY "averageMs" DESC,section`),
     loadSupportOperations(),
