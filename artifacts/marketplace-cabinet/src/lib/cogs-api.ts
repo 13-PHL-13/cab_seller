@@ -47,6 +47,15 @@ export interface CogsHistoryEntry {
   effectiveAt: string;
 }
 
+export type CogsPublicationReceipt = {
+  storeId: number; sellerSku: string; submittedAt: string;
+  status?: "accepted" | "rejected" | "waiting" | "issue";
+  detail?: string;
+  issues?: { field: string; message: string }[];
+};
+export const getCogsPublications = (id: string, signal?: AbortSignal) =>
+  request<{ submissions: CogsPublicationReceipt[] }>(`/api/cogs/${id}/publications`, { signal }, false);
+
 export interface CogsMinPriceResult {
   from: string; to: string; targetMarginPercent: number; formula: string;
   sources: Record<"ozon" | "wildberries", { revenue: number | null; payout: number | null;

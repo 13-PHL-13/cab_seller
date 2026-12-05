@@ -1,5 +1,6 @@
 import { SyncDeferred, SyncRejected } from '../lib/sync-context';
 import { sharedDataset } from '../lib/marketplace-sync';
+import { loadOzonPublication, loadWbPublicationErrors, wbPublicationIssue } from '../lib/product-publication-status';
 
 import { and, desc, eq, inArray, or } from "drizzle-orm";
 import { Router, type IRouter, type Request, type RequestHandler, type Response } from "express";
@@ -1476,6 +1477,7 @@ router.post("/cogs/:id/publish/:marketplace", async (req, res): Promise<void> =>
           requested_price=EXCLUDED.requested_price,submitted_at=now()
       `, [productId, connection.id, marketplaceSku, taskId, storePrice]);
       await client.query("COMMIT");
+      void sharedDataset(connection, 'product-publication', marketplace === 'ozon' ? { taskId } : {}).catch(() => undefined);
       res.json({ marketplace, externalProductId: taskId, publicationStatus: "submitted" });
     } catch (error) {
       await client.query("ROLLBACK");
@@ -1539,6 +1541,48 @@ router.post("/cogs/:id/publish/wildberries/media", async (req, res): Promise<voi
     updatedAt: new Date(),
   }).where(and(eq(cogsProductMarketplacesTable.productId, productId), eq(cogsProductMarketplacesTable.marketplace, "wildberries")));
   res.json({ nmId, photosUploaded: images.length, publicationStatus: link.publicationStatus });
+});
+
+router.get("/cogs/:id/publications", async (req, res): Promise<void> => {
+  const productId = req.params.id;
+  const company = companyId(req);
+  if (!validProductId(productId) || !await findOwnedProduct(productId, company)) {
+    res.status(404).json({ error: "Товар не найден." }); return;
+  }
+  const allowed = req.companyPermissions?.storeAccess;
+  const { rows } = await pool.query<{ storeId: number; sellerSku: string; submittedAt: Date; taskId: string }>(`
+    SELECT s.connection_id AS "storeId", s.seller_sku AS "sellerSku", s.submitted_at AS "submittedAt", s.task_id AS "taskId"
+    FROM marketplace_product_submissions s
+    JOIN marketplace_connections c ON c.id=s.connection_id
+    WHERE s.product_id=$1 AND c.company_id=$2
+      AND ($3::integer[] IS NULL OR c.id=ANY($3::integer[]))
+  `, [productId, company, Array.isArray(allowed) ? allowed.map(Number) : null]);
+  const connections = rows.length ? await db.select().from(marketplaceConnectionsTable).where(and(
+    eq(marketplaceConnectionsTable.companyId, company), inArray(marketplaceConnectionsTable.id, rows.map(row => row.storeId)),
+  )) : [];
+  const submissions = await Promise.all(rows.map(async ({ taskId, ...entry }) => {
+    const connection = connections.find(item => item.id === entry.storeId);
+    if (!connection) return entry;
+    try {
+      if (connection.marketplace === 'ozon' && /^[1-9]\d*$/.test(taskId)) {
+        const report = await sharedDataset<Awaited<ReturnType<typeof loadOzonPublication>>>(connection, 'product-publication', { taskId });
+        const item = report.items.find(row => row.sellerSku === entry.sellerSku);
+        return item ? { ...entry, status: item.status, issues: item.issues } : entry;
+      }
+      if (connection.marketplace === 'wildberries') {
+        const report = await sharedDataset<Awaited<ReturnType<typeof loadWbPublicationErrors>>>(connection, 'product-publication', {});
+        const issue = wbPublicationIssue(report.items, entry.sellerSku, entry.submittedAt);
+        if (issue) return { ...entry, status: 'issue', issues: issue.issues };
+        if (report.partial) return { ...entry, detail: 'ВБ передал не все ошибки публикации. Проверяем карточку по каталогу.' };
+      }
+      return entry;
+    } catch (error) {
+      return { ...entry, detail: error instanceof SyncDeferred || error instanceof SyncRejected
+        ? error.message : 'Статус карточки пока недоступен.' };
+    }
+  }));
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ submissions });
 });
 
 router.get("/cogs/:id/history", async (req, res): Promise<void> => {

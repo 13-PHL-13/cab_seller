@@ -20,9 +20,10 @@ import { qualitySources, safeQualityPage, type QualitySource } from './marketpla
 import { safeNoticePage } from './marketplace-notices';
 import { safeSellerActionsPage } from './ozon-seller-actions';
 import { ozonPlacementReportParams, ozonReportWindow } from './ozon-generated-reports';
+import { safePublicationPage } from './product-publication-status';
 
-export type DatasetKind = 'snapshot' | 'finance' | 'finance-balance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'campaign-details' | 'search-terms' | 'ozon-ad-phrases' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed' | 'wb-inbox' | 'wb-chat-events' | 'inventory' | 'quality' | 'notices' | 'wb-finance-documents' | 'supply-detail' | 'ozon-seller-actions' | 'ozon-inbox-access' | 'wb-cluster-settings';
-type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number; sku?: string; campaignId?: string; campaignMode?: string; strategy?: string; inboxTab?: string; answered?: boolean; page?: number; cursor?: number; inventorySource?: InventorySource; qualitySource?: QualitySource;
+export type DatasetKind = 'snapshot' | 'finance' | 'finance-balance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'campaign-details' | 'search-terms' | 'ozon-ad-phrases' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed' | 'wb-inbox' | 'wb-chat-events' | 'inventory' | 'quality' | 'notices' | 'wb-finance-documents' | 'supply-detail' | 'ozon-seller-actions' | 'ozon-inbox-access' | 'wb-cluster-settings' | 'product-publication';
+type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number; sku?: string; campaignId?: string; campaignMode?: string; strategy?: string; inboxTab?: string; answered?: boolean; page?: number; cursor?: number; inventorySource?: InventorySource; qualitySource?: QualitySource; taskId?: string;
   supplyId?: string; preorder?: boolean; supplySource?: SupplyDetailSource; candidates?: boolean; calendar?: 'moscow' };
 type Job = { id: string; connection_id: number; revision: string; kind: DatasetKind; params: Params; generation: Date; lease_token: string; failures: number; result: string | null; partial_result: string | null; updated_at: Date | null };
 type Handler = (connection: MarketplaceConnection, params: Params) => Promise<unknown>;
@@ -30,6 +31,7 @@ type Handlers = Record<'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscri
 export type SyncStatus = { state: string; updatedAt: string | null; nextAttemptAt: string; stale: boolean; issue?: string };
 const revisionOf = (ciphertext: string) => createHash('sha256').update(ciphertext).digest('hex');
 const datasetTtl = (kind: DatasetKind, params: Params = {}) => {
+  if (kind === 'product-publication') return params.taskId ? 5 * 60_000 : 2 * 3600_000;
   if (['finance-balance', 'wb-finance-documents', 'placement', 'buyer-price', 'documents', 'quality', 'ozon-ad-phrases'].includes(kind) ||
     (kind === 'inventory' && ['box', 'pallet', 'return', 'removal-stock', 'removal-supply'].includes(params.inventorySource ?? ''))) return 24 * 3600_000;
   if (kind === 'ozon-seller-actions') return 3600_000;
@@ -804,6 +806,7 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
     if (job.kind === 'quality') payload = JSON.stringify(safeQualityPage(path, parsed));
     if (job.kind === 'notices') payload = JSON.stringify(safeNoticePage(path, parsed));
     if (job.kind === 'ozon-seller-actions') payload = JSON.stringify(safeSellerActionsPage(path, parsed));
+    if (job.kind === 'product-publication') payload = JSON.stringify(safePublicationPage(path, parsed));
   }
   await pool.query(`INSERT INTO marketplace_sync_pages(id,connection_id,revision,payload,status,expires_at) VALUES($1,$2,$3,$4,$5,$6)
     ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload,status=EXCLUDED.status,fetched_at=now(),expires_at=EXCLUDED.expires_at`,

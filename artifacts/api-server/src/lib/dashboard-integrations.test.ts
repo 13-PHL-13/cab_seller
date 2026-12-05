@@ -2,15 +2,47 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { crc32 } from 'node:zlib';
 import sharp from 'sharp';
+import { loadWbPublicationErrors, safePublicationPage, wbPublicationIssue } from './product-publication-status.ts';
 import { loadAttention } from './marketplace-attention.ts';
 import { actionProductCommand, campaignCommand, loadOzonSearchTerms, loadWbCampaignBid, loadWbClusterSettings, wbClusterCommand, type Action, type ActionProduct, type Campaign } from './marketplace-promotion.ts';
-import { assertReplaySafe, syncContext } from './sync-context.ts';
+import { assertReplaySafe, syncContext, syncPolicy } from './sync-context.ts';
 import { loadInventory, loadOzonPickupBarcode, platformStockAmounts, safeInventoryPage, wbStockSummaryWindow } from './marketplace-inventory.ts';
 import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { inspectOzonRealizationReport, parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
 import { campaignActivityState, campaignEarlyMinutes, campaignOrderHours, campaignScheduleAction, campaignScheduleHours, campaignScheduleTiming, latestCampaignStatus, moscowHourSlot, ozonPlanningWindow } from './wb-campaign-planning.ts';
 import { photoCatalogCard, photoPlan, photoSize, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
+
+test('publication diagnostics keep the correct article, attempt and errors', async t => {
+  const cleaned = safePublicationPage('/v1/product/import/info', { result: { items: [
+    { offer_id: 'A', status: 'failed', errors: [{ field: 'vat', message: 'Неверная ставка', hidden: 'private' }] },
+    { offer_id: 'B', status: 'imported', errors: [{ code: 'warning' }] },
+  ] } });
+  assert.deepEqual(cleaned.items, [
+    { sellerSku: 'A', status: 'rejected', issues: [{ field: 'vat', message: 'Неверная ставка' }] },
+    { sellerSku: 'B', status: 'accepted', issues: [{ field: '', message: 'warning' }] },
+  ]);
+  const updatedAt = '2026-12-04T12:00:00Z';
+  const prev = { updatedAt: '2026-12-04T11:00:00Z', vendorCodes: ['A'], errors: { A: ['Старая ошибка'] } };
+  const cursor = { updatedAt, batchUUID: 'batch-1' };
+  const url = 'https://content-api.wildberries.ru/content/v2/cards/error/list';
+  assertReplaySafe(url, 'POST');
+  assert.equal(syncPolicy(url).interval, 30 * 60_000);
+  const calls: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (address: string, input: RequestInit) => {
+    assert.equal(address, url);
+    calls.push(JSON.parse(String(input.body)));
+    const data = calls.length === 1
+      ? { items: [{ updatedAt, vendorCodes: ['A', 'B'], errors: { A: ['Новая ошибка'], B: ['Соседний товар'] } }], cursor: { ...cursor, next: true } }
+      : { items: [prev], cursor: { ...cursor, next: false } };
+    return new Response(JSON.stringify(safePublicationPage('/content/v2/cards/error/list', { data, error: false })));
+  });
+  const response = await loadWbPublicationErrors({ apiKey: 'fixture' });
+  assert.deepEqual(calls[1], { cursor: { limit: 100, ...cursor }, order: { ascending: false } });
+  assert.equal(response.partial, false);
+  assert.equal(wbPublicationIssue(response.items, 'A', new Date('2026-12-04T11:30:00Z'))?.issues[0].message, 'Новая ошибка');
+  assert.equal(wbPublicationIssue(response.items, 'A', new Date('2026-12-04T12:30:00Z')), undefined);
+});
 
 test('photo uploads require decodable JPEG, PNG or WebP pixels', async () => {
   const source = sharp({ create: { width: 700, height: 900, channels: 3, background: '#2c7867' } });
