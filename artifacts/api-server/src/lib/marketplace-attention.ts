@@ -57,7 +57,7 @@ export async function loadAttention(platform: 'ozon' | 'wildberries', keys: { ap
     ? await Promise.all([load('returns', 'https://returns-api.wildberries.ru/api/v1/claims?is_archive=false&limit=100&offset=0')])
     : await Promise.all([
       load('cancellations', 'https://api-seller.ozon.ru/v2/conditional-cancellation/list', { filters: { state: 'ON_APPROVAL' }, with: { counter: true }, limit: 50 }),
-      load('returns', 'https://api-seller.ozon.ru/v2/returns/rfbs/list', { filter: { group_state: ['New'] }, last_id: 0, limit: 50 }),
+      load('returns', 'https://api-seller.ozon.ru/v2/returns/rfbs/list', { filter: { group_state: ['New'] }, limit: 50 }),
     ]);
   return { groups };
 }
