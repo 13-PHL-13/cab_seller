@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { crc32 } from 'node:zlib';
+import sharp from 'sharp';
 import { loadAttention } from './marketplace-attention.ts';
 import { actionProductCommand, campaignCommand, loadOzonSearchTerms, loadWbCampaignBid, loadWbClusterSettings, wbClusterCommand, type Action, type ActionProduct, type Campaign } from './marketplace-promotion.ts';
 import { assertReplaySafe, syncContext } from './sync-context.ts';
@@ -11,14 +12,18 @@ import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts
 import { campaignActivityState, campaignEarlyMinutes, campaignOrderHours, campaignScheduleAction, campaignScheduleHours, campaignScheduleTiming, latestCampaignStatus, moscowHourSlot, ozonPlanningWindow } from './wb-campaign-planning.ts';
 import { photoCatalogCard, photoPlan, photoSize, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
 
-test('photo uploads require readable dimensions rather than only a signature or filename', () => {
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR5sAAAAASUVORK5CYII=', 'base64');
-  assert.deepEqual(photoSize(png), { width: 1, height: 1 });
-  assert.equal(photoSize(png.subarray(0, 24)), null);
-  assert.equal(photoSize(Buffer.from('text disguised as a photo.jpg')), null);
-  const jpeg = Buffer.from('ffd8ffc0001108038402bc03011100021100031100ffd9', 'hex');
-  assert.deepEqual(photoSize(jpeg), { width: 700, height: 900 });
-  assert.equal(photoSize(jpeg.subarray(0, -2)), null);
+test('photo uploads require decodable JPEG, PNG or WebP pixels', async () => {
+  const source = sharp({ create: { width: 700, height: 900, channels: 3, background: '#2c7867' } });
+  for (const format of ['png', 'jpeg', 'webp'] as const) {
+    const image = await source.clone().toFormat(format).toBuffer();
+    assert.deepEqual(await photoSize(image), { width: 700, height: 900 });
+    assert.equal(await photoSize(image.subarray(0, Math.floor(image.length / 2))), null);
+  }
+  const jpegWithoutPixels = Buffer.from('ffd8ffc0001108038402bc03011100021100031100ffd9', 'hex');
+  assert.equal(await photoSize(jpegWithoutPixels), null);
+  assert.equal(await photoSize(Buffer.from('text disguised as a photo.jpg')), null);
+  const rotated = await source.clone().jpeg().withMetadata({ orientation: 6 }).toBuffer();
+  assert.deepEqual(await photoSize(rotated), { width: 900, height: 700 });
 });
 import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat } from './ozon-photo-contract.ts';
 import { loadMarketplaceOrders, orderUnitsByDay, type OrderLine } from './marketplace-orders.ts';
