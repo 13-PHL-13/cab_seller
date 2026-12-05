@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import sharp from 'sharp';
 
 export type Variant = 'a' | 'b';
 export type Photo = Variant | 'original';
@@ -35,46 +36,17 @@ export function photoType(bytes: Buffer) {
   return null;
 }
 
-const jpegFrames = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
-
-export function photoSize(bytes: Buffer) {
-  const type = photoType(bytes);
-  if (type === 'image/png') {
-    if (bytes.length < 45 || bytes.readUInt32BE(8) !== 13 || bytes.toString('ascii', 12, 16) !== 'IHDR'
-      || bytes.toString('ascii', bytes.length - 8, bytes.length - 4) !== 'IEND') return null;
-    return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
-  }
-  if (type === 'image/jpeg') {
-    const endOfImage = bytes.lastIndexOf(Buffer.from([0xff, 0xd9]));
-    if (endOfImage < 0) return null;
-    let offset = 2;
-    while (offset + 3 < bytes.length && bytes[offset] === 0xff) {
-      while (bytes[offset] === 0xff) offset++;
-      const marker = bytes[offset++];
-      if (marker === undefined || marker === 0xda || offset + 2 > bytes.length) return null;
-      const segment = bytes.readUInt16BE(offset);
-      if (segment < 2 || offset + segment > endOfImage) return null;
-      if (jpegFrames.has(marker)) return segment < 8 ? null
-        : { width: bytes.readUInt16BE(offset + 5), height: bytes.readUInt16BE(offset + 3) };
-      offset += segment;
-    }
+export async function photoSize(bytes: Buffer) {
+  if (bytes.length > PHOTO_BYTES || !photoType(bytes)) return null;
+  try {
+    const image = sharp(bytes, { failOn: 'warning', limitInputPixels: 64_000_000 });
+    const { autoOrient: size } = await image.metadata();
+    // Read the pixel data while keeping the validation output small.
+    await image.resize(16, 16, { fit: 'inside', fastShrinkOnLoad: false }).raw().toBuffer();
+    return size.width && size.height ? size : null;
+  } catch {
     return null;
   }
-  if (type !== 'image/webp' || bytes.length < 25 || bytes.readUInt32LE(4) + 8 > bytes.length) return null;
-  const chunkLength = bytes.readUInt32LE(16);
-  if (chunkLength + 20 > bytes.readUInt32LE(4) + 8) return null;
-  const chunk = bytes.toString('ascii', 12, 16);
-  if (chunk === 'VP8X' && chunkLength >= 10) {
-    return { width: bytes.readUIntLE(24, 3) + 1, height: bytes.readUIntLE(27, 3) + 1 };
-  }
-  if (chunk === 'VP8L' && chunkLength >= 5 && bytes[20] === 0x2f) {
-    const dimensions = bytes.readUInt32LE(21);
-    return { width: (dimensions & 0x3fff) + 1, height: ((dimensions >>> 14) & 0x3fff) + 1 };
-  }
-  if (chunk === 'VP8 ' && chunkLength >= 10 && bytes.readUIntLE(23, 3) === 0x2a019d) {
-    return { width: bytes.readUInt16LE(26) & 0x3fff, height: bytes.readUInt16LE(28) & 0x3fff };
-  }
-  return null;
 }
 
 export function photoPlan(start: string, now: number) {

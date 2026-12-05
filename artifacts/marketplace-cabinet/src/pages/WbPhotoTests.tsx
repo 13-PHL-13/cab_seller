@@ -193,6 +193,9 @@ function PhotoInput({ title, formats, file, onChoose, children, requireWbSize = 
         const image = new Image();
         image.src = url;
         await image.decode().catch(() => { throw new Error("Файл не открылся как изображение. Выберите другое фото."); });
+        if (image.naturalWidth * image.naturalHeight > 64_000_000) {
+          throw new Error("Уменьшите разрешение фото до 64 мегапикселей.");
+        }
         if (requireWbSize && (image.naturalWidth < 700 || image.naturalHeight < 900)) {
           throw new Error("Для ВБ нужно фото размером от 700 × 900 пикселей.");
         }
@@ -308,7 +311,8 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
         </div>;
       })}
     </fieldset>
-    <fieldset disabled={busy || sent}><legend>Фотографии · JPG или PNG{requireWbSize ? " · от 700 × 900 пикселей" : ""}</legend>
+    <fieldset disabled={busy || sent}><legend>Фотографии · {formats.includes("image/webp") ? "JPG, PNG или WebP" : "JPG или PNG"}
+      {requireWbSize ? " · от 700 × 900 пикселей" : ""}</legend>
       <div className="wb-photo-grid">
         <PhotoInput title="Заменить фото А во всех тестах" formats={formats} file={photoA}
           requireWbSize={requireWbSize} onChoose={file => { setPhotoA(file); setAllowed(false); }}>

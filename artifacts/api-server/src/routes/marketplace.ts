@@ -890,7 +890,7 @@ router.post('/marketplace/wb-photo-tests', requireSameOrigin, async (req, res, n
         res.status(400).json({ error: 'Выберите карточку и два разных фото ' + formats + '.' }); return;
       }
       for (const [variant, bytes] of [['А', a], ['Б', b]] as const) {
-        const size = photoSize(bytes);
+        const size = await photoSize(bytes);
         if (!size?.width || !size.height) {
           res.status(400).json({ error: 'Не удалось прочитать фото ' + variant + '. Загрузите его заново.' }); return;
         }
