@@ -12,7 +12,7 @@ import {
   GetMarketplaceDashboardResponse,
   ListMarketplaceConnectionsResponse,
 } from "@workspace/api-zod";
-import { db, pool, aiConversationsTable, aiMessagesTable, cogsCostHistoryTable, cogsProductsTable, marketplaceConnectionsTable, sellerExpensesTable } from "@workspace/db";
+import { db, pool, cogsCostHistoryTable, cogsProductsTable, marketplaceConnectionsTable, sellerExpensesTable } from "@workspace/db";
 import { financeOverviewDays, type FinanceBalance } from '../lib/finance-overview';
 import { routerBalance } from '../lib/ai-balance';
 import { completedFinanceWindows, dashboardWindow, dashboardStoreData } from '../lib/dashboard-layout';
@@ -48,6 +48,7 @@ import { Router, type IRouter } from "express";
 import multer from 'multer';
 import { randomUUID } from 'node:crypto';
 import { requireSameOrigin } from './auth';
+import { AI_CONNECTION_ID, createAiChatRouter, type AiAssistantCredentials } from './ai-chat';
 import { requireUser } from "../middlewares/requireUser";
 import { requireCompanyFinance, requireCompanySection, requireMarketplaceAccess } from "../middlewares/requireCompanyAccess";
 import {
@@ -69,10 +70,6 @@ type ConnectionCredentials =
   | { apiKey: string }
   | { baseUrl: string; apiKey: string; model: string };
 
-type AiAssistantCredentials = { baseUrl: string; apiKey: string; model: string };
-
-const AI_CONNECTION_ID = "ai-assistant";
-
 const router: IRouter = Router();
 router.use("/marketplace", requireUser);
 router.use("/marketplace/finance", requireCompanyFinance);
@@ -93,7 +90,6 @@ router.use("/marketplace/stores", (req, res, next) => {
 });
 router.use("/marketplace/ai-config", requireCompanySection("settings"));
 router.use("/marketplace/ai-models", requireCompanySection("settings"));
-router.use("/marketplace/ai-chat", requireCompanySection("dashboard"));
 router.use("/marketplace/ai-status", requireCompanySection("dashboard"));
 
 function normalizeAiBaseUrl(value: unknown): string | null {
@@ -291,97 +287,7 @@ router.get('/marketplace/ai-status', async (req, res): Promise<void> => {
   res.json({ configured: true, model: config.model, balance, currency: balance === null ? null : 'RUB', tokensRemaining: null, expiresAt: null, tokenLimit: req.companyPermissions?.tokenLimit ?? null });
 });
 
-router.get('/marketplace/ai-chat/list', async (req, res): Promise<void> => {
-  const chats = await db.select({ id: aiConversationsTable.id, title: aiConversationsTable.title, archived: aiConversationsTable.archived, context: aiConversationsTable.context, updatedAt: aiConversationsTable.updatedAt }).from(aiConversationsTable).where(and(eq(aiConversationsTable.companyId, companyIdFromRequest(req)), eq(aiConversationsTable.createdBy, userIdFromRequest(req)))).orderBy(desc(aiConversationsTable.updatedAt));
-  res.json({ chats });
-});
-router.patch('/marketplace/ai-chat/:id', async (req, res): Promise<void> => {
-  if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) { res.status(404).json({ error: 'Чат не найден.' }); return; }
-  const update: Partial<typeof aiConversationsTable.$inferInsert> = { updatedAt: new Date() };
-  if (typeof req.body?.title === 'string' && req.body.title.trim()) update.title = req.body.title.trim().slice(0,120);
-  if (typeof req.body?.archived === 'boolean') update.archived = req.body.archived;
-  const [chat] = await db.update(aiConversationsTable).set(update).where(and(eq(aiConversationsTable.id,req.params.id),eq(aiConversationsTable.companyId,companyIdFromRequest(req)),eq(aiConversationsTable.createdBy,userIdFromRequest(req)))).returning({ id: aiConversationsTable.id });
-  res.status(chat ? 200 : 404).json(chat ?? { error: 'Чат не найден.' });
-});
-router.get("/marketplace/ai-chat", async (req, res): Promise<void> => {
-  const requestedId = typeof req.query.id === 'string' && /^[0-9a-f-]{36}$/i.test(req.query.id) ? req.query.id : null;
-  const [conversation] = await db.select().from(aiConversationsTable).where(and(eq(aiConversationsTable.companyId, companyIdFromRequest(req)),eq(aiConversationsTable.createdBy,userIdFromRequest(req)), ...(requestedId ? [eq(aiConversationsTable.id,requestedId)] : [eq(aiConversationsTable.archived,false)])))
-    .orderBy(desc(aiConversationsTable.updatedAt)).limit(1);
-  if (!conversation) { res.json({ conversationId: null, messages: [] }); return; }
-  const messages = await db.select().from(aiMessagesTable).where(eq(aiMessagesTable.conversationId, conversation.id))
-    .orderBy(aiMessagesTable.createdAt).limit(100);
-  res.json({ conversationId: conversation.id, title: conversation.title, context: conversation.context, messages });
-});
-
-router.post("/marketplace/ai-chat/new", async (req, res): Promise<void> => {
-  const [conversation] = await db.insert(aiConversationsTable).values({
-    companyId: companyIdFromRequest(req), createdBy: userIdFromRequest(req),
-    context: typeof req.body?.context === "string" ? req.body.context.slice(0, 20_000) : "{}",
-    title: typeof req.body?.title === 'string' && req.body.title.trim() ? req.body.title.trim().slice(0,120) : 'Новый диалог',
-  }).returning({ id: aiConversationsTable.id });
-  res.status(201).json({ conversationId: conversation.id });
-});
-
-router.post("/marketplace/ai-chat", async (req, res): Promise<void> => {
-  const ownerId = userIdFromRequest(req);
-  const [row] = await db.select().from(marketplaceConnectionsTable).where(and(
-    eq(marketplaceConnectionsTable.companyId, companyIdFromRequest(req)),
-    eq(marketplaceConnectionsTable.marketplace, AI_CONNECTION_ID),
-  )).limit(1);
-  if (!row) {
-    res.status(409).json({ error: "ИИ-помощник не подключён. Настройте провайдера в разделе «Настройки → ИИ-помощник»." });
-    return;
-  }
-  const rawMessages: unknown = req.body?.messages;
-  const rawContext: unknown = req.body?.context;
-  if (!Array.isArray(rawMessages) || typeof rawContext !== "string" || rawContext.length > 20_000) {
-    res.status(400).json({ error: "Передан некорректный контекст чата." });
-    return;
-  }
-  const messages: Array<{ role: "user" | "assistant"; content: string }> = rawMessages.slice(-10).flatMap((item) => {
-    if (!item || typeof item !== "object") return [];
-    const entry = item as Record<string, unknown>;
-    if ((entry.role !== "user" && entry.role !== "assistant") || typeof entry.content !== "string") return [];
-    const content = entry.content.trim().slice(0, 2000);
-    return content ? [{ role: entry.role as "user" | "assistant", content }] : [];
-  });
-  if (!messages.length || messages[messages.length - 1]?.role !== "user") {
-    res.status(400).json({ error: "Введите вопрос для ИИ-помощника." });
-    return;
-  }
-  const credentials = decryptCredentials<AiAssistantCredentials>(row.credentialsCiphertext);
-  try {
-    const answer = await requestAiCompletion(credentials, messages, rawContext);
-    const requestedConversationId = typeof req.body?.conversationId === "string" ? req.body.conversationId : "";
-    let conversationId = "";
-    if (requestedConversationId && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestedConversationId)) {
-      const [existing] = await db.select({ id: aiConversationsTable.id }).from(aiConversationsTable).where(and(
-        eq(aiConversationsTable.id, requestedConversationId), eq(aiConversationsTable.companyId, companyIdFromRequest(req)), eq(aiConversationsTable.createdBy, ownerId), eq(aiConversationsTable.archived, false),
-      )).limit(1);
-      conversationId = existing?.id ?? "";
-    }
-    const lastQuestion = messages[messages.length - 1]!.content;
-    if (!conversationId) {
-      const [conversation] = await db.insert(aiConversationsTable).values({
-        companyId: companyIdFromRequest(req), createdBy: userIdFromRequest(req),
-        title: lastQuestion.slice(0, 120), context: rawContext,
-      }).returning({ id: aiConversationsTable.id });
-      conversationId = conversation.id;
-    } else {
-      await db.update(aiConversationsTable).set({ context: rawContext, title: sql`CASE WHEN ${aiConversationsTable.title} = 'Новый диалог' THEN ${lastQuestion.slice(0,120)} ELSE ${aiConversationsTable.title} END`, updatedAt: new Date() }).where(and(
-        eq(aiConversationsTable.id, conversationId), eq(aiConversationsTable.companyId, companyIdFromRequest(req)),
-      ));
-    }
-    await db.insert(aiMessagesTable).values([
-      { conversationId, role: "user", content: lastQuestion },
-      { conversationId, role: "assistant", content: answer },
-    ]);
-    res.json({ answer, conversationId });
-  } catch (error) {
-    req.log.warn({ providerHost: new URL(credentials.baseUrl).host, err: error }, "AI provider request failed");
-    res.status(502).json({ error: error instanceof Error ? error.message : "Не удалось получить ответ ИИ." });
-  }
-});
+router.use("/marketplace/ai-chat", createAiChatRouter(requestAiCompletion));
 
 function userIdFromRequest(req: Express.Request): string {
   const userId = req.userId;

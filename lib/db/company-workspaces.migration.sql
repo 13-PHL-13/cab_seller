@@ -158,9 +158,11 @@ CREATE TABLE IF NOT EXISTS ai_conversations (
   created_by uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   title text NOT NULL DEFAULT 'Новый диалог',
   context text NOT NULL DEFAULT '{}',
+  context_access jsonb,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE ai_conversations ADD COLUMN IF NOT EXISTS context_access jsonb;
 CREATE INDEX IF NOT EXISTS ai_conversations_company_updated_idx ON ai_conversations(company_id,updated_at);
 
 CREATE TABLE IF NOT EXISTS ai_messages (

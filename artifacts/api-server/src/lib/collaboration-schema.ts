@@ -10,6 +10,7 @@ export async function ensureCollaborationSchema():Promise<void>{
    ALTER TABLE company_tasks ADD COLUMN IF NOT EXISTS delegators text[] NOT NULL DEFAULT '{}';
    ALTER TABLE company_tasks ADD COLUMN IF NOT EXISTS context jsonb;
    ALTER TABLE ai_conversations ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false;
+   ALTER TABLE ai_conversations ADD COLUMN IF NOT EXISTS context_access jsonb;
    DO $$ BEGIN
      IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='company_invitations'::regclass AND attname='notified_at' AND NOT attisdropped) THEN
        ALTER TABLE company_invitations ADD COLUMN notified_at timestamptz;

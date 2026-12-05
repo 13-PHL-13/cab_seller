@@ -1,3 +1,5 @@
+import { workspaceRequest } from './collaboration-api';
+
 export type MarketplaceId = "ozon" | "wildberries";
 export type MarketplaceFilter = "all" | MarketplaceId;
 export type MarketplacePeriod = "7d" | "30d" | "90d";
@@ -45,7 +47,7 @@ export function sendAiAssistantMessage(
   context: string,
   conversationId?: string | null,
 ): Promise<{ answer: string; conversationId: string }> {
-  return apiRequest("/api/marketplace/ai-chat", {
+  return workspaceRequest("/api/marketplace/ai-chat", {
     method: "POST",
     body: JSON.stringify({ messages, context, ...(conversationId ? { conversationId } : {}) }),
   });

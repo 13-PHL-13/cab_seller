@@ -5,25 +5,85 @@ import { Layers,Plus,Send,Sparkles,X } from 'lucide-react';
 import { useCollaboration } from './CollaborationProvider';
 import { TasksDock } from '@/pages/Tasks';
 import { useInvitationCount } from './InvitationInbox';
-import { workspaceRequest as request,type Chat,type ChatMessage,type AiStatus } from '@/lib/collaboration-api';
+import { workspaceRequest as request, WorkspaceRequestError, type Chat,type ChatMessage,type AiStatus } from '@/lib/collaboration-api';
 import { sendAiAssistantMessage } from '@/lib/marketplace-api';
-interface AiContext {chats:Chat[];selected:string|null;messages:ChatMessage[];draft:string;setDraft:(s:string)=>void;select:(id:string)=>void;create:()=>Promise<void>;openBlock:(context:string)=>Promise<void>;send:()=>Promise<void>;rename:(title:string)=>Promise<void>;archive:()=>Promise<void>;busy:boolean;loading:boolean;error:string;status:AiStatus|null;analytics:string;setAnalytics:(s:string)=>void;attached:boolean;attach:(value:boolean)=>void;panelOpen:boolean;setPanelOpen:(value:boolean)=>void;allowed:boolean}
+interface AiContext {chats:Chat[];selected:string|null;messages:ChatMessage[];draft:string;setDraft:(s:string)=>void;select:(id:string)=>void;create:()=>Promise<void>;openBlock:(context:string)=>Promise<void>;send:()=>Promise<void>;rename:(title:string)=>Promise<void>;archive:()=>Promise<void>;busy:boolean;loading:boolean;error:string;status:AiStatus|null;analytics:string;setAnalytics:(s:string)=>void;attached:boolean;attach:(value:boolean)=>void;panelOpen:boolean;setPanelOpen:(value:boolean)=>void;allowed:boolean;contextUnavailable:boolean}
 const Context=createContext<AiContext|null>(null);
 export function useAiWorkspace(){const value=useContext(Context);if(!value)throw new Error('Missing AI provider');return value;}
 export function AiProvider({children}:{children:ReactNode}){
  const {workspace}=useCollaboration();
  const [chats,setChats]=useState<Chat[]>([]),[selected,setSelected]=useState<string|null>(null),[messages,setMessages]=useState<ChatMessage[]>([]),[drafts,setDrafts]=useState<Record<string,string>>({}),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false),[error,setError]=useState(''),[status,setStatus]=useState<AiStatus|null>(null),[analytics,setAnalytics]=useState('{}'),[attached,setAttached]=useState(false),[panelOpen,setPanelOpen]=useState(false);
  const member=workspace?.members.find(m=>m.userId===workspace.currentUserId),allowed=!!workspace&&(workspace.role==='owner'||workspace.role==='admin'||!!member?.sections.includes('dashboard'));
- const selectedRef=useRef(selected);selectedRef.current=selected;
+ const [deniedChat,setDeniedChat]=useState<string|null>(null);
+ const selectedChat=chats.find(chat=>chat.id===selected);
+ const contextUnavailable=Boolean(selected && (deniedChat===selected || selectedChat?.contextUnavailable));
+ const accessRevision=JSON.stringify([member?.storeAccess, member?.sections, member?.canSeeFinance, workspace?.role]);
  const draft=drafts[selected??'new']??'';
  async function refresh(){const result=await request<{chats:Chat[]}>('/api/marketplace/ai-chat/list');setChats(result.chats);return result.chats;}
- async function load(id:string|null){setLoading(true);setError('');try{const chat=await request<{conversationId:string|null;messages:ChatMessage[];context?:string}>('/api/marketplace/ai-chat'+(id?'?id='+encodeURIComponent(id):''));if(id===selectedRef.current){setMessages(chat.messages);setAttached(!!chat.context&&chat.context!=='{}');if(chat.conversationId!==id)setSelected(chat.conversationId);}}catch(e){setError((e as Error).message);}finally{setLoading(false);}}
- useEffect(()=>{if(!allowed)return;let current=true;void Promise.all([request<AiStatus>('/api/marketplace/ai-status'),request<{chats:Chat[]}>('/api/marketplace/ai-chat/list')]).then(([info,list])=>{if(!current)return;setStatus(info);setChats(list.chats);setSelected(list.chats.find(c=>!c.archived)?.id??null);}).catch(e=>{if(current)setError(e.message);});return()=>{current=false;};},[allowed,workspace?.activeCompanyId]);
- useEffect(()=>{if(allowed)void load(selected);},[selected,allowed]);
+ useEffect(()=>{
+   if(!allowed)return;
+   const controller=new AbortController();
+   void Promise.all([
+     request<AiStatus>('/api/marketplace/ai-status',{signal:controller.signal}),
+     request<{chats:Chat[]}>('/api/marketplace/ai-chat/list',{signal:controller.signal}),
+   ]).then(([info,list])=>{
+     if(controller.signal.aborted)return;
+     setStatus(info);
+     setChats(list.chats);
+     setSelected(list.chats.find(chat=>!chat.archived && !chat.contextUnavailable)?.id??null);
+   }).catch(e=>{if(!controller.signal.aborted)setError(e.message);});
+   return()=>controller.abort();
+ },[allowed,workspace?.activeCompanyId]);
+ useEffect(()=>{
+   if(!allowed)return;
+   const controller=new AbortController();
+   setLoading(true);
+   setAttached(false);
+   setError('');
+   const path='/api/marketplace/ai-chat'+(selected?'?id='+encodeURIComponent(selected):'');
+   void request<{conversationId:string|null;title?:string;messages:ChatMessage[];context?:string}>(path,{signal:controller.signal})
+     .then(chat=>{
+       if(controller.signal.aborted)return;
+       setDeniedChat(null);
+       setMessages(chat.messages);
+       setAttached(!!chat.context && chat.context!=='{}');
+       setChats(list=>list.map(item=>item.id===chat.conversationId
+         ? {...item,title:chat.title??item.title,context:chat.context??'{}',contextUnavailable:false} : item));
+       if(chat.conversationId!==selected)setSelected(chat.conversationId);
+     }).catch(error=>{
+       if(controller.signal.aborted)return;
+       setMessages([]);
+       if(error instanceof WorkspaceRequestError && error.status===403)setDeniedChat(selected);
+       setError(error instanceof Error?error.message:'Не удалось открыть переписку.');
+     }).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+   return()=>controller.abort();
+ },[selected,allowed,workspace?.activeCompanyId,accessRevision]);
  async function create(context='{}'){if(busy)return;setError('');setBusy(true);try{const result=await request<{conversationId:string}>('/api/marketplace/ai-chat/new',{method:'POST',body:JSON.stringify({context,title:context==='{}'?'Новый диалог':JSON.parse(context).section??'Аналитика'})});await refresh();setSelected(result.conversationId);setMessages([]);setAttached(context!=='{}');}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
- async function send(){if(busy||loading||!draft.trim()||chats.find(c=>c.id===selected)?.archived)return;const content=draft.trim();const previous=messages;setBusy(true);setError('');setMessages([...previous,{role:'user',content}]);try{const chat=chats.find(c=>c.id===selected);const context=attached?(chat?.context&&chat.context!=='{}'?chat.context:analytics):'{}';const result=await sendAiAssistantMessage([...previous,{role:'user' as const,content}].slice(-10),context,selected);setMessages([...previous,{role:'user',content},{role:'assistant',content:result.answer}]);setDrafts(d=>({...d,[selected??'new']:'',[result.conversationId]:''}));if(selected!==result.conversationId)setSelected(result.conversationId);await refresh();void request<AiStatus>('/api/marketplace/ai-status').then(setStatus).catch(()=>undefined);}catch(e){setMessages(previous);setError((e as Error).message);}finally{setBusy(false);}}
+ async function send(){
+   if(busy||loading||contextUnavailable||!draft.trim()||selectedChat?.archived)return;
+   const content=draft.trim(), previous=messages;
+   const question:ChatMessage={role:'user',content};
+   setBusy(true);setError('');setMessages([...previous,question]);
+   try{
+     const context=attached?(selectedChat?.context&&selectedChat.context!=='{}'?selectedChat.context:analytics):'{}';
+     const result=await sendAiAssistantMessage([...previous,question].slice(-10),context,selected);
+     setMessages([...previous,question,{role:'assistant',content:result.answer}]);
+     setDrafts(current=>({...current,[selected??'new']:'',[result.conversationId]:''}));
+     if(selected!==result.conversationId)setSelected(result.conversationId);
+     await refresh();
+     void request<AiStatus>('/api/marketplace/ai-status').then(setStatus).catch(()=>undefined);
+   }catch(error){
+     if(error instanceof WorkspaceRequestError && error.status===403){
+       setMessages([]);setAttached(false);
+       const list=await refresh().catch(()=>null);
+       if(!list || list.find(chat=>chat.id===selected)?.contextUnavailable)setDeniedChat(selected);
+       else setMessages(previous);
+     }else setMessages(previous);
+     setError(error instanceof Error?error.message:'Не удалось получить ответ ИИ.');
+   }finally{setBusy(false);}
+ }
  async function modify(update:Record<string,unknown>){if(!selected||busy)return;setError('');try{await request('/api/marketplace/ai-chat/'+selected,{method:'PATCH',body:JSON.stringify(update)});await refresh();}catch(e){setError((e as Error).message);}}
- return <Context.Provider value={{chats,selected,messages,draft,setDraft:value=>setDrafts(d=>({...d,[selected??'new']:value})),select:id=>{if(!busy)setSelected(id);},create,openBlock:async(context)=>{await create(context);setPanelOpen(true);},send,rename:title=>modify({title}),archive:()=>modify({archived:!chats.find(c=>c.id===selected)?.archived}),busy,loading,error,status,analytics,setAnalytics,attached,attach:setAttached,panelOpen,setPanelOpen,allowed}}>{children}</Context.Provider>;
+ return <Context.Provider value={{chats,selected,messages:contextUnavailable?[]:messages,draft,setDraft:value=>setDrafts(d=>({...d,[selected??'new']:value})),select:id=>{if(!busy&&selected!==id){setLoading(true);setAttached(false);setMessages([]);setSelected(id);}},create,openBlock:async(context)=>{await create(context);setPanelOpen(true);},send,rename:title=>modify({title}),archive:()=>modify({archived:!selectedChat?.archived}),busy,loading,error,status,analytics,setAnalytics,attached:attached&&!contextUnavailable,attach:value=>{if(!contextUnavailable)setAttached(value);},panelOpen,setPanelOpen,allowed,contextUnavailable}}>{children}</Context.Provider>;
 }
 function analyticsSource(ai: AiContext): { section?: string; stores?: string; period?: string; reference?: string;
   at?: string; sourceUpdatedAt?: string; data?: unknown; finances?: unknown } {
@@ -35,7 +95,7 @@ function analyticsSource(ai: AiContext): { section?: string; stores?: string; pe
 function Messages(){const ai=useAiWorkspace();const source=analyticsSource(ai);const ref=useRef<HTMLDivElement>(null);useEffect(()=>{const el=ref.current;if(el)el.scrollTop=el.scrollHeight;},[ai.messages,ai.busy]);return <div className="chat-messages" ref={ref} role="log" aria-label="Переписка" aria-live="polite">{ai.attached&&<div className="ai-source-preview"><strong>Прикреплена аналитика</strong><p>{source.section??'Данные выбранного раздела'}</p><p>{[source.stores,source.period].filter(Boolean).join(' · ')}</p>{source.reference&&/^(?:\/\?block=|\/(?:costs|unit)\?)/.test(source.reference)&&<Link href={source.reference}>Открыть блок</Link>}</div>}{ai.loading?<p className="gpt-empty">Загружаем переписку…</p>:ai.messages.length?ai.messages.map((m,i)=><div className={`chat-bubble ${m.role}`} key={i}><span className="bubble-label">{m.role==='user'?'Вы':ai.status?.model||'ИИ-помощник'}</span>{m.content}</div>):<p className="gpt-empty">Обсудите идею, подготовьте текст или задайте любой вопрос.</p>}{ai.busy&&<p className="gpt-empty">Формирую ответ…</p>}{ai.error&&<p role="alert" className="task-error">{ai.error}</p>}</div>;}
 function Composer({ full = false }: { full?: boolean }) {
   const ai = useAiWorkspace();
-  const disabled = ai.busy || ai.loading || !!ai.chats.find(chat => chat.id === ai.selected)?.archived;
+  const disabled = ai.busy || ai.loading || ai.contextUnavailable || !!ai.chats.find(chat => chat.id === ai.selected)?.archived;
   const source = analyticsSource(ai);
   const id = full ? 'gpt-input' : 'chat-input';
   const attachmentTime = Date.parse(source.sourceUpdatedAt ?? source.at ?? '');

@@ -19,6 +19,8 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   const { default: workspaceRouter } = await import('../routes/workspace.ts');
   const { default: tasksRouter } = await import('../routes/tasks.ts');
   const { default: authRouter } = await import('../routes/auth.ts');
+  const { AI_CONNECTION_ID, createAiChatRouter } = await import('../routes/ai-chat.ts');
+  const { requireUser } = await import('../middlewares/requireUser.ts');
   const { ensureCollaborationSchema } = await import('./collaboration-schema.ts');
   const { campaignActivity, observeCampaignActivity, recordCampaignCommand } = await import('./campaign-activity.ts');
   const { runDueCampaignSchedules, saveCampaignSchedule } = await import('./campaign-schedule.ts');
@@ -29,6 +31,11 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   host.use('/api', express.json(), workspaceRouter);
   host.use('/api', tasksRouter);
   host.use('/api', authRouter);
+  const completions: string[] = [];
+  host.use('/api/marketplace/ai-chat', express.json(), requireUser, createAiChatRouter(async (_config, _messages, context) => {
+    completions.push(context);
+    return 'Ответ с контрольной цифрой';
+  }));
   const server = host.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -39,7 +46,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   const company = randomUUID();
   const otherCompany = randomUUID();
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRwcAAAAASUVORK5CYII=';
-  const request = (path: string, token?: string, options?: RequestInit) => fetch(origin + '/api' + (/^\/(workspace|tasks)(?:\/|$)/.test(path) ? '' : '/support') + path, {
+  const request = (path: string, token?: string, options?: RequestInit) => fetch(origin + '/api' + (/^\/(workspace|tasks|marketplace)(?:\/|$)/.test(path) ? '' : '/support') + path, {
     ...options,
     headers: {
       Origin: origin,
@@ -75,7 +82,11 @@ test('support registry and temporary screens enforce account access in PostgreSQ
         created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());
       CREATE TABLE company_task_messages (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), task_id uuid NOT NULL,
         author_user_id uuid NOT NULL, body text NOT NULL, type text NOT NULL DEFAULT 'comment', created_at timestamptz DEFAULT now());
-      CREATE TABLE ai_conversations (id uuid PRIMARY KEY);
+      CREATE TABLE ai_conversations (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), company_id uuid NOT NULL,
+        created_by uuid NOT NULL, title text NOT NULL DEFAULT 'Новый диалог', context text NOT NULL DEFAULT '{}',
+        created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
+      CREATE TABLE ai_messages (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), conversation_id uuid NOT NULL,
+        role text NOT NULL, content text NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE marketplace_connections (id serial PRIMARY KEY, company_id uuid NOT NULL, owner_id text NOT NULL DEFAULT 'fixture',
         marketplace text NOT NULL, store_name text NOT NULL, credentials_ciphertext text NOT NULL DEFAULT '',
         last_sync_at timestamptz, analytics_retry_at timestamptz, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());
@@ -447,6 +458,68 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       assert.equal(update.status, 200);
       const body = await update.json() as { status: string; context: typeof context | null; contextUnavailable: boolean };
       assert.deepEqual([body.status, body.context, body.contextUnavailable], ['in_progress', null, true]);
+    });
+    await t.test('AI history retains store and finance permissions after the attachment is removed', async () => {
+      await pool.query(`INSERT INTO marketplace_connections(company_id,marketplace,store_name,credentials_ciphertext)
+        VALUES($1,$2,'Тестовый ИИ',$3)`, [company, AI_CONNECTION_ID,
+        encryptCredentials({ baseUrl: 'https://model.example.invalid/v1', apiKey: 'fixture', model: 'test-model' })]);
+      const id = String(store.id);
+      const other = (await pool.query(`INSERT INTO marketplace_connections(company_id,marketplace,store_name)
+        VALUES($1,'wildberries','Второй магазин') RETURNING id`, [company])).rows[0];
+      const secondId = String(other.id);
+      const context = JSON.stringify({ section: 'Отчёт магазина', storeIds: [id], data: { orderAmount: 100 } });
+      const secondContext = JSON.stringify({ section: 'Заказы', storeIds: [secondId], data: { orders: 2 } });
+      const post = (path: string, body: object) => request('/marketplace/ai-chat' + path, 'client-fixture',
+        { method: 'POST', body: JSON.stringify(body) });
+      const get = (path = '', token = 'client-fixture') => request('/marketplace/ai-chat' + path, token);
+      const grant = (storeIds: string[], finance: boolean) => pool.query(`
+        UPDATE company_memberships SET role='employee',sections='["dashboard"]',
+        store_access=$3::jsonb,can_see_finance=$4 WHERE user_id=$1 AND company_id=$2
+      `, [reporter, company, JSON.stringify(storeIds), finance]);
+      const question = { role: 'user', content: 'Сколько заказано?' };
+      await grant([id], true);
+      const created = await post('/new', { title: 'Контрольный остаток', context });
+      assert.equal(created.status, 201);
+      const { conversationId } = await created.json() as { conversationId: string };
+      assert.equal((await post('', { conversationId, messages: [question], context })).status, 200);
+      assert.equal((await post('', { conversationId, messages: [question], context: secondContext })).status, 403);
+      await grant([id, secondId], true);
+      assert.equal((await post('', { conversationId, messages: [question], context: secondContext })).status, 200);
+      assert.equal((await post('', { conversationId, messages: [question], context: '{}' })).status, 200);
+      assert.deepEqual(completions, [context, secondContext, '{}']);
+      const detached = await (await get('?id=' + conversationId)).json() as { context: string; messages: unknown[] };
+      assert.equal(detached.context, '{}');
+      assert.equal(detached.messages.length, 6);
+      await grant([id], true);
+      assert.equal((await get('?id=' + conversationId)).status, 403);
+
+      const legacy = await pool.query(`INSERT INTO ai_conversations(company_id,created_by,title,context)
+        VALUES($1,$2,'Старый снимок',$3) RETURNING id`, [company, reporter,
+        JSON.stringify({ section: 'Заказы', data: [{ id, orders: 1 }] })]);
+      const legacyId = legacy.rows[0].id;
+      await grant([], true);
+      const list = (await (await get('/list')).json() as { chats: { id: string; title: string; context: string; contextUnavailable: boolean }[] }).chats;
+      for (const hiddenId of [conversationId, legacyId]) {
+        const outline = list.find(chat => chat.id === hiddenId);
+        assert.equal(outline?.contextUnavailable, true);
+        assert.equal(outline?.title, 'Чат с ограниченным доступом');
+        assert.equal(outline?.context, '{}');
+        const denied = await get('?id=' + hiddenId);
+        assert.equal(denied.status, 403);
+        assert.doesNotMatch(await denied.text(), /Контрольный остаток|Старый снимок|контрольной цифрой/);
+      }
+      assert.equal((await post('', { conversationId, messages: [question], context: '{}' })).status, 403);
+      assert.equal((await post('/new', { context })).status, 403);
+      assert.equal(completions.length, 3);
+      assert.equal((await post('/new', { context: '{}' })).status, 201);
+      await grant([id, secondId], false);
+      assert.equal((await get('?id=' + conversationId)).status, 403);
+      assert.equal((await get('?id=' + legacyId)).status, 200);
+      await grant([id, secondId], true);
+      assert.equal((await get('?id=' + conversationId)).status, 200);
+      assert.equal((await get('?id=' + conversationId, 'outsider-fixture')).status, 200);
+      const outsider = await (await get('?id=' + conversationId, 'outsider-fixture')).json() as { messages: unknown[] };
+      assert.deepEqual(outsider.messages, []);
     });
     await t.test('an expired verification letter can be renewed once and used to sign in', async auth => {
       process.env.BREVO_API_KEY = 'isolated-mail-fixture';

@@ -1,4 +1,4 @@
-import { boolean, index, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { boolean, index, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { companiesTable } from "./workspace";
 import { usersTable } from "./auth";
 
@@ -9,6 +9,7 @@ export const aiConversationsTable = pgTable("ai_conversations", {
   title: text("title").notNull().default("Новый диалог"),
   archived: boolean("archived").notNull().default(false),
   context: text("context").notNull().default("{}"),
+  contextAccess: jsonb("context_access").$type<{ storeIds: string[]; sections: string[]; allStores: boolean; finance: boolean }>(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 }, (table) => [index("ai_conversations_company_updated_idx").on(table.companyId, table.updatedAt)]);
