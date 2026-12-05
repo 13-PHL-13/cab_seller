@@ -441,7 +441,7 @@ test('sends the documented Ozon return filter and preserves a confirmed zero', a
     deferredUntil: [],
     fetch: async (url, init) => {
       if (url.endsWith('/rfbs/list')) {
-        assert.deepEqual(JSON.parse(String(init.body)), { filter: { group_state: ['New'] }, last_id: 0, limit: 50 });
+        assert.deepEqual(JSON.parse(String(init.body)), { filter: { group_state: ['New'] }, limit: 50 });
         return Response.json({ returns: [] });
       }
       return Response.json({ result: [], counter: 0 });
