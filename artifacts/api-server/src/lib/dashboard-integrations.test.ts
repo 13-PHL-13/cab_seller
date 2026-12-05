@@ -4,7 +4,7 @@ import { crc32 } from 'node:zlib';
 import sharp from 'sharp';
 import { loadWbPublicationErrors, safePublicationPage, wbPublicationIssue } from './product-publication-status.ts';
 import { loadAttention } from './marketplace-attention.ts';
-import { actionProductCommand, campaignCommand, loadOzonSearchTerms, loadWbCampaignBid, loadWbClusterSettings, wbClusterCommand, type Action, type ActionProduct, type Campaign } from './marketplace-promotion.ts';
+import { actionProductCommand, actionProductListReady, campaignCommand, loadActionProducts, loadOzonSearchTerms, loadWbCampaignBid, loadWbClusterSettings, wbClusterCommand, type Action, type ActionProduct, type Campaign } from './marketplace-promotion.ts';
 import { assertReplaySafe, syncContext, syncPolicy } from './sync-context.ts';
 import { loadInventory, loadOzonPickupBarcode, platformStockAmounts, safeInventoryPage, wbStockSummaryWindow } from './marketplace-inventory.ts';
 import { sellerActionCommand } from './ozon-seller-actions.ts';
@@ -450,6 +450,49 @@ test('sends the documented Ozon return filter and preserves a confirmed zero', a
   assert.deepEqual(groups.groups.map(group => [group.kind, group.total, group.error]), [
     ['cancellations', 0, undefined], ['returns', 0, undefined],
   ]);
+});
+
+test('Ozon follows the promo cursor, deduplicates rows and checks the total before allowing changes', async () => {
+  for (const premature of [false, true]) {
+    const cursors: string[] = [];
+    const report = await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
+      const body = JSON.parse(String(init.body));
+      assert.equal(body.limit, 100);
+      assert.equal(body.action_id, 72);
+      if (url.endsWith('/candidates')) return Response.json({ products: [{ id: 4 }], total: 1 });
+      cursors.push(body.last_id);
+      if (!body.last_id) return Response.json({ products: [{ id: 1 }, { id: 2 }], last_id: 'page-2', total: 3 });
+      assert.equal(body.last_id, 'page-2');
+      return Response.json({ products: premature ? [] : [{ id: 2 }, { id: 3 }], total: 3 });
+    } }, () => loadActionProducts('ozon', { clientId: 'mock', apiKey: 'mock' }, 72));
+    assert.deepEqual(cursors, ['', 'page-2']);
+    assert.deepEqual(report.products.map(item => item.id), premature ? ['1', '2', '4'] : ['1', '2', '3', '4']);
+    assert.deepEqual(report.errors.map(error => error.inAction), premature ? [true] : []);
+    assert.equal(actionProductListReady({ ...report, sync: { stale: false } }), !premature);
+    assert.equal(actionProductListReady({ ...report, sync: { stale: true } }), false);
+  }
+});
+
+test('WB preserves loaded promo pages and keeps the two product lists independent', async () => {
+  for (const fail of [false, true]) {
+    const offsets: string[] = [];
+    const report = await syncContext.run({ deferredUntil: [], fetch: async url => {
+      const params = new URL(url).searchParams;
+      assert.equal(params.get('limit'), '1000');
+      if (params.get('inAction') === 'true') return Response.json({ data: { nomenclatures: [{ id: 4000 }] } });
+      const offset = params.get('offset')!;
+      offsets.push(offset);
+      if (offset === '0') return Response.json({ data: { nomenclatures: Array.from({ length: 1000 }, (_, i) => ({ id: i + 1 })) } });
+      assert.equal(offset, '1000');
+      return fail ? new Response(null, { status: 403 })
+        : Response.json({ data: { nomenclatures: [{ id: 1001 }] } });
+    } }, () => loadActionProducts('wildberries', { clientId: '', apiKey: 'mock' }, 72));
+    assert.deepEqual(offsets, ['0', '1000']);
+    assert.equal(report.products[0].id, '4000');
+    assert.equal(report.products.length, fail ? 1001 : 1002);
+    assert.deepEqual(report.errors.map(error => error.inAction), fail ? [false] : []);
+    assert.equal(actionProductListReady({ ...report, sync: { stale: false } }), !fail);
+  }
 });
 
 test('campaign writes use provider units and keep WB deposits separate from Ozon budgets', () => {

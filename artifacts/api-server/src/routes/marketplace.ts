@@ -34,7 +34,7 @@ import type { loadMarketplaceNotices } from '../lib/marketplace-notices';
 import { documentId, documentExtension, getWbFinanceDocument, wbDocumentUrl, type loadWbFinanceDocuments } from '../lib/wb-finance-documents';
 import { changeOzonSellerActionActivity, loadOzonVoucherLink, ozonVoucherUrl, saveOzonSellerAction, sellerActionCommand, type loadOzonSellerActions, type loadOzonSellerActionProducts } from '../lib/ozon-seller-actions';
 import { prepareCardChanges, sendCardChanges } from '../lib/marketplace-card-update';
-import { actionProductBatch, actionProductCommand, actionProductCommands, campaignActions, campaignCommand, canSetWbClusterBid, isOzonClickCampaign, loadWbClusterSettings, wbClusterCommand, ozonBudgetMode, submitActionProductCommand, submitActionProductCommands, submitCampaignCommand, type Campaign, type CampaignDetailsData, type loadActionProducts, type loadOzonSearchTerms } from '../lib/marketplace-promotion';
+import { actionProductBatch, actionProductCommand, actionProductCommands, actionProductListReady, campaignActions, campaignCommand, canSetWbClusterBid, isOzonClickCampaign, loadWbClusterSettings, wbClusterCommand, ozonBudgetMode, submitActionProductCommand, submitActionProductCommands, submitCampaignCommand, type Campaign, type CampaignDetailsData, type loadActionProducts, type loadOzonSearchTerms } from '../lib/marketplace-promotion';
 import { checkOzonRealizationReport, downloadReport, loadOzonGeneratedReport, loadOzonFinanceDocument, loadOzonPlacementFile, ozonFinanceDocumentTypes, ozonPlacementReportParams, ozonReportWindow } from '../lib/ozon-generated-reports';
 import { placementReportColumns } from '../lib/ozon-report-table';
 import { createOzonDirectDraft, directSupplyRequest, directSupplyTarget, getOzonDirectDraft, getOzonDirectSupplyStatus,
@@ -2076,7 +2076,7 @@ router.get('/marketplace/promotion/actions/:actionId', async (req, res): Promise
     const catalog = new Map(rows.map(row => [row.id, row]));
     const paid = connection.marketplace === 'ozon' && canSeeFinance
       ? await placementActionAmounts(connection).catch(() => new Map<string, number>()) : new Map<string, number>();
-    const manages = ['owner', 'admin'].includes(req.companyRole ?? '');
+    const manages = ['owner', 'admin'].includes(req.companyRole ?? '') && actionProductListReady(result);
     const platform = connection.marketplace as 'ozon' | 'wildberries';
     const voucher = action.voucher || /промокод|voucher|promo.?code/i.test(action.type + ' ' + action.name);
     const today = dashboardWindow('current').to;
@@ -2102,7 +2102,7 @@ router.get('/marketplace/promotion/actions/:actionId', async (req, res): Promise
         minElastic: canSeeFinance ? product.minElastic : null, maxElastic: canSeeFinance ? product.maxElastic : null,
         name: card?.name ?? null, sku: card?.sku ?? null, minimum: card?.minimum ?? null, placementAmount: paid.get(product.id) ?? null,
         otherActions: otherByProduct.get(product.id) ?? [],
-        commands: manages && !result.sync.stale ? actionProductCommands(platform, action, product) : [] };
+        commands: manages ? actionProductCommands(platform, action, product) : [] };
     }) });
   } catch (error) {
     if (error instanceof SyncDeferred) { res.status(202).json({ products: [], errors: [], nextAttemptAt: new Date(error.retryAt).toISOString() }); return; }
@@ -2136,7 +2136,7 @@ router.post('/marketplace/promotion/actions/:actionId/batch-add', requireSameOri
       res.status(409).json({ error: 'Для этой акции используйте индивидуальное добавление.' }); return;
     }
     const result = await sharedDataset<Awaited<ReturnType<typeof loadActionProducts>>>(store, 'action-products', { actionId });
-    if (result.sync.stale) { res.status(409).json({ error: 'Дождитесь актуального списка товаров акции.' }); return; }
+    if (!actionProductListReady(result)) { res.status(409).json({ error: 'Дождитесь полной загрузки товаров акции.' }); return; }
     const { rows } = await pool.query<{ id: string; minimum: string }>(`
       SELECT CASE WHEN c.marketplace='ozon' THEN (l.item->>'marketplaceData')::jsonb->>'productId' ELSE l.external_id END AS id,
         m.minimum_price::text AS minimum
@@ -2186,7 +2186,7 @@ router.post('/marketplace/promotion/actions/:actionId/command', requireCompanyFi
     if (!action) { res.status(404).json({ error: 'Площадка не передала эту акцию.' }); return; }
     const result = await sharedDataset<Awaited<ReturnType<typeof loadActionProducts>>>(store, 'action-products', { actionId });
     const product = result.products.find(candidate => candidate.id === body.productId);
-    if (!product || result.sync.stale) { res.status(409).json({ error: 'Дождитесь актуальных данных о товаре в акции.' }); return; }
+    if (!product || !actionProductListReady(result)) { res.status(409).json({ error: 'Для изменения нужна полная выгрузка товаров акции.' }); return; }
     const platform = store.marketplace as 'ozon' | 'wildberries';
     const operation = actionProductCommand(platform, action, product, body);
     if (!operation) { res.status(400).json({ error: 'Проверьте цену, количество и доступность действия для этой акции.' }); return; }
