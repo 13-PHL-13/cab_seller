@@ -259,11 +259,15 @@ export function bindOzonCertificate(storeId: number, certificateId: string, skus
   }, false);
 }
 
-export function getCogsMinPrices(targetMarginPercent: number, selection?: { storeId: number; productId: string }): Promise<CogsMinPriceResult> {
+export function getCogsMinPrices(targetMarginPercent: number, selection?: { storeId: number; productId: string; from?: string; to?: string }): Promise<CogsMinPriceResult> {
   const query = new URLSearchParams({ targetMarginPercent: String(targetMarginPercent) });
   if (selection) {
     query.set("storeId", String(selection.storeId));
     query.set("productId", selection.productId);
+    if (selection.from && selection.to) {
+      query.set("from", selection.from);
+      query.set("to", selection.to);
+    }
   }
   return request(`/api/cogs/min-prices?${query}`, undefined, !selection);
 }

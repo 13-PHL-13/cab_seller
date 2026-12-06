@@ -298,12 +298,14 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
         {shop.aggregate && <p className="card-sub">Сводный остаток по всем складам ВБ. Детализация по складам сейчас недоступна.</p>}
         {!shop.sync?.stale && shop.sync?.updatedAt && <p className="card-sub">Последняя загрузка · {inventoryDate(shop.sync.updatedAt)}</p>}
         {shop.sync?.stale && <p className="card-sub" role="status">Последняя успешная выгрузка · {inventoryDate(shop.sync.updatedAt)}. {shop.sync.issue ?? (shop.sync.state === 'blocked' ? 'Обновление недоступно.' : 'Отчёт обновляется.')}</p>}
-        {source === 'ozon-pvz-returns' && shop.sync?.stale && shop.sync.state !== 'blocked' && shop.sync.nextAttemptAt &&
+        {returns && shop.sync?.stale && shop.sync.state !== 'blocked' && shop.sync.nextAttemptAt &&
           <p className="card-sub">Следующая проверка · {inventoryDate(shop.sync.nextAttemptAt)}</p>}
-        {rows?.length === 0 && !shop.error && (shop.waiting || shop.sync?.stale ? <DataNotice state="partial"
-          text={shop.sync?.updatedAt ? 'В последней сохранённой выгрузке записей не было.' : 'Ждём первую подтверждённую выгрузку по этому магазину.'} />
+        {rows?.length === 0 && !shop.error && (shop.more || shop.waiting || shop.sync?.stale ? <DataNotice state="partial"
+          text={shop.more ? 'По доступной части отчёта совпадений нет. Итог уточнится после загрузки остальных записей.' :
+            shop.rows?.length ? 'В сохранённой части отчёта нет записей по выбранному фильтру.' :
+            shop.sync?.updatedAt ? 'Ждём подтверждения актуального результата. Последняя сохранённая выгрузка была пустой.' : 'Ждём первую подтверждённую выгрузку по этому магазину.'} />
           : <DataNotice state={actionsOnly || deadlineOnly || Boolean(overview) ? "filtered" : "empty"}
-            text={deadlineOnly ? 'Нет строк с подтверждённым будущим сроком.' : returns && !actionsOnly ? 'По подтверждённой выгрузке возвратов к получению нет.' : undefined}
+            text={deadlineOnly ? 'Нет строк с подтверждённым будущим сроком.' : returns && !actionsOnly && !shop.rows?.length ? 'По подтверждённой выгрузке возвратов к получению нет.' : undefined}
             action={(actionsOnly || deadlineOnly) && <button className="btn btn-outline" type="button" onClick={() => { setActionsOnly(false); setDeadlineOnly(false); }}>Показать все записи</button>} />)}
         {source === 'ozon-pvz-returns' && Boolean(rows?.length || shop.error || shop.sync?.stale) && (workspace?.role === 'owner' || workspace?.role === 'admin') &&
           <PickupBarcode shop={shop} />}

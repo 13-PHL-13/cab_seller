@@ -536,7 +536,9 @@ async function getMinPriceSource(req: import("express").Request, marketplace: "o
   const payout = coveredStoreDays ? totals.payoutCents / 100 : null;
   const payoutRate = revenue !== null && payout !== null && revenue > 0 && payout > 0 && payout <= revenue ? payout / revenue : null;
   const error = payoutRate === null ? [
-    coveredStoreDays ? "Для расчёта нужен положительный остаток к перечислению в пределах выручки."
+    coveredStoreDays ? revenue === null || revenue <= 0 ? "Выручка после возвратов должна быть больше нуля."
+      : payout === null || payout <= 0 ? "Сумма к перечислению должна быть больше нуля."
+        : "Сумма к перечислению превышает выручку. Проверьте начисления и период."
       : pending ? "Финансовый отчёт загружается в фоне." : "Нет дат с подтверждёнными начислениями.",
     ...errors,
   ].join(" ") : undefined;
@@ -591,7 +593,7 @@ router.get("/cogs/min-prices", requireCompanyFinance, async (req, res): Promise<
           if (source.payoutRate === null) return { marketplace, payoutRate: null, minimumPrice: null, error: source.error };
           if (Number(product.unitCost) <= 0) return { marketplace, payoutRate: source.payoutRate, minimumPrice: null, error: "Укажите себестоимость товара." };
           const effectiveRate = source.payoutRate - targetMargin;
-          return { marketplace, payoutRate: source.payoutRate, minimumPrice: effectiveRate > 0 ? Math.ceil((Number(product.unitCost) / effectiveRate) * 100) / 100 : null, error: effectiveRate > 0 ? null : "Доля выплаты ниже заданной целевой маржи." };
+          return { marketplace, payoutRate: source.payoutRate, minimumPrice: effectiveRate > 0 ? Math.ceil((Number(product.unitCost) / effectiveRate) * 100) / 100 : null, error: effectiveRate > 0 ? null : "Целевая маржа должна быть меньше доли к перечислению." };
         }),
       };
     });

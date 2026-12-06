@@ -1,3 +1,4 @@
+import { FinanceWaterfall } from "@/components/FinanceWaterfall";
 import {
   Fragment,
   createContext,
@@ -1641,6 +1642,8 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                         <StoreRevenueAndSpend result={spend} storeId={s.id} platform={s.marketplace} />
                         <details className="store-finance-details">
                           <summary>Расшифровка выручки и расходов</summary>
+                          {spend && <FinanceWaterfall revenue={spend.revenue} expenses={spend.platformSpend}
+                            cost={spend.cost} profit={spend.result} estimatedCost={!spend.completeCost} />}
                         <p className={"store-revenue store-margin" + ((marginValue ?? 0) < 0 ? " store-balance-deficit" : "")}>
                           {storeMargin?.cost == null ? "Оценка маржи" : "Маржа"} <FinanceValue value={marginValue} />
                         </p>

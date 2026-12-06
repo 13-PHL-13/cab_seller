@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import DashboardChart, { Change } from '@/components/DashboardChart';
+import { FinanceWaterfall } from '@/components/FinanceWaterfall';
 import { useCollaboration } from '@/components/CollaborationProvider';
 import { downloadAttachment } from '@/lib/download-attachment';
 import { workspaceRequest } from '@/lib/collaboration-api';
@@ -34,6 +35,7 @@ const detailsUrl = (store: string) => store ? '?storeId=' + encodeURIComponent(s
 
 type LedgerPage = {
   total: number; available: number; matches: number; pageSize: number; difference: number | null; complete: boolean;
+  comparable?: boolean; snapshot?: FinanceDay['snapshot'];
   rows: NonNullable<FinanceDay['operations']>;
 };
 
@@ -43,6 +45,7 @@ function FinanceOperations({ day, store, range }: { day: FinanceDay; store: numb
   const [value, setValue] = useState('');
   const [search, setSearch] = useState('');
   const params = new URLSearchParams({storeId:String(store),date:day.date,from:range.from,to:range.to,page:String(page),search});
+  if (day.snapshot) params.set('snapshot', day.snapshot.id);
   const report = useSavedReport<LedgerPage>(active ? '/api/marketplace/finance/operations?' + params : '');
   const response = Array.isArray(report?.data?.rows) ? report.data : undefined;
   const preview = day.operations ?? [];
@@ -57,16 +60,18 @@ function FinanceOperations({ day, store, range }: { day: FinanceDay; store: numb
     : allAmountsKnown && day.revenue != null && day.expenses != null
       ? sumAmounts([day.revenue, -day.expenses, ...preview.map(line => -line.amount!)]) : null;
   return <details className="section-data-action" onToggle={event => setActive(event.currentTarget.open)}>
-    <summary>Строки операций площадки · {available} из {total}</summary>
+    <summary>{!day.operations && !response ? 'Строки операций площадки · ожидают загрузки' : `Строки операций площадки · ${available} из ${total}`}</summary>
     {active && <>
       <p className="card-sub">Дата начисления {dateLabel(day.date)}. Дата выплаты указана в строке, если её передала площадка.</p>
+      {day.snapshot && <p className="card-sub">Период отчёта сводки · {windowLabel(day.snapshot)}</p>}
+      {response?.comparable === false && <p role="status">Операции взяты из другой выгрузки{response.snapshot ? ' за ' + windowLabel(response.snapshot) : ''}. Совпадение с итогом этой сводки не подтверждено.</p>}
       <form className="finance-ledger-search" onSubmit={event => { event.preventDefault(); setPage(1); setSearch(value.trim()); }}>
         <label>Номер операции, отправление или статья<input type="search" maxLength={120} value={value} onChange={event => setValue(event.target.value)} /></label>
         <button className="btn btn-outline" type="submit">Найти операции</button>
         {search && <button className="btn btn-outline" type="button" onClick={() => { setValue(''); setSearch(''); setPage(1); }}>Сбросить поиск</button>}
       </form>
       {!report && <p role="status">Проверяем сохранённые операции за день…</p>}
-      {report?.error && <p role="status">{report.error} Показаны доступные строки дневной сводки.</p>}
+      {report?.error && <p role="status">{report.error}{preview.length > 0 ? ' Показаны доступные строки дневной сводки.' : ' Суммы по статьям доступны выше.'}</p>}
       {available < total && <p role="status">Сохранено {available} из {total} строк. Полный список появится после следующей успешной выгрузки.</p>}
       {!rows.length && <p role="status">{search ? 'Поиск не нашёл операций среди сохранённых строк.' : 'Сохранённых строк на этой странице пока нет.'}</p>}
       <dl className="finance-article-list">{rows.map((line, index) => <div key={String(line.id) + ':' + index}>
@@ -276,33 +281,6 @@ function ExpenseForm({ to, onSave }: { to: string; onSave: () => void }) {
       <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить расход'}</button>
     </form>
   </details>;
-}
-
-function Waterfall({ revenue, expenses, cost, own, profit, estimatedCost }: {
-  revenue: number | null; expenses: number | null; cost: number | null; own: number | null; profit: number | null; estimatedCost: boolean;
-}) {
-  const values = [['Выручка', revenue], ['Расходы площадок', expenses === null ? null : -expenses],
-    [estimatedCost ? 'Доступная себестоимость · оценка' : 'Себестоимость', cost === null ? null : -cost], ['Собственные расходы', own === null ? null : -own], ['Результат', profit]] as const;
-  let running = 0;
-  let confirmed = true;
-  const bars = values.map(([label, value], index) => {
-    const from = index === values.length - 1 ? 0 : running;
-    confirmed = index === values.length - 1 ? value !== null : index < 2 ? confirmed && value !== null : confirmed;
-    const to = value === null ? from : from + value;
-    running = to;
-    return { label, value, from, to, known: confirmed };
-  });
-  const limit = Math.max(1, ...bars.flatMap(bar => bar.known ? [Math.abs(bar.from), Math.abs(bar.to)] : []));
-  return <figure className="finance-cascade" aria-label="Как сформировалась прибыль">
-    {bars.map(bar => <div key={bar.label}>
-      <strong>{money(bar.value)}</strong>
-      <div className="finance-cascade-track" aria-hidden="true">
-        {bar.known && bar.from !== bar.to && <span data-loss={bar.to < bar.from}
-          style={{ bottom: 50 + 50 * Math.min(bar.from, bar.to) / limit + '%', height: 50 * Math.abs(bar.to - bar.from) / limit + '%' }} />}
-      </div>
-      <span>{bar.label}</span>
-    </div>)}
-  </figure>;
 }
 
 type FinanceDocumentsReport = Range & { shops: { id: number; name: string; error?: string; waiting?: boolean; truncated?: boolean;
@@ -623,7 +601,7 @@ export default function Finance() {
           {' · ' + windowLabel(data.current)}
           {days.length > 0 && ' · выручка за ' + days.length + ' из ' + calendarDays(data.current.from, data.current.to).length + ' дн.'}
         </p>
-        <Waterfall revenue={result?.revenue ?? null} expenses={result?.expenses ?? null} cost={result?.knownCost ?? null}
+        <FinanceWaterfall revenue={result?.revenue ?? null} expenses={result?.expenses ?? null} cost={result?.knownCost ?? null}
           own={result?.ownIncluded ?? null} profit={profit} estimatedCost={estimatedCost} />
         <h3>Динамика выручки по неделям</h3>
         {chartRevenue !== null && <p className="card-sub">
@@ -669,9 +647,15 @@ export default function Finance() {
           <p className="card-sub">Начисления относятся к датам операций. Выплата и поступление в банк учитываются отдельно. Связь с выплатой проверяется по данным площадки.</p>
           {shop.current.days.filter(day => day.revenue != null || day.expenses != null || day.articles.length || day.unclassified?.length).slice().reverse().map(day => <details key={day.date}>
             <summary>{dateLabel(day.date)} · Начислено {money(day.revenue == null || day.expenses == null ? null : sumAmounts([day.revenue, -day.expenses]))}</summary>
-            <p className="card-sub">Продажи {money(day.sales)} · Возвраты {money(day.returns == null ? null : -day.returns)} · Расходы площадки {money(day.expenses)}</p>
-            <p className="card-sub">Себестоимость {money(day.cost ?? day.estimatedCost ?? null)}{day.cost == null && day.estimatedCost != null && " · оценка"}. Собственные расходы ведутся отдельно по компании.</p>
-            {day.operations && <FinanceOperations key={shop.id + ':' + data.current.from + ':' + day.date} day={day} store={shop.id} range={data.current} />}
+            <p className="card-sub">Продажи {money(day.sales)} · Возвраты {money(day.returns ? -day.returns : day.returns)} · Выручка после возвратов {money(day.revenue)} · Расходы площадки {money(day.expenses)}</p>
+            {day.expenses !== null && day.expenses < 0 && <p className="card-sub">Отрицательные расходы увеличивают начисление за счёт корректировок.</p>}
+            <p className="card-sub">Себестоимость {money(day.cost ?? day.estimatedCost ?? null)}{day.cost == null && day.estimatedCost != null && " · оценка"}. <Link href={details('finance-cost')}>Собственные расходы · вся компания</Link></p>
+            <FinanceOperations key={shop.id + ':' + data.current.from + ':' + day.date} day={day} store={shop.id} range={data.current} />
+            {day.expenses !== null && (day.articles.length > 0 || day.unclassified?.length) && <p className="card-sub">
+              Статьи ниже входят в расходы площадки. Сумма расшифровки {money(sumAmounts([...day.articles, ...day.unclassified ?? []].map(row => row.amount)))}.
+              {Math.abs(day.expenses - sumAmounts([...day.articles, ...day.unclassified ?? []].map(row => row.amount))) > 0.009 &&
+                ' Часть расходов пока не разнесена по статьям.'}
+            </p>}
             {day.articles.map(article => article.details?.length
               ? <details className="section-data-action" key={article.key}>
                   <summary>{article.title} · {money(article.amount)}</summary>

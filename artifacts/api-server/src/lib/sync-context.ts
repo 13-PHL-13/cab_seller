@@ -47,6 +47,7 @@ export type SyncContext = {
   deferredUntil: number[];
   deferredErrors?: SyncDeferred[];
   sourceTimes?: number[];
+  inventoryProgress?: unknown;
 };
 export const syncContext = new AsyncLocalStorage<SyncContext>();
 

@@ -15,11 +15,12 @@ type OzonTab = 'reviews' | 'questions';
 const tabIcons = { feedbacks: Star, questions: CircleHelp, chats: MessagesSquare };
 type ProductContext = { productTitle?: string; image?: string | null };
 type Entry = ProductContext & { id: string; title: string; article: string; text: string; pros: string; cons: string; date: string;
-  rating: number | null; answer: string; editable: boolean; published?: boolean };
+  rating: number | null; answer: string; editable: boolean; published?: boolean; page?: number };
 type Chat = ProductContext & { id: string; article: string; order: string; preview: string; timestamp: number | null; canReply: boolean };
 type Message = { id: string; sender: 'client' | 'seller'; text: string; timestamp: number | null };
 type Shop = { id: number; name: string; items?: Entry[]; chats?: Chat[]; messages?: Message[];
   next?: number | null; unanswered?: number | null; answered?: number | null;
+  coverage?: { checked: number; pages: number; hasMore: boolean; partial: boolean };
   error?: string; waiting?: boolean; sync?: { state: string; stale: boolean; updatedAt?: string | null } };
 
 const url = (tab: Tab, store: string) =>
@@ -32,7 +33,7 @@ const date = (value: number | string | null) => {
 
 type InboxReport = { shops: Shop[] };
 const inboxUpdating = ({ shops }: InboxReport) =>
-  shops.some(shop => shop.waiting || (shop.sync?.stale && shop.sync.state !== 'blocked'));
+  shops.some(shop => shop.waiting || shop.coverage?.partial || (shop.sync?.stale && shop.sync.state !== 'blocked'));
 
 function useInbox(key: string) {
   return useSavedReport<InboxReport>(key ? '/api/marketplace/inbox?' + key : '', inboxUpdating);
@@ -231,6 +232,7 @@ function InboxList({ tab, store, storageKey }: { tab: Tab; store: string; storag
   const [activeChat, setActiveChat] = useState(savedEntry && store ? store + ':' + savedEntry : '');
   const entries = useRef(new Map<string, HTMLDetailsElement>());
   const query = new URLSearchParams({ tab, answered: answered ? '1' : '0', page: String(page),
+    ...(attention ? { queue: 'attention' } : {}),
     ...(store ? { storeId: store } : {}), ...((oldest || attention) && tab !== 'chats' ? { sort: 'oldest' } : {}) });
   const state = useInbox(mine ? '' : String(query));
   const area = useRef<HTMLDivElement>(null);
@@ -259,9 +261,9 @@ function InboxList({ tab, store, storageKey }: { tab: Tab; store: string; storag
     !item.answer && (item.rating != null && item.rating <= 3 || (due(item.date) ?? Infinity) <= Date.now());
   const assigned = tasks.filter(task => task.assigneeUserId === workspace?.currentUserId && !['completed','archived'].includes(task.status) &&
     task.context?.reference?.startsWith('/inbox/' + tab + '?') && (!store || task.context.storeIds.includes(store)));
-  const assign = (shop: Shop, entry: string, when: string) => {
+  const assign = (shop: Shop, entry: string, when: string, sourcePage = page) => {
     const reference = '/inbox/' + tab + '?' + new URLSearchParams({
-      store: String(shop.id), entry, page: String(page), answered: answered ? '1' : '0',
+      store: String(shop.id), entry, page: String(sourcePage), answered: answered ? '1' : '0',
       ...(oldest || attention ? { sort: 'oldest' } : {}), ...(attention ? { queue: 'attention' } : {}),
     });
     createTask({ section: tabs[tab], stores: 'ВБ · ' + shop.name, storeIds: [String(shop.id)], period: when, reference });
@@ -318,6 +320,11 @@ function InboxList({ tab, store, storageKey }: { tab: Tab; store: string; storag
     {state?.data?.shops.map(shop => <section className="card" key={shop.id}>
       <h2>ВБ · {shop.name}</h2>
       <Status shop={shop} />
+      {attention && shop.coverage && <p className="card-sub">
+        Проверено {shop.coverage.checked} обращений · страниц {shop.coverage.pages}.
+        {shop.coverage.partial ? ' Выгрузка пока неполная.' : shop.coverage.hasMore ? ' Есть следующая страница.' : ' Проверены все записи после выбранной страницы.'}
+        {' '}Срок — внутренний ориентир магазина.
+      </p>}
       {!mine && !answered && tab !== 'chats' && shop.unanswered != null &&
         <p className="card-sub">Нужен ответ · {shop.unanswered} по магазину. На этой странице · {shop.items?.length ?? 0}.</p>}
       {review && shop.items && !shop.items.some(item => item.answer && !item.published) &&
@@ -354,8 +361,8 @@ function InboxList({ tab, store, storageKey }: { tab: Tab; store: string; storag
         {item.cons && <p>Недостатки · {item.cons}</p>}
         {item.answer && <p>Ответ магазина · {item.answer}</p>}
         {item.answer && <p className="card-sub">{item.published ? 'Публикация подтверждена ВБ' : 'ВБ пока не подтвердил публикацию'}</p>}
-        {canCreate && <button type="button" className="btn btn-outline" onClick={() => assign(shop, item.id, date(item.date))}>Поручить ответ</button>}
-        {(!item.answer || item.editable) && <Reply tab={tab} shop={shop.id} id={item.id} existing={item.answer} answered={answered} page={page} oldest={oldest || attention}
+        {canCreate && <button type="button" className="btn btn-outline" onClick={() => assign(shop, item.id, date(item.date), item.page)}>Поручить ответ</button>}
+        {(!item.answer || item.editable) && <Reply tab={tab} shop={shop.id} id={item.id} existing={item.answer} answered={answered} page={item.page ?? page} oldest={oldest || attention}
           next={!answered && items.slice(index + 1).some(entry => !entry.answer) ? () => {
             const next = items.slice(index + 1).find(entry => !entry.answer);
             const current = entries.current.get(shop.id + ':' + item.id);
@@ -390,9 +397,9 @@ function InboxList({ tab, store, storageKey }: { tab: Tab; store: string; storag
       })}
     </section>)}
     {tab !== 'chats' && <div className="header-actions">
-      {page > 0 && <button className="btn btn-outline" type="button" onClick={() => setPage(page - 1)}>Предыдущая страница</button>}
-      {page < 332 && state?.data?.shops.some(shop => (shop.items?.length ?? 0) === 30)
-        && <button className="btn btn-outline" type="button" onClick={() => setPage(page + 1)}>Следующая страница</button>}
+      {page > 0 && <button className="btn btn-outline" type="button" onClick={() => setPage(Math.max(0, page - (attention ? 2 : 1)))}>Предыдущая страница</button>}
+      {page < 332 && state?.data?.shops.some(shop => shop.coverage ? shop.coverage.hasMore && !shop.coverage.partial : (shop.items?.length ?? 0) === 30)
+        && <button className="btn btn-outline" type="button" onClick={() => setPage(Math.min(332, page + (attention ? 2 : 1)))}>Следующая страница</button>}
     </div>}
   </div>;
 }

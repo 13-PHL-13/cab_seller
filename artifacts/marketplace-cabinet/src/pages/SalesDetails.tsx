@@ -6,6 +6,7 @@ import { chartNumber, useChartValueLabels } from "@/components/chart-value-label
 import SortableTable, { type SortColumn } from "@/components/SortableTable";
 import DashboardChart from "@/components/DashboardChart";
 import { workspaceRequest } from "@/lib/collaboration-api";
+import { useSavedReport } from "@/lib/use-saved-report";
 import { getMarketplaceStores, type MarketplaceStore } from "@/lib/marketplace-api";
 import { useCollaboration } from "@/components/CollaborationProvider";
 import { calendarDays, change, money, moscowDate, quantity } from "@/lib/dashboard-model";
@@ -871,6 +872,16 @@ function SeasonExperiment({ filters }: { filters: Filters }) {
   const catalogKey = (card: StoreCatalog["cards"][number]) => `${card.storeId}:${card.externalId}:${card.sellerSku}`;
   const choices = (catalog?.cards ?? []).filter(card => !card.archived && scope.has(card.storeId) && card.sellerSku);
   const chosen = choices.find(card => catalogKey(card) === selected);
+  const [phrasePeriod, setPhrasePeriod] = useState("current");
+  const [phrasePreview, setPhrasePreview] = useState(false);
+  let sourceSku = chosen?.externalId;
+  if (chosen && scope.get(chosen.storeId)?.marketplace === "ozon") {
+    try { sourceSku = String(JSON.parse(chosen.marketplaceData).ozonSku ?? ""); } catch { sourceSku = undefined; }
+  }
+  const phrases = useSavedReport<{ terms: { text: string }[]; from?: string; to?: string; source?: string; detail?: string;
+    partial?: boolean; pending?: boolean }>(catalogOpen && chosen && sourceSku
+    ? "/api/marketplace/promotion/seasonal-phrases?" + new URLSearchParams({ storeId: String(chosen.storeId), sku: sourceSku, period: phrasePeriod }) : "",
+    data => Boolean(data.pending || data.partial));
   const search = keyword.trim().toLocaleLowerCase("ru");
   const options = choices.filter(card => card === chosen || !search ||
     `${card.sellerSku} ${card.cardName} ${card.productName ?? ""}`.toLocaleLowerCase("ru").includes(search));
@@ -878,6 +889,7 @@ function SeasonExperiment({ filters }: { filters: Filters }) {
   const changeProduct = (value: string) => {
     const next = choices.find(card => catalogKey(card) === value);
     setSelected(value);
+    setPhrasePreview(false);
     if (next) setPhrase(next.cardName || next.sellerSku);
     setCompare(false);
   };
@@ -930,7 +942,22 @@ function SeasonExperiment({ filters }: { filters: Filters }) {
         {options.length > 100 && <small>Уточните название или артикул, чтобы показать нужную карточку.</small>}
       </label>}
       <label className="form-field">Поисковая фраза Вордстата<input className="input" value={phrase}
-        placeholder="Можно оставить название товара" onChange={event => { setPhrase(event.target.value); setCompare(false); }} /></label>
+        placeholder="Можно оставить название товара" onChange={event => { setPhrase(event.target.value); setCompare(false); setPhrasePreview(false); }} /></label>
+      {chosen && sourceSku && <>
+        <label className="form-field">Период рекламных фраз <select value={phrasePeriod} onChange={event => setPhrasePeriod(event.target.value)}>
+          <option value="current">Текущие две недели</option><option value="previous">Предыдущие две недели</option>
+        </select></label>
+        <label className="form-field">Фразы для выбранной карточки
+          <select value="" onChange={event => { if (event.target.value) { setPhrase(event.target.value); setCompare(false); setPhrasePreview(false); } }}>
+            <option value="">Выберите сохранённую фразу</option>
+            {phrases?.data?.terms.map(term => <option value={term.text} key={term.text}>{term.text}</option>)}
+          </select>
+          <small>{phrases?.error ?? phrases?.data?.detail ?? (phrases?.data
+            ? [phrases.data.source, phrases.data.from && phrases.data.to ? phrases.data.from + " — " + phrases.data.to : "",
+              phrases.data.partial ? "Неполная выгрузка" : !phrases.data.terms.length ? "Фраз по этой карточке нет" : ""].filter(Boolean).join(" · ")
+            : "Читаем данные выбранного магазина…")}</small>
+        </label>
+      </>}
       <label className="form-field">Регион Вордстата<input className="input" value={region} onChange={event => { setRegion(event.target.value); setCompare(false); }} /></label>
       <label className="form-field">CSV Вордстата<input className="input season-file" type="file" accept=".csv,text/csv" disabled={reading}
         aria-describedby="season-file-guide" onChange={event => {
@@ -939,6 +966,18 @@ function SeasonExperiment({ filters }: { filters: Filters }) {
         event.target.value = "";
       }} /></label>
     </div>
+    {catalog?.canEdit && chosen?.productId && phrase.trim() && <div className="section-data-action">
+      <button className="btn btn-outline" type="button" onClick={() => setPhrasePreview(value => !value)} aria-expanded={phrasePreview}>
+        Предпросмотр фразы в карточке
+      </button>
+      {phrasePreview && <div>
+        <p>{scope.get(chosen.storeId)?.name} · {chosen.sellerSku} · {phrase.trim()}</p>
+        <Link className="btn btn-card-action" href={"/products/card/" + chosen.productId} onClick={() =>
+          sessionStorage.setItem("seasonal-phrase:" + chosen.productId, JSON.stringify({
+            storeId: chosen.storeId, sellerSku: chosen.sellerSku, phrase: phrase.trim().slice(0, 400),
+          }))}>Открыть черновик карточки</Link>
+      </div>}
+    </div>}
     {catalogError && <p className="card-sub">Каталог недоступен. Можно сравнивать по введённому артикулу.
       {" "}<button className="btn btn-outline" type="button" onClick={() => setCatalogError(false)}>Повторить загрузку каталога</button></p>}
     <p className="card-sub" id="season-file-guide">Колонки «Месяц» и «Число запросов» · до 1 МБ.

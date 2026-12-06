@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { LedgerOperation, WbFinanceDay, WildberriesFinanceResult } from './marketplace-finance';
 import type { OzonFinanceResult } from './marketplace-finance-ozon';
 import { providerFetch } from './sync-context.ts';
@@ -23,7 +24,14 @@ export type FinanceOverviewDay = {
   missingCost: Array<{ sku: string; date: string; quantity: number }>;
   operations?: LedgerOperation[];
   operationsTotal?: number;
+  snapshot?: { id: string; from: string; to: string };
 };
+export function financeSnapshot(report: DateWindow & { marketplace: string }, day: Pick<FinanceOverviewDay, 'date' | 'revenue' | 'expenses' | 'operations' | 'operationsTotal'>) {
+  const id = createHash('sha256').update(JSON.stringify([
+    report.marketplace, report.from, report.to, day.date, day.revenue, day.expenses, day.operationsTotal, day.operations,
+  ])).digest('hex');
+  return { id, from: report.from, to: report.to };
+}
 const round = (value: number) => Math.round(value * 100) / 100;
 const clean = (text: string) => text.trim().toLocaleLowerCase('ru-RU');
 const validCurrency = (value: unknown) => typeof value === 'string' && ['RUB', 'RUR', '643'].includes(value.toUpperCase());
@@ -86,7 +94,7 @@ export function financeOverviewDays(report: WildberriesFinanceResult | OzonFinan
   if (report.currency && !validCurrency(report.currency)) return [];
   if (report.marketplace === 'wildberries') return report.dashboardDaily?.map(day => ({
     date: day.date, sales: day.sales, returns: day.returns, revenue: day.revenue, expenses: day.expenses,
-    operations: day.operations?.slice(0, 200), operationsTotal: day.operationsTotal,
+    operations: day.operations?.slice(0, 200), operationsTotal: day.operationsTotal, snapshot: financeSnapshot(report, day),
     ...historicalProductCosts(day, links, history, reference), articles: wbArticles(day),
   })) ?? [];
   return report.dailyDashboard?.map(day => {
@@ -94,14 +102,22 @@ export function financeOverviewDays(report: WildberriesFinanceResult | OzonFinan
     return {
       date: day.date, sales: day.sales ?? null, returns: day.returns ?? null, revenue: day.revenue,
       expenses: day.expenses,
-      operations: day.operations?.slice(0, 200), operationsTotal: day.operationsTotal,
+      operations: day.operations?.slice(0, 200), operationsTotal: day.operationsTotal, snapshot: financeSnapshot(report, day),
       cost: day.revenue === 0 && day.sales === 0 && day.returns === 0 && day.accruedSales?.itemsComplete !== false ? 0 : null,
       ...(estimate?.cost != null && { estimatedCost: estimate.cost }),
       ...(estimate?.partialCost != null && { partialCost: estimate.partialCost, referenceCost: estimate.referenceCost }),
       missingCost: estimate?.missingCost ?? [],
-      articles: day.expenseBreakdown?.articles.map(article => ({
-        key: article.key, title: article.label, amount: article.amount, details: article.details,
-      })) ?? [],
+      articles: day.expenseBreakdown ? [
+        ...day.expenseBreakdown.articles.map(article => ({
+          key: article.key, title: article.label, amount: article.amount, details: article.details,
+        })),
+        ...(day.expenseBreakdown.ads == null || day.expenseBreakdown.ads === 0 ? [] : [
+          { key: 'ads', title: 'Реклама Ozon', amount: day.expenseBreakdown.ads },
+        ]),
+        ...(day.expenseBreakdown.fbo == null || day.expenseBreakdown.fbo === 0 ? [] : [
+          { key: 'fbo', title: 'Услуги FBO', amount: day.expenseBreakdown.fbo, details: day.expenseBreakdown.fboDetails },
+        ]),
+      ] : [],
       ...(day.expenseBreakdown?.unclassified.length ? { unclassified: day.expenseBreakdown.unclassified } : {}),
     };
   }) ?? [];

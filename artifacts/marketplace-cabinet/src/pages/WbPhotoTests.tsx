@@ -20,7 +20,7 @@ type Test = {
 };
 type Screen = { tests: Test[]; card: { name: string; sellerSku: string; storeName: string; quantity: number | null; confirmed: boolean; sale: boolean | null; updatedAt?: string | null } | null;
   marketplace?: "ozon" | "wildberries"; editable: boolean; detail?: string };
-type Stock = { id: number; amounts: Record<string, number | null>; confirmed: boolean; saleChecked: boolean; inSale?: Record<string, number | null>;
+type Stock = { id: number; amounts: Record<string, number | null>; confirmed: boolean; saleChecked: boolean; aggregate?: boolean; inSale?: Record<string, number | null>;
   updatedAt?: string | null; saleUpdatedAt?: string | null; detail?: string; stockSource?: StockSource; saleSource?: StockSource };
 type StockSource = { state: "waiting" | "failed" | "partial" | "stale" | "ready"; detail?: string;
   updatedAt?: string | null; nextAttemptAt?: string | null };
@@ -137,11 +137,15 @@ function PhotoTestPicker() {
       !confirmed || units === null ? stock?.detail ?? "Остаток пока не подтверждён" :
       ozon && !stock?.saleChecked ? "Статус продажи Ozon ещё не подтверждён" : null;
     const checkedAt = typeof saleUnits === "number" ? stock?.saleUpdatedAt : stock?.updatedAt;
-    const pending = !!stock && ((!stock.saleChecked && ozon && !stock.detail) || !stock.confirmed) && !card.archived &&
+    const outsideSale = ozon && stock?.saleChecked && saleUnits === undefined;
+    const pending = !outsideSale && !!stock && ((!stock.saleChecked && ozon && !stock.detail) || !stock.confirmed || units === null) && !card.archived &&
       !!sku && /^[1-9]\d{0,15}$/.test(card.externalId) && !(confirmed && units === 0);
+    const saleLabel = ozon ? 'Продажа Ozon (IN_SALE) · ' + (stock?.saleChecked
+      ? Object.hasOwn(stock.inSale ?? {}, 'offer:' + card.sellerSku) ? 'подтверждена' : 'карточка вне продажи'
+      : 'уточняется') + (stock?.saleUpdatedAt ? ' · ' + moscowTime.format(new Date(stock.saleUpdatedAt)) + ' МСК' : '') : undefined;
     return { card, reason, pending, marketplace: shop?.marketplace, stockLabel: (ozon ? "Ozon FBO" : "ВБ FBW") + " · " + (shop?.name ?? "Магазин") + " · " +
-      (units === null ? "Остаток неизвестен" : number.format(units) + " шт." + (confirmed ? "" : " по последней выгрузке")) +
-      (checkedAt ? " · выгрузка " + moscowTime.format(new Date(checkedAt)) + " МСК" : "") };
+      (units === null ? "Остаток неизвестен" : number.format(units) + " шт." + (confirmed ? "" : " по последней выгрузке")) + (stock?.aggregate ? ' · резервная сводка ВБ' : '') +
+      (checkedAt ? " · выгрузка " + moscowTime.format(new Date(checkedAt)) + " МСК" : ""), saleLabel, sku };
   });
   const products = evaluated.filter(item => item.reason === null);
   const pendingProducts = evaluated.filter(item => item.reason !== null && item.pending);
@@ -181,11 +185,16 @@ function PhotoTestPicker() {
       </div>
       {!products.length && <p>По этим фильтрам пока нет товаров, доступных для теста.</p>}
       <ul className="photo-picker-list">
-        {products.map(({ card, stockLabel }) => {
+        {products.map(({ card, stockLabel, saleLabel, sku }) => {
           const matches = card.productId && !store && !marketplace ? products.filter(item => item.card.productId === card.productId) : [];
           return <li key={card.storeId + ":" + card.externalId}>
-            <div><strong>{card.productName ?? card.cardName}</strong>
-              <small>{card.sellerSku} · {stockLabel}</small></div>
+            <div className="photo-picker-card">
+              {card.image && /^https?:\/\//i.test(card.image) && <img src={card.image} alt="" width={48} height={60} loading="lazy"
+                onError={event => { event.currentTarget.hidden = true; }} />}
+              <div><strong>{card.productName ?? card.cardName}</strong>
+                <small>{card.sellerSku} · код площадки {sku}</small><small>{stockLabel}</small>
+                {saleLabel && <small>{saleLabel}</small>}</div>
+            </div>
             <Link className="btn btn-outline" href={"/products/photo-tests?" +
               new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId })}>Выбрать</Link>
             {card.productId && matches.length > 1 && matches[0].card === card && <button className="btn btn-outline" type="button"
@@ -207,9 +216,9 @@ function PhotoTestPicker() {
             <button type="button" className="btn btn-outline" onClick={() => void refreshShop(shop.id)} disabled={checkingShop !== undefined}>
               {checkingShop === shop.id ? "Проверяем…" : "Проверить снова"}
             </button>
-            <ul className="photo-picker-list">{pendingProducts.filter(item => item.card.storeId === shop.id).map(({ card, reason, stockLabel }) =>
+            <ul className="photo-picker-list">{pendingProducts.filter(item => item.card.storeId === shop.id).map(({ card, reason, stockLabel, saleLabel, sku }) =>
               <li key={card.externalId}><div><strong>{card.productName ?? card.cardName} · {card.sellerSku}</strong>
-                <small>{stockLabel}</small></div><span>{reason}</span></li>)}</ul>
+                <small>Код площадки {sku} · {stockLabel}</small>{saleLabel && <small>{saleLabel}</small>}</div><span>{reason}</span></li>)}</ul>
           </div>;
         })}
       </section>}

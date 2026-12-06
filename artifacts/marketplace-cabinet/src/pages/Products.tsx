@@ -224,11 +224,13 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
     setError("");
   }
 
-  function startEdit(product: CogsProduct) {
+  function startEdit(product: CogsProduct, phrase?: string) {
     setSelected(product);
     setEditing(product.id);
     setCreating(false);
-    setForm(toForm(product));
+    const draft = toForm(product);
+    if (phrase) draft.description = [draft.description.trimEnd(), phrase].filter(Boolean).join("\n\n");
+    setForm(draft);
     setImageFiles([]);
     setVideoFile(null);
     setHistoryOpen(false);
@@ -482,6 +484,22 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
           {selected && !editing && <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button className="btn btn-outline btn-sm" onClick={() => void showHistory(selected)}><Clock3 size={14}/> История себестоимости</button><button className="btn btn-outline btn-sm" onClick={() => startEdit(selected)}><Pencil size={14}/> Изменить</button><button className="btn btn-danger btn-sm" onClick={() => void remove(selected)}><Trash2 size={14}/> Удалить</button></div>}
         </div>
         {historyOpen && <div style={{padding:12,background:"var(--bg)",borderRadius:10,marginBottom:16}}><strong>История себестоимости</strong>{history.map(item => <div key={item.id} style={{display:"flex",justifyContent:"space-between",padding:"7px 0"}}><span>{new Date(item.effectiveAt).toLocaleString("ru-RU")}</span><b>{money(item.unitCost)}</b></div>)}{!history.length && <p>История пока пуста.</p>}</div>}
+        {selected && !editing && storeCatalog?.canEdit && (() => {
+          try {
+            const key = "seasonal-phrase:" + selected.id;
+            const draft = JSON.parse(sessionStorage.getItem(key) ?? "null") as { storeId: number; sellerSku: string; phrase: string } | null;
+            if (!draft || typeof draft.phrase !== "string" || !draft.phrase.trim() || draft.phrase.length > 400 ||
+              !storeCatalog.cards.some(card => card.productId === selected.id && card.storeId === draft.storeId && card.sellerSku === draft.sellerSku && !card.archived)) return null;
+            const shop = storeCatalog.shops.find(shop => shop.id === draft.storeId);
+            return <div className="section-data-action">
+              <p>Фраза для черновика · {shop?.name} · {draft.sellerSku}</p>
+              <p>{draft.phrase}</p>
+              <button className="btn btn-outline" type="button" onClick={() => {
+                sessionStorage.removeItem(key); startEdit(selected, draft.phrase);
+              }}>Добавить фразу в черновик описания</button>
+            </div>;
+          } catch { return null; }
+        })()}
         {selected && !editing && <Link className="btn btn-card-action" href={"/products/barcodes?productId=" + encodeURIComponent(selected.id)}>Подготовить этикетку или получить штрихкод →</Link>}
         {editing || !selected ? <form onSubmit={submit} style={{display:"grid",gap:16}}>
           {creating && <p className="card-sub" role="status">Шаг {creationStep + 1} из 3 · {["Площадки и категории", "Данные товара", "Проверка"][creationStep]}</p>}

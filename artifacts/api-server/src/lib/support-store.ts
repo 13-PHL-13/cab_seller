@@ -299,13 +299,18 @@ export async function loadSupportOperationWeeks() {
       WHERE s.occurred_at >= b.today - interval '14 days' AND s.occurred_at < b.today
     ), runs AS (
       SELECT user_id,company_id,operation_id,kind,min(occurred_at) AS started,
-        bool_or(phase='sent') AS done
+        bool_or(phase='preview') AS previewed, bool_or(phase='submitted') AS submitted,
+        bool_or(phase='sent') AS done,
+        bool_or(phase='sent' AND attempt=1) AS first_done,
+        bool_or(attempt>1) AS retried, bool_or(phase='sent' AND attempt>1) AS retry_done
       FROM recent GROUP BY user_id,company_id,operation_id,kind
     ), bucketed AS (
       SELECT r.*, CASE WHEN started >= b.today-interval '7 days' THEN 'current' ELSE 'previous' END AS period
       FROM runs r CROSS JOIN bounds b
     ), users_week AS (
-      SELECT kind,period,user_id,count(*) AS repeats,bool_or(done) AS done
+      SELECT kind,period,user_id,count(*) AS repeats,bool_or(done) AS done,
+        bool_or(previewed) AS previewed,bool_or(submitted) AS submitted,
+        bool_or(first_done) AS first_done,bool_or(retried) AS retried,bool_or(retry_done) AS retry_done
       FROM bucketed GROUP BY kind,period,user_id
     ), failure AS (
       SELECT u.kind,u.period,u.user_id,COALESCE(last.phase,'opened') AS phase,
@@ -322,7 +327,12 @@ export async function loadSupportOperationWeeks() {
       FROM failure WHERE ranking=1 GROUP BY kind,period,phase
     )
     SELECT p.kind,w.period,count(u.user_id)::int AS started,
+      count(*) FILTER (WHERE u.previewed)::int AS previewed,
+      count(*) FILTER (WHERE u.submitted)::int AS submitted,
       count(*) FILTER (WHERE u.done)::int AS completed,
+      count(*) FILTER (WHERE u.first_done)::int AS "firstSuccess",
+      count(*) FILTER (WHERE u.retried)::int AS "retryAccounts",
+      count(*) FILTER (WHERE u.retry_done)::int AS "retrySuccess",
       count(*) FILTER (WHERE u.repeats > 1)::int AS repeated,
       d.phase AS "firstIssue",d.accounts AS "affectedAccounts",
       (b.today-(CASE WHEN w.period='current' THEN 7 ELSE 14 END)*interval '1 day') AS "from",

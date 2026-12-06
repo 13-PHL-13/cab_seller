@@ -1,4 +1,5 @@
 import { providerFetch, SyncDeferred, SyncRejected, syncContext } from './sync-context.ts';
+import { unitAccrual, type UnitAccrual } from './unit-finance.ts';
 export type WildberriesFinanceTotals = {
   retailAmount: number;
   sellerPayout: number;
@@ -23,6 +24,7 @@ export type WildberriesFinanceResult = {
   soldItems: Array<{ sellerSku: string; externalProductId: string; quantity: number }>;
   dashboardDaily?: WbFinanceDay[];
   dashboardVersion?: number;
+  unitAccrualsVersion?: number;
   catalogCost?: { matchedUnits: number; unmatchedUnits: number; costOfGoods: number };
 };
 
@@ -53,7 +55,7 @@ function textField(row: UnknownRecord, ...keys: string[]): string {
 }
 
 const FIELDS = [
-  "rrdId", "rrDate", "saleDt", "docTypeName", "sellerOperName", "currency", "retailAmount", "forPay", "vendorCode", "nmId", "quantity",
+  "rrdId", "rrDate", "saleDt", "orderDt", "docTypeName", "sellerOperName", "currency", "retailAmount", "forPay", "vendorCode", "nmId", "quantity",
   "deliveryService", "paidStorage", "paidAcceptance", "penalty", "bonusTypeName",
   "additionalPayment", "deduction", "acquiringFee", "ppvzReward",
 ];
@@ -80,6 +82,7 @@ export type WbFinanceDay = {
   itemsComplete: boolean;
   operations?: LedgerOperation[];
   operationsTotal?: number;
+  unitAccruals?: UnitAccrual[];
 };
 
 function requiredAmount(value: unknown): number | null {
@@ -97,7 +100,7 @@ export function wbFinanceDays(input: unknown[], from: string, to: string): WbFin
     const day = days.get(date) ?? {
       date, sales: 0, returns: 0, revenue: 0, expenses: 0, commissionAndDifferences: 0, logistics: 0, storage: 0,
       acceptance: 0, penalties: 0, deductions: 0, advertising: 0, adjustments: 0, items: [], itemsComplete: true,
-      operations: [], operationsTotal: 0,
+      operations: [], operationsTotal: 0, unitAccruals: [],
     };
     const type = textField(row, 'docTypeName').toLocaleLowerCase('ru-RU');
     const operation = textField(row, 'sellerOperName').toLocaleLowerCase('ru-RU');
@@ -139,6 +142,20 @@ export function wbFinanceDays(input: unknown[], from: string, to: string): WbFin
       day.operations!.push({ id: textField(row, 'rrdId') || null,
         label: textField(row, 'sellerOperName', 'docTypeName') || 'Начисление ВБ',
         amount: payout === null ? null : rubles((returned ? -Math.abs(payout) : payout) - expense) });
+      const id = textField(row, 'rrdId');
+      const retail = sold || returned ? requiredAmount(row.retailAmount) : 0;
+      const externalProductId = textField(row, 'nmId');
+      const sellerSku = textField(row, 'vendorCode', 'saName');
+      const orderDate = textField(row, 'orderDt').slice(0, 10);
+      if (id && payout !== null && retail !== null) {
+        const revenue = returned ? -Math.abs(retail) : retail;
+        const proceeds = returned ? -Math.abs(payout) : payout;
+        const quantity = sold || returned ? (returned ? -1 : 1) * Math.abs(amount(row.quantity)) : 0;
+        const accrual = unitAccrual(id, date, { sellerSku, externalProductId: /^[1-9]\d*$/.test(externalProductId) ? externalProductId : undefined,
+          orderDate: /^\d{4}-\d{2}-\d{2}$/.test(orderDate) ? orderDate : undefined },
+        revenue, proceeds - expense, quantity, rubles(revenue - proceeds), amount(row.deliveryService ?? row.deliveryRub));
+        if (accrual) (day.unitAccruals ??= []).push(accrual);
+      }
     }
     days.set(date, day);
   }
@@ -290,6 +307,7 @@ export async function getWildberriesFinanceReport(
     rowsCount: rows.length,
     incomplete: false,
     dashboardVersion: 3,
+    unitAccrualsVersion: 1,
     dashboardDaily: wbFinanceDays(rows, from, to),
     totals: aggregateWildberriesFinance(rows),
     soldItems: [...soldItemsByIdentity.values()].filter((item) => item.quantity !== 0),

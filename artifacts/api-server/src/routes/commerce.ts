@@ -8,6 +8,11 @@ import {
   marketplaceConnectionsTable,
 } from "@workspace/db";
 import { eq } from "drizzle-orm";
+import { savedFinanceWindows } from "../lib/marketplace-sync";
+import { completedFinanceWindows } from "../lib/dashboard-layout";
+import type { WildberriesFinanceResult } from "../lib/marketplace-finance";
+import type { OzonFinanceResult } from "../lib/marketplace-finance-ozon";
+import type { UnitAccrual } from "../lib/unit-finance";
 import { requireUser } from "../middlewares/requireUser";
 import {
   requireCompanyFinance,
@@ -79,8 +84,8 @@ router.get("/commerce/bootstrap", async (req, res, next) => {
         })
         .from(marketplaceConnectionsTable)
         .where(eq(marketplaceConnectionsTable.companyId, companyId)),
-      pool.query<{ productId: string; marketplace: string; externalProductId: string; marketplaceData: string | null; archived: boolean }>(`
-        SELECT l.product_id AS "productId", c.marketplace, l.external_id AS "externalProductId",
+      pool.query<{ productId: string; storeId: number; sellerSku: string; marketplace: string; externalProductId: string; marketplaceData: string | null; archived: boolean }>(`
+        SELECT l.product_id AS "productId", l.connection_id AS "storeId", l.seller_sku AS "sellerSku", c.marketplace, l.external_id AS "externalProductId",
           l.item->>'marketplaceData' AS "marketplaceData", l.item->>'archived' IS NOT DISTINCT FROM 'true' AS archived
         FROM marketplace_product_links l
         JOIN marketplace_connections c ON c.id=l.connection_id
@@ -126,13 +131,15 @@ router.get("/commerce/bootstrap", async (req, res, next) => {
           ? ["ozon", "wildberries"]
           : [p.marketplace];
       for (const market of new Set(markets)) {
-        const matches = stores.filter(
-          (s) => s.platform === (market === "wildberries" ? "wb" : market),
-        );
-        // The legacy catalog has marketplace identity, but no store identity. Never fan
-        // the same catalog out into several stores and claim those are verified offers.
-        if (matches.length !== 1) continue;
         const identity = identities.find((l) => l.marketplace === market);
+        const matchedCards = storeLinks.rows.filter(card => card.productId === p.id && card.marketplace === market);
+        const candidates = stores.filter(s => s.platform === (market === "wildberries" ? "wb" : market));
+        const targets = matchedCards.length ? matchedCards.filter(card => !card.archived) : candidates.length === 1
+          ? [{ storeId: Number(candidates[0]!.id), sellerSku: identity?.marketplaceSku || p.sellerSku,
+            externalProductId: String(identity?.externalProductId ?? ""), marketplaceData: null }]
+          : [];
+        const targetCounts = new Map<number, number>();
+        for (const target of targets) targetCounts.set(target.storeId, (targetCounts.get(target.storeId) ?? 0) + 1);
         const costHistory = history
           .filter(
             (h) =>
@@ -149,16 +156,23 @@ router.get("/commerce/bootstrap", async (req, res, next) => {
             },
           ]),
         );
-        listings.push({
-          id: p.id,
-          storeId: matches[0].id,
-          sku: identity?.marketplaceSku || p.sellerSku,
-          costSku: p.sellerSku,
-          name: p.productName,
-          costHistory: [...daily.values()],
-          fbo: null,
-          fbs: null,
-        });
+        for (const target of targets) {
+          let ozonSku = "";
+          if (market === "ozon" && target.marketplaceData) {
+            try { ozonSku = String(JSON.parse(target.marketplaceData).ozonSku ?? ""); } catch { /* legacy record */ }
+          }
+          listings.push({
+            id: (targetCounts.get(target.storeId) ?? 0) > 1 ? p.id + ":" + target.externalProductId : p.id,
+            storeId: String(target.storeId),
+            sku: target.sellerSku,
+            externalProductId: market === "ozon" ? ozonSku : target.externalProductId,
+            costSku: p.sellerSku,
+            name: p.productName,
+            costHistory: [...daily.values()],
+            fbo: null,
+            fbs: null,
+          });
+        }
       }
     }
     const storeCardsByProduct = new Map<string, typeof storeLinks.rows>();
@@ -192,13 +206,56 @@ router.get("/commerce/bootstrap", async (req, res, next) => {
       catalog,
       updatedAt: new Date().toISOString(),
       permissions: commercePermissions(req.companyRole, req.companyPermissions),
-      operationNotice: "Операции продаж и расходов по каждому товару пока недоступны.",
-      notice:
-        "Каталог привязан к магазину только при единственном подключении площадки.",
+      operationNotice: "Готовим операции по сохранённым отчётам площадок.",
+      notice: "Карточки сопоставляются в пределах магазина.",
     });
   } catch (e) {
     next(e);
   }
+});
+router.get("/commerce/unit-operations", async (req, res, next) => {
+  const from = req.query.from;
+  const to = req.query.to;
+  const valid = (value: unknown): value is string => {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const stamp = Date.parse(value);
+    return Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0, 10) === value;
+  };
+  if (!valid(from) || !valid(to) || from > to || Date.parse(to) - Date.parse(from) > 365 * 86_400_000) {
+    res.status(400).json({ error: "Выберите корректный период не длиннее года." });
+    return;
+  }
+  try {
+    const end = [to, completedFinanceWindows().current.to].sort()[0]!;
+    const stores = await db.select().from(marketplaceConnectionsTable).where(eq(marketplaceConnectionsTable.companyId, req.companyId!));
+    const results = await Promise.all(stores.filter(store => store.marketplace === "wildberries" || store.marketplace === "ozon").map(async store => {
+      const reports = from <= end ? await savedFinanceWindows<WildberriesFinanceResult | OzonFinanceResult>(store, from, end) : [];
+      const days = new Map<string, {
+        operations: UnitAccrual[]; totalExpenses: number | null; revenue: number | null;
+      }>();
+      for (const report of reports) {
+        if (report.currency && !["RUB", "RUR", "643"].includes(report.currency.toUpperCase())) continue;
+        const recorded = report.marketplace === "ozon" ? report.dailyDashboard : report.dashboardDaily;
+        for (const day of recorded ?? []) {
+          if (day.date >= from && day.date <= end && day.unitAccruals && !days.has(day.date)) {
+            days.set(day.date, { operations: day.unitAccruals, totalExpenses: day.expenses, revenue: day.revenue });
+          }
+        }
+        if (report.marketplace === "wildberries" && report.unitAccrualsVersion === 1 && !report.incomplete && recorded) {
+          const existing = new Set(recorded.map(day => day.date));
+          const start = Date.parse(report.from > from ? report.from : from);
+          const final = Date.parse(report.to < end ? report.to : end);
+          for (let stamp = start; stamp <= final; stamp += 86_400_000) {
+            const date = new Date(stamp).toISOString().slice(0, 10);
+            if (!existing.has(date) && !days.has(date)) days.set(date, { operations: [], totalExpenses: 0, revenue: 0 });
+          }
+        }
+      }
+      return { storeId: String(store.id), days: [...days].map(([date, data]) => ({ date, ...data })) };
+    }));
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ from, to, end, stores: results });
+  } catch (error) { next(error); }
 });
 router.put("/commerce/:kind", async (req, res, next) => {
   const kind = String(req.params.kind);

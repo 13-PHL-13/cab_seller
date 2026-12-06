@@ -26,6 +26,7 @@ export interface CommerceRuntime {
   refreshCostState: () => Promise<State>;
   getPreviousDashboardFinance: (market: string) => State;
   getUnitSnapshot: () => State;
+  loadUnitSnapshot?: (from: string, to: string, signal: AbortSignal) => Promise<State>;
   dispose: () => void;
   loadFinance: (period?: { from: string; to: string }) => Promise<void>;
 }
@@ -158,6 +159,48 @@ export function makeRuntime(
       operationNotice: boot.operationNotice,
       notice: boot.notice,
     }),
+    loadUnitSnapshot: async (from, to, signal) => {
+      type Accrual = { id: string; date: string; orderDate?: string; sellerSku?: string; externalProductId?: string;
+        revenue: number; bought: number; returns: number; commission: number; logistics: number; ads: number; other: number };
+      const result = await request<{ end: string; stores: Array<{ storeId: string;
+        days: Array<{ date: string; totalExpenses: number | null; revenue: number | null; operations: Accrual[] }> }> }>(
+        "/api/commerce/unit-operations?" + new URLSearchParams({ from, to }), { signal });
+      const listings = boot.listings;
+      const operations = [];
+      const coverage = [];
+      const round = (n: number) => Math.round(n * 100) / 100;
+      for (const shop of result.stores) {
+        const cards = listings.filter(item => item.storeId === shop.storeId);
+        let unassignedExpense = 0;
+        let knownExpenseDays = 0;
+        let completeProductDays = 0;
+        const seen = new Set<string>();
+        for (const day of shop.days) {
+          let assignedExpense = 0;
+          let assignedRevenue = 0;
+          for (const operation of day.operations) {
+            const id = shop.storeId + ":" + operation.id;
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const candidates = operation.externalProductId ? cards.filter(card => card.externalProductId === operation.externalProductId) : [];
+            const matching = candidates.length ? candidates : cards.filter(card => operation.sellerSku && card.sku === operation.sellerSku);
+            if (matching.length !== 1) continue;
+            assignedExpense += operation.commission + operation.logistics + operation.ads + operation.other;
+            assignedRevenue += operation.revenue;
+            operations.push({ ...operation, id, storeId: shop.storeId, listingId: matching[0].id,
+              saleDate: operation.date, orders: 0, cancellations: 0, fromAccrual: true });
+          }
+          if (day.totalExpenses !== null) { unassignedExpense += day.totalExpenses - assignedExpense; knownExpenseDays++; }
+          if (day.revenue !== null && round(day.revenue - assignedRevenue) === 0 && day.totalExpenses !== null &&
+            round(day.totalExpenses - assignedExpense) === 0) completeProductDays++;
+        }
+        coverage.push({ storeId: shop.storeId, days: shop.days.length, completeProductDays, knownExpenseDays, unassignedExpense: round(unassignedExpense) });
+      }
+      return { listings, operations, source: "api", complete: false, coverage, end: result.end,
+        notice: boot.notice, operationNotice: operations.length
+          ? "Показаны подтверждённые товарные начисления. Даты заказов доступны только для связанных операций."
+          : "В сохранённых отчётах пока нет сопоставленных товарных операций за выбранный период." };
+    },
     dispose: () => {
       disposed = true;
       window.clearTimeout(financeTimer);
