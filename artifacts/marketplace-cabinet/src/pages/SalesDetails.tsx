@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { chartNumber, useChartValueLabels } from "@/components/chart-value-labels";
 import SortableTable, { type SortColumn } from "@/components/SortableTable";
+import DashboardChart from "@/components/DashboardChart";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { getMarketplaceStores, type MarketplaceStore } from "@/lib/marketplace-api";
 import { useCollaboration } from "@/components/CollaborationProvider";
@@ -11,6 +12,8 @@ import { calendarDays, change, money, quantity } from "@/lib/dashboard-model";
 import SalesAttention from "./SalesAttention";
 import DataNotice from "@/components/DataNotice";
 import { SellerDeliveryReports } from "./Inventory";
+import { getStoreCatalog, type StoreCatalog } from "@/lib/cogs-api";
+import { localCsvDate, readLocalCsv } from "@/lib/local-csv";
 import "./section-data.css";
 
 type Filters = { from: string; to: string; platform: string; store: string };
@@ -29,7 +32,7 @@ type Result = { finance: boolean; shops: Shop[] };
 type Summary = { key: string; name: string; sku: string; units: number; amount: number | null; rows: Row[] };
 const selectedStore = (params: URLSearchParams) => params.get('store') ?? localStorage.getItem('navigator-active-store-id') ?? '';
 const platformLabel = (value: string) => value === "ozon" ? "Ozon" : "ВБ";
-const shopLabel = (shop: Shop) => platformLabel(shop.marketplace) + " · " + shop.name;
+const shopLabel = (shop: Pick<Shop, "marketplace" | "name">) => platformLabel(shop.marketplace) + " · " + shop.name;
 const productKey = (row: Row) => row.productId ?? row.shop.id + ":" + (row.sku || row.id);
 
 function useProductSearch(exactKey?: string) {
@@ -290,6 +293,8 @@ const orderView = [
 
 function OrdersTable({ items, finance, preview, full }: { items: Row[]; finance: boolean; preview?: boolean; full: boolean }) {
   const params = new URLSearchParams(useSearch());
+  const order = params.get("order");
+  const [, navigate] = useLocation();
   const posting = params.get('posting');
   const [status, setStatus] = useState<(typeof orderView)[number]["id"]>(() =>
     orderView.find(item => item.id === params.get("status"))?.id ?? "all");
@@ -300,14 +305,20 @@ function OrdersTable({ items, finance, preview, full }: { items: Row[]; finance:
     : status === "buyouts" ? row.status === "wb_buyout"
     : status === "delivered" ? row.shop.marketplace === "ozon" && row.status === "delivered"
     : row.category === status) &&
-    (posting ? row.orderNumber === posting
+    (order ? row.orderNumber === order && String(row.shop.id) === selectedStore(params) && row.shop.marketplace === params.get("platform")
+      : posting ? row.orderNumber === posting
       : (row.orderNumber + " " + row.sellerSku + " " + row.name).toLocaleLowerCase("ru").includes(query.trim().toLocaleLowerCase("ru"))));
   return <>
     {!preview && <div className="header-actions">
       <select className="select" aria-label="Статус заказа" value={status} onChange={event => { setStatus(event.target.value as typeof status); setLimit(50); }}>
         {orderView.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
-      <input className="input" aria-label="Поиск по заказу или товару" placeholder="Номер заказа, артикул или товар" value={query} onChange={event => { setQuery(event.target.value); setLimit(50); }} />
+      {order ? <p className="card-sub">Заказ из события · {order}</p>
+        : <input className="input" aria-label="Поиск по заказу или товару" placeholder="Номер заказа, артикул или товар" value={query} onChange={event => { setQuery(event.target.value); setLimit(50); }} />}
+      {order && <button type="button" className="btn btn-outline" onClick={() => {
+        params.delete("order");
+        navigate("/sales/report/orders?" + params);
+      }}>К общему поиску</button>}
     </div>}
     {filtered.length ? <>
       <SortableTable label="Все заказы" rows={filtered} limit={preview ? 5 : limit} sticky={!preview}
@@ -324,7 +335,10 @@ function OrdersTable({ items, finance, preview, full }: { items: Row[]; finance:
           { key: "reason", title: "Причина", value: row => row.reason },
         ]} />
       {!preview && limit < filtered.length && <button className="btn" onClick={() => setLimit(value => value + 50)}>Показать ещё заказы</button>}
-    </> : !preview && (status !== "all" || query.trim()) ? <DataNotice state="filtered"
+    </> : order ? <DataNotice state={full ? "filtered" : "unavailable"}
+      text={full ? "Заказ с этим номером не найден в выбранном магазине за указанный день." : "История за выбранный день ещё не подтверждена."}
+      action={<Link className="btn btn-outline" href="/sales#all-orders">Выбрать другой период в продажах</Link>} />
+      : !preview && (status !== "all" || query.trim()) ? <DataNotice state="filtered"
       text={full ? undefined : "Среди загруженных заказов нет совпадений с фильтром."}
       action={<button className="btn btn-outline" type="button" onClick={() => {
         setStatus("all");
@@ -487,6 +501,39 @@ function rankAbcOrders(rows: Row[], from: string, to: string, covered: boolean) 
   });
 }
 
+function CatalogWithoutOrders({ filters, orders, sales }: { filters: Filters; orders: Row[]; sales?: Result }) {
+  const [result, setResult] = useState<StoreCatalog>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    void getStoreCatalog(controller.signal, false, false, true).then(data => { if (!controller.signal.aborted) setResult(data); })
+      .catch(() => { if (!controller.signal.aborted) setError("Не удалось загрузить каталог выбранных магазинов."); });
+    return () => controller.abort();
+  }, [filters.store]);
+  if (error) return <DataNotice state="error" text={error} />;
+  if (!result || !sales) return <p role="status">Проверяем каталог и покрытие заказов…</p>;
+  const shops = result.shops.filter(shop => (!filters.store || String(shop.id) === filters.store)
+    && (filters.platform === "all" || shop.marketplace === filters.platform));
+  const shopById = new Map(shops.map(shop => [shop.id, shop]));
+  const completed = new Set(sales.shops.filter(shop => coveredForAbc(shop) && shop.sourceFrom! <= filters.from).map(shop => shop.id));
+  const identities = new Set(orders.filter(row => row.date >= filters.from && row.date <= filters.to)
+    .flatMap(row => [row.sku, row.sellerSku].filter(Boolean).map(id => row.shop.id + ":" + id)));
+  const rows = result.cards.filter(card => shopById.has(card.storeId) && !card.archived
+    && ![card.externalId, card.sellerSku].some(id => identities.has(card.storeId + ":" + id)));
+  return <>
+    <p className="card-sub">Сопоставление заказов и действующих карточек по магазину и артикулу площадки. Период {filters.from} — {filters.to}.</p>
+    {shops.some(shop => shop.error || shop.sync?.stale) && <p role="status">Каталог покрыт частично. Часть карточек могла не загрузиться.</p>}
+    {rows.length ? <SortableTable label="Карточки без подтверждённых заказов" rows={rows}
+      rowKey={card => card.storeId + ":" + card.externalId + ":" + card.sellerSku} columns={[
+        { key: "name", title: "Карточка", value: card => card.cardName || card.productName || card.sellerSku },
+        { key: "sku", title: "Артикул", value: card => card.sellerSku },
+        { key: "shop", title: "Магазин", value: card => shopLabel(shopById.get(card.storeId)!) },
+        { key: "orders", title: "Заказано, шт.", value: card => completed.has(card.storeId) ? 0 : null,
+          render: card => completed.has(card.storeId) ? "0" : "Заказы за весь период ещё не подтверждены" },
+      ]} /> : <p className="card-sub">Среди загруженных карточек нет товаров для этого отбора.</p>}
+  </>;
+}
+
 function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod = "current" }: {
   filters: Filters; full?: boolean; initialDays?: number; initialMode?: string; salesPeriod?: string;
 }) {
@@ -501,6 +548,7 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
   const [query, setQuery] = useProductSearch();
   const [classFilter, setClassFilter] = useState(() => new URLSearchParams(window.location.search).get("class") ?? "");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const [withoutOrders, setWithoutOrders] = useState(false);
   const from = new Date(Date.parse(filters.to) - (period - 1) * 86400_000).toISOString().slice(0, 10);
   const { value, error } = useOrders({ ...filters, from });
   const available = value?.shops.filter(coveredForAbc) ?? [];
@@ -558,14 +606,15 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
     { key: "share", title: "Доля количества", value: item => item.share, render: item => pct(item.share), numeric: true },
     { key: "cumulative", title: "Накопленная доля", value: item => item.cumulative, render: item => pct(item.cumulative), numeric: true },
     { key: "abc", title: "ABC", value: item => item.abc, render: item => item.abc &&
-      <span title={item.abc === "A" ? "Заметный вклад в количество заказов" : item.abc === "B" ? "Средний вклад в количество заказов" : "Небольшой вклад в количество заказов"}>{item.abc}</span> },
+      <details><summary>{item.abc}</summary><p>Доля штук {pct(item.share)}. Накопленная доля {pct(item.cumulative)}. Границы групп 80% и 95%.</p></details> },
   );
   if (full) columns.push({ key: "zero-days", title: "Дней без заказов", value: item => item.zeroDays, numeric: true });
   if (full && mode !== "ABC") columns.push({ key: "weeks", title: "Полных недель", value: item => item.fullWeeks, numeric: true });
   if (showMean) columns.push({ key: "mean", title: "В среднем за неделю, шт.", value: item => item.mean, render: item => item.mean === null ? "—" : quantity(item.mean), numeric: true });
   if (showXyz) columns.push(
     { key: "variation", title: "Колебание спроса", value: item => item.variation, render: item => pct(item.variation), numeric: true },
-    { key: "xyz", title: "XYZ", value: item => item.xyz },
+    { key: "xyz", title: "XYZ", value: item => item.xyz, render: item => item.xyz && item.variation !== null
+      ? <details><summary>{item.xyz}</summary><p>Колебание {pct(item.variation)} по {item.fullWeeks} полным неделям. Границы 10% и 25%.</p></details> : item.xyz },
   );
   const shortlist = (entries: typeof ranked) => <ul className="abc-shortlist">{entries.map(item => <li key={item.key}>
     <div>{(value?.shops.length ?? 0) > 1 ? <details><summary>{item.name}</summary>{breakdown(item.key)}</details> : item.name}
@@ -629,7 +678,10 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
         </div>
         {full && classFilter && <button type="button" className="btn btn-outline" onClick={() => setClassFilter("")}>Все группы</button>}
       </section>}
-      {full && ranked.length > 0 && <>
+      {full && <label className="form-field"><span>Карточки без заказов</span>
+        <input type="checkbox" checked={withoutOrders} onChange={event => setWithoutOrders(event.target.checked)} /></label>}
+      {full && withoutOrders && <CatalogWithoutOrders key={filters.store} filters={{ ...filters, from }} orders={orders} sales={value} />}
+      {full && !withoutOrders && ranked.length > 0 && <>
         <p className="card-sub">ABC показывает вклад товара в заказанное количество. XYZ оценивает стабильность заказов по полным неделям.</p>
         <label>Найти товар <input className="select" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название или артикул" /></label>
         {filtered.length ? <SortableTable label="Таблица ABC/XYZ" rows={filtered} columns={columns} rowKey={item => item.key} sticky="product"
@@ -762,6 +814,97 @@ export function SalesReportPage({ name }: { name: string }) {
     platform={params.get("platform") ?? "all"} store={selectedStore(params)} period={params.get("period") ?? "current"} />;
 }
 
+function SeasonMonth({ filters, month, interest, keyword, onTotal }: {
+  filters: Filters; month: string; interest: number; keyword: string; onTotal: (month: string, total: number | null) => void;
+}) {
+  const from = month + "-01";
+  const start = new Date(from + "T00:00:00Z");
+  const to = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0)).toISOString().slice(0, 10);
+  const { value, error } = useOrders({ ...filters, from, to });
+  const covered = hasOrderCoverage(value, from);
+  const orders = resultRows(value).filter(row => row.category === "order" &&
+    (row.name + " " + row.sellerSku).toLocaleLowerCase("ru").includes(keyword));
+  const total = covered ? orders.reduce((sum, row) => sum + row.units, 0) : null;
+  useEffect(() => { onTotal(month, total); }, [month, onTotal, total]);
+  return <tr><th scope="row">{month}</th><td>{quantity(interest)}</td>
+    <td>{total !== null ? quantity(total)
+      : error ? "Не удалось получить заказы" : value ? "Период подтверждён частично" : "Загружаем…"}</td></tr>;
+}
+
+function SeasonExperiment({ filters }: { filters: Filters }) {
+  const [keyword, setKeyword] = useState("");
+  const [region, setRegion] = useState("");
+  const [months, setMonths] = useState<{ month: string; interest: number }[]>([]);
+  const [error, setError] = useState("");
+  const [compare, setCompare] = useState(false);
+  const [reading, setReading] = useState(false);
+  const [totals, setTotals] = useState<Record<string, number | null>>({});
+  const receiveTotal = useCallback((month: string, total: number | null) => {
+    setTotals(current => current[month] === total ? current : { ...current, [month]: total });
+  }, []);
+  async function read(file: File) {
+    setReading(true);
+    setError("");
+    setMonths([]);
+    setTotals({});
+    setCompare(false);
+    try {
+      if (file.size > 1_000_000) throw new Error("Выберите CSV размером до 1 МБ.");
+      const csv = readLocalCsv(await file.text());
+      const dateIndex = csv.headers.findIndex(header => /^(дата|месяц|период|date|month)$/i.test(header));
+      const valueIndex = csv.headers.findIndex(header => /^(число запросов|количество запросов|запросы|запросов|показы|число показов|queries|count)$/i.test(header));
+      if (dateIndex < 0 || valueIndex < 0) throw new Error("Укажите в CSV колонки «Месяц» и «Число запросов».");
+      const currentMonth = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit" }).format(new Date());
+      const rows = csv.rows.flatMap(row => {
+        const raw = row[dateIndex] ?? "";
+        const month = localCsvDate(/^\d{4}-\d{2}$/.test(raw) ? raw + "-01" : raw)?.slice(0, 7);
+        const number = (row[valueIndex] ?? "").replace(/\s/g, "");
+        return month && month < currentMonth && /^\d+$/.test(number) && Number.isSafeInteger(Number(number))
+          ? [{ month, interest: Number(number) }] : [];
+      });
+      if (!rows.length) throw new Error("В выписке нет строк с закрытым месяцем и количеством запросов.");
+      if (new Set(rows.map(row => row.month)).size !== rows.length) throw new Error("Оставьте одну запись на месяц для выбранного региона и фразы.");
+      setMonths(rows.sort((a, b) => a.month.localeCompare(b.month)).slice(-3));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Не удалось прочитать CSV.");
+    } finally { setReading(false); }
+  }
+  const monthDates = months.map(row => row.month + "-01");
+  return <details className="card">
+    <summary>Сезонность по заказам и поисковому интересу · эксперимент</summary>
+    <p className="card-sub">Выгрузите в Вордстате выбранную фразу и регион. CSV остаётся в браузере. Сравнение берёт до трёх последних закрытых месяцев и заказы выбранного магазина или площадки по введённому товару.</p>
+    <div className="form-grid">
+      <label className="form-field">Название или артикул товара<input value={keyword} onChange={event => { setKeyword(event.target.value); setCompare(false); }} /></label>
+      <label className="form-field">Регион Вордстата<input value={region} onChange={event => { setRegion(event.target.value); setCompare(false); }} /></label>
+      <label className="form-field">CSV Вордстата<input type="file" accept=".csv,text/csv" disabled={reading} onChange={event => {
+        const file = event.target.files?.[0];
+        if (file) void read(file);
+        event.target.value = "";
+      }} /></label>
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {months.length > 0 && <p className="card-sub">Подготовлены месяцы {months[0].month} — {months.at(-1)?.month}.</p>}
+    <button className="btn btn-outline" type="button" disabled={!months.length || !keyword.trim() || !region.trim() || compare}
+      onClick={() => { setTotals({}); setCompare(true); }}>Сравнить с заказами</button>
+    {compare && <>
+      <h3>Поисковый интерес · запросы Вордстата</h3>
+      <DashboardChart title="Запросы" dates={monthDates} categoryLabels={months.map(row => row.month)}
+        series={[{ key: "queries", label: "Поисковые запросы", color: "#2f7a6a", values: months.map(row => row.interest) }]} bar metricOnly />
+      <h3>Заказы выбранного товара · штуки</h3>
+      <DashboardChart title="Заказано" dates={monthDates} categoryLabels={months.map(row => row.month)}
+        series={[{ key: "orders", label: "Штуки", color: "#2f7a6a", values: months.map(row => totals[row.month] ?? null) }]} bar metricOnly />
+      <div className="table-wrap">
+      <table className="table">
+        <caption>Вордстат · регион {region.trim()} · заказы по фильтру «{keyword.trim()}»</caption>
+        <thead><tr><th scope="col">Месяц</th><th scope="col">Вордстат, запросов</th><th scope="col">Кабинет, заказано шт.</th></tr></thead>
+        <tbody>{months.map(row => <SeasonMonth key={row.month} {...row} filters={filters}
+          keyword={keyword.trim().toLocaleLowerCase("ru")} onTotal={receiveTotal} />)}</tbody>
+      </table>
+      </div>
+    </>}
+  </details>;
+}
+
 export default function SalesDetails({ period = "current", detail, ...filters }: Filters & { period?: string; detail?: SalesReport }) {
   const { value, error } = useOrders(filters);
   const { value: previous } = useOrders(previousOrderRange(filters), Boolean(value));
@@ -828,6 +971,7 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
         : <SellerDeliveryReports store={filters.store} />}
       {!detail && <Link className="btn btn-card-action" href={reportLink("delivery")}>Открыть отчёт о доставке →</Link>}
     </section>}
+    {!detail && <SeasonExperiment filters={filters} />}
     {(!detail || detail === "orders") && <section className="card" id="all-orders">{!detail && <h2>{salesReports.orders}</h2>}
       <OrdersTable items={all} finance={Boolean(value?.finance)} preview={!detail} full={chartPeriod.full} />
       {!detail && <Link className="btn btn-card-action" href={reportLink("orders")}>Открыть все заказы →</Link>}

@@ -1,4 +1,4 @@
-import approvedLogo from '@/assets/brand-logo-approved.png';
+import approvedLogo from '@/assets/brand-logo-header.png';
 
 /** The approved original artwork, with only its surrounding white space clipped. */
 export function BrandLogo({width=208}:{width?:number}){

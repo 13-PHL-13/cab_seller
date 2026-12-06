@@ -161,6 +161,7 @@ function Root() {
   const [checkError, setCheckError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [verification, setVerification] = useState<{ message: string; error?: boolean }>();
+  const signedIn = useRef(false);
 
   useEffect(() => {
     const page = window.location.pathname;
@@ -191,15 +192,15 @@ function Root() {
       }
       const response = await fetch("/api/auth/me", { credentials: "include", signal: controller.signal });
       if (response.status === 403) {
-        if (!controller.signal.aborted) setCheckError("Для аккаунта пока недоступна компания. Если вам выдали доступ, повторите проверку.");
+        if (!controller.signal.aborted && !signedIn.current) setCheckError("Для аккаунта пока недоступна компания. Если вам выдали доступ, повторите проверку.");
         return;
       }
       if (!response.ok && response.status !== 401) throw new Error();
       const activeUser = response.ok ? (await response.json()).user as User : null;
-      if (!controller.signal.aborted) setUser(activeUser);
+      if (!controller.signal.aborted && !signedIn.current) setUser(activeUser);
     }
     void check().catch(() => {
-      if (!controller.signal.aborted) setCheckError(page === "/verify-email"
+      if (!controller.signal.aborted && !signedIn.current) setCheckError(page === "/verify-email"
         ? "Не удалось подтвердить почту из-за сбоя сервиса. Повторите попытку."
         : "Не удалось проверить вход из-за сбоя сервиса. Повторите попытку.");
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
@@ -211,7 +212,21 @@ function Root() {
     setUser(null);
   }
 
-  if (loading) return <div className="empty-state" role="status">Загрузка личного кабинета…</div>;
+  const path = window.location.pathname;
+  const recovery = new URLSearchParams(window.location.search).get("auth") === "forgot";
+  const showOverview = path === "/" && !verification && !recovery;
+  if (path === "/reset-password") return <ResetPasswordScreen />;
+  if (showOverview && !user) return <>
+    {checkError && <div className="info-banner" role="alert">{checkError}{" "}
+      <button className="btn btn-outline" type="button" onClick={() => setAttempt(value => value + 1)}>Повторить проверку</button>
+    </div>}
+    <AuthScreen showOverview initialMode="login" onAuthenticated={activeUser => {
+      signedIn.current = true;
+      setUser(activeUser);
+      setCheckError("");
+    }} />
+  </>;
+  if (loading && !signedIn.current) return <div className="empty-state" role="status">Загрузка личного кабинета…</div>;
   if (checkError) return <main className="public-cabinet public-cabinet-auth-only">
     <header className="public-cabinet-brand"><BrandLogo width={230} /></header>
     <div className="public-cabinet-hero"><div className="public-cabinet-form">
@@ -219,10 +234,8 @@ function Root() {
       <button className="btn btn-primary" type="button" onClick={() => setAttempt(value => value + 1)}>Повторить проверку</button>
     </div></div>
   </main>;
-  if (window.location.pathname === "/reset-password") return <ResetPasswordScreen />;
   if (!user) {
-    const recovery = new URLSearchParams(window.location.search).get("auth") === "forgot";
-    return <AuthScreen onAuthenticated={setUser} showOverview={window.location.pathname === "/" && !verification && !recovery}
+    return <AuthScreen onAuthenticated={setUser} showOverview={false}
       initialMode={verification?.error ? "verify" : recovery ? "forgot" : "login"} verification={verification} />;
   }
   return <ErrorBoundary><Suspense fallback={<div className="empty-state" role="status">Открываем личный кабинет…</div>}>

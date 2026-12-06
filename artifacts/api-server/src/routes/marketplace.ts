@@ -1,6 +1,6 @@
 import { SyncDeferred, SyncRejected, marketplaceSyncTime, mergeSyncStatuses, savedSyncProblem } from '../lib/sync-context';
 import { auditSignalHistory } from '../lib/audit-signal-history';
-import { ozonOrdersToday, sharedSalesOrders, sharedPlatformStock, sharedDataset, sharedPromotion, sharedSnapshot, sharedWbCampaignOrders, savedFinanceWindows, savedWbCampaignBidRecommendations, datasetStatuses, reserveMarketplaceRequest, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, queueWbClusterRefresh, type CampaignOrders, type SyncStatus } from '../lib/marketplace-sync';
+import { ozonOrdersToday, sharedSalesOrders, sharedPlatformStock, sharedDataset, sharedPromotion, sharedSnapshot, sharedWbCampaignOrders, savedFinanceWindows, savedWbCampaignBidRecommendations, datasetStatuses, marketplaceWorkerStatus, reserveMarketplaceRequest, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, queueWbClusterRefresh, type CampaignOrders, type SyncStatus } from '../lib/marketplace-sync';
 import { getOzonFinanceReport, getOzonMarketplaceBuyoutCsv, ozonBuyoutReportUrl } from "../lib/marketplace-finance-ozon";
 import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
 import {
@@ -743,7 +743,13 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
   }
   const campaignHistoryAllowed = photoCanEdit(req) || Boolean(req.companyPermissions?.sections.includes('funnel'));
   const { rows } = await pool.query(`
-    SELECT ${photoTestFields}, (
+    SELECT ${photoTestFields},
+      CASE WHEN $4 THEN (
+        SELECT count(DISTINCT h.seller_price) > 1
+        FROM marketplace_price_history h
+        WHERE h.connection_id=wb_photo_tests.connection_id AND h.seller_sku=wb_photo_tests.sku
+          AND h.captured_at>=wb_photo_tests.created_at AND h.captured_at<=COALESCE(wb_photo_tests.finished_at,now())
+      ) ELSE NULL END AS "priceChanged", (
       SELECT COALESCE(jsonb_agg(to_jsonb(events) ORDER BY events.at DESC), '[]'::jsonb)
       FROM (
         SELECT 'photo' AS kind, p.variant AS value, p.verified_at AS at, p.sent_at AS "sentAt",
@@ -764,7 +770,8 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
     FROM wb_photo_tests
     WHERE connection_id=ANY($1::int[]) AND ($2::text IS NULL OR nm_id=$2)
     ORDER BY created_at DESC LIMIT 100
-  `, [stores.map(store => store.id), historyId, campaignHistoryAllowed]);
+  `, [stores.map(store => store.id), historyId, campaignHistoryAllowed,
+    ['owner', 'admin'].includes(req.companyRole ?? '') || Boolean(req.companyPermissions?.canSeeFinance)]);
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ tests: rows, card, detail, marketplace: storeId ? store?.marketplace : undefined, editable: photoCanEdit(req) });
 });
@@ -1333,7 +1340,7 @@ router.get('/marketplace/integrations/status', async (req, res): Promise<void> =
       from: params.from ?? null, to: params.to ?? null }] : [];
   });
   res.setHeader('Cache-Control', 'private, no-store');
-  res.json({ datasets });
+  res.json({ datasets, worker: marketplaceWorkerStatus() });
 });
 
 router.get('/marketplace/integrations/audit-signal-history', async (req, res): Promise<void> => {
@@ -1454,7 +1461,8 @@ router.get('/marketplace/inbox', async (req, res): Promise<void> => {
         return { ...shop, messages: messages?.filter(message => message.chatId === chatId), next, sync };
       }
       const { chats, items, ...result } = await sharedDataset<Awaited<ReturnType<typeof loadInbox>>>(connection, 'wb-inbox',
-        tab === 'chats' ? { inboxTab: tab } : { inboxTab: tab, answered: req.query.answered === '1', page });
+        tab === 'chats' ? { inboxTab: tab } : { inboxTab: tab, answered: req.query.answered === '1', page,
+          ...(req.query.sort === 'oldest' ? { oldest: true } : {}) });
       const articles = [...new Set([...(items ?? []), ...(chats ?? [])].map(item => item.article).filter(Boolean))];
       const { rows: products } = articles.length
         ? await pool.query<{ sellerSku: string; externalId: string; title: string; image: string | null }>(`
@@ -1517,7 +1525,7 @@ router.post('/marketplace/inbox/reply', async (req, res): Promise<void> => {
     const page = Number(req.body.page ?? 0);
     if (!Number.isInteger(page) || page < 0 || page > 332) { res.status(400).json({ error: 'Страница обращений недоступна.' }); return; }
     const items = await sharedDataset<Awaited<ReturnType<typeof loadInbox>>>(connection, 'wb-inbox',
-      tab === 'chats' ? { inboxTab: tab } : { inboxTab: tab, answered, page });
+      tab === 'chats' ? { inboxTab: tab } : { inboxTab: tab, answered, page, ...(req.body.oldest === true ? { oldest: true } : {}) });
     const item = items.items?.find(item => item.id === id);
     const chat = items.chats?.find(chat => chat.id === id);
     if (!item && !chat) { res.status(404).json({ error: 'Обращение недоступно в этом магазине.' }); return; }

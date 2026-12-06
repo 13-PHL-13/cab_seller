@@ -335,6 +335,30 @@ function ShopImpressions({ shop, previous, dates, previousDates }: { shop: Shop;
 const searchNeedsRefresh = (report: Pick<SearchReport, "pending" | "sync">) =>
   Boolean(report.pending || (report.sync?.stale && report.sync.state !== "blocked"));
 
+function searchComparison(report: Pick<SearchReport, "terms" | "from" | "to" | "partial" | "pending" | "sync"> | undefined,
+  comparison: typeof report, metric: "buyers" | "clicks") {
+  const ready = (data: typeof report) => Array.isArray(data?.terms) && !data?.partial && !data?.pending && !data?.sync?.stale && !!data?.from && !!data?.to;
+  const comparable = ready(report) && ready(comparison) && calendarDays(report!.from!, report!.to!).length === calendarDays(comparison!.from!, comparison!.to!).length;
+  const normalize = (text: string) => text.normalize("NFC").trim().toLocaleLowerCase("ru").replace(/\s+/g, " ");
+  const byPhrase = new Map<string, number | null>();
+  if (comparable) for (const term of comparison!.terms!) {
+    const key = normalize(term.text);
+    byPhrase.set(key, byPhrase.has(key) ? null : term[metric] ?? null);
+  }
+  return {
+    comparable,
+    prior: (text: string) => byPhrase.get(normalize(text)),
+    render(term: NonNullable<SearchReport["terms"]>[number]) {
+      const prior = byPhrase.get(normalize(term.text));
+      if (!comparable) return "Ждём сопоставимый период";
+      if (prior === undefined) return "Фразы не было в отчёте";
+      if (prior === null || term[metric] == null) return "Показатель недоступен";
+      const diff = change(term[metric], prior);
+      return <>{quantity(prior)}{diff !== null && " · " + (diff > 0 ? "+" : "") + diff.toLocaleString("ru", { maximumFractionDigits: 1 }) + "%"}</>;
+    },
+  };
+}
+
 function ShopSearchTerms({ shop, period, sku, onSelectSku }: {
   shop: Shop; period: "current" | "previous"; sku: string; onSelectSku: (sku: string) => void;
 }) {
@@ -344,6 +368,11 @@ function ShopSearchTerms({ shop, period, sku, onSelectSku }: {
     new URLSearchParams({ storeId: String(shop.id), period, ...(sku ? { sku } : {}) });
   const saved = useSavedReport<SearchReport>(path, searchNeedsRefresh);
   const report = saved?.data;
+  const previous = useSavedReport<SearchReport>(period === "current" && report?.terms && (!isOzon || report.sku)
+    ? "/api/marketplace/promotion/search-terms?" + new URLSearchParams({
+      storeId: String(shop.id), period: "previous", ...(isOzon ? { sku: report.sku! } : {}),
+    }) : "", searchNeedsRefresh);
+  const comparison = searchComparison(report, previous?.data, isOzon ? "buyers" : "clicks");
   const choices = report?.products.length ? report.products : products?.storeId === shop.id ? products.rows : [];
   useEffect(() => {
     if (report?.products.length) setProducts({ storeId: shop.id, rows: report.products });
@@ -357,10 +386,12 @@ function ShopSearchTerms({ shop, period, sku, onSelectSku }: {
   for (const [key, title] of metrics) if (terms.some(row => row[key] !== null)) {
     columns.push({ key, title, numeric: true, value: row => row[key], render: row => quantity(row[key]) });
   }
+  if (period === "current") columns.push({ key: "compare", title: isOzon ? "Искали раньше · изменение" : "Клики раньше · изменение",
+    value: row => comparison.prior(row.text), render: comparison.render, numeric: true });
   return <section>
     <h3>{isOzon ? "Поисковые запросы по товару" : "Поисковые кластеры рекламы ВБ"}</h3>
     <p className="card-sub">{isOzon
-      ? "Запросы, которые Ozon связал с выбранным товаром. Показы рекламы по всем размещениям показаны отдельно."
+      ? "Seller API · запросы, которые Ozon связал с выбранным товаром. Показы рекламы по всем размещениям показаны отдельно."
       : "Кластеры из рекламного отчёта ВБ. Один кластер может объединять несколько поисковых фраз."}</p>
     {isOzon && choices.length > 0 && <select className="select" aria-label="Товар для поисковых запросов"
       value={sku || report?.sku || choices[0]?.sku || ""} onChange={event => onSelectSku(event.target.value)}>
@@ -373,6 +404,7 @@ function ShopSearchTerms({ shop, period, sku, onSelectSku }: {
     {report?.detail && <p className="card-sub" role={report.pending ? "status" : undefined}>{report.detail}</p>}
     {!saved && <p className="card-sub" role="status">Загружаем поисковые запросы…</p>}
     {report?.from && report.to && <p className="card-sub">{report.from} — {report.to}</p>}
+    {comparison.comparable && <p className="card-sub">Сравнение · {previous?.data?.from} — {previous?.data?.to}</p>}
     {(report?.partial || report?.sync?.stale) && <p className="card-sub">
       {report.sync?.state === "blocked" ? "Показаны последние доступные данные. Обновление приостановлено."
         : "Показана доступная часть отчёта. Загрузка продолжается."}
@@ -410,6 +442,11 @@ function AdPhrasesOzon({ shop, period, campaignId, onSelectCampaign }: {
   const saved = useSavedReport<Omit<SearchReport, "products">>(availableCampaignId ? "/api/marketplace/promotion/ad-phrases?" +
     new URLSearchParams({ storeId: String(shop.id), campaignId: availableCampaignId, period }) : "", searchNeedsRefresh);
   const report = saved?.data;
+  const baseline = useSavedReport<Omit<SearchReport, "products">>(period === "current" && availableCampaignId && report?.terms
+    ? "/api/marketplace/promotion/ad-phrases?" + new URLSearchParams({
+      storeId: String(shop.id), campaignId: availableCampaignId, period: "previous",
+    }) : "", searchNeedsRefresh);
+  const comparison = searchComparison(report, baseline?.data, "clicks");
   return <section className="section-data-action">
     <h3>Поисковые фразы рекламы Ozon</h3>
     {campaigns.length ? <><p className="card-sub">Отчёт по рекламным запросам доступен через Performance API для CPC-кампаний с размещением в верхних позициях поиска.</p>
@@ -424,6 +461,7 @@ function AdPhrasesOzon({ shop, period, campaignId, onSelectCampaign }: {
     {report?.terms?.length === 0 && !report.pending && !report.detail && <p>За выбранный период площадка не вернула поисковых фраз.</p>}
     {report?.terms && <>
       <p className="card-sub">{report.from} — {report.to}</p>
+      {comparison.comparable && <p className="card-sub">Сравнение · {baseline?.data?.from} — {baseline?.data?.to}</p>}
       <SearchTermChart terms={report.terms} field="clicks" title="Рекламные фразы по кликам" />
       {report.terms.length > 0 && <SortableTable label="Поисковые фразы рекламы Ozon" rows={report.terms}
         rowKey={term => term.text} initialSort={{ key: "clicks", ascending: false }} columns={[
@@ -431,6 +469,8 @@ function AdPhrasesOzon({ shop, period, campaignId, onSelectCampaign }: {
           { key: "views", title: "Показы", value: term => term.views, numeric: true, render: term => quantity(term.views) },
           { key: "clicks", title: "Клики", value: term => term.clicks, numeric: true, render: term => quantity(term.clicks) },
           { key: "orders", title: "Заказы", value: term => term.orders, numeric: true, render: term => quantity(term.orders) },
+          ...(period === "current" ? [{ key: "compare", title: "Клики раньше · изменение", numeric: true,
+            value: (term: NonNullable<SearchReport["terms"]>[number]) => comparison.prior(term.text), render: comparison.render }] : []),
         ]} />}
     </>}
   </section>;
@@ -718,7 +758,7 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
     {canBatch && <button className="btn btn-outline" type="button" onClick={() => batchPicker.current?.showModal()}>
       Добавить сразу несколько товаров
     </button>}
-    {canBatch && <ActionBatchPicker dialog={batchPicker} shop={shop} products={candidates}
+    {canBatch && <ActionBatchPicker dialog={batchPicker} shop={shop} products={candidates} loadedAt={report?.receivedAt}
       url={basePath + "/batch-add?" + new URLSearchParams({ storeId: String(shop.id) })}
       onSaved={() => setRefreshKey(key => key + 1)} />}
     <dialog ref={picker} className="campaign-picker" aria-label="Добавить товары в акцию">
@@ -786,8 +826,8 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
   </>;
 }
 
-function ActionBatchPicker({ dialog, shop, products, url, onSaved }: {
-  dialog: { current: HTMLDialogElement | null }; shop: Shop; products: ActionProduct[]; url: string; onSaved: () => void;
+function ActionBatchPicker({ dialog, shop, products, url, onSaved, loadedAt }: {
+  dialog: { current: HTMLDialogElement | null }; shop: Shop; products: ActionProduct[]; url: string; onSaved: () => void; loadedAt?: number;
 }) {
   const wb = shop.marketplace === "wildberries";
   const [selected, setSelected] = useState<string[]>([]);
@@ -799,7 +839,10 @@ function ActionBatchPicker({ dialog, shop, products, url, onSaved }: {
   const chosen = products.filter(item => selected.includes(item.id));
   const actionPrice = (item: ActionProduct) => wb ? item.limit : item.limit && Math.min(item.limit, item.price && item.price > 0 ? item.price : item.limit);
   const threshold = (item: ActionProduct) => Math.round(Number(item.minimum) * 100) / 100;
-  const blocked = chosen.some(item => actionPrice(item) == null || actionPrice(item)! <= 0 || actionPrice(item)! < threshold(item));
+  const validPrice = (item: ActionProduct) => actionPrice(item) != null && actionPrice(item)! > 0 && actionPrice(item)! >= threshold(item);
+  const blocked = chosen.some(item => !validPrice(item));
+  const ready = chosen.filter(item => validPrice(item) && item.stock != null && item.stock > 0 &&
+    !(item.minStock != null && item.stock < item.minStock)).length;
   async function confirm() {
     if (!review || !chosen.length || blocked || busy || Object.keys(receipts).length > 0) return;
     setError(""); setBusy(true);
@@ -824,10 +867,17 @@ function ActionBatchPicker({ dialog, shop, products, url, onSaved }: {
     onClose={close} onCancel={event => { if (busy) event.preventDefault(); }}>
     <h3>{review ? "Проверьте цены перед добавлением" : "Добавить несколько товаров"}</h3>
     <p className="card-sub">{shopLabel(shop)} · выбрано {selected.length} из 20</p>
+    {review && <p className="card-sub">По подтверждённым условиям готовы {ready} из {chosen.length}. Остаток и пересечения с акциями показаны по доступным данным.
+      {loadedAt && " Список получен " + formatMoscowDateTime(loadedAt) + "."}</p>}
     {review ? <ul>{chosen.map(item => <li key={item.id}>
       <strong>{item.name || item.sku || item.id}</strong>
       <p>Сейчас {money(item.price)} → в акции {money(actionPrice(item))} · Наш минимум {money(Number(item.minimum) || null)}</p>
-      {actionPrice(item) == null || actionPrice(item)! < threshold(item) ? <p role="alert">Цена ниже минимума или неизвестна.</p> : null}
+      {!validPrice(item) && <p role="alert">{actionPrice(item) == null || actionPrice(item)! <= 0 ? "Цена акции не подтверждена." : "Цена ниже внутреннего минимума."}</p>}
+      <p className="card-sub">{item.stock == null ? "Остаток для акции не подтверждён." : "Остаток для акции · " + quantity(item.stock) + " шт."}
+        {item.minStock != null && " Требуется · " + quantity(item.minStock) + " шт."}
+        {item.stock === 0 && " Сейчас товара нет."}</p>
+      <p className="card-sub">{item.otherActions?.length ? "Другие акции · " + item.otherActions.map(action => action.name).join(", ")
+        : item.otherActions ? "Другие акции не найдены в выгрузке." : "Участие в других акциях не подтверждено."}</p>
       {receipts[item.id] && <p role="status">{receipts[item.id]}</p>}
     </li>)}</ul> : <>
       <input type="search" className="input" aria-label="Найти товар в акции" value={query} onChange={event => setQuery(event.target.value)} />

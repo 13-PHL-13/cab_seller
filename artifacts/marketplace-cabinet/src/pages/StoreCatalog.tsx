@@ -394,6 +394,23 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
             <summary><CatalogPhoto image={image} />{first.productName ?? first.cardName} · {first.productSku ?? first.sellerSku} · {cards.length} {cards.length === 1 ? "карточка" : cards.length < 5 ? "карточки" : "карточек"}
               {withStock && <strong> · {stock === null ? "Остатки уточняются" : "Доступно " + stock + " шт." + (cards.some(card => card.stockPartial || card.availableStock == null) ? " по доступным данным" : "")}</strong>}</summary>
             {first.productId && <Link href={`/products/card/${first.productId}`}>Открыть товар</Link>}
+            {first.productId && ordered.length > 1 && <details className="section-data-action">
+              <summary>Сравнить связанные карточки по магазинам</summary>
+              <ul>{ordered.map(card => {
+                const shop = shopMap.get(card.storeId);
+                if (!shop) return null;
+                return <li key={cardKey(card)} className="section-data-action">
+                  <strong>{platformName(shop.marketplace)} · {shop.name} · {card.sellerSku}</strong>
+                  <p className="card-sub">{card.archived ? "В архиве" : "В каталоге"}
+                    {card.catalogUpdatedAt && " · карточка проверена " + date.format(new Date(card.catalogUpdatedAt))}</p>
+                  {withStock && <p className="card-sub">Остаток площадки · {card.availableStock == null ? "уточняется"
+                    : card.availableStock + " шт." + (card.stockPartial ? " · по доступным складам" : "")}</p>}
+                  {data.canSeeFinance && <p className="card-sub">Цена продавца · {card.sellerPrice == null ? "уточняется" : card.sellerPrice + " ₽"}{" "}
+                    <Link href={"/products/prices/" + card.storeId + "/" + encodeURIComponent(card.sellerSku)}>Открыть цену</Link>
+                  </p>}
+                </li>;
+              })}</ul>
+            </details>}
             <ul className="catalog-store-cards">{ordered.map(renderCard)}</ul>
           </details>;
         })}

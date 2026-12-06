@@ -154,8 +154,11 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   const [activeStoreId, setActiveStoreId] = useState(() => localStorage.getItem('navigator-active-store-id') ?? '');
   const storeInQuery = /^\/(?:finance|inventory|sales\/(?:products|abc-xyz|report\/[^/]+)|products(?:\/(?:catalog|prices|archive|minimum))?)$/.test(location);
   const displayedStoreId = storeInQuery ? pageParams.get('store') ?? activeStoreId : activeStoreId;
+  const pinnedRoute = /^\/(dashboard|promotion\/(?:campaigns|actions)|inventory\/ozon-placement|products\/(?:prices|minimum))\/(\d+)(?:\/|$)/.exec(location);
+  const pinnedStore = pinnedRoute ? stores.find(store => String(store.id) === pinnedRoute[2]) : undefined;
+  const pinnedParent = pinnedRoute?.[1] === 'dashboard' ? '/' : pinnedRoute ? '/' + pinnedRoute[1] : '';
   const showGlobalStore = stores.length > 0 && location !== '/' && !location.startsWith('/dashboard/')
-    && location !== '/sales' && location !== '/promotion/funnel';
+    && location !== '/sales' && location !== '/promotion/funnel' && !pinnedRoute;
   useEffect(() => {
     const query = window.matchMedia(MOBILE_NAVIGATION);
     const resize = (event: MediaQueryListEvent) => {
@@ -269,7 +272,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
     .filter(canShowNavItem)
     .map(({ href, aliases, label, icon: Icon }) => {
       const active = [href, ...(aliases ?? [])].some(path => path && isSidebarPath(location, path));
-      const content = <><Icon size={17} aria-hidden="true" /><span className="sidebar-label">{label}</span>{href === '/tasks' && <span className="task-count">{receivedCount}</span>}</>;
+      const content = <><Icon size={17} aria-hidden="true" /><span className="sidebar-label">{label}</span>{href === '/tasks' && collaboration.loaded && <span className="task-count">{receivedCount}</span>}</>;
       if (!href) return <span key={label} className="nav-item nav-item-unavailable" aria-disabled="true">{content}</span>;
       const onNavigate = () => setOpen(false);
       return <div key={href} className="sidebar-branch">
@@ -349,6 +352,13 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
             {workspace && workspace.companies.length > 1 && <select aria-label="Активная компания" value={workspace.activeCompanyId} onChange={(event) => void changeCompany(event.target.value)}>
               {workspace.companies.map(company => <option key={company.id} value={company.id}>{company.name}</option>)}
             </select>}
+            {pinnedRoute && <div className="header-actions">
+              <span className="card-sub" role="status">{pinnedStore
+                ? (pinnedStore.marketplace === 'ozon' ? 'Ozon' : 'ВБ') + ' · ' + pinnedStore.storeName : 'Отчёт выбранного магазина'}</span>
+              <Link className="btn btn-outline btn-sm" href={pinnedParent === '/inventory/ozon-placement' ? '/inventory?section=placement&store='
+                : pinnedParent === '/' ? '/' : pinnedParent + '?store='}
+                onClick={() => { localStorage.removeItem('navigator-active-store-id'); setActiveStoreId(''); }}>Все магазины</Link>
+            </div>}
             {showGlobalStore && <select aria-label="Фильтр по магазину" value={displayedStoreId} onChange={event => {
               const id = event.target.value;
               if (id) localStorage.setItem('navigator-active-store-id', id);
@@ -370,7 +380,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
           </div>
         </div>
         {location === "/" && <ReceivedInvitations compact />}
-        <Fragment key={showGlobalStore ? activeStoreId : ''}><PageSpeedContext.Provider value={pageSpeed}>
+        <Fragment key={showGlobalStore ? displayedStoreId : ''}><PageSpeedContext.Provider value={pageSpeed}>
           {children}
         </PageSpeedContext.Provider></Fragment>
       </main>

@@ -5,14 +5,42 @@ import { useCollaboration } from '@/components/CollaborationProvider';
 import { finished,deadline,overdue,taskStatuses,type Task } from '@/lib/collaboration-api';
 export function TaskBadge({task}:{task:Task}){return <span className={`task-status task-status-${task.status}`}>{taskStatuses[task.status]}</span>;}
 function useGroups(archive=false){const {tasks,workspace}=useCollaboration(),user=workspace?.currentUserId;const shown=tasks.filter(t=>finished(t)===archive).sort((a,b)=>(`${a.dueDate??'9999'} ${a.dueTime??'23:59'}`).localeCompare(`${b.dueDate??'9999'} ${b.dueTime??'23:59'}`));return {received:shown.filter(t=>t.assigneeUserId===user),issued:shown.filter(t=>t.createdBy===user||t.delegators.includes(user??''))};}
-export function TasksDock(){const {openTask,createTask,canCreate,error,workspace}=useCollaboration(),groups=useGroups();const member=workspace?.members.find(m=>m.userId===workspace.currentUserId);if(workspace&&workspace.role!=='owner'&&workspace.role!=='admin'&&!member?.sections.includes('tasks'))return null;return <section className="tasks-dock" aria-label="Поручения"><div className="tasks-dock-head"><h2>Поручения</h2><Link href="/tasks" className="tasks-dock-all">Все поручения →</Link></div><div className="tasks-compact">{error&&<p role="alert" className="task-error">{error}</p>}{([['received','Мне поручили'],['issued','Я поручил']] as const).map(([key,title])=><details className="task-dock-group" open key={key}><summary><span>{title} <span className="task-count">{groups[key].length}</span></span><ChevronDown size={18}/></summary><div className="task-dock-list">{groups[key].length?groups[key].map(t=><button className="task-mini" key={t.id} onClick={()=>openTask(t.id)}><span>{t.title}</span><span className="task-mini-meta"><time className={overdue(t)?'task-overdue':''}>{deadline(t)}</time><TaskBadge task={t}/></span></button>):<p className="task-empty">Активных поручений нет</p>}</div></details>)}<Link className="task-archive-link" href="/tasks?view=archive">Показать архив</Link></div>{canCreate&&<footer className="tasks-dock-footer"><button className="task-from-analytics" onClick={()=>createTask()}><ClipboardPen size={16}/>Поручить</button></footer>}</section>;}
+function TaskLoadStatus() {
+  const { loaded, loading, error, refresh } = useCollaboration();
+  return error ? <div className="task-error">
+    <p role="alert">{error} {loaded && "Показан последний загруженный список."}</p>
+    <button className="btn btn-outline btn-sm" type="button" onClick={() => void refresh().catch(() => undefined)}>Повторить</button>
+  </div> : !loaded && loading ? <p className="task-empty" role="status">Загружаем поручения…</p> : null;
+}
+
+export function TasksDock() {
+  const { openTask, createTask, canCreate, loaded, workspace } = useCollaboration();
+  const groups = useGroups();
+  const member = workspace?.members.find(m => m.userId === workspace.currentUserId);
+  if (workspace && workspace.role !== 'owner' && workspace.role !== 'admin' && !member?.sections.includes('tasks')) return null;
+  return <section className="tasks-dock" aria-label="Поручения">
+    <div className="tasks-dock-head"><h2>Поручения</h2><Link href="/tasks" className="tasks-dock-all">Все поручения →</Link></div>
+    <div className="tasks-compact"><TaskLoadStatus />
+      {loaded && ([['received', 'Мне поручили'], ['issued', 'Я поручил']] as const).map(([key, title]) =>
+        <details className="task-dock-group" open key={key}>
+          <summary><span>{title} <span className="task-count">{groups[key].length}</span></span><ChevronDown size={18} /></summary>
+          <div className="task-dock-list">{groups[key].length ? groups[key].map(task =>
+            <button className="task-mini" key={task.id} onClick={() => openTask(task.id)}>
+              <span>{task.title}</span><span className="task-mini-meta"><time className={overdue(task) ? 'task-overdue' : ''}>{deadline(task)}</time><TaskBadge task={task} /></span>
+            </button>) : <p className="task-empty">Активных поручений нет</p>}</div>
+        </details>)}
+      <Link className="task-archive-link" href="/tasks?view=archive">Показать архив</Link>
+    </div>
+    {canCreate && <footer className="tasks-dock-footer"><button className="task-from-analytics" onClick={() => createTask()}><ClipboardPen size={16} />Поручить</button></footer>}
+  </section>;
+}
 export default function TasksPage() {
   const params = new URLSearchParams(useSearch());
   const view = params.get('view');
   const scope = params.get('scope') ?? 'all';
   const active = useGroups();
   const archive = useGroups(true);
-  const { workspace, error, openTask, canCreate, createTask } = useCollaboration();
+  const { workspace, loaded, openTask, canCreate, createTask } = useCollaboration();
   const sections = [
     { id: 'active', label: 'Активные', groups: active },
     { id: 'archive', label: 'Архив', groups: archive },
@@ -24,14 +52,14 @@ export default function TasksPage() {
       <span>{workspace?.companies.find(company => company.id === workspace.activeCompanyId)?.name}</span>
       {canCreate && <button type="button" className="btn btn-primary" onClick={() => createTask()}>Новое поручение</button>}
     </header>
-    {error && <p className="task-error" role="alert">{error}</p>}
+    <TaskLoadStatus />
     <nav className="header-actions" aria-label="Рабочие списки поручений">
       {([['received', 'Мне'], ['issued', 'Выданные'], ['overdue', 'Просроченные']] as const).map(([id, label]) =>
         <Link key={id} href={'/tasks?view=active&scope=' + id}
           className={'btn ' + (view === 'active' && scope === id ? 'btn-primary' : 'btn-outline')}
           aria-current={view === 'active' && scope === id ? 'page' : undefined}>{label}</Link>)}
     </nav>
-    {!current && sections.map(section => {
+    {loaded && !current && sections.map(section => {
       const tasks = [...new Map([...section.groups.received, ...section.groups.issued].map(task => [task.id, task])).values()];
       return <section className="card" key={section.id}>
         <h2>{section.label} <span className="task-count">{tasks.length}</span></h2>
@@ -40,7 +68,7 @@ export default function TasksPage() {
         <Link className="btn btn-card-action" href={'/tasks?view=' + section.id}>Открыть «{section.label}» →</Link>
       </section>;
     })}
-    {current && (['received', 'issued'] as const).filter(key => view !== 'active' || scope === 'all' || scope === 'overdue' || scope === key).map(key => {
+    {loaded && current && (['received', 'issued'] as const).filter(key => view !== 'active' || scope === 'all' || scope === 'overdue' || scope === key).map(key => {
       const rows = scope === 'overdue' ? current.groups[key].filter(overdue) : current.groups[key];
       const title = key === 'received' ? 'Мне поручили' : 'Я поручил';
       return <section className="task-table-section" key={key}>

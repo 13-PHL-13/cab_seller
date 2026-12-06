@@ -285,6 +285,22 @@ export function AccessEditor({ actor, stores, companyName, member, review, onClo
           {stage === "confirm" && <>
             {!member && <p>Приглашение для <strong>{email}</strong></p>}
             {member && <AccessChanges before={member} after={draft} stores={stores} />}
+            <section className="team-access-history" aria-label="Доступ после сохранения">
+              <h3>Проверка перед сохранением</h3>
+              <ul>
+                {stores.map(store => {
+                  const allowed = draft.storeAccess === "all" || draft.storeAccess.includes(String(store.id));
+                  const visible = visibleSections(draft).map(([key]) => key);
+                  const permissions = sectionAccess({ ...draft, storeAccess: allowed ? [String(store.id)] : [] });
+                  return <li key={store.id}><strong>{storeLabel(store)}</strong>
+                    <p>Финансы · {allowed && visible.includes("finance") && (fullRole(role) || draft.canSeeFinance) ? "Видит" : "—"}</p>
+                    <p>Товары · {allowed && visible.includes("products") ? "Видит карточки" : "—"}
+                      {allowed && visible.includes("products") && permissions.products.change ? " · " + permissions.products.change : ""}</p>
+                  </li>;
+                })}
+              </ul>
+              <p>Назначение поручений · {visibleSections(draft).some(([key]) => key === "tasks") && (fullRole(role) || draft.canIssueTasks) ? "Доступно" : "—"}</p>
+            </section>
             <AccessOverview access={draft} stores={stores} />
           </>}
           {stage === "decline" && <p>Сотрудник увидит статус запроса и ваш ответ. Текущий доступ сохранится.</p>}

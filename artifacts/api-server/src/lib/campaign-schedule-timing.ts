@@ -63,3 +63,10 @@ export function campaignTimingWithSkip(hours: readonly number[], earlyMinutes: C
     ? { ...timing, nextAt: campaignScheduleTiming(hours, earlyMinutes, skip.until).nextAt }
     : timing;
 }
+
+export function expiredCampaignWindow(hours: readonly number[], earlyMinutes: CampaignEarlyMinutes,
+  skip: CampaignScheduleSkip | null, due: number, now: number) {
+  const planned = campaignTimingWithSkip(hours, earlyMinutes, skip, due);
+  return planned.scheduled && planned.since !== null && planned.nextAt <= now
+    ? { from: planned.since, until: planned.nextAt } : null;
+}

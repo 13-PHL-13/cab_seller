@@ -65,6 +65,12 @@ const statusText = (item: Dataset) => isSubscription(item) ? 'Ограничен
   : item.state === 'ready' && item.error ? 'Часть данных недоступна'
   : stage[item.state] ?? 'Состояние неизвестно';
 const retryTime = (item: Dataset) => ['ready', 'blocked'].includes(item.state) && !isSubscription(item) ? null : item.nextAttemptAt;
+function diagnosticLink(item: Dataset) {
+  if (!item.error && !item.problem || item.state === 'ready' || item.currentConfiguration === false) return null;
+  return <Link className="integration-detail" href={"/support?" + new URLSearchParams({
+    section: "Состояние интеграций", source: item.source ?? item.kind, problem: item.problem ?? "provider", at: new Date().toISOString(),
+  })}>Подготовить диагностику →</Link>;
+}
 const integrationAction = (item: Dataset) => {
   const error = item.error ?? '';
   if (!error && !item.problem) return null;
@@ -80,9 +86,6 @@ const integrationAction = (item: Dataset) => {
   if (item.state === 'waiting' && (item.problem === 'transport' || !item.problem &&
     item.source === 'ozon-pvz-returns' && /тайм|DNS|сетев|TLS|TCP|истекло/i.test(error))) {
     return <small className="integration-detail">Проверка соединения и повтор выполняются автоматически.</small>;
-  }
-  if (item.state === 'blocked') {
-    return <Link className="integration-detail" href="/support">Открыть поддержку →</Link>;
   }
   return null;
 };
@@ -113,6 +116,7 @@ const integrationColumns: SortColumn<Dataset>[] = [
     {item.hasPartialProgress && <small className="integration-detail">Есть частичный результат</small>}
     {item.currentConfiguration === false
       ? <small className="integration-detail">Предыдущие настройки подключения</small> : integrationAction(item)}
+    {diagnosticLink(item)}
   </> },
   { key: 'loaded', title: 'Последняя загрузка', value: item => item.sourceUpdatedAt, render: item => apiDate(item.sourceUpdatedAt) },
   { key: 'retry', title: 'Следующая попытка', value: retryTime, render: item => <>
@@ -154,7 +158,7 @@ function NoticeList({ path, label, details, storeId, platform, resetFilters }: {
         {notice.action && <p><strong>{notice.action}</strong></p>}
         <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{notice.body}</p>
         {notice.orderNumber && <Link className="btn btn-card-action" href={'/sales/report/orders?' + new URLSearchParams({
-          from: notice.date, to: notice.date, store: String(shop.id), platform: shop.marketplace, q: notice.orderNumber,
+          from: notice.date.slice(0, 10), to: notice.date.slice(0, 10), store: String(shop.id), platform: shop.marketplace, order: notice.orderNumber,
           ...(notice.category === 'return' ? { status: 'return' } : {}),
         })}>Открыть заказ →</Link>}
       </details>)}
@@ -249,19 +253,55 @@ function SignalHistoryCoverage({ stores, initialStore }: { stores: WorkspaceStor
 export function IntegrationStatus() {
   const filter = new URLSearchParams(useSearch()).get('storeId') ?? undefined;
   const { workspace } = useCollaboration();
-  const result = useStoreReport<{ datasets: Dataset[] }>('/api/marketplace/integrations/status', pendingDatasets, filter);
+  const [revision, setRevision] = useState(0);
+  const appliedStore = filter ?? localStorage.getItem('navigator-active-store-id');
+  const result = useSavedReport<{ datasets: Dataset[]; worker?: { startedAt: string | null; lastSuccessfulPollAt: string | null } }>(
+    '/api/marketplace/integrations/status' + (appliedStore ? '?' + new URLSearchParams({ storeId: appliedStore }) : ''),
+    pendingDatasets, revision,
+  );
   const datasets = result?.data?.datasets ?? [];
   const current = currentDatasets(datasets.filter(item => item.currentConfiguration !== false));
   const overdueThreshold = Date.now() - 10 * 60_000;
   const delayed = current.filter(item => ['queued', 'waiting'].includes(item.state)
     && Date.parse(item.nextAttemptAt) < overdueThreshold && !isSubscription(item));
+  const workers = result?.data?.worker;
+  const pending = current.filter(item => ['queued', 'waiting', 'running'].includes(item.state));
+  const urgent = current.filter(item => item.state === "blocked" || item.state === "waiting" || isSubscription(item))
+    .sort((a, b) => Number(b.state === "blocked") - Number(a.state === "blocked")).slice(0, 5);
   return <>
     <div className="page-header"><h1>Состояние интеграций</h1></div>
     <section className="card">
       <h2>Текущее состояние источников</h2>
       <p className="card-sub">Время по Москве. Период относится к запросу, дата последней загрузки — к сохранённому результату.</p>
+      <button className="btn btn-outline btn-sm" type="button" onClick={() => setRevision(current => current + 1)}>Обновить диагностику</button>
+      <p className="card-sub">Кнопка читает журнал. Повторы выполняет очередь с учётом лимитов площадок.</p>
       {!result && <p role="status">Получаем состояние загрузок…</p>}
       <ReportRefreshError report={result} />
+      {workers?.startedAt && <details className="section-data-action">
+        <summary>Работа фоновой очереди</summary>
+        <p>Процесс запущен · {apiDate(workers.startedAt)}</p>
+        <p>Последняя успешная проверка очереди · {apiDate(workers.lastSuccessfulPollAt)}</p>
+        <p>Первыми обновляются заказы и остатки. В этом отборе ожидают обработки {pending.length} источников.</p>
+        {pending.slice(0, 5).map(item => <p className="card-sub" key={sourceKey(item)}>
+          {nameOf(item.marketplace)} · {item.storeName} · {datasetName[item.kind] ?? item.kind} · {statusText(item)}
+        </p>)}
+      </details>}
+      {urgent.length > 0 && <section className="section-data-action">
+        <h3>Источники, которые требуют внимания</h3>
+        {urgent.map(item => {
+          const saved = datasets.filter(row => sourceKey(row) === sourceKey(item) && row.hasSavedResult && row.sourceUpdatedAt)
+            .sort((a, b) => (b.sourceUpdatedAt ?? "").localeCompare(a.sourceUpdatedAt ?? ""))[0];
+          return <details key={sourceKey(item)}>
+            <summary>{nameOf(item.marketplace)} · {item.storeName} · {(item.source && sourceName[item.source]) || datasetName[item.kind] || item.kind} · {statusText(item)}</summary>
+            <p>{diagnose(item) ?? "Сведения об источнике доступны в журнале."}</p>
+            <p>Последняя успешная выгрузка · {apiDate(saved?.sourceUpdatedAt)}
+              {saved?.currentConfiguration === false && " · предыдущие настройки"}</p>
+            <p>Следующая попытка · {apiDate(retryTime(item))}</p>
+            {integrationAction(item)}
+            {diagnosticLink(item)}
+          </details>;
+        })}
+      </section>}
       {result?.data?.datasets.length === 0 && <p>За последние сутки загрузок не было.</p>}
       {datasets.length > 0 && <>
         {delayed.length > 0 && <p role="status" className="card-sub">Запланированное время повтора прошло более 10 минут назад. Заданий в ожидании: {delayed.length}.</p>}

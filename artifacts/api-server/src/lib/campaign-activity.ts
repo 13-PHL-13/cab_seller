@@ -26,6 +26,19 @@ export async function lastAcceptedCampaignCommand(connectionId: number, campaign
   return row;
 }
 
+export async function recordExpiredCampaignWindow(connectionId: number, campaignId: string, window: { from: number; until: number }) {
+  await pool.query(`
+    INSERT INTO marketplace_campaign_activity(connection_id,campaign_id,kind,value,occurred_at,source,accepted,planned_at,missed)
+    SELECT $1,$2,'campaign-command','start',now(),'schedule',false,$3,true WHERE NOT EXISTS (
+      SELECT 1 FROM marketplace_campaign_activity WHERE connection_id=$1 AND campaign_id=$2 AND (
+        missed AND planned_at=$3 OR
+        (kind='campaign-command' AND value='start' AND accepted OR kind='campaign-state' AND value='running')
+          AND occurred_at >= $3 AND occurred_at < $4
+      )
+    )
+  `, [connectionId, campaignId, new Date(window.from), new Date(window.until)]);
+}
+
 export async function observeCampaignActivity(connectionId: number, platform: string, campaigns: CampaignObservation[]) {
   const states = campaigns.flatMap(campaign => {
     const state = campaignActivityState(platform, campaign.status);
@@ -62,17 +75,17 @@ export async function latestCampaignStates(connectionId: number, campaignId?: st
 export async function campaignActivity(connectionId: number, campaignId: string) {
   const { rows } = await pool.query<{
     kind: 'campaign-command' | 'campaign-state'; value: string; at: Date;
-    source: 'manual' | 'schedule' | null; accepted: boolean | null; plannedAt: Date | null;
+    source: 'manual' | 'schedule' | null; accepted: boolean | null; plannedAt: Date | null; missed: boolean;
   }>(`
-    SELECT kind,value,occurred_at AS "at",source,accepted,planned_at AS "plannedAt"
+    SELECT kind,value,occurred_at AS "at",source,accepted,planned_at AS "plannedAt",missed
     FROM marketplace_campaign_activity WHERE connection_id=$1 AND campaign_id=$2
     ORDER BY occurred_at DESC,id DESC LIMIT 80
   `, [connectionId, campaignId]);
   const confirmedStates = { start: 'running', pause: 'paused', stop: 'ended' };
   return rows.map((event, index) => {
-    if (event.kind !== 'campaign-command' || !isCampaignTimeCommand(event.value)) return event;
+    if (event.kind !== 'campaign-command' || event.missed || !isCampaignTimeCommand(event.value)) return event;
     const preceding = rows.slice(0, index).reverse().find(candidate =>
-      candidate.kind === 'campaign-command' || candidate.value === confirmedStates[event.value as CampaignTimeCommand]);
+      !candidate.missed && (candidate.kind === 'campaign-command' || candidate.value === confirmedStates[event.value as CampaignTimeCommand]));
     return { ...event, confirmedAt: preceding?.kind === 'campaign-state' ? preceding.at : null };
   });
 }

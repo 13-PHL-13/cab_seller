@@ -57,10 +57,10 @@ type InboxPage = {
   answered?: number | null;
 };
 
-export async function loadInbox(apiKey: string, tab: InboxTab, answered: boolean, page: number): Promise<InboxPage> {
+export async function loadInbox(apiKey: string, tab: InboxTab, answered: boolean, page: number, oldest = false): Promise<InboxPage> {
   const url = tab === 'chats' ? chatHost + '/api/v1/seller/chats' :
     feedbackHost + '/api/v1/' + tab + '?' + new URLSearchParams({
-      isAnswered: String(answered), take: String(pageSize), skip: String(page * pageSize), order: 'dateDesc',
+      isAnswered: String(answered), take: String(pageSize), skip: String(page * pageSize), order: oldest ? 'dateAsc' : 'dateDesc',
     });
   const response = await providerFetch(url, { headers: { Authorization: apiKey } });
   const result = await response.json() as InboxPage;

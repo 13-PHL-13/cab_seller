@@ -4,11 +4,18 @@ import { Link } from 'wouter';
 import { Check, Eye, EyeOff, Plus, ShieldCheck, X } from 'lucide-react';
 import { connectMarketplace, deleteMarketplaceStore, formatApiError, getMarketplaceStores, updateOzonPerformance, type MarketplaceStore } from '@/lib/marketplace-api';
 import ApiGuide from './ApiGuide';
+import { useSavedReport } from '@/lib/use-saved-report';
+import { latestDataset, ordersState, type StoreDataset } from '@/lib/integration-status';
+import { useSupportOperation } from '@/lib/support-engagement';
 import './api-connections.css';
 
 type Platform = 'wb' | 'ozon';
 type Draft = { storeName: string; clientId: string; apiKey: string; performanceId: string; clientSecret: string };
 const empty: Draft = { storeName: '', clientId: '', apiKey: '', performanceId: '', clientSecret: '' };
+type ConnectionProgress = { datasets: StoreDataset[] };
+
+const hasPendingOrders = ({ datasets }: ConnectionProgress) => datasets.some(row =>
+  row.currentConfiguration !== false && row.kind === 'orders' && ['queued', 'running', 'waiting'].includes(row.state));
 
 function SecretField({ label, value, onChange, maxLength = 4000 }: { label: string; value: string; onChange: (value: string) => void; maxLength?: number }) {
   const id = useId(), [visible, setVisible] = useState(false);
@@ -22,19 +29,22 @@ function ConnectForm({ platform, store, existingNames, onSaved, onCancel, onPlat
   const [draft, setDraft] = useState<Draft>({ ...empty }), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const id = useId();
   const set = (key: keyof Draft) => (value: string) => setDraft(current => ({ ...current, [key]: value }));
+  const beginConnect = useSupportOperation('connect-store');
   async function submit(event: FormEvent) {
     event.preventDefault(); setError('');
     const name = draft.storeName.trim();
     if (!store && (!name || existingNames.includes(name))) { setError(name ? 'Магазин с таким названием уже добавлен. Используйте другое название для нового магазина.' : 'Укажите название магазина.'); return; }
     setBusy(true);
+    const finish = store ? undefined : beginConnect();
     try {
       const performance = { clientId: draft.performanceId.trim(), clientSecret: draft.clientSecret.trim() };
       if (store) await updateOzonPerformance(store.id, performance);
       else await connectMarketplace(platform === 'wb' ? 'wildberries' : 'ozon', platform === 'wb'
         ? { apiKey: draft.apiKey.trim(), storeName: name }
         : { clientId: draft.clientId.trim(), apiKey: draft.apiKey.trim(), storeName: name, performance });
+      finish?.('sent');
       setDraft({ ...empty }); await onSaved();
-    } catch (err) { setError(formatApiError(err)); } finally { setBusy(false); }
+    } catch (err) { finish?.('failed'); setError(formatApiError(err)); } finally { setBusy(false); }
   }
   return <form className="connection-form" onSubmit={submit} aria-label={store ? `Performance API: ${store.storeName}` : `Новый магазин ${platform === 'wb' ? 'Wildberries' : 'Ozon'}`}>
     <fieldset disabled={busy}>
@@ -71,6 +81,8 @@ export default function ApiConnections({ openPlatform }: { openPlatform?: Platfo
   const [stores, setStores] = useState<MarketplaceStore[]>([]), [loading, setLoading] = useState(true), [error, setError] = useState('');
   const [adding, setAdding] = useState<Platform | null>(openPlatform ?? null), [editing, setEditing] = useState<number | null>(null);
   const [deleting, setDeleting] = useState<number | null>(null), [busy, setBusy] = useState(false), [message, setMessage] = useState('');
+  const [progressRevision, setProgressRevision] = useState(0);
+  const progress = useSavedReport<ConnectionProgress>(stores.length ? '/api/marketplace/integrations/status' : '', hasPendingOrders, progressRevision);
   async function refresh() { const result = await getMarketplaceStores(); setStores(result.stores); window.dispatchEvent(new Event('marketplace-stores-updated')); }
   useEffect(() => { let current = true; void getMarketplaceStores().then(result => { if (current) setStores(result.stores); }).catch(err => { if (current) setError(formatApiError(err)); }).finally(() => { if (current) setLoading(false); }); return () => { current = false; }; }, []);
   useEffect(() => {
@@ -80,6 +92,7 @@ export default function ApiConnections({ openPlatform }: { openPlatform?: Platfo
   async function saved() {
     setAdding(null); setEditing(null);
     setMessage('Доступ проверен, ключи сохранены. Первые заказы и отчёты появятся по мере загрузки.');
+    setProgressRevision(current => current + 1);
     try { await refresh(); }
     catch (error) { setError('Не удалось обновить список магазинов. ' + formatApiError(error)); }
   }
@@ -98,13 +111,19 @@ export default function ApiConnections({ openPlatform }: { openPlatform?: Platfo
       const own = stores.filter(store => store.marketplace === (platform === 'wb' ? 'wildberries' : 'ozon'));
       return <section className="conn-card connection-platform" key={platform} aria-label={platform === 'wb' ? 'Wildberries' : 'Ozon'}>
         <header className="connection-heading"><div className="conn-title"><span className={`connection-logo ${platform}`}>{platform === 'wb' ? 'WB' : 'Ozon'}</span><div><h2>{platform === 'wb' ? 'Wildberries' : 'Ozon'}</h2><p>{platform === 'wb' ? 'Один API-токен на магазин' : 'Seller API и Performance API для одного магазина'}</p></div></div><button className="btn btn-primary" onClick={() => { setAdding(platform); setEditing(null); setMessage(''); }}><Plus size={16} />{own.length ? 'Добавить ещё магазин' : 'Добавить магазин'}</button></header>
-        {own.length > 0 && <div className="connection-stores"><h3>Уже добавленные магазины <span>{own.length}</span></h3>{own.map(store => <article id={'connection-store-' + store.id} className="connection-store" key={store.id}>
+        {own.length > 0 && <div className="connection-stores"><h3>Уже добавленные магазины <span>{own.length}</span></h3>{own.map(store => {
+          const orders = latestDataset((progress?.data?.datasets ?? []).filter(row => row.storeId === store.id
+            && row.kind === 'orders' && row.currentConfiguration !== false));
+          return <article id={'connection-store-' + store.id} className="connection-store" key={store.id}>
           <div className="connection-store-heading"><div><strong>{store.storeName}</strong><p>Повторно добавлять не нужно</p></div><span className="badge badge-green"><Check size={14} /> Уже добавлен</span></div>
           {platform === 'ozon' && <p>{store.performanceConnected ? 'Seller API и Performance API: ключи сохранены.' : 'Seller API подключён. Добавьте Performance API для функций рекламы.'}</p>}
           <div className="connection-buttons">{platform === 'ozon' && <button className="btn btn-outline" onClick={() => { setEditing(store.id); setAdding(null); }}>{store.performanceConnected ? 'Обновить Performance API' : 'Добавить Performance API'}</button>}<button className="link connection-disconnect" onClick={() => setDeleting(store.id)}>Отключить магазин</button></div>
           {deleting === store.id && <div role="alert" className="connection-confirm"><p>Отключить магазин «{store.storeName}»? Он перестанет предоставлять данные в кабинет.</p><button className="btn btn-danger" disabled={busy} onClick={() => void remove(store.id)}>Да, отключить</button> <button className="btn" disabled={busy} onClick={() => setDeleting(null)}>Отмена</button></div>}
+          <p className="card-sub">Первый отчёт · {progress?.error ? 'Состояние загрузок временно недоступно' : progress ? ordersState(orders) : 'Проверяем загрузку'}</p>
+          <Link className="btn btn-outline" href={'/settings/integrations?storeId=' + store.id}>Состояние загрузок →</Link>
           <Link className="btn btn-card-action" href={'/dashboard/' + store.id}>Открыть дашборд магазина →</Link>
-        </article>)}</div>}
+        </article>;
+        })}</div>}
         <ApiGuide platform={platform} />
       </section>;
     })}

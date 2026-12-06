@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { completeSum,change,calendarDays,metricCoverage,metricSum,sameMetricCohort,chartCoverage,dailyMetricSum,sameDailyMetricCohort } from '../src/lib/dashboard-model.ts';
 import {completedFinanceWindows,financePeriodAmounts,financeComparisonBaseline} from '../src/lib/finance-comparison.ts';
 import { coveredChartDates, dashboardDatePrefix, limitDashboardWindow, moscowDate, platformPeriodMetric } from '../src/lib/dashboard-model.ts';
-import { alignedFinanceResult, financeMarginForRange, financeMetric, shopExpenseComparison, shopRevenueAndSpend } from '../src/lib/finance-overview.ts';
+import { alignedFinanceResult, bankStatement, financeMarginForRange, financeMetric, shopExpenseComparison, shopRevenueAndSpend } from '../src/lib/finance-overview.ts';
+import { readLocalCsv } from '../src/lib/local-csv.ts';
 
 test('revenue and spend compare matched days and suppress a cost delta across different coverage', () => {
   const period = (date, values) => ({ date, sales: null, returns: null, articles: [], missingCost: [], ...values });
@@ -17,10 +18,19 @@ test('revenue and spend compare matched days and suppress a cost delta across di
   ] } };
   assert.deepEqual(shopRevenueAndSpend(data, shop), {
     revenue: 100, spend: 120, platformSpend: 80, cost: 40, priorRevenue: 90, priorSpend: null,
-    result: -20, days: 1, totalDays: 2, costDays: 1, completeCost: false,
+    result: -20, days: 1, totalDays: 2, costDays: 1, confirmedCostDays: 0, missingCostSkus: 0, completeCost: false,
   });
   shop.current.days[0].cost = 40;
   assert.equal(shopRevenueAndSpend(data, shop).priorSpend, 60);
+});
+
+test('the statement accepts mapped columns and conserves repeated deposits without including debits', () => {
+  const file = readLocalCsv('\uFEFFНомер,Сумма,Дата операции,Комментарий\r\n1,"1 200,50",01.12.2026,"Ozon, перевод"\r\n'
+    + '2,"1 200,50",02.12.2026,Повтор\r\n3,-250,02.12.2026,Списание');
+  assert.deepEqual(bankStatement(file, { date: 2, amount: 1 }), [
+    { date: '2026-12-01', amount: 1200.5 }, { date: '2026-12-02', amount: 1200.5 },
+  ]);
+  assert.throws(() => bankStatement(file, { date: 1, amount: 1 }));
 });
 import { accumulateExpenseBars } from '../src/lib/store-finance-model.ts';
 

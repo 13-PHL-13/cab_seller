@@ -25,6 +25,7 @@ type UserDiagnosis = {
   companies: Array<{ id: string; name: string; role: string }>;
   connections: Array<{ id: number; companyId: string; marketplace: string; storeName: string; lastSyncAt: string | null; dataset: string | null; providerStatus: string | null; nextAttemptAt: string | null }>;
   screenshots: ActiveScreenshot[];
+  diagnostics?: { id: string; companyId: string; source: string; problem: string; observedAt: string; requestRef: string | null }[];
   errors: Array<{ companyId: string; section: string; requestRef: string; status: number; occurredAt: string }>;
   views: SupportView[];
 };
@@ -349,6 +350,7 @@ function SupportVisits({ userId, period }: { userId: string; period: string }) {
 
 const operationNames: Record<string, string> = {
   photo: 'Запуск теста фото', 'ad-schedule': 'Сохранение расписания', 'bulk-price': 'Изменение цен',
+  'connect-store': 'Подключение магазина', 'cost-import': 'Сохранение импорта себестоимости',
 };
 
 export function SupportHealth() {
@@ -356,7 +358,8 @@ export function SupportHealth() {
     lastResult: string | null; nextAttempt: string | null; completed: number | null; incomplete: number | null };
   type Health = { checkedAt: string; queue: { queued: number; running: number; waiting: number; blocked: number;
     due: number; oldestDue: string | null }; sources: Source[];
-    operations?: { kind: string; started: number; sent: number; partial: number; failed: number; retried: number; unfinished: number }[];
+    operations?: { kind: string; started: number; sent: number; partial: number; failed: number; retried: number; unfinished: number;
+      accountsStarted?: number; accountsCompleted?: number; accountsWithIssues?: number }[];
     speed: { section: string; samples: number; slow: number; averageMs: number; buckets?: number[] }[] };
   const [data, setData] = useState<Health>();
   const [error, setError] = useState('');
@@ -412,6 +415,13 @@ export function SupportHealth() {
       <section className="card support-card">
         <h2>Действия пользователей</h2>
         <p className="support-muted">За последние 7 дней. Незавершённые — операции, по которым за 15 минут не было результата. В таблице учитывается состояние после последней попытки.</p>
+        {!!data.operations?.some(row => row.started > 0) && <div className="section-data-action">
+          <h3>Где чаще прерываются операции</h3>
+          <ol>{data.operations.filter(row => row.started > 0 && row.unfinished + row.failed + row.partial > 0)
+            .sort((a, b) => b.unfinished + b.failed + b.partial - a.unfinished - a.failed - a.partial).slice(0, 3).map(row =>
+              <li key={row.kind}><strong>{operationNames[row.kind] ?? row.kind}</strong>
+                {' · '}{row.unfinished} без результата, {row.failed} с ошибкой, {row.partial} частично из {row.started} начатых.</li>)}</ol>
+        </div>}
         {data.operations?.length ? <SortableTable label="Результаты действий пользователей" rows={data.operations} rowKey={row => row.kind} columns={[
           { key: 'kind', title: 'Действие', value: row => operationNames[row.kind] ?? row.kind },
           { key: 'started', title: 'Начато', numeric: true, value: row => row.started },
@@ -420,6 +430,11 @@ export function SupportHealth() {
           { key: 'failed', title: 'С ошибкой', numeric: true, value: row => row.failed },
           { key: 'retried', title: 'Повторяли', numeric: true, value: row => row.retried },
           { key: 'unfinished', title: 'Незавершено', numeric: true, value: row => row.unfinished },
+          { key: 'completionRate', title: 'Доля принятых', numeric: true, value: row => row.started > 0 ? row.sent / row.started : null,
+            render: row => row.started > 0 ? hourFormat.format(100 * row.sent / row.started) + '% · ' + row.sent + ' из ' + row.started : '—' },
+          { key: 'accounts', title: 'Аккаунты', numeric: true, value: row => row.accountsStarted,
+            render: row => row.accountsStarted == null ? '—' : row.accountsStarted < 5 ? 'Меньше пяти аккаунтов'
+              : row.accountsStarted + ' начали · ' + row.accountsCompleted + ' завершили · ' + row.accountsWithIssues + ' столкнулись со сбоем или прервали' },
         ]} /> : <p className="support-muted">За выбранный период попыток пока нет.</p>}
       </section>
       <section className="card support-card">
@@ -532,6 +547,12 @@ export function SupportUserPage({ userId }: { userId: string }) {
             ]} />}
       </section>
       <section className="card support-card"><h2>Снимки с разрешением на просмотр</h2>
+        {Boolean(data.diagnostics?.length) && <details><summary>Диагностика, отправленная пользователем</summary>
+          <ul className="support-history">{data.diagnostics?.map(report => <li key={report.id}>
+            {report.source} · {report.problem} · {formatSupportDate(report.observedAt)}
+            <small>Обращение {report.id}{report.requestRef ? ' · запрос ' + report.requestRef : ''}</small>
+          </li>)}</ul>
+        </details>}
         {data.screenshots.length === 0 ? <p className="support-muted">Пользователь пока не предоставил доступ к снимку.</p> :
           <ul className="support-history">{data.screenshots.map(screenshot => <li key={screenshot.id}>
             <div><strong>{screenshot.section}</strong><small>{company(screenshot.companyId)} · до {formatSupportDate(screenshot.expiresAt)}</small><p>{screenshot.description}</p></div>

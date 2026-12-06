@@ -13,6 +13,7 @@ type Test = {
   id: string; sku: string; title: string; campaign_name: string; by_orders?: boolean; state: string;
   marketplace?: "ozon" | "wildberries";
   variant: "a" | "b" | "original" | null; start_day: string; detail: string | null; has_original: boolean;
+  priceChanged?: boolean | null;
   report: ({ a: Metrics; b: Metrics; higher: "a" | "b" | null; mode?: undefined } |
     { a: OrderMetrics; b: OrderMetrics; higher: "a" | "b" | null; mode: "orders" }) | null; samples: Record<string, "a" | "b">;
 };
@@ -22,6 +23,8 @@ type Stock = { id: number; amounts: Record<string, number | null>; confirmed: bo
   updatedAt?: string | null; saleUpdatedAt?: string | null; detail?: string };
 type Action = "stop" | "apply" | "restore" | "close";
 const path = "/api/marketplace/wb-photo-tests";
+const hoursFromSamples = (test: Test, variant: "a" | "b") =>
+  24 * Object.values(test.samples ?? {}).filter(value => value === variant).length;
 const status: Record<string, string> = { queued: "Ожидает запуска", running: "Идёт тест", restoring: "Возвращаем исходное фото",
   report: "Собираем результаты", applying: "Меняем главное фото", review: "Требуется проверка", done: "Завершён" };
 const actionLabels: Record<Action, string> = { stop: "Остановить и вернуть исходное фото", apply: "Применить фото с более высоким показателем",
@@ -503,11 +506,16 @@ function PhotoTestsScreen({ search }: { search: string }) {
       <summary><strong>{test.title} · {test.sku}</strong><span>{status[test.state] ?? test.state}</span></summary>
       <p>{test.marketplace === "ozon" ? "Ozon" : "ВБ"} · {test.campaign_name} · Старт {test.start_day}</p>
       <p className="card-sub">Метрика теста · {test.by_orders || test.report?.mode === "orders" ? "Заказанные штуки" : "CTR рекламы"}</p>
+      <p className="card-sub">В расчёт входят только полные дни с подтверждённым фото.
+        {test.history?.some(event => event.kind === "campaign-state" && event.at.slice(0, 10) >= test.start_day)
+          && " Во время теста менялось состояние рекламы. Учитывайте это при сравнении."}</p>
+      {test.priceChanged && <p className="card-sub">Во время теста в журнале зафиксированы разные цены продавца. Результат зависит и от условий продажи.</p>}
       {test.variant && <p>Последнее подтверждённое фото · {label[test.variant]}</p>}
       {test.detail && <p role="status">{test.detail}</p>}
       <div className="wb-photo-grid">{(["a", "b"] as const).map(variant => <figure key={variant}>
         <img src={path + "/" + test.id + "/image/" + variant} alt={label[variant]} loading="lazy" />
         <figcaption>{label[variant]}</figcaption>
+        <p className="card-sub">Подтверждено для сравнения · {number.format(hoursFromSamples(test, variant))} ч.</p>
         {test.report && <dl>
           <dt>Сопоставимых дней</dt><dd>{test.report[variant].dates.length}</dd>
           {test.report.mode === "orders" ? <><dt>Заказано, шт.</dt><dd>{number.format(test.report[variant].units)}</dd></> : <>
@@ -522,7 +530,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
         </details>}
       </figure>)}</div>
       {test.history && <MarketplaceActivity events={test.history} photoTest />}
-      {!test.report && <p className="card-sub">Подтверждённых полных дней · {Object.keys(test.samples).length}</p>}
+      {!test.report && <p className="card-sub">Результат пока недоступен · подтверждённых полных дней {Object.keys(test.samples ?? {}).length}.</p>}
       {test.report && <p>{test.report.mode === "orders" ? test.report.higher ? "Заказано больше за сопоставимые дни · " + label[test.report.higher]
         : !test.report.a.dates.length ? "Пока недостаточно сопоставимых дней." : test.report.a.units === test.report.b.units ? "Количество заказанных штук совпало." : "Для вывода не хватает подтверждённых заказов."
         : test.report.higher ? "Выше CTR за сопоставимые дни · " + label[test.report.higher]
