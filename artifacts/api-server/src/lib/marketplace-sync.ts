@@ -262,10 +262,10 @@ export async function sharedWbCampaignOrders(connection: MarketplaceConnection, 
   if (current?.sources.some(source => source.source === 'ВБ' && !source.error)) return current;
   if (current && !['queued', 'running', 'waiting'].includes(current.sync.state)) return current;
 
-  const saved = await pool.query<{ result: string; from: string; to: string; updatedAt: Date }>(`
-    SELECT result,GREATEST(params->>'from',$3) AS "from",
+  const saved = await pool.query<{ id: string; from: string; to: string; updatedAt: string }>(`
+    SELECT id,GREATEST(params->>'from',$3) AS "from",
       LEAST(params->>'to',$4,to_char((updated_at AT TIME ZONE 'Europe/Moscow')::date-1,'YYYY-MM-DD')) AS "to",
-      updated_at AS "updatedAt"
+      updated_at::text AS "updatedAt"
     FROM marketplace_sync_jobs
     WHERE connection_id=$1 AND revision=$2 AND kind='orders' AND result IS NOT NULL AND updated_at IS NOT NULL
       AND COALESCE(params->>'sourceVersion','') IN ('','2') AND params->>'from' <= $4 AND params->>'to' >= $3
@@ -274,13 +274,18 @@ export async function sharedWbCampaignOrders(connection: MarketplaceConnection, 
   const candidates = saved.rows.filter(row => row.from <= row.to)
     .sort((a, b) => (Date.parse(b.to) - Date.parse(b.from)) - (Date.parse(a.to) - Date.parse(a.from)));
   for (const row of candidates) {
-    const source = unpackSyncResult<CampaignOrders>(row.result).sources.find(source => source.source === 'ВБ' && !source.error);
+    const { rows: [stored] } = await pool.query<{ result: string | null; updatedAt: Date }>(
+      'SELECT result,updated_at AS "updatedAt" FROM marketplace_sync_jobs WHERE id=$1 AND updated_at=$2::timestamptz',
+      [row.id, row.updatedAt],
+    );
+    if (!stored?.result) continue;
+    const source = unpackSyncResult<CampaignOrders>(stored.result).sources.find(source => source.source === 'ВБ' && !source.error);
     if (!source) continue;
     const sync = requested instanceof SyncDeferred ? pendingDatasetStatus(requested) : requested.sync;
     return {
       sources: [{ ...source, lines: source.lines.filter(line => line.date >= row.from && line.date <= row.to) }],
       savedWindow: { from: row.from, to: row.to },
-      sync: { ...sync, stale: true, updatedAt: row.updatedAt.toISOString(),
+      sync: { ...sync, stale: true, updatedAt: stored.updatedAt.toISOString(),
         issue: requested instanceof SyncDeferred ? requested.message.split('Данные загружаются в фоне.')[0]?.trim() : sync.issue },
     };
   }
