@@ -1,4 +1,5 @@
 import SortableTable from '@/components/SortableTable';
+import DataNotice from '@/components/DataNotice';
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearch } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
@@ -52,34 +53,54 @@ function CertificateForm({ storeId, onReceipt }: { storeId: number; onReceipt: (
   </details>;
 }
 
+type CertificateCatalog = {
+  products: { id: string; name: string; sku: string }[];
+  notice?: { state: "error" | "partial"; text: string };
+};
+
 function CertificateProducts({ storeId, document, article, close }: { storeId: number; document: string; article: string; close: () => void }) {
-  const [products, setProducts] = useState<{ id: string; name: string; sku: string }[]>([]);
-  const [selection, setSelection] = useState<string[]>([]);
+  const [catalog, setCatalog] = useState<CertificateCatalog>();
+  const [selection, setSelection] = useState<string[]>();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
-  const [loaded, setLoaded] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const products = catalog?.products ?? [];
+  const selected = selection === undefined ? products.filter(item => item.sku === article).map(item => item.id)
+    : selection.filter(id => products.some(item => item.id === id));
+
   useEffect(() => {
     const controller = new AbortController();
-    void getStoreCatalog(controller.signal).then(result => {
-      const available = result.cards.flatMap(card => {
+    void getStoreCatalog(controller.signal, false, false, true).then(result => {
+      if (controller.signal.aborted) return;
+      const shop = result.shops.find(item => item.id === storeId);
+      const available = shop ? result.cards.flatMap(card => {
         if (card.storeId !== storeId || card.archived) return [];
         try {
           const id = String(JSON.parse(card.marketplaceData).ozonSku ?? "");
           return /^[1-9]\d*$/.test(id) ? [{ id, name: card.productName ?? card.cardName, sku: card.sellerSku }] : [];
         } catch { return []; }
-      });
-      setProducts(available);
-      setSelection(available.filter(item => item.sku === article).map(item => item.id));
-      setLoaded(true);
-    }).catch(reason => { if (!controller.signal.aborted) { setStatus(reason instanceof Error ? reason.message : "Каталог недоступен."); setLoaded(true); } });
+      }) : [];
+      const error = shop?.error || (!shop ? "Каталог этого магазина недоступен." : "");
+      setCatalog({ products: available, notice: error
+        ? { state: available.length ? "partial" : "error", text: error }
+        : shop?.sync?.stale ? { state: "partial", text: "Каталог магазина ещё обновляется." } : undefined });
+    }).catch(reason => {
+      if (!controller.signal.aborted) setCatalog(previous => ({
+        products: previous?.products ?? [],
+        notice: { state: previous?.products.length ? "partial" : "error",
+          text: reason instanceof Error ? reason.message : "Не удалось загрузить каталог." },
+      }));
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [storeId, article]);
+  }, [storeId, loadAttempt]);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !selection.length) return;
+    if (busy || loading || !selected.length) return;
     setBusy(true); setStatus("");
     try {
-      await bindOzonCertificate(storeId, document, selection);
+      await bindOzonCertificate(storeId, document, selected);
       setStatus("Ozon принял запрос на привязку.");
       setSelection([]);
     } catch (reason) { setStatus(reason instanceof Error ? reason.message : "Не удалось привязать товары."); }
@@ -87,12 +108,21 @@ function CertificateProducts({ storeId, document, article, close }: { storeId: n
   }
   return <form className="certificate-form" onSubmit={submit}>
     <h3>Товары для документа № {document}</h3>
-    {!loaded && <p role="status">Загружаем товары…</p>}
-    {loaded && products.length === 0 && <p>Нет доступных товаров в каталоге этого магазина.</p>}
-    {products.length > 0 && <label>Выберите товары <select className="input" multiple size={6} value={selection} onChange={event => setSelection([...event.target.selectedOptions].map(item => item.value))}>
+    {loading ? <DataNotice state="loading" text="Загружаем товары…" /> : catalog?.notice
+      ? <DataNotice state={catalog.notice.state} text={catalog.notice.text} action={
+        <button className="btn btn-outline" type="button" onClick={() => {
+          setLoading(true);
+          setLoadAttempt(attempt => attempt + 1);
+        }}>Повторить загрузку товаров</button>
+      } />
+      : products.length === 0 && <DataNotice state="empty" text="Нет доступных товаров в каталоге этого магазина." action={
+        <Link className="btn btn-outline" href={"/products/catalog?" + new URLSearchParams({ store: String(storeId) })}>Открыть каталог магазина</Link>
+      } />}
+    {products.length > 0 && <label>Выберите товары <select className="input" multiple size={6} value={selected} disabled={loading}
+      onChange={event => setSelection([...event.target.selectedOptions].map(item => item.value))}>
       {products.map(item => <option key={item.id} value={item.id}>{item.name} · {item.sku}</option>)}
     </select></label>}
-    <div className="header-actions"><button className="btn btn-primary" disabled={busy || !selection.length}>Привязать к документу</button>
+    <div className="header-actions"><button className="btn btn-primary" disabled={busy || loading || !selected.length}>Привязать к документу</button>
       <button className="btn btn-outline" type="button" disabled={busy} onClick={close}>Закрыть</button></div>
     {status && <p role="status">{status}</p>}
   </form>;
@@ -142,7 +172,7 @@ export default function ProductDocuments({ brands = false }: { brands?: boolean 
             render: item => <>{item.count ?? "Нет данных"}
               {canEdit && <button className="btn btn-outline btn-sm" onClick={() => setBinding({ storeId: shop.id, id: item.id })}>Привязать товары</button>}</> },
         ]} /> : <p>Ozon вернул пустой список документов.</p>)}
-      {!brands && canEdit && binding?.storeId === shop.id && <CertificateProducts key={binding.id} storeId={shop.id} document={binding.id}
+      {!brands && canEdit && binding?.storeId === shop.id && <CertificateProducts key={binding.id + ":" + article} storeId={shop.id} document={binding.id}
         article={article} close={() => setBinding(null)} />}
       <a href="https://seller.ozon.ru/" target="_blank" rel="noopener noreferrer">Открыть кабинет Ozon ↗</a>
     </section>)}
