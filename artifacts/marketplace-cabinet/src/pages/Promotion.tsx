@@ -1074,7 +1074,7 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
         <option value="current">Текущие две недели</option><option value="previous">Предыдущие две недели</option>
       </select>
     </header>
-    {view === "actions" && searchParams.get("return") === "overview" &&
+    {view === "actions" && (actionId || searchParams.get("return") === "overview") &&
       <Link className="btn btn-outline" href={promotionLink("/promotion", period) + "#promotion-actions"}>К акциям в обзоре</Link>}
     {error && <p className="info-banner" role="alert">{error}</p>}
     {!data && !error && <p role="status">Загружаем данные продвижения…</p>}
