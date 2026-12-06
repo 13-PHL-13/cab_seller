@@ -1,5 +1,5 @@
 import { SyncDeferred, SyncRejected, marketplaceSyncTime, mergeSyncStatuses, savedSyncProblem } from '../lib/sync-context';
-import { ozonOrdersToday, sharedSalesOrders, sharedPlatformStock, sharedDataset, sharedPromotion, sharedSnapshot, savedFinanceWindows, savedWbCampaignBidRecommendations, datasetStatuses, reserveMarketplaceRequest, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, queueWbClusterRefresh, type SyncStatus } from '../lib/marketplace-sync';
+import { ozonOrdersToday, sharedSalesOrders, sharedPlatformStock, sharedDataset, sharedPromotion, sharedSnapshot, sharedWbCampaignOrders, savedFinanceWindows, savedWbCampaignBidRecommendations, datasetStatuses, reserveMarketplaceRequest, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, queueWbClusterRefresh, type CampaignOrders, type SyncStatus } from '../lib/marketplace-sync';
 import { getOzonFinanceReport, getOzonMarketplaceBuyoutCsv, ozonBuyoutReportUrl } from "../lib/marketplace-finance-ozon";
 import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
 import {
@@ -580,13 +580,14 @@ router.route('/marketplace/promotion/:planning/:campaignId')
       const catalog = await placementCatalog(connection);
       const articles = new Set(catalog.filter(item => items.has(ozon ? item.sku : item.nmId) && item.sellerSku).map(item => item.sellerSku));
       try {
-        const query = ozon ? planning.query : { from, to, sourceVersion: 2 };
-        const result = await sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', query);
+        const result = ozon ? await sharedDataset<CampaignOrders>(connection, 'orders', planning.query)
+          : await sharedWbCampaignOrders(connection, from, to);
         const { available, ...availability } = campaignOrderSources(result.sources, platform, result.sync);
         if (!available.length) { res.json({ ...base, ...availability }); return; }
         const hourly = campaignOrderHours(available.flatMap(row => row.lines), items, articles, ozon ? { from, to } : undefined);
         const empty = !availability.detail && !result.sync.stale && !hourly.missingHours && !hourly.hours.some(hour => hour > 0);
-        res.json({ ...base, ...availability, ...hourly, stale: result.sync.stale,
+        res.json({ ...base, ...availability, ...hourly, stale: result.sync.stale, savedWindow: result.savedWindow,
+          detail: availability.detail ?? (result.savedWindow ? result.sync.issue : undefined),
           ...(empty ? { detail: 'По подтверждённой выгрузке заказов товаров кампании за этот период нет.' } : {}) });
       } catch (error) {
         const pending = error instanceof SyncDeferred;

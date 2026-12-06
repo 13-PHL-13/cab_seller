@@ -251,6 +251,48 @@ export async function sharedSalesOrders(connection: MarketplaceConnection, from:
   }
 }
 
+export type CampaignOrders = { sources: OrderSource[]; savedWindow?: { from: string; to: string } };
+
+export async function sharedWbCampaignOrders(connection: MarketplaceConnection, from: string, to: string): Promise<CampaignOrders & { sync: SyncStatus }> {
+  const requested = await sharedDataset<CampaignOrders>(connection, 'orders', { from, to, sourceVersion: 2 }).catch((error: unknown) => {
+    if (!(error instanceof SyncDeferred)) throw error;
+    return error;
+  });
+  const current = requested instanceof SyncDeferred ? undefined : requested;
+  if (current?.sources.some(source => source.source === 'ВБ' && !source.error)) return current;
+  if (current && !['queued', 'running', 'waiting'].includes(current.sync.state)) return current;
+
+  const saved = await pool.query<{ id: string; from: string; to: string; updatedAt: string }>(`
+    SELECT id,GREATEST(params->>'from',$3) AS "from",
+      LEAST(params->>'to',$4,to_char((updated_at AT TIME ZONE 'Europe/Moscow')::date-1,'YYYY-MM-DD')) AS "to",
+      updated_at::text AS "updatedAt"
+    FROM marketplace_sync_jobs
+    WHERE connection_id=$1 AND revision=$2 AND kind='orders' AND result IS NOT NULL AND updated_at IS NOT NULL
+      AND COALESCE(params->>'sourceVersion','') IN ('','2') AND params->>'from' <= $4 AND params->>'to' >= $3
+    ORDER BY updated_at DESC LIMIT 20
+  `, [connection.id, revisionOf(connection.credentialsCiphertext), from, to]);
+  const candidates = saved.rows.filter(row => row.from <= row.to)
+    .sort((a, b) => (Date.parse(b.to) - Date.parse(b.from)) - (Date.parse(a.to) - Date.parse(a.from)));
+  for (const row of candidates) {
+    const { rows: [stored] } = await pool.query<{ result: string | null; updatedAt: Date }>(
+      'SELECT result,updated_at AS "updatedAt" FROM marketplace_sync_jobs WHERE id=$1 AND updated_at=$2::timestamptz',
+      [row.id, row.updatedAt],
+    );
+    if (!stored?.result) continue;
+    const source = unpackSyncResult<CampaignOrders>(stored.result).sources.find(source => source.source === 'ВБ' && !source.error);
+    if (!source) continue;
+    const sync = requested instanceof SyncDeferred ? pendingDatasetStatus(requested) : requested.sync;
+    return {
+      sources: [{ ...source, lines: source.lines.filter(line => line.date >= row.from && line.date <= row.to) }],
+      savedWindow: { from: row.from, to: row.to },
+      sync: { ...sync, stale: true, updatedAt: stored.updatedAt.toISOString(),
+        issue: requested instanceof SyncDeferred ? requested.message.split('Данные загружаются в фоне.')[0]?.trim() : sync.issue },
+    };
+  }
+  if (requested instanceof SyncDeferred) throw requested;
+  return requested;
+}
+
 async function savedOzonPostingsForDay(connection: MarketplaceConnection, day: string) {
   // Older reports used UTC+5, so the last two hours of a Moscow day may
   // have been saved in the following report.
