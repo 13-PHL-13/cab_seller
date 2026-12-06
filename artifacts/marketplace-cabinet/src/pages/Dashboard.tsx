@@ -1,5 +1,7 @@
 import {
   Fragment,
+  createContext,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -17,6 +19,9 @@ import {
 import { workspaceRequest as request } from "@/lib/collaboration-api";
 import { formatMoscowDateTime } from "@/lib/format";
 import { getDashboardWindow } from "@/lib/dashboard-api";
+import { reportReference, type ReportPath } from "@/lib/report-reference";
+import SourceCoverage from "@/components/SourceCoverage";
+import { useInvitationCount } from "@/components/InvitationInbox";
 import SalesDetails from "./SalesDetails";
 import SalesAttention from "./SalesAttention";
 import {completedFinanceWindows,financeComparisonBaseline} from '@/lib/finance-comparison';
@@ -282,6 +287,7 @@ function Summary({
     </div>
   );
 }
+const DashboardReference = createContext((block: string) => reportReference("/", { block }));
 function Block({
   id,
   title,
@@ -316,6 +322,7 @@ function Block({
     ai = useAiWorkspace(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const reference = useContext(DashboardReference);
   const member = workspace?.members.find(
       (m) => m.userId === workspace.currentUserId,
     ),
@@ -335,17 +342,7 @@ function Block({
     storeIds: stores.map((s) => String(s.id)),
     sourceUpdatedAt: provenance?.sourceUpdatedAt,
     partial: provenance?.coverage?.some(item => item.excluded.length > 0),
-    reference:
-      "/?" +
-      new URLSearchParams({
-        block: id,
-        store: stores.length === 1 ? String(stores[0].id) : "",
-        platform:
-          stores.length &&
-          stores.every((s) => s.marketplace === stores[0].marketplace)
-            ? stores[0].marketplace
-            : "all",
-      }).toString(),
+    reference: reference(id),
   };
   async function task() {
     if (!ref.current) return;
@@ -460,6 +457,9 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
 } = {}) {
   const search = useSearch(),
     initial = new URLSearchParams(search);
+  const pinnedFrom = initial.get("from") ?? "";
+  const pinnedTo = initial.get("to") ?? "";
+  const pinned = /^\d{4}-\d{2}-\d{2}$/.test(pinnedFrom) && /^\d{4}-\d{2}-\d{2}$/.test(pinnedTo);
   const [platform, setPlatform] = useState(view === "funnel" ? "wildberries" : initial.get("platform") ?? "all"),
     [store, setStore] = useState(
       storeId ?? initial.get("store") ??
@@ -508,7 +508,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         if (active) {
           setStores(result.stores);
           setStoresLoaded(true);
-          if (!storeId && store && !result.stores.some((s) => String(s.id) === store))
+          if (!initial.has("block") && !storeId && store && !result.stores.some((s) => String(s.id) === store))
             setStore("");
         }
       })
@@ -522,19 +522,22 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
   useEffect(() => {
     const params = new URLSearchParams(search);
     if (params.has("block")) {
+      setPeriod(params.get("period") === "previous" ? "previous" : "current");
       if (!storeId) {
         setPlatform(view === "funnel" ? "wildberries" : params.get("platform") ?? "all");
         setStore(params.get("store") ?? "");
       }
-      setTimeout(
+      const timer = window.setTimeout(
         () =>
           document
             .getElementById(params.get("block") ?? "")
             ?.scrollIntoView({ block: "start", behavior: "smooth" }),
         100,
       );
+      return () => window.clearTimeout(timer);
     }
-  }, [search, storeId, view]);
+    return undefined;
+  }, [search, storeId, view, loading]);
   const available = stores.filter(
       (s) => platform === "all" || s.marketplace === platform,
     ),
@@ -547,6 +550,15 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     dates = calendarDays(chosen.from, chosen.to);
   const wbStores = selected.filter((item) => item.marketplace === "wildberries");
   const currentWindow = windows[period];
+  const invitations = useInvitationCount();
+  const [firstReportDismissed, setFirstReportDismissed] = useState(false);
+  const firstMarketplace = localStorage.getItem("navigator-first-marketplace") === "wb" ? "wb" : "ozon";
+  const firstReportPending = localStorage.getItem("navigator-first-report-pending") === "1";
+  const linkToBlock = (block: string) => {
+    const pathname: ReportPath = storeId ? `/dashboard/${storeId}` : view === "sales" ? "/sales" : view === "funnel" ? "/promotion/funnel" : "/";
+    const range = windows.current ?? (pinned ? { from: pinnedFrom, to: pinnedTo } : fallbackWindow(today, false));
+    return reportReference(pathname, { block, store, platform, period, from: range.from, to: range.to });
+  };
   const recordedReport = useRef(false);
   const hasOrderHistory = currentWindow?.stores.some(entry =>
     entry.data?.daily.some(point => point.orders != null)) ?? false;
@@ -584,8 +596,8 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     setLoading(true);
     setWindows({});
     const refresh = () => { void Promise.allSettled([
-      getDashboardWindow("current", platform, store, view),
-      getDashboardWindow("previous", platform, store, view),
+      getDashboardWindow("current", platform, store, view, pinned ? { from: pinnedFrom, to: pinnedTo } : undefined),
+      getDashboardWindow("previous", platform, store, view, pinned ? { from: pinnedFrom, to: pinnedTo } : undefined),
     ]).then((results) => {
       if (!active) return;
       const next: typeof windows = {},
@@ -613,7 +625,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
       window.clearTimeout(midnightTimer);
       document.removeEventListener("visibilitychange", refreshVisible);
     };
-  }, [platform, store, view]);
+  }, [platform, store, view, pinned, pinnedFrom, pinnedTo]);
   useEffect(() => {
     setFinanceOverview(undefined);
     setOzonReports({});
@@ -764,6 +776,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         storeIds: selected.map((s) => String(s.id)),
         sectionId: view === "sales" ? "analytics" : view === "funnel" ? "funnel" : "dashboard",
         period: datesLabel(chosen),
+        reference: linkToBlock(view === "funnel" ? "funnel-chart" : "orders-chart"),
         sourceUpdatedAt: selected.map(item => chosen.syncByStore?.[item.id]?.updatedAt)
           .filter((value): value is string => Boolean(value)).sort()[0],
         coverage: keys.map(key=>({metric:key,excluded:metricCoverage(selected,chosen,key).excluded})),
@@ -1019,6 +1032,9 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
       {!loading && <CoverageNotice stores={own} window={chartWindow} metrics={coherent?coverageMetrics:metrics} previous={chartPrevious} coherent={coherent} />}
       {!loading && dates.includes(today) && coverageForDate(today) &&
         <p className="card-sub">Сегодня по Москве. {coverageForDate(today)}</p>}
+      {!loading && gapByStore.map(({store, gaps}) => <SourceCoverage key={store.id} store={store.id} sync={chosen.syncByStore?.[store.id]}
+        problem={gaps.flatMap(({metric}) => chosen.stores.find(item => item.id === store.id)?.data.reasons?.[metric] ?? [])[0]}
+        covered={dates.length - new Set(gaps.flatMap(gap => gap.days)).size} total={dates.length} />)}
       {!loading && gapByStore.length > 0 && <details className="store-finance-details">
         <summary>Покрытие графика по магазинам</summary>
         {gapByStore.map(({ store, gaps }) => <div key={store.id}>
@@ -1132,7 +1148,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     </> : <p className="card-sub">Данные магазина пока недоступны.</p>}
   </div>;
   return (
-    <div
+    <DashboardReference.Provider value={linkToBlock}><div
       id="dashboard-view"
       className="prototype-dashboard"
       ref={root}
@@ -1143,12 +1159,36 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         } as React.CSSProperties
       }
     >
+      {view === "dashboard" && !storeId && storesLoaded && !firstReportDismissed &&
+        (invitations > 0 || firstReportPending || !stores.length && (workspace?.role === "owner" || workspace?.role === "admin")) &&
+        <section className="card" aria-label="Первый отчёт">
+          <h2>Первый отчёт</h2>
+          <ol>
+            <li>Вход в кабинет подтверждён</li>
+            <li>{stores.length ? "Подключён магазин · " + stores[0]!.storeName : "Подключите магазин"}</li>
+            <li>{hasOrderHistory ? "Отчёт с заказами готов" : stores.length ? "Заказы ещё загружаются" : "После подключения появится отчёт с заказами"}</li>
+          </ol>
+          <div className="header-actions">
+            {invitations > 0 ? <Link className="btn btn-primary" href="/invitations">Открыть приглашения</Link>
+              : !stores.length && (workspace?.role === "owner" || workspace?.role === "admin")
+                ? <Link className="btn btn-primary" href={"/settings?section=api&connect=" + firstMarketplace}>Подключить {firstMarketplace === "wb" ? "ВБ" : "Ozon"}</Link>
+                : hasOrderHistory ? <Link className="btn btn-primary" href={linkToBlock("orders-chart")}>Открыть отчёт с заказами</Link>
+                  : stores.length > 0 ? <Link className="btn btn-outline" href={"/settings/integrations?storeId=" + stores[0]!.id}>Проверить загрузку</Link>
+                    : <Link className="btn btn-outline" href="/team?section=access">Проверить доступ</Link>}
+            {(hasOrderHistory || invitations === 0) && <button className="btn btn-outline" type="button" onClick={() => {
+              localStorage.removeItem("navigator-first-report-pending");
+              setFirstReportDismissed(true);
+            }}>Скрыть подсказку</button>}
+          </div>
+        </section>}
       <header className="page-header">
         <div className="page-title">
           <h1>
             {heading}
           </h1>
           {storeId && <p>{storeName}</p>}
+          {storesLoaded && store && !stores.some(item => String(item.id) === store) &&
+            <p role="alert">Магазин из ссылки недоступен. Проверьте доступ в разделе «Компания и команда».</p>}
         </div>
         <div className="toolbar">
           <div className="filters">
@@ -1714,7 +1754,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
           <ArrowUp size={22} />
         </button>
       )}
-    </div>
+    </div></DashboardReference.Provider>
   );
 }
 function CostWarning() {

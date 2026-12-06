@@ -76,7 +76,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
         role text NOT NULL, sections jsonb, store_access jsonb, can_see_finance bool, can_edit_cogs bool, can_approve_prices bool,
         can_issue_tasks bool, token_limit integer, token_hash text NOT NULL, expires_at timestamptz NOT NULL,
         accepted_at timestamptz, revoked_at timestamptz, created_by uuid NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
-      CREATE TABLE company_tasks (id uuid PRIMARY KEY, company_id uuid NOT NULL, title text NOT NULL,
+      CREATE TABLE company_tasks (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), company_id uuid NOT NULL, title text NOT NULL,
         description text NOT NULL DEFAULT '', status text NOT NULL DEFAULT 'open', priority text NOT NULL DEFAULT 'normal',
         due_date text, assignee_user_id uuid, created_by uuid NOT NULL,
         created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());
@@ -111,6 +111,41 @@ test('support registry and temporary screens enforce account access in PostgreSQ
         [randomUUID(), id, companyId, hashToken(token)]);
     }
     const store = (await pool.query("INSERT INTO marketplace_connections(company_id,owner_id,marketplace,store_name,last_sync_at) VALUES($1,$2,'ozon','Тестовый магазин',now()) RETURNING id", [company, reporter])).rows[0];
+    await t.test('scoped event tasks deduplicate and access checks reflect live membership', async () => {
+      const agent = randomUUID();
+      const extra = (await pool.query("INSERT INTO marketplace_connections(company_id,marketplace,store_name) VALUES($1,'wildberries','Одноимённый магазин') RETURNING id",[company])).rows[0];
+      const key = `events:${store.id}:return-101`;
+      await pool.query("INSERT INTO users(id,email,status) VALUES($1,'agent@example.invalid','active')",[agent]);
+      await pool.query(`INSERT INTO company_memberships(user_id,company_id,role,sections,store_access,can_see_finance,can_edit_cogs,can_approve_prices)
+        VALUES($1,$2,'employee','["events","tasks","dashboard","products"]',$3::jsonb,true,true,false)`,[agent,company,JSON.stringify([String(store.id)])]);
+      await pool.query("INSERT INTO sessions(user_id,active_company_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')",[agent,company,hashToken('agent-fixture')]);
+      const access = (action: string, id: number) => request('/workspace/action-access?' + new URLSearchParams({
+        member:agent, store:String(id), action,
+      }), 'client-fixture');
+      const permitted = async (action: string, id: number) => ((await (await access(action,id)).json()) as { allowed: boolean }).allowed;
+      assert.equal(await permitted('dashboard', store.id),true);
+      assert.equal(await permitted('price', store.id),false);
+      assert.equal(await permitted('dashboard', extra.id),false);
+      const body = JSON.stringify({title:'Проверить событие', assigneeUserId:agent, dueDate:'2099-12-30',context:{
+        sectionId:'events', section:'Возврат',stores:'Ozon',period:'Сегодня',storeIds:[String(store.id)], sourceKey:key,
+        reference:'/events?event=return-101',
+      }});
+      const creates = await Promise.all([1,2].map(()=>request('/tasks','client-fixture',{method:'POST',body})));
+      assert.deepEqual(creates.map(response=>response.status),[201,201]);
+      const tasks = await Promise.all(creates.map(response=>response.json() as Promise<{ id: string }>));
+      assert.equal(tasks[0].id,tasks[1].id);
+      const source = '/tasks/source-links?' + new URLSearchParams({keys:key});
+      const linked = async () => ((await (await request(source,'agent-fixture')).json()) as { links: { id: string | null }[] }).links;
+      assert.equal((await linked())[0]?.id,tasks[0].id);
+      await pool.query(`UPDATE company_memberships SET store_access='[]' WHERE user_id=$1 AND company_id=$2`,[agent,company]);
+      assert.equal(await permitted('dashboard',store.id),false);
+      assert.deepEqual(await linked(),[]);
+      await pool.query('DELETE FROM company_tasks WHERE id=$1',[tasks[0].id]);
+      await pool.query('DELETE FROM company_memberships WHERE user_id=$1',[agent]);
+      await pool.query('DELETE FROM sessions WHERE user_id=$1',[agent]);
+      await pool.query('DELETE FROM users WHERE id=$1',[agent]);
+      await pool.query('DELETE FROM marketplace_connections WHERE id=$1',[extra.id]);
+    });
     await pool.query("INSERT INTO marketplace_sync_jobs VALUES($1,'orders','waiting','HTTP 429',now(),'saved-orders',now())", [store.id]);
     await pool.query("INSERT INTO marketplace_sync_health_days VALUES((now() AT TIME ZONE 'Europe/Moscow')::date,$1,'orders',3,1)", [store.id]);
     const changeAt = (seconds: number) => new Date(Date.now() - (60 - seconds) * 1000).toISOString();
@@ -195,6 +230,23 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       assert.equal(visits[0].visitId, visitId);
       assert.deepEqual(visits[0].steps.map(step => [step.phase, step.issue]), [['opened', null], ['preview', null], ['failed', 'validation']]);
       assert.ok(visits[0].steps.every(step => Object.keys(step).sort().join(",") === "attempt,issue,offset,operationId,phase"));
+    });
+    await t.test('closed-week cohorts count accounts once and identify the first failed step', async () => {
+      const { loadSupportOperationWeeks } = await import('./support-store.ts');
+      const insert = async (id: string, visit: string, offset: number, phase: string, when: number) => pool.query(`
+        INSERT INTO support_operation_steps(user_id,company_id,operation_id,kind,attempt,visit_id,phase,occurred_at)
+        VALUES($1,$2,$3,'cost-import',1,$4,$5,
+          (date_trunc('day',now() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow')-$6::int*interval '1 day'+$7::int*interval '1 minute')
+      `,[reporter,company,id,visit,phase,when,offset]);
+      const again = randomUUID(), first = randomUUID(), historical = randomUUID(), visit = randomUUID();
+      await insert(first,visit,1,'opened',2);
+      await insert(first,visit,2,'preview',2);
+      await insert(first,visit,3,'failed',2);
+      await insert(again,randomUUID(),6,'sent',2);
+      await insert(historical,randomUUID(),1,'opened',9);
+      const rows = (await loadSupportOperationWeeks()).filter(row=>row.kind==='cost-import');
+      assert.deepEqual(rows.map(row=>[row.period,row.started,row.completed,row.repeated,row.firstIssue]),
+        [['current',1,1,1,'preview'],['previous',1,0,0,null]]);
     });
     const speed = (stage: string) => request('/page-speed', 'client-fixture', {
       method: 'POST', body: JSON.stringify({ section: 'finance', stage, milliseconds: 61_000 }),

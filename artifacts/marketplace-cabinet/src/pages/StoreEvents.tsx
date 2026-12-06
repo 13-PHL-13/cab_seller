@@ -8,6 +8,7 @@ import ReportRefreshError from '@/components/ReportRefreshError';
 import { useCollaboration } from '@/components/CollaborationProvider';
 import { getMarketplaceStores, type MarketplaceStore } from '@/lib/marketplace-api';
 import type { WorkspaceStore } from '@/lib/workspace-api';
+import SourceTask, { taskSourceKey, useSourceTaskLinks } from '@/components/SourceTask';
 
 type Notice = { id: string; title: string; body: string; date: string; orderNumber?: string; category?: string; action?: string };
 type Shop = { id: number; name: string; marketplace: string; error?: string; waiting?: boolean; notices?: Notice[];
@@ -137,6 +138,9 @@ function NoticeList({ path, label, details, storeId, platform, resetFilters }: {
 }) {
   const result = useStoreReport<{ shops: Shop[] }>(path, pending, storeId);
   const visibleShops = result?.data?.shops.filter(shop => !platform || shop.marketplace === platform);
+  const taskLinks = useSourceTaskLinks(details ? [] : (visibleShops ?? []).flatMap(shop => (shop.notices ?? [])
+    .filter(notice => notice.action).map(notice => taskSourceKey('events', shop.id, [path, notice.category, notice.id].join(':')))));
+  const selectedNotice = new URLSearchParams(useSearch()).get('event');
   return <section className="card" aria-label={label}>
     <h2>{label}</h2>
     {!result && <p role="status">Загружаем сообщения…</p>}
@@ -153,7 +157,8 @@ function NoticeList({ path, label, details, storeId, platform, resetFilters }: {
       {shop.notices?.length === 0 && !shop.error && (shop.waiting || shop.sync?.stale) &&
         <p role="status">{shop.sync?.state === 'blocked' ? 'Не удалось обновить список сообщений.' : 'Ждём обновление списка сообщений.'}</p>}
       {details ? <ul>{shop.notices?.slice(0, 3).map(notice => <li key={notice.id}>{notice.title} · {readDate(notice.date)}</li>)}</ul>
-        : shop.notices?.map(notice => <details key={notice.id + ':' + notice.category}>
+        : shop.notices?.map(notice => <details key={notice.id + ':' + notice.category}
+          open={selectedNotice === notice.id ? true : undefined}>
         <summary>{notice.title} · {readDate(notice.date)} · {notice.action ? 'Нужно действие' : 'Информация'}</summary>
         {notice.action && <p><strong>{notice.action}</strong></p>}
         <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{notice.body}</p>
@@ -161,6 +166,13 @@ function NoticeList({ path, label, details, storeId, platform, resetFilters }: {
           from: notice.date.slice(0, 10), to: notice.date.slice(0, 10), store: String(shop.id), platform: shop.marketplace, order: notice.orderNumber,
           ...(notice.category === 'return' ? { status: 'return' } : {}),
         })}>Открыть заказ →</Link>}
+        {notice.action && <SourceTask links={taskLinks} context={{
+          sectionId: 'events', section: notice.title, stores: nameOf(shop.marketplace) + ' · ' + shop.name,
+          period: readDate(notice.date), storeIds: [String(shop.id)],
+          sourceKey: taskSourceKey('events', shop.id, [path, notice.category, notice.id].join(':')),
+          reference: '/events?' + new URLSearchParams({ tab: path.endsWith('/orders') ? 'orders' : 'notices',
+            storeId: String(shop.id), platform: shop.marketplace, event: notice.id }),
+        }} />}
       </details>)}
     </section>)}
     {details && <Link className="btn btn-card-action" href={details}>Открыть «{label}» →</Link>}

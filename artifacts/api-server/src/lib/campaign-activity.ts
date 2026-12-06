@@ -9,12 +9,12 @@ export function isCampaignTimeCommand(value: unknown): value is CampaignTimeComm
 }
 
 export async function recordCampaignCommand(connectionId: number, campaignId: string, action: CampaignTimeCommand,
-  source: 'manual' | 'schedule', result: { accepted: boolean; requestedAt: string }, plannedAt: number | null = null) {
+  source: 'manual' | 'schedule', result: { accepted: boolean; requestedAt: string }, plannedAt: number | null = null, plannedUntil: number | null = null) {
   await pool.query(`
-    INSERT INTO marketplace_campaign_activity(connection_id,campaign_id,kind,value,occurred_at,source,accepted,planned_at)
-    VALUES($1,$2,'campaign-command',$3,$4,$5,$6,$7)
+    INSERT INTO marketplace_campaign_activity(connection_id,campaign_id,kind,value,occurred_at,source,accepted,planned_at,planned_until)
+    VALUES($1,$2,'campaign-command',$3,$4,$5,$6,$7,$8)
   `, [connectionId, campaignId, action, result.requestedAt, source, result.accepted,
-    plannedAt === null ? null : new Date(plannedAt)]);
+    plannedAt === null ? null : new Date(plannedAt), plannedUntil === null ? null : new Date(plannedUntil)]);
 }
 
 export async function lastAcceptedCampaignCommand(connectionId: number, campaignId: string, since: Date) {
@@ -26,17 +26,17 @@ export async function lastAcceptedCampaignCommand(connectionId: number, campaign
   return row;
 }
 
-export async function recordExpiredCampaignWindow(connectionId: number, campaignId: string, window: { from: number; until: number }) {
+export async function recordExpiredCampaignWindow(connectionId: number, campaignId: string, window: { from: number; until: number }, reason = '') {
   await pool.query(`
-    INSERT INTO marketplace_campaign_activity(connection_id,campaign_id,kind,value,occurred_at,source,accepted,planned_at,missed)
-    SELECT $1,$2,'campaign-command','start',now(),'schedule',false,$3,true WHERE NOT EXISTS (
+    INSERT INTO marketplace_campaign_activity(connection_id,campaign_id,kind,value,occurred_at,source,accepted,planned_at,missed,planned_until,reason)
+    SELECT $1,$2,'campaign-command','start',now(),'schedule',false,$3,true,$4,$5 WHERE NOT EXISTS (
       SELECT 1 FROM marketplace_campaign_activity WHERE connection_id=$1 AND campaign_id=$2 AND (
         missed AND planned_at=$3 OR
         (kind='campaign-command' AND value='start' AND accepted OR kind='campaign-state' AND value='running')
           AND occurred_at >= $3 AND occurred_at < $4
       )
     )
-  `, [connectionId, campaignId, new Date(window.from), new Date(window.until)]);
+  `, [connectionId, campaignId, new Date(window.from), new Date(window.until), reason || null]);
 }
 
 export async function observeCampaignActivity(connectionId: number, platform: string, campaigns: CampaignObservation[]) {
@@ -76,8 +76,9 @@ export async function campaignActivity(connectionId: number, campaignId: string)
   const { rows } = await pool.query<{
     kind: 'campaign-command' | 'campaign-state'; value: string; at: Date;
     source: 'manual' | 'schedule' | null; accepted: boolean | null; plannedAt: Date | null; missed: boolean;
+    plannedUntil: Date | null; reason: string | null;
   }>(`
-    SELECT kind,value,occurred_at AS "at",source,accepted,planned_at AS "plannedAt",missed
+    SELECT kind,value,occurred_at AS "at",source,accepted,planned_at AS "plannedAt",missed,planned_until AS "plannedUntil",reason
     FROM marketplace_campaign_activity WHERE connection_id=$1 AND campaign_id=$2
     ORDER BY occurred_at DESC,id DESC LIMIT 80
   `, [connectionId, campaignId]);

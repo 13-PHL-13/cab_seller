@@ -13,7 +13,7 @@ import { getWildberriesFinanceReport, matchedFinanceAmounts } from "../lib/marke
 import { getOzonFinanceReport } from "../lib/marketplace-finance-ozon";
 import { requireUser } from "../middlewares/requireUser";
 import { requireSameOrigin } from "./auth";
-import { requireCompanySection, requireCogsEditor, requireCompanyFinance } from "../middlewares/requireCompanyAccess";
+import { canApproveCompanyPrices, requireCompanySection, requireCogsEditor, requireCompanyFinance } from "../middlewares/requireCompanyAccess";
 import { decryptCredentials } from "../lib/marketplace-credentials";
 import { applyCatalogSnapshot } from "../lib/store-catalog";
 import { decimalPrice, wbPriceSetup, refreshWbPriceReceipt, sendMarketplacePrice, type PriceReceipt } from "../lib/marketplace-price-edit";
@@ -952,7 +952,7 @@ async function handleWbWholesale(req: Request, res: Response): Promise<void> {
   const input = write ? req.body : req.query;
   const sellerSku = typeof input?.sellerSku === 'string' ? input.sellerSku.trim() : '';
   const storeId = Number(req.params.storeId);
-  const canSend = ['owner', 'admin'].includes(req.companyRole ?? '') || !!req.companyPermissions?.canApprovePrices;
+  const canSend = canApproveCompanyPrices(req.companyPermissions, req.companyRole);
   if (write && !canSend) { res.status(403).json({ error: 'У вашей роли нет права утверждать цены.' }); return; }
   if (!Number.isInteger(storeId) || storeId <= 0 || storeId > 2147483647 || !sellerSku || sellerSku.length > 256) {
     res.status(400).json({ error: 'Выберите магазин и товар ВБ.' }); return;

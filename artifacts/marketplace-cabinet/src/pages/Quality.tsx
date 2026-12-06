@@ -4,6 +4,7 @@ import ReportRefreshError from '@/components/ReportRefreshError';
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import { useCollaboration } from '@/components/CollaborationProvider';
+import SourceTask, { taskSourceKey, useSourceTaskLinks } from '@/components/SourceTask';
 import { workspaceRequest } from '@/lib/collaboration-api';
 import { getMarketplaceStores, type MarketplaceStore } from '@/lib/marketplace-api';
 import { useSavedReport } from '@/lib/use-saved-report';
@@ -90,13 +91,17 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
   }), qualityWaiting);
   const result = report?.data;
   const [limit, setLimit] = useState(30);
-  const { canCreate, createTask, workspace } = useCollaboration();
+  const { workspace } = useCollaboration();
   const member = workspace?.members.find(item => item.userId === workspace.currentUserId);
   const elevated = workspace?.role === 'owner' || workspace?.role === 'admin';
   const canOpenProduct = elevated || member?.sections.includes('products');
   const canOpenOrders = elevated || member?.sections.includes('analytics');
   const displayMoney = (value: number, currency?: string) => number.format(value) + (currency === 'RUB' || currency === 'RUR' ? ' ₽' : currency ? ' ' + currency : '');
   const violations = source.id === 'postings' || source.id === 'penalties' || source.id === 'blocked';
+  const selectedRecord = new URLSearchParams(useSearch()).get('record');
+  const keyOf = (shop: number, row: Row) => taskSourceKey('quality', shop, [source.id, row.id, row.date].join(':'));
+  const taskLinks = useSourceTaskLinks(preview ? [] : (result?.shops ?? []).flatMap(shop =>
+    (shop.rows ?? []).filter(row => row.id).slice(0, limit).map(row => keyOf(shop.id, row))));
   return <section className="card" aria-label={source.label}>
     <h2>{source.label}</h2>
     {result && 'period' in source && <p className="card-sub">{formatDate(result.from)} — {formatDate(result.to)}</p>}
@@ -144,7 +149,8 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
           : <DataNotice state="empty" text="В отчёте нет записей." />)}
       {!!shop.rows?.length && (preview ? <ul>{shop.rows.slice(0, 3).map((row, index) =>
         <li key={row.id + ':' + index}>{row.title}{row.value !== undefined && ' · ' + number.format(row.value) + (row.unit ? ' ' + row.unit : '')}</li>)}</ul>
-        : <SortableTable label={source.label + ' · ' + shop.name} rows={shop.rows} limit={limit} sticky
+        : <SortableTable label={source.label + ' · ' + shop.name} rows={selectedRecord
+          ? [...shop.rows].sort((a, b) => Number(b.id === selectedRecord) - Number(a.id === selectedRecord)) : shop.rows} limit={limit} sticky
           rowKey={row => row.id + ':' + shop.rows!.indexOf(row)} columns={([
             { key: 'title', title: 'Показатель или запись', value: row => row.title },
             { key: 'date', title: 'Дата', value: row => row.date, render: row => row.date ? formatDate(row.date) : '—' },
@@ -167,9 +173,13 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
               })}>Открыть отправление</Link>}
             {row.dimensions && (elevated || member?.canEditCogs) && <CorrectDimensions
               key={row.id + ':' + JSON.stringify(row.dimensions)} storeId={shop.id} row={row} />}
-            {source.platform === 'wildberries' && canCreate && <button type="button" className="btn btn-outline"
-              onClick={() => createTask({ section: source.label, stores: 'ВБ · ' + shop.name, period: row.date ? formatDate(row.date) : '',
-                storeIds: [String(shop.id)], reference: [row.title, row.sellerSku, row.detail].filter(Boolean).join(' · ') })}>Поручить</button>}
+            {(source.platform === 'wildberries' || violations) && <SourceTask links={taskLinks} context={{
+              sectionId: 'quality', section: source.label + ' · ' + row.title,
+              stores: (source.platform === 'wildberries' ? 'ВБ' : 'Ozon') + ' · ' + shop.name, period: row.date ? formatDate(row.date) : '',
+              storeIds: [String(shop.id)], ...(row.id && { sourceKey: keyOf(shop.id, row) }),
+              reference: '/quality?' + new URLSearchParams({ ...Object.fromEntries(new URLSearchParams(window.location.search)),
+                store: String(shop.id), ...(row.id ? { record: row.id } : {}) }),
+            }} />}
             </> },
           ] satisfies SortColumn<Row>[]).filter(column => column.key === 'title' || column.key === 'detail' || shop.rows!.some(row => column.value(row) != null))}
         />)}

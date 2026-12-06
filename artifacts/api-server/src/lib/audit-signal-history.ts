@@ -5,6 +5,45 @@ import { unpackSyncResult } from './sync-context.ts';
 
 type Archive = { day: string; kind: string; result: string | null; source: string };
 
+export async function savedReplenishmentSignals(connection: Pick<MarketplaceConnection, 'id' | 'marketplace' | 'credentialsCiphertext'>, articles: string[]) {
+  const { rows } = await pool.query<{ kind: string; actionId: string; result: string; updatedAt: Date }>(`
+    SELECT DISTINCT ON (kind,COALESCE(params->>'actionId','')) kind,COALESCE(params->>'actionId','') AS "actionId",
+      result,updated_at AS "updatedAt"
+    FROM marketplace_sync_jobs
+    WHERE connection_id=$1 AND revision=$2 AND result IS NOT NULL AND octet_length(result)<=2000000
+      AND updated_at>=now()-interval '1 day' AND kind IN ('promotion','action-products')
+    ORDER BY kind,COALESCE(params->>'actionId',''),updated_at DESC,id DESC LIMIT 80
+  `, [connection.id, createHash('sha256').update(connection.credentialsCiphertext).digest('hex')]);
+  const wb = connection.marketplace === 'wildberries';
+  const wanted = new Set(articles);
+  const matches: { article: string; name: string; href: string; updatedAt: Date }[] = [];
+  type Item = { id?: string | number; sku?: string; sellerSku?: string; inAction?: boolean };
+  type Saved = { campaigns?: { id: string; name: string; status: string; items?: Item[] }[];
+    actions?: { id: string; name: string; from: string; to: string }[]; products?: Item[] };
+  const today = moscowDate(new Date());
+  const snapshots = rows.map(row => ({ ...row, data: unpackSyncResult<Saved>(row.result) }));
+  const promotion = snapshots.find(row => row.kind === 'promotion');
+  const add = (items: Item[], name: string, href: string, updatedAt: Date) => {
+    for (const item of items) {
+      const article = String((wb ? item.id : item.sellerSku ?? item.sku) ?? '');
+      if (wanted.has(article) && !matches.some(match => match.article === article && match.href === href)) {
+        matches.push({ article, name, href, updatedAt });
+      }
+    }
+  };
+  if (promotion) for (const campaign of promotion.data?.campaigns ?? []) {
+    if (campaign.status === (wb ? '9' : 'CAMPAIGN_STATE_RUNNING')) add(campaign.items ?? [], campaign.name,
+      `/promotion/campaigns/${connection.id}/${encodeURIComponent(campaign.id)}`, promotion.updatedAt);
+  }
+  for (const action of promotion?.data?.actions ?? []) {
+    if (action.from.slice(0, 10) > today || action.to.slice(0, 10) < today) continue;
+    const detail = snapshots.find(row => row.kind === 'action-products' && row.actionId === String(action.id));
+    if (detail) add((detail.data?.products ?? []).filter(item => item.inAction), action.name,
+      `/promotion/actions/${connection.id}/${encodeURIComponent(action.id)}`, detail.updatedAt);
+  }
+  return matches;
+}
+
 export async function auditSignalHistory(connection: Pick<MarketplaceConnection, 'id' | 'marketplace' | 'credentialsCiphertext'>,
   now = new Date()) {
   const before = moscowDate(now);

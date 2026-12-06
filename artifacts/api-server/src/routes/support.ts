@@ -4,7 +4,7 @@ import { json, Router, type IRouter, type Request } from 'express';
 import { requireUser } from '../middlewares/requireUser';
 import { isSupportId, isSupportOperator, readSupportScreenshot, SUPPORT_SCREENSHOT_HOURS } from '../lib/support-policy';
 import { engagementSections, listSignupSubmissions, loadSupportActivation, loadSupportActivity, loadSupportEngagement, loadSupportVisits, recordPageSpeed, recordSupportActivity,
-  loadSupportOperations, loadSupportOperationVisits, recordSupportEngagement, recordSupportEvent, recordSupportOperation, supportActivityTimezone, supportEventSections } from '../lib/support-store';
+  loadSupportOperations, loadSupportOperationVisits, loadSupportOperationWeeks, recordSupportEngagement, recordSupportEvent, recordSupportOperation, supportActivityTimezone, supportEventSections } from '../lib/support-store';
 import { requireSameOrigin } from './auth';
 
 const router: IRouter = Router();
@@ -171,7 +171,7 @@ router.get('/support/users/:userId/visits', async (req, res) => {
 });
 
 router.get('/support/users/health', async (_req, res) => {
-  const [queue, sources, speed, operations] = await Promise.all([
+  const [queue, sources, speed, operations, weeks] = await Promise.all([
     pool.query(`
       SELECT count(*) FILTER (WHERE state='queued')::int AS queued,
         count(*) FILTER (WHERE state='running')::int AS running,
@@ -205,8 +205,9 @@ router.get('/support/users/health', async (_req, res) => {
       FROM support_page_speed WHERE day >= (now() AT TIME ZONE 'Europe/Moscow')::date - 6
       GROUP BY section ORDER BY "averageMs" DESC,section`),
     loadSupportOperations(),
+    loadSupportOperationWeeks(),
   ]);
-  res.json({ queue: queue.rows[0], sources: sources.rows, speed: speed.rows, operations, checkedAt: new Date().toISOString() });
+  res.json({ queue: queue.rows[0], sources: sources.rows, speed: speed.rows, operations, weeks, checkedAt: new Date().toISOString() });
 });
 
 router.get('/support/users/health/operation-visits', async (req, res) => {

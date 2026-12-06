@@ -9,6 +9,8 @@ export async function ensureCollaborationSchema():Promise<void>{
    ALTER TABLE company_tasks ADD COLUMN IF NOT EXISTS due_time text;
    ALTER TABLE company_tasks ADD COLUMN IF NOT EXISTS delegators text[] NOT NULL DEFAULT '{}';
    ALTER TABLE company_tasks ADD COLUMN IF NOT EXISTS context jsonb;
+   CREATE INDEX IF NOT EXISTS company_tasks_active_source_idx ON company_tasks(company_id,(context->>'sourceKey'))
+     WHERE status NOT IN ('completed','archived') AND context ? 'sourceKey';
    ALTER TABLE ai_conversations ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false;
    ALTER TABLE ai_conversations ADD COLUMN IF NOT EXISTS context_access jsonb;
    DO $$ BEGIN
@@ -83,6 +85,7 @@ export async function ensureCollaborationSchema():Promise<void>{
    ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS ozon_stats jsonb NOT NULL DEFAULT '{}';
    ALTER TABLE wb_photo_tests ALTER COLUMN campaign_id DROP NOT NULL;
    ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS ozon_import_task text;
+   ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS hourly_coverage jsonb NOT NULL DEFAULT '{}';
    CREATE TABLE IF NOT EXISTS ozon_campaign_schedules (
      connection_id integer NOT NULL REFERENCES marketplace_connections(id) ON DELETE CASCADE,
      campaign_id text NOT NULL,
@@ -133,6 +136,8 @@ export async function ensureCollaborationSchema():Promise<void>{
      accepted boolean
    );
    ALTER TABLE marketplace_campaign_activity ADD COLUMN IF NOT EXISTS planned_at timestamptz;
+   ALTER TABLE marketplace_campaign_activity ADD COLUMN IF NOT EXISTS planned_until timestamptz;
+   ALTER TABLE marketplace_campaign_activity ADD COLUMN IF NOT EXISTS reason text;
    ALTER TABLE marketplace_campaign_activity ADD COLUMN IF NOT EXISTS missed boolean NOT NULL DEFAULT false;
    CREATE INDEX IF NOT EXISTS marketplace_campaign_activity_campaign_idx
      ON marketplace_campaign_activity(connection_id,campaign_id,occurred_at DESC);

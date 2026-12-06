@@ -5,6 +5,7 @@ export const getDashboardWindow = (
   marketplace = "all",
   storeId = "",
   section: "dashboard" | "sales" | "funnel" | "platform" = "dashboard",
+  dates?: { from: string; to: string },
 ) =>
   workspaceRequest<DashboardWindow>(
     (section === "sales" ? "/api/marketplace/sales/dashboard?"
@@ -15,5 +16,6 @@ export const getDashboardWindow = (
         view,
         marketplace,
         ...(storeId ? { storeId } : {}),
+        ...(dates ?? {}),
       }),
   );

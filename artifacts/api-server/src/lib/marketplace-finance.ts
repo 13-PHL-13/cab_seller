@@ -60,6 +60,9 @@ const FIELDS = [
 
 const rubles = (value: number) => Math.round(value * 100) / 100;
 
+export type LedgerOperation = { id: string | null; label: string; amount: number | null; posting?: string };
+const maxLedgerRows = 200;
+
 export type WbFinanceDay = {
   date: string;
   sales: number | null;
@@ -76,6 +79,8 @@ export type WbFinanceDay = {
   adjustments: number;
   items: { sellerSku: string; externalProductId: string; purchasedOn: string; quantity: number }[];
   itemsComplete: boolean;
+  operations?: LedgerOperation[];
+  operationsTotal?: number;
 };
 
 function requiredAmount(value: unknown): number | null {
@@ -93,11 +98,13 @@ export function wbFinanceDays(input: unknown[], from: string, to: string): WbFin
     const day = days.get(date) ?? {
       date, sales: 0, returns: 0, revenue: 0, expenses: 0, commissionAndDifferences: 0, logistics: 0, storage: 0,
       acceptance: 0, penalties: 0, deductions: 0, advertising: 0, adjustments: 0, items: [], itemsComplete: true,
+      operations: [], operationsTotal: 0,
     };
     const type = textField(row, 'docTypeName').toLocaleLowerCase('ru-RU');
     const operation = textField(row, 'sellerOperName').toLocaleLowerCase('ru-RU');
     const returned = type.includes('возврат');
     const sold = type.includes('продаж');
+    const payout = sold || returned ? requiredAmount(row.forPay ?? row.ppvzForPay) : 0;
     if (returned || sold) {
       const retail = requiredAmount(row.retailAmount);
       const accrued = requiredAmount(row.forPay ?? row.ppvzForPay);
@@ -126,6 +133,14 @@ export function wbFinanceDays(input: unknown[], from: string, to: string): WbFin
       day.advertising = (day.advertising ?? 0) + deduction;
     }
     day.adjustments += amount(row.additionalPayment);
+    day.operationsTotal = (day.operationsTotal ?? 0) + 1;
+    if (day.operations!.length < maxLedgerRows) {
+      const expense = amount(row.deliveryService ?? row.deliveryRub) + amount(row.paidStorage ?? row.storageFee) +
+        amount(row.paidAcceptance ?? row.acceptance) + amount(row.penalty) + deduction - amount(row.additionalPayment);
+      day.operations!.push({ id: textField(row, 'rrdId') || null,
+        label: textField(row, 'sellerOperName', 'docTypeName') || 'Начисление ВБ',
+        amount: payout === null ? null : rubles((returned ? -Math.abs(payout) : payout) - expense) });
+    }
     days.set(date, day);
   }
   return [...days.values()].sort((a, b) => a.date.localeCompare(b.date)).map(day => ({

@@ -290,6 +290,50 @@ export async function loadSupportOperations() {
     GROUP BY kind ORDER BY kind`)).rows;
 }
 
+export async function loadSupportOperationWeeks() {
+  return (await pool.query(`
+    WITH pilot(kind) AS (VALUES ('photo'), ('ad-schedule'), ('cost-import')),
+    bounds AS (SELECT (date_trunc('day',now() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow') AS today),
+    recent AS (
+      SELECT s.* FROM support_operation_steps s JOIN pilot p USING (kind), bounds b
+      WHERE s.occurred_at >= b.today - interval '14 days' AND s.occurred_at < b.today
+    ), runs AS (
+      SELECT user_id,company_id,operation_id,kind,min(occurred_at) AS started,
+        bool_or(phase='sent') AS done
+      FROM recent GROUP BY user_id,company_id,operation_id,kind
+    ), bucketed AS (
+      SELECT r.*, CASE WHEN started >= b.today-interval '7 days' THEN 'current' ELSE 'previous' END AS period
+      FROM runs r CROSS JOIN bounds b
+    ), users_week AS (
+      SELECT kind,period,user_id,count(*) AS repeats,bool_or(done) AS done
+      FROM bucketed GROUP BY kind,period,user_id
+    ), failure AS (
+      SELECT u.kind,u.period,u.user_id,COALESCE(last.phase,'opened') AS phase,
+        row_number() OVER (PARTITION BY u.kind,u.period,u.user_id ORDER BY f.occurred_at) AS ranking
+      FROM bucketed u JOIN recent f USING (user_id,company_id,operation_id,kind)
+      LEFT JOIN LATERAL (SELECT s.phase FROM recent s WHERE s.user_id=f.user_id AND s.company_id=f.company_id
+        AND s.operation_id=f.operation_id AND s.kind=f.kind AND s.attempt=f.attempt AND s.occurred_at<=f.occurred_at
+        AND s.phase IN ('opened','preview','submitted') ORDER BY s.occurred_at DESC,
+        array_position(ARRAY['opened','preview','submitted'],s.phase) DESC LIMIT 1) last ON true
+      WHERE f.phase IN ('failed','partial')
+    ), dominant AS (
+      SELECT kind,period,phase,count(*)::int AS accounts,
+        row_number() OVER (PARTITION BY kind,period ORDER BY count(*) DESC,phase) AS ranking
+      FROM failure WHERE ranking=1 GROUP BY kind,period,phase
+    )
+    SELECT p.kind,w.period,count(u.user_id)::int AS started,
+      count(*) FILTER (WHERE u.done)::int AS completed,
+      count(*) FILTER (WHERE u.repeats > 1)::int AS repeated,
+      d.phase AS "firstIssue",d.accounts AS "affectedAccounts",
+      (b.today-(CASE WHEN w.period='current' THEN 7 ELSE 14 END)*interval '1 day') AS "from",
+      (b.today-(CASE WHEN w.period='current' THEN 0 ELSE 7 END)*interval '1 day') AS "until"
+    FROM pilot p CROSS JOIN (VALUES ('current'),('previous')) w(period) CROSS JOIN bounds b
+    LEFT JOIN users_week u ON u.kind=p.kind AND u.period=w.period
+    LEFT JOIN dominant d ON d.kind=p.kind AND d.period=w.period AND d.ranking=1
+    GROUP BY p.kind,w.period,d.phase,d.accounts,b.today ORDER BY p.kind,w.period
+  `)).rows;
+}
+
 export async function loadSupportActivation(period: number, userId?: string) {
   const { rows } = await pool.query(`
     WITH cohort AS (
