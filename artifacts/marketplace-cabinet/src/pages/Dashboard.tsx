@@ -20,7 +20,7 @@ import { getDashboardWindow } from "@/lib/dashboard-api";
 import SalesDetails from "./SalesDetails";
 import SalesAttention from "./SalesAttention";
 import {completedFinanceWindows,financeComparisonBaseline} from '@/lib/finance-comparison';
-import {alignedFinanceResult,financeMarginForRange,financeMetric,shopExpenseComparison,shopRevenueAndSpend,sumAmounts,type FinanceOverview} from '@/lib/finance-overview';
+import {alignedFinanceResult,companyExpensePeriod,financeMarginForRange,financeMetric,shopExpenseComparison,shopRevenueAndSpend,sumAmounts,type FinanceOverview} from '@/lib/finance-overview';
 import {
   completeSum,
   change,
@@ -482,6 +482,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     [ozonReports,setOzonReports]=useState<Record<number,OzonFinanceReport>>({}),
     [previousOzonReports,setPreviousOzonReports]=useState<Record<number,OzonFinanceReport>>({}),
     [financeErrors, setFinanceErrors] = useState<string[]>([]),
+    [financeRefreshing, setFinanceRefreshing] = useState(false),
     [topVisible, setTopVisible] = useState(false),
     [fixed, setFixed] = useState(false),
     [controlRight, setControlRight] = useState(20);
@@ -614,48 +615,89 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     };
   }, [platform, store, view]);
   useEffect(() => {
-    let active = true;
     setFinanceOverview(undefined);
     setOzonReports({});
     setPreviousOzonReports({});
     setFinanceErrors([]);
+    setFinanceRefreshing(false);
     if (!canFinance || !stores.length) return;
-    const ozon=selected.filter(s=>s.marketplace==='ozon');
+    const controller = new AbortController();
+    const { signal } = controller;
+    const detailedStores = new Set<number>();
+    const detailedRequests = new Set<number>();
+    const ozon = selected.filter(s => s.marketplace === 'ozon');
     const filter = storeId ?? store;
     const query = new URLSearchParams({ marketplace: platform, ...(filter ? { storeId: filter } : {}) });
-    const refreshFinance = () => {
-    void request<FinanceOverview>("/api/marketplace/finance/overview?" + query).then((result) => {
-      if (!active) return;
-      setFinanceOverview(result);
-      setFinanceErrors(result.shops.flatMap(shop => shop.current.detail
-        ? [platformName(shop.marketplace) + " · " + shop.name + ". " + shop.current.detail] : []));
-    }).catch(error => {
-      if (active) setFinanceErrors([error instanceof Error ? error.message : "Не удалось получить сводку по финансам."]);
-    });
-    void Promise.all(ozon.map(async s=>({store:s,results:await Promise.allSettled([
-      request<OzonFinanceReport>('/api/marketplace/finance/ozon?'+new URLSearchParams({...financeCurrent,storeId:String(s.id)})),
-      request<OzonFinanceReport>('/api/marketplace/finance/ozon?'+new URLSearchParams({...financePrevious,storeId:String(s.id)})),
-    ])}))).then(results=>{
-      if(!active)return;
-      const next:Record<number,OzonFinanceReport>={};
-      const past:Record<number,OzonFinanceReport>={};
-      results.forEach(({store,results:[current,previous]})=>{
-        if(current.status==='fulfilled')next[store.id]=current.value;
-        if(previous.status==='fulfilled')past[store.id]=previous.value;
-      });
-      setOzonReports(next);setPreviousOzonReports(past);
-    });
+    let overviewPending = false;
+    const refreshDetails = async (id: number) => {
+      if (signal.aborted || document.hidden || detailedRequests.has(id)) return;
+      detailedRequests.add(id);
+      try {
+        const [current, previous] = await Promise.allSettled([financeCurrent, financePrevious].map(range =>
+          request<OzonFinanceReport>('/api/marketplace/finance/ozon?' + new URLSearchParams({ ...range, storeId: String(id) }), { signal })));
+        if (signal.aborted) return;
+        if (current.status === 'fulfilled') setOzonReports(saved => ({ ...saved, [id]: current.value }));
+        if (previous.status === 'fulfilled') setPreviousOzonReports(saved => ({ ...saved, [id]: previous.value }));
+      } finally { detailedRequests.delete(id); }
     };
-    refreshFinance();
-    const timer = window.setInterval(refreshFinance, 30_000);
+    const refreshFinance = async () => {
+      if (signal.aborted || document.hidden || overviewPending) return;
+      overviewPending = true;
+      setFinanceRefreshing(true);
+      detailedStores.forEach(id => void refreshDetails(id));
+      try {
+        const value = await request<FinanceOverview>("/api/marketplace/finance/overview?" + query, { signal });
+        if (signal.aborted) return;
+        setFinanceOverview(value);
+        setFinanceErrors(value.shops.flatMap(shop => shop.current.detail
+          ? [platformName(shop.marketplace) + " · " + shop.name + ". " + shop.current.detail] : []));
+      } catch (error) {
+        if (!signal.aborted) setFinanceErrors([error instanceof Error ? error.message : "Не удалось получить сводку по финансам."]);
+      } finally {
+        overviewPending = false;
+        if (!signal.aborted) setFinanceRefreshing(false);
+      }
+    };
+    const observed = new Map<Element, number>();
+    for (const shop of ozon) {
+      for (const kind of ["revenue", "expenses"]) {
+        const element = document.getElementById(`store-${shop.id}-${kind}`);
+        if (element) observed.set(element, shop.id);
+      }
+    }
+    const visiblePanels = new Set<Element>();
+    const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver(entries => {
+      const wasVisible = new Set(detailedStores);
+      for (const entry of entries) {
+        if (entry.isIntersecting) visiblePanels.add(entry.target);
+        else visiblePanels.delete(entry.target);
+      }
+      detailedStores.clear();
+      for (const panel of visiblePanels) {
+        const id = observed.get(panel);
+        if (id === undefined) continue;
+        detailedStores.add(id);
+        if (!wasVisible.has(id)) void refreshDetails(id);
+      }
+    }, { rootMargin: "420px 0px" }) : undefined;
+    if (observer) observed.forEach((_, element) => observer.observe(element));
+    else ozon.forEach(shop => detailedStores.add(shop.id));
+    const onVisibility = () => { if (!document.hidden) void refreshFinance(); };
+    void refreshFinance();
+    const timer = window.setInterval(() => void refreshFinance(), 30_000);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      active = false;
+      controller.abort();
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", onVisibility);
       window.clearInterval(timer);
     };
   }, [canFinance, stores, platform, store, storeId, today]);
-  const extra = financeOverview?.includeOwn ? sumAmounts(financeOverview.expenses
-    .filter(item => item.date >= financeCurrent.from && item.date <= financeCurrent.to)
-    .map(item => Number(item.amount))) : null;
+  const companyExtra = companyExpensePeriod(financeOverview, "current");
+  const extra = companyExtra?.total ?? null;
+  const previousExtra = companyExpensePeriod(financeOverview, "previous");
+  const financeUpdated = financeOverview?.shops.map(shop => shop.current.sync?.updatedAt)
+    .filter((value): value is string => !!value).sort()[0];
   const marginFor = (own: MarketplaceStore[]) => financeOverview
     ? alignedFinanceResult({ ...financeOverview, shops: financeOverview.shops.filter(shop => own.some(store => store.id === shop.id)) })
     : null;
@@ -673,9 +715,9 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
             result.cost = balance.knownCost;
             result.margin = balance.margin;
             result.profitability = balance.profitability;
-            if (s.marketplace === "wildberries") result.ads = shopExpenseComparison(financeOverview, shop).rows.find(row => row.key === "ads")?.amount ?? null;
+            result.ads = shopExpenseComparison(financeOverview, shop).rows.find(row => row.key === "ads")?.amount ?? null;
           }
-          if (s.marketplace === "ozon") result.ads = ozonReports[s.id]?.expenseBreakdown?.ads ?? null;
+          if (s.marketplace === "ozon") result.ads = ozonReports[s.id]?.expenseBreakdown?.ads ?? result.ads;
           return [s.id, result];
         }),
       ),
@@ -690,7 +732,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         const metric=financeMetric(data,key);
         if(metric.current!==null && metric.comparison!==null) result[key]=sumAmounts([metric.current,-metric.comparison]);
       }
-      if (store.marketplace === "wildberries") result.ads = shopExpenseComparison(financeOverview, shop).rows.find(row => row.key === "ads")?.previous ?? null;
+      result.ads = shopExpenseComparison(financeOverview, shop).rows.find(row => row.key === "ads")?.previous ?? null;
     }
     const currentReport = ozonReports[store.id];
     const pastReport = previousOzonReports[store.id];
@@ -1407,6 +1449,9 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                 {message}
               </p>
             ))}
+            {financeOverview && financeRefreshing && <p className="card-sub" role="status">
+              {financeUpdated ? "Данные на " + formatMoscowDateTime(financeUpdated) : "Показана последняя доступная сводка"} · обновляем
+            </p>}
             {financeOverview?.shops.map(shop => {
               const dates=shop.current.days.filter(day=>day.revenue!==null || day.expenses!==null).map(day=>day.date);
               return dates.length && dates.length<30 ? <p className="dashboard-warning" key={shop.id}>
@@ -1452,7 +1497,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                     />
                     {(key !== "cost" || totalMargin?.cost != null) && <Change
                       value={totals[key]}
-                      previous={financeBaseline(selected,key)}
+                      previous={key === "extra" ? previousExtra?.total ?? null : financeBaseline(selected,key)}
                       title={financeComparisonTitle}
                       inverse={["expenses", "cost", "ads", "extra"].includes(key)}
                     />}
@@ -1462,8 +1507,19 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                     : <p className="cost-warning"><CostCoverage result={totalMargin} /></p>)}
                   {(key === "margin" || key === "profitability") && totalMargin?.margin != null && totalMargin.cost === null &&
                     <p className="cost-warning"><CostCoverage result={totalMargin} /></p>}
-                  {key === "extra" && <p className="card-sub">Расходы, внесённые в сервис. Начисления Ozon за услуги FBO показаны в карточке магазина.</p>}
-                  {financeOpen.has(key) && (
+                  {key === "extra" && <p className="card-sub">
+                    {financeOverview && !financeOverview.includeOwn
+                      ? "Собственные расходы ведутся по компании целиком. В отчёте по отдельному магазину они не распределены."
+                      : "Расходы, внесённые в сервис по компании. Услуги Ozon FBO показаны в карточке магазина."}
+                  </p>}
+                  {key === "extra" && financeOpen.has(key) && companyExtra && <div className="finance-breakdown">
+                    {companyExtra.categories.length ? <dl>{companyExtra.categories.map(row =>
+                      <div className="finance-row" key={row.category}><dt>{row.category}</dt><dd><FinanceValue value={row.amount} /></dd></div>)}</dl>
+                      : <p className="card-sub">За этот период нет записей о собственных расходах.</p>}
+                    {previousExtra && <p className="card-sub">Прошлый период · {money(previousExtra.total)}</p>}
+                    {canOpenFinance && <Link className="btn btn-card-action" href="/finance?section=cost&platform=all&store=#company-expenses">Открыть записи расходов →</Link>}
+                  </div>}
+                  {key !== "extra" && financeOpen.has(key) && (
                     <div className="finance-breakdown">
                       {platforms.map((p) => {
                         const own = selected.filter(store => store.marketplace === p);

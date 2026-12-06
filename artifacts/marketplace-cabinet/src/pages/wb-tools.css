@@ -46,6 +46,15 @@
   .marketplace-activity li { grid-template-columns: 1fr; gap: 3px; }
 }
 .wb-heat-scroll { min-width: 0; max-width: 100%; overflow-x: auto; }
+.campaign-day-editor { display: grid; gap: 8px; }
+.campaign-day-hours { display: grid; gap: 5px; grid-template-columns: repeat(auto-fit, minmax(62px, 1fr)); }
+.campaign-day-hours button { display: grid; gap: 1px; justify-items: center; min-height: 44px; padding: 4px 6px; }
+.campaign-day-hours button[aria-pressed="true"], .wb-planning [aria-label="Вид расписания"] button[aria-pressed="true"] {
+  color: var(--nav-ink, #145345); border-color: #508f79; background: #e3f3eb;
+}
+.campaign-day-hours small { font-size: .72rem; }
+.photo-stock-check { margin-top: 1rem; display: grid; gap: .65rem; }
+.photo-stock-check li { min-width: 0; }
 .wb-heat-grid { display: grid; grid-template-columns: 33px repeat(24, minmax(29px, 1fr)); gap: 3px; min-width: 805px; padding: 2px 2px 6px; }
 .wb-heat-heading, .wb-heat-cell { display: grid; place-items: center; min-height: 30px; font-size: .82rem; }
 .wb-heat-cell { border-radius: 4px; color: #102d25; border: 0; background: #edf5f0; padding: 3px; }

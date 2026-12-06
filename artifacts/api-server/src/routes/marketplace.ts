@@ -681,15 +681,29 @@ async function photoStores(req: import('express').Request, storeId: number | nul
 
 async function photoStock(connection: MarketplaceConnection) {
   const ozon = connection.marketplace === 'ozon';
-  const platformStock = sharedPlatformStock(connection);
-  const [report, sale] = await Promise.all([
-    ozon ? platformStock.catch(() => undefined) : platformStock,
-    ozon ? sharedPlatformStock(connection, true).catch(() => undefined) : undefined,
+  const [stockResult, saleResult] = await Promise.allSettled([
+    sharedPlatformStock(connection),
+    ozon ? sharedPlatformStock(connection, true) : undefined,
   ]);
+  if (!ozon && stockResult.status === 'rejected') throw stockResult.reason;
+  const report = stockResult.status === 'fulfilled' ? stockResult.value : undefined;
+  const sale = saleResult.status === 'fulfilled' ? saleResult.value : undefined;
+  function sourceState(result: typeof saleResult) {
+    if (result.status === 'rejected') {
+      if (result.reason instanceof SyncDeferred) return { state: 'waiting' as const,
+        nextAttemptAt: new Date(result.reason.retryAt).toISOString() };
+      return { state: 'failed' as const, detail: errorMessage(result.reason) };
+    }
+    const data = result.value;
+    if (!data) return undefined;
+    return { state: data.more ? 'partial' as const : data.sync.stale ? 'stale' as const : 'ready' as const,
+      updatedAt: data.sync.updatedAt ?? null, nextAttemptAt: data.sync.nextAttemptAt ?? null };
+  }
   const inSale = sale && !sale.more && !sale.sync.stale ? platformStockAmounts(sale, connection.marketplace) : undefined;
   return { amounts: report ? platformStockAmounts(report, connection.marketplace) : new Map<string, number | null>(),
     confirmed: Boolean(report && !report.more && !report.sync.stale), saleChecked: !ozon || Boolean(inSale), inSale,
-    updatedAt: report?.sync.updatedAt ?? null, saleUpdatedAt: sale?.sync.updatedAt ?? null };
+    updatedAt: report?.sync.updatedAt ?? null, saleUpdatedAt: sale?.sync.updatedAt ?? null,
+    stockSource: sourceState(stockResult), saleSource: sourceState(saleResult) };
 }
 
 function photoAvailability(stock: Awaited<ReturnType<typeof photoStock>>, listing: { campaignItemId: string | null; card: { sellerSku: string } }, ozon: boolean) {
@@ -716,7 +730,8 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
       try {
         const stock = await photoStock(connection);
         return { id, amounts: Object.fromEntries(stock.amounts), confirmed: stock.confirmed, saleChecked: stock.saleChecked,
-          updatedAt: stock.updatedAt, saleUpdatedAt: stock.saleUpdatedAt, inSale: stock.inSale && Object.fromEntries(stock.inSale) };
+          updatedAt: stock.updatedAt, saleUpdatedAt: stock.saleUpdatedAt, inSale: stock.inSale && Object.fromEntries(stock.inSale),
+          stockSource: stock.stockSource, saleSource: stock.saleSource };
       } catch (error) { return { id, amounts: {}, confirmed: false, saleChecked: false, detail: errorMessage(error) }; }
     }));
     res.json({ shops }); return;

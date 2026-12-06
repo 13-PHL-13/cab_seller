@@ -35,12 +35,13 @@ const platformLabel = (value: string) => value === "ozon" ? "Ozon" : "ВБ";
 const shopLabel = (shop: Pick<Shop, "marketplace" | "name">) => platformLabel(shop.marketplace) + " · " + shop.name;
 const productKey = (row: Row) => row.productId ?? row.shop.id + ":" + (row.sku || row.id);
 
-function useProductSearch(exactKey?: string) {
+function useProductSearch(exactKey?: string, clearKeys: string[] = []) {
   const [location, navigate] = useLocation();
   const params = new URLSearchParams(useSearch());
   return [(exactKey ? params.get(exactKey) : null) ?? params.get('q') ?? '', (value: string) => {
     if (value) params.set('q', value); else params.delete('q');
     if (exactKey) params.delete(exactKey);
+    for (const key of clearKeys) params.delete(key);
     navigate(location + (params.size ? '?' + params : '') + window.location.hash, { replace: true });
   }] as const;
 }
@@ -296,9 +297,10 @@ function OrdersTable({ items, finance, preview, full }: { items: Row[]; finance:
   const order = params.get("order");
   const [, navigate] = useLocation();
   const posting = params.get('posting');
+  const productSku = params.get("productSku");
   const [status, setStatus] = useState<(typeof orderView)[number]["id"]>(() =>
     orderView.find(item => item.id === params.get("status"))?.id ?? "all");
-  const [query, setQuery] = useProductSearch('posting');
+  const [query, setQuery] = useProductSearch('posting', ["productSku", "productId"]);
   const [limit, setLimit] = useState(50);
   const filtered = items.filter(row => (status === "all" ? row.category !== "return"
     : status === "active" ? activeOrderStatuses.has(row.status)
@@ -307,6 +309,7 @@ function OrdersTable({ items, finance, preview, full }: { items: Row[]; finance:
     : row.category === status) &&
     (order ? row.orderNumber === order && String(row.shop.id) === selectedStore(params) && row.shop.marketplace === params.get("platform")
       : posting ? row.orderNumber === posting
+      : productSku ? row.category === "order" && (row.sellerSku === productSku || row.sku === params.get("productId"))
       : (row.orderNumber + " " + row.sellerSku + " " + row.name).toLocaleLowerCase("ru").includes(query.trim().toLocaleLowerCase("ru"))));
   return <>
     {!preview && <div className="header-actions">
@@ -319,6 +322,7 @@ function OrdersTable({ items, finance, preview, full }: { items: Row[]; finance:
         params.delete("order");
         navigate("/sales/report/orders?" + params);
       }}>К общему поиску</button>}
+      {productSku && <button type="button" className="btn btn-outline" onClick={() => setQuery("")}>Снять отбор по артикулу {productSku}</button>}
     </div>}
     {filtered.length ? <>
       <SortableTable label="Все заказы" rows={filtered} limit={preview ? 5 : limit} sticky={!preview}
@@ -814,8 +818,10 @@ export function SalesReportPage({ name }: { name: string }) {
     platform={params.get("platform") ?? "all"} store={selectedStore(params)} period={params.get("period") ?? "current"} />;
 }
 
-function SeasonMonth({ filters, month, interest, keyword, onTotal }: {
-  filters: Filters; month: string; interest: number; keyword: string; onTotal: (month: string, total: number | null) => void;
+type SeasonCard = { sellerSku: string; externalId: string };
+function SeasonMonth({ filters, month, interest, keyword, card, onTotal }: {
+  filters: Filters; month: string; interest: number; keyword: string; card?: SeasonCard;
+  onTotal: (month: string, total: number | null) => void;
 }) {
   const from = month + "-01";
   const start = new Date(from + "T00:00:00Z");
@@ -823,22 +829,55 @@ function SeasonMonth({ filters, month, interest, keyword, onTotal }: {
   const { value, error } = useOrders({ ...filters, from, to });
   const covered = hasOrderCoverage(value, from);
   const orders = resultRows(value).filter(row => row.category === "order" &&
-    (row.name + " " + row.sellerSku).toLocaleLowerCase("ru").includes(keyword));
+    (card ? (row.sellerSku === card.sellerSku || row.sku === card.externalId)
+      : (row.name + " " + row.sellerSku).toLocaleLowerCase("ru").includes(keyword)));
   const total = covered ? orders.reduce((sum, row) => sum + row.units, 0) : null;
+  const orderLink = new URLSearchParams({ from, to, platform: filters.platform, store: filters.store,
+    ...(card ? { productSku: card.sellerSku, productId: card.externalId } : { q: keyword }) });
   useEffect(() => { onTotal(month, total); }, [month, onTotal, total]);
   return <tr><th scope="row">{month}</th><td>{quantity(interest)}</td>
     <td>{total !== null ? quantity(total)
-      : error ? "Не удалось получить заказы" : value ? "Период подтверждён частично" : "Загружаем…"}</td></tr>;
+      : error ? "Не удалось получить заказы" : value ? "Период подтверждён частично" : "Загружаем…"}</td>
+    <td><Link href={"/sales/report/orders?" + orderLink}>Заказы за {month} →</Link></td></tr>;
 }
 
 function SeasonExperiment({ filters }: { filters: Filters }) {
   const [keyword, setKeyword] = useState("");
+  const [phrase, setPhrase] = useState("");
+  const [catalog, setCatalog] = useState<StoreCatalog>();
+  const [catalogError, setCatalogError] = useState(false);
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [selected, setSelected] = useState("");
+  const [fileName, setFileName] = useState("");
   const [region, setRegion] = useState("");
   const [months, setMonths] = useState<{ month: string; interest: number }[]>([]);
   const [error, setError] = useState("");
   const [compare, setCompare] = useState(false);
   const [reading, setReading] = useState(false);
   const [totals, setTotals] = useState<Record<string, number | null>>({});
+  useEffect(() => {
+    if (!catalogOpen || catalog || catalogError) return;
+    const controller = new AbortController();
+    void getStoreCatalog(controller.signal, false, false, true).then(value => {
+      if (!controller.signal.aborted) setCatalog(value);
+    }).catch(() => { if (!controller.signal.aborted) setCatalogError(true); });
+    return () => controller.abort();
+  }, [catalogOpen, catalog, catalogError]);
+  const scope = new Map((catalog?.shops ?? []).filter(shop => (!filters.store || String(shop.id) === filters.store)
+    && (filters.platform === "all" || shop.marketplace === filters.platform)).map(shop => [shop.id, shop]));
+  const catalogKey = (card: StoreCatalog["cards"][number]) => `${card.storeId}:${card.externalId}:${card.sellerSku}`;
+  const choices = (catalog?.cards ?? []).filter(card => !card.archived && scope.has(card.storeId) && card.sellerSku);
+  const chosen = choices.find(card => catalogKey(card) === selected);
+  const search = keyword.trim().toLocaleLowerCase("ru");
+  const options = choices.filter(card => card === chosen || !search ||
+    `${card.sellerSku} ${card.cardName} ${card.productName ?? ""}`.toLocaleLowerCase("ru").includes(search));
+  const target = chosen ? { ...filters, store: String(chosen.storeId), platform: scope.get(chosen.storeId)!.marketplace } : filters;
+  const changeProduct = (value: string) => {
+    const next = choices.find(card => catalogKey(card) === value);
+    setSelected(value);
+    if (next) setPhrase(next.cardName || next.sellerSku);
+    setCompare(false);
+  };
   const receiveTotal = useCallback((month: string, total: number | null) => {
     setTotals(current => current[month] === total ? current : { ...current, [month]: total });
   }, []);
@@ -846,6 +885,7 @@ function SeasonExperiment({ filters }: { filters: Filters }) {
     setReading(true);
     setError("");
     setMonths([]);
+    setFileName("");
     setTotals({});
     setCompare(false);
     try {
@@ -865,26 +905,45 @@ function SeasonExperiment({ filters }: { filters: Filters }) {
       if (!rows.length) throw new Error("В выписке нет строк с закрытым месяцем и количеством запросов.");
       if (new Set(rows.map(row => row.month)).size !== rows.length) throw new Error("Оставьте одну запись на месяц для выбранного региона и фразы.");
       setMonths(rows.sort((a, b) => a.month.localeCompare(b.month)).slice(-3));
+      setFileName(file.name);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не удалось прочитать CSV.");
     } finally { setReading(false); }
   }
   const monthDates = months.map(row => row.month + "-01");
-  return <details className="card">
+  return <details className="card sales-seasonal" onToggle={event => { if (event.currentTarget.open) setCatalogOpen(true); }}>
     <summary>Сезонность по заказам и поисковому интересу · эксперимент</summary>
     <p className="card-sub">Выгрузите в Вордстате выбранную фразу и регион. CSV остаётся в браузере. Сравнение берёт до трёх последних закрытых месяцев и заказы выбранного магазина или площадки по введённому товару.</p>
     <div className="form-grid">
-      <label className="form-field">Название или артикул товара<input value={keyword} onChange={event => { setKeyword(event.target.value); setCompare(false); }} /></label>
-      <label className="form-field">Регион Вордстата<input value={region} onChange={event => { setRegion(event.target.value); setCompare(false); }} /></label>
-      <label className="form-field">CSV Вордстата<input type="file" accept=".csv,text/csv" disabled={reading} onChange={event => {
+      <label className="form-field">Название или артикул товара<input className="input" value={keyword} onChange={event => {
+        setKeyword(event.target.value); setSelected(""); setCompare(false);
+      }} /></label>
+      {!!choices.length && <label className="form-field">Товар и магазин
+        <select className="select" value={chosen ? selected : ""} onChange={event => changeProduct(event.target.value)}>
+          <option value="">Искать заказы по введённому тексту</option>
+          {(chosen && !options.slice(0, 100).includes(chosen) ? [chosen, ...options.slice(0, 99)] : options.slice(0, 100)).map(card =>
+            <option key={catalogKey(card)} value={catalogKey(card)}>{shopLabel(scope.get(card.storeId)!)} · {card.sellerSku} · {card.cardName}</option>)}
+        </select>
+        {options.length > 100 && <small>Уточните название или артикул, чтобы показать нужную карточку.</small>}
+      </label>}
+      <label className="form-field">Поисковая фраза Вордстата<input className="input" value={phrase}
+        placeholder="Можно оставить название товара" onChange={event => { setPhrase(event.target.value); setCompare(false); }} /></label>
+      <label className="form-field">Регион Вордстата<input className="input" value={region} onChange={event => { setRegion(event.target.value); setCompare(false); }} /></label>
+      <label className="form-field">CSV Вордстата<input className="input season-file" type="file" accept=".csv,text/csv" disabled={reading}
+        aria-describedby="season-file-guide" onChange={event => {
         const file = event.target.files?.[0];
         if (file) void read(file);
         event.target.value = "";
       }} /></label>
     </div>
+    {catalogError && <p className="card-sub">Каталог недоступен. Можно сравнивать по введённому артикулу.
+      {" "}<button className="btn btn-outline" type="button" onClick={() => setCatalogError(false)}>Повторить загрузку каталога</button></p>}
+    <p className="card-sub" id="season-file-guide">Колонки «Месяц» и «Число запросов» · до 1 МБ.
+      {" "}<a download="wordstat-template.csv" href={"data:text/csv;charset=utf-8," + encodeURIComponent("\uFEFFМесяц;Число запросов\r\n")}>Скачать шаблон CSV</a></p>
+    {reading && <p role="status">Читаем CSV…</p>}
     {error && <p role="alert">{error}</p>}
-    {months.length > 0 && <p className="card-sub">Подготовлены месяцы {months[0].month} — {months.at(-1)?.month}.</p>}
-    <button className="btn btn-outline" type="button" disabled={!months.length || !keyword.trim() || !region.trim() || compare}
+    {months.length > 0 && <p className="card-sub">{fileName} · {months.length} мес. · {months[0].month} — {months.at(-1)?.month}.</p>}
+    <button className="btn btn-outline" type="button" disabled={!months.length || (!chosen && !search) || !region.trim() || compare}
       onClick={() => { setTotals({}); setCompare(true); }}>Сравнить с заказами</button>
     {compare && <>
       <h3>Поисковый интерес · запросы Вордстата</h3>
@@ -895,10 +954,10 @@ function SeasonExperiment({ filters }: { filters: Filters }) {
         series={[{ key: "orders", label: "Штуки", color: "#2f7a6a", values: months.map(row => totals[row.month] ?? null) }]} bar metricOnly />
       <div className="table-wrap">
       <table className="table">
-        <caption>Вордстат · регион {region.trim()} · заказы по фильтру «{keyword.trim()}»</caption>
-        <thead><tr><th scope="col">Месяц</th><th scope="col">Вордстат, запросов</th><th scope="col">Кабинет, заказано шт.</th></tr></thead>
-        <tbody>{months.map(row => <SeasonMonth key={row.month} {...row} filters={filters}
-          keyword={keyword.trim().toLocaleLowerCase("ru")} onTotal={receiveTotal} />)}</tbody>
+        <caption>Вордстат · «{phrase.trim() || chosen?.cardName || keyword.trim()}» · {region.trim()} · {chosen ? shopLabel(scope.get(chosen.storeId)!) + " · " + chosen.sellerSku : `по фильтру «${keyword.trim()}»`}</caption>
+        <thead><tr><th scope="col">Месяц</th><th scope="col">Вордстат, запросов</th><th scope="col">Кабинет, заказано шт.</th><th scope="col">Детали</th></tr></thead>
+        <tbody>{months.map(row => <SeasonMonth key={row.month} {...row} filters={target} card={chosen}
+          keyword={search} onTotal={receiveTotal} />)}</tbody>
       </table>
       </div>
     </>}
@@ -971,7 +1030,7 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
         : <SellerDeliveryReports store={filters.store} />}
       {!detail && <Link className="btn btn-card-action" href={reportLink("delivery")}>Открыть отчёт о доставке →</Link>}
     </section>}
-    {!detail && <SeasonExperiment filters={filters} />}
+    {!detail && <SeasonExperiment key={filters.platform + ":" + filters.store} filters={filters} />}
     {(!detail || detail === "orders") && <section className="card" id="all-orders">{!detail && <h2>{salesReports.orders}</h2>}
       <OrdersTable items={all} finance={Boolean(value?.finance)} preview={!detail} full={chartPeriod.full} />
       {!detail && <Link className="btn btn-card-action" href={reportLink("orders")}>Открыть все заказы →</Link>}

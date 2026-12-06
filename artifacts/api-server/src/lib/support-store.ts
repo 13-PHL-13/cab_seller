@@ -89,6 +89,19 @@ export async function ensureSupportSchema(): Promise<void> {
         PRIMARY KEY (user_id,company_id,operation_id,kind)
       );
       CREATE INDEX IF NOT EXISTS support_operation_attempts_recent_idx ON support_operation_attempts(updated_at);
+      CREATE TABLE IF NOT EXISTS support_operation_steps (
+        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        company_id uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+        operation_id uuid NOT NULL,
+        visit_id uuid NOT NULL,
+        kind text NOT NULL CHECK(kind IN ('photo','ad-schedule','bulk-price','connect-store','cost-import')),
+        attempt smallint NOT NULL CHECK(attempt BETWEEN 1 AND 100),
+        phase text NOT NULL CHECK(phase IN ('opened','preview','submitted','sent','partial','failed')),
+        issue text CHECK(issue IN ('file-format','validation','request')),
+        occurred_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+        PRIMARY KEY (user_id,company_id,operation_id,kind,attempt,phase)
+      );
+      CREATE INDEX IF NOT EXISTS support_operation_steps_expiry_idx ON support_operation_steps(occurred_at);
       ALTER TABLE support_operation_attempts DROP CONSTRAINT IF EXISTS support_operation_attempts_kind_check;
       ALTER TABLE support_operation_attempts ADD CONSTRAINT support_operation_attempts_kind_check
         CHECK(kind IN ('photo','ad-schedule','bulk-price','connect-store','cost-import'));
@@ -111,6 +124,7 @@ export async function purgeExpiredSupportScreenshots(): Promise<void> {
   await pool.query("DELETE FROM support_visit_activity WHERE kind<>'first-report' AND bucket<extract(epoch FROM now()-interval '90 days')::bigint / 60");
   await pool.query("DELETE FROM support_page_speed WHERE day < current_date - 30");
   await pool.query("DELETE FROM support_operation_attempts WHERE updated_at < now()-interval '30 days'");
+  await pool.query("DELETE FROM support_operation_steps WHERE occurred_at < now()-interval '30 days'");
   await pool.query("DELETE FROM support_diagnostics WHERE created_at < now()-interval '30 days'");
   await pool.query("DELETE FROM support_signup_submissions WHERE day < current_date - 90");
 }
@@ -216,15 +230,48 @@ export async function recordSupportEvent(userId: string, event: keyof typeof sup
 }
 
 export async function recordSupportOperation(userId: string, companyId: string, operationId: string, kind: string,
-  attempt: number, outcome: string) {
+  attempt: number, outcome: string, step?: { visitId: string; phase: string; issue?: string }) {
   await pool.query(`
+    WITH updated AS (
     INSERT INTO support_operation_attempts AS previous(user_id,company_id,operation_id,kind,attempt,outcome)
     VALUES($1,$2,$3,$4,$5,$6)
     ON CONFLICT(user_id,company_id,operation_id,kind) DO UPDATE
       SET attempt=EXCLUDED.attempt,outcome=EXCLUDED.outcome,updated_at=EXCLUDED.updated_at
     WHERE previous.attempt<EXCLUDED.attempt OR
-      (previous.attempt=EXCLUDED.attempt AND previous.outcome='started' AND EXCLUDED.outcome<>'started')`,
-  [userId, companyId, operationId, kind, attempt, outcome]);
+      (previous.attempt=EXCLUDED.attempt AND previous.outcome='started' AND EXCLUDED.outcome<>'started')
+    RETURNING operation_id
+    )
+    INSERT INTO support_operation_steps(user_id,company_id,operation_id,kind,attempt,visit_id,phase,issue)
+    SELECT $1,$2,$3,$4,$5,$7::uuid,$8::text,$9::text WHERE $7::uuid IS NOT NULL
+    ON CONFLICT DO NOTHING`,
+  [userId, companyId, operationId, kind, attempt, outcome, step?.visitId ?? null, step?.phase ?? null, step?.issue ?? null]);
+}
+
+export async function loadSupportOperationVisits(kind: string) {
+  return (await pool.query(`
+    WITH affected AS (
+      SELECT user_id, company_id, operation_id, kind
+      FROM support_operation_attempts
+      WHERE kind=$1 AND updated_at>=now()-interval '7 days'
+        AND (outcome IN ('failed','partial') OR outcome='started' AND updated_at<now()-interval '15 minutes')
+      ORDER BY updated_at DESC LIMIT 250
+    ), visits AS (
+      SELECT s.user_id,s.visit_id,min(s.occurred_at) AS started,max(s.occurred_at) AS last
+      FROM affected a JOIN support_operation_steps s USING(user_id,company_id,operation_id,kind)
+      GROUP BY s.user_id,s.visit_id ORDER BY last DESC LIMIT 50
+    )
+    SELECT v.user_id AS "userId",v.visit_id AS "visitId",v.started AS "startedAt",v.last AS "lastAt",
+      (SELECT json_agg(json_build_object(
+          'attempt', step.attempt, 'phase', step.phase, 'issue', step.issue, 'operationId', step.operation_id,
+          'offset', greatest(0,floor(extract(epoch FROM step.occurred_at-v.started))::int))
+          ORDER BY step.occurred_at, step.attempt, step.phase)
+       FROM (
+         SELECT s.operation_id,s.attempt,s.phase,s.issue,s.occurred_at
+         FROM affected a JOIN support_operation_steps s USING(user_id,company_id,operation_id,kind)
+         WHERE s.user_id=v.user_id AND s.visit_id=v.visit_id
+         ORDER BY s.occurred_at DESC LIMIT 40
+       ) step) AS steps
+    FROM visits v ORDER BY v.last DESC`, [kind])).rows;
 }
 
 export async function loadSupportOperations() {

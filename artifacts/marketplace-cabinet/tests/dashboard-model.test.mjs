@@ -3,8 +3,39 @@ import assert from 'node:assert/strict';
 import { completeSum,change,calendarDays,metricCoverage,metricSum,sameMetricCohort,chartCoverage,dailyMetricSum,sameDailyMetricCohort } from '../src/lib/dashboard-model.ts';
 import {completedFinanceWindows,financePeriodAmounts,financeComparisonBaseline} from '../src/lib/finance-comparison.ts';
 import { coveredChartDates, dashboardDatePrefix, limitDashboardWindow, moscowDate, platformPeriodMetric } from '../src/lib/dashboard-model.ts';
-import { alignedFinanceResult, bankStatement, financeMarginForRange, financeMetric, shopExpenseComparison, shopRevenueAndSpend } from '../src/lib/finance-overview.ts';
+import { alignedFinanceResult, bankStatement, companyExpensePeriod, financeMarginForRange, financeMetric, shopExpenseComparison, shopRevenueAndSpend } from '../src/lib/finance-overview.ts';
+import { currencyPurchase, promotionThreshold } from '../src/lib/seller-scenarios.ts';
 import { readLocalCsv } from '../src/lib/local-csv.ts';
+
+test('company expense rows reconcile to the same period total and never allocate by marketplace', () => {
+  const data = { includeOwn: true, shops: [], current: { from: '2026-11-06', to: '2026-12-05' },
+    previous: { from: '2026-10-07', to: '2026-11-05' }, expenses: [
+      { date: '2026-12-03', amount: '4200', category: 'Сервис' },
+      { date: '2026-12-05', amount: '-200', category: 'Сервис' },
+      { date: '2026-11-05', amount: '2500', category: 'Прочее' },
+      { date: '2026-12-06', amount: '800', category: 'Прочее' },
+    ] };
+  const actual = companyExpensePeriod(data, 'current');
+  assert.equal(actual.total, 4000);
+  assert.equal(actual.rows.length, 2);
+  assert.deepEqual(actual.categories, [{ category: 'Сервис', amount: 4000 }]);
+  assert.equal(companyExpensePeriod(data, 'previous').total, 2500);
+  assert.equal(companyExpensePeriod({ ...data, includeOwn: false }, 'current'), null);
+});
+
+test('promotion estimate needs more units only when the contribution stays positive', () => {
+  assert.deepEqual(promotionThreshold(50, 1000, 850, 400, 200, 200),
+    { regular: 400, action: 250, target: 20000, required: 80, change: (80 / 50 - 1) * 100 });
+  assert.equal(promotionThreshold(50, 1000, 600, 400, 200, 200).required, null);
+  assert.equal(promotionThreshold(50, 1000, 850, 400, 200, NaN), null);
+  assert.equal(promotionThreshold(1, 600.02, 600.01, 400, 200, 200).required, 2);
+});
+
+test('foreign purchase uses RUB per currency unit and shows no breakeven when payout is unknown', () => {
+  assert.deepEqual(currencyPurchase(100, 10, 12, 100, .65), { batch: 1300, unit: 130, minimum: 200 });
+  assert.deepEqual(currencyPurchase(100, 10, 1300 / 100, 100), { batch: 1400, unit: 140, minimum: null });
+  assert.equal(currencyPurchase(100, 0, 12, 0), null);
+});
 
 test('revenue and spend compare matched days and suppress a cost delta across different coverage', () => {
   const period = (date, values) => ({ date, sales: null, returns: null, articles: [], missingCost: [], ...values });

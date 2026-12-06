@@ -23,6 +23,21 @@ type Period = 'current' | 'previous';
 const cents = (value: number) => Math.round(value * 100);
 export const sumAmounts = (values: Iterable<number>) => Array.from(values).reduce((sum, value) => sum + cents(value), 0) / 100;
 
+export function companyExpensePeriod(data: FinanceOverview | undefined, period: Period) {
+  if (!data?.includeOwn) return null;
+  const range = data[period];
+  const rows = data.expenses.filter(item => item.date >= range.from && item.date <= range.to && Number.isFinite(Number(item.amount)));
+  const categories = new Map<string, number[]>();
+  for (const row of rows) {
+    const key = row.category || 'Без категории';
+    const amounts = categories.get(key) ?? [];
+    amounts.push(Number(row.amount));
+    categories.set(key, amounts);
+  }
+  return { rows, total: sumAmounts(rows.map(row => Number(row.amount))),
+    categories: [...categories].map(([category, amounts]) => ({ category, amount: sumAmounts(amounts) })) };
+}
+
 export function alignedFinanceResult(data: FinanceOverview, own: number | null = null) {
   const dates = new Set(calendarDays(data.current.from, data.current.to));
   const matched = data.shops.flatMap(shop => shop.current.days.filter(day =>

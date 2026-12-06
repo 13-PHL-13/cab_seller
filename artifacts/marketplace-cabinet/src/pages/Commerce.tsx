@@ -4,7 +4,8 @@ import { useAiWorkspace } from "@/components/AiWorkspace";
 import { workspaceRequest as request } from "@/lib/collaboration-api";
 import { captureDashboardBlock } from "@/lib/dashboard-snapshot";
 import type { BlockContext } from "@/lib/dashboard-model";
-import { makeRuntime, type CommerceBootstrap } from "@/commerce/runtime";
+import { makeRuntime, type CommerceBootstrap, type CommerceRuntime } from "@/commerce/runtime";
+import CurrencyPurchase from "./CurrencyPurchase";
 import { initCosts } from "@/commerce/costs.js";
 import { initUnitEconomics } from "@/commerce/unit.js";
 import { commerceContext } from "@/commerce/context";
@@ -26,6 +27,7 @@ function CommercePage({ kind }: { kind: "costs" | "unit" }) {
   const [status, setStatus] = useState("Загружаем расчёты компании…"),
     [error, setError] = useState(false);
   const companyId = workspace?.activeCompanyId;
+  const [purchaseRuntime, setPurchaseRuntime] = useState<{ companyId: string; runtime: CommerceRuntime }>();
   useEffect(() => {
     if (!companyId || !root.current) return;
     let disposed = false,
@@ -172,7 +174,10 @@ function CommercePage({ kind }: { kind: "costs" | "unit" }) {
         observer.observe(element, { childList: true, subtree: true });
         decorate();
         notify("");
-        if (kind === "costs") void runtime.loadFinance();
+        if (kind === "costs") {
+          setPurchaseRuntime({ companyId, runtime });
+          void runtime.loadFinance();
+        }
       })
       .catch((e) => notify(e.message, true));
     return () => {
@@ -191,6 +196,7 @@ function CommercePage({ kind }: { kind: "costs" | "unit" }) {
         {status}
       </p>
       <div id={kind === "costs" ? "costs-view" : "unit-view"} ref={root} />
+      {kind === "costs" && purchaseRuntime?.companyId === companyId && purchaseRuntime && <CurrencyPurchase key={companyId} runtime={purchaseRuntime.runtime} />}
     </div>
   );
 }

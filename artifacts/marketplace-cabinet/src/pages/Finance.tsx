@@ -8,7 +8,7 @@ import { useSavedReport } from '@/lib/use-saved-report';
 import ReportRefreshError from '@/components/ReportRefreshError';
 import { createSellerExpense } from '@/lib/marketplace-api';
 import { calendarDays, change, money } from '@/lib/dashboard-model';
-import { alignedFinanceResult, bankStatement, financeMetric, financeWeeks, shopExpenseComparison, sumAmounts, type AmountKey, type FinanceOverview, type Range } from '@/lib/finance-overview';
+import { alignedFinanceResult, bankStatement, companyExpensePeriod, financeMetric, financeWeeks, shopExpenseComparison, sumAmounts, type AmountKey, type FinanceOverview, type Range } from '@/lib/finance-overview';
 import { readLocalCsv } from '@/lib/local-csv';
 import { useReportSpeed } from '@/lib/support-engagement';
 import './finance.css';
@@ -438,8 +438,9 @@ export default function Finance() {
     Boolean(data && !report?.error && !overviewLoading(data)));
   const revenue = data ? financeMetric(data, 'revenue') : null;
   const expenses = data ? financeMetric(data, 'expenses') : null;
-  const own = data?.includeOwn ? sumAmounts(data.expenses.filter(expense => expense.date >= data.current.from && expense.date <= data.current.to)
-    .map(expense => Number(expense.amount))) : null;
+  const companyExpenses = companyExpensePeriod(data, "current");
+  const lastCompanyExpenses = companyExpensePeriod(data, "previous");
+  const own = companyExpenses?.total ?? null;
   const result = data ? alignedFinanceResult(data, own) : null;
   const profit = result?.margin ?? null;
   const expenseGap = result?.revenue != null && result.expenses != null ? sumAmounts([result.expenses, -result.revenue]) : null;
@@ -638,12 +639,14 @@ export default function Finance() {
         {data.shops.flatMap(shop => shop.current.days.flatMap(day => day.missingCost.map((item, index) =>
           <p key={shop.id + ':' + day.date + ':' + index}>{shopName(shop)} · {item.sku} · {dateLabel(item.date)} · {Math.abs(item.quantity)} шт. без стоимости</p>)))}
         <Link className="btn btn-card-action" href="/products/minimum">Открыть себестоимость и минимальные цены →</Link>
-        {data.includeOwn && <>
-          <h3>Собственные расходы · {money(own)}</h3>
-          {data.expenses.filter(expense => expense.date >= data.current.from).map((expense, index) =>
-            <p key={index}>{dateLabel(expense.date)} · {expense.category} · {money(Number(expense.amount))}</p>)}
+        {companyExpenses ? <div id="company-expenses">
+          <h3>Собственные расходы компании · {money(own)}</h3>
+          <p className="card-sub">{windowLabel(data.current)} · прошлый период {windowLabel(data.previous)} · {money(lastCompanyExpenses?.total ?? null)}</p>
+          {companyExpenses.rows.length ? companyExpenses.rows.map((expense, index) =>
+            <p key={index}>{dateLabel(expense.date)} · {expense.category} · {money(Number(expense.amount))}
+              {expense.description && ` · ${expense.description}`}</p>) : <p className="card-sub">За этот период нет записей о собственных расходах.</p>}
           <ExpenseForm to={data.current.to} onSave={() => setRefresh(value => value + 1)} />
-        </>}
+        </div> : <p className="card-sub">Собственные расходы ведутся по компании целиком. В отдельных магазинах эта сумма не распределена.</p>}
       </>}
     </section>}
     {section === 'finance-unit' && <section className="card" id="finance-unit">

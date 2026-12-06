@@ -148,3 +148,11 @@
   .catalog-price-cards summary { padding: 10px 0; cursor: pointer; color: #246951; }
   .catalog-price-cards .btn { min-height: 44px; }
 }
+.sales-seasonal, .sales-seasonal .form-grid > *, .sales-seasonal :is(input,select) { min-width: 0; max-width: 100%; }
+.sales-seasonal .form-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); }
+.sales-seasonal caption { overflow-wrap: anywhere; }
+.season-file { width: 100%; min-height: 44px; padding: 6px; }
+.season-file::file-selector-button {
+  min-height: 30px; margin-inline-end: 8px; border: 1px solid var(--border);
+  border-radius: 6px; background: #e5f2ec; color: #194f41; padding: 4px 9px;
+}

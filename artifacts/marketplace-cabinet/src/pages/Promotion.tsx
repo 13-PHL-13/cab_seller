@@ -10,6 +10,7 @@ import CampaignEditor, { InlineCampaignField, type CampaignAction } from "./Camp
 import DashboardPage from "./Dashboard";
 import WbBidRecommendation, { campaignParameterNumber, type SavedBidRecommendation } from "./WbBidRecommendation";
 import WbCampaignPlanning from "./WbCampaignPlanning";
+import PromotionThreshold from "./PromotionThreshold";
 import WbClusterSettings from "./WbClusterSettings";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { formatMoscowDateTime } from "@/lib/format";
@@ -761,6 +762,8 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
     {canBatch && <ActionBatchPicker dialog={batchPicker} shop={shop} products={candidates} loadedAt={report?.receivedAt}
       url={basePath + "/batch-add?" + new URLSearchParams({ storeId: String(shop.id) })}
       onSaved={() => setRefreshKey(key => key + 1)} />}
+    {finance && !!products.length && <PromotionThreshold key={shop.id + ":" + actionId} shop={shop}
+      products={products} stale={!operationsReady} />}
     <dialog ref={picker} className="campaign-picker" aria-label="Добавить товары в акцию">
       <h3>Товары, подходящие для акции</h3>
       <input type="search" className="input" aria-label="Поиск товара для акции" placeholder="Название или артикул" value={query} onChange={event => setQuery(event.target.value)} />

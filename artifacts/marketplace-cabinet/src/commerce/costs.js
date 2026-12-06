@@ -279,7 +279,7 @@ export function initCosts(root,runtime){
       return true;
      } catch { return false; }
     });
-   result(saved ? 'sent' : 'failed');
+   result(saved ? 'sent' : 'failed',saved ? undefined : 'request');
    return;
   }
   if(target.id==='cost-cancel-manual-import'){manualDraft=null;manualView();return;}
@@ -340,18 +340,23 @@ export function initCosts(root,runtime){
  async function prepareFile(file, kind) {
   if(saving||!permission('editCosts'))return;
   const sequence=++uploadSequence, currentScope=scope;
+  if(kind==='upload') beginImport.observe('opened');
   inform('Проверяем файл…');
   try {
    const rows=await readTabularFile(file);
    if(sequence!==uploadSequence||tab!==kind||scope!==currentScope)return;
    if(kind==='manual'){manualDraft=validateManualImport(rows);manualImportPreview();}
-   else {draft=validateCatalogCostImport(rows,catalog());draftSource=rows;draftScope=currentScope;concurrentlyChanged.clear();importPreview();}
+   else {
+    draft=validateCatalogCostImport(rows,catalog());draftSource=rows;draftScope=currentScope;concurrentlyChanged.clear();importPreview();
+    beginImport.observe('preview');
+    if(draft.errors.length) beginImport()('failed','validation');
+   }
    const errors=(kind==='manual'?manualDraft:draft).errors;
    inform(errors.length?'Исправьте отмеченные строки и загрузите файл снова.':'Файл проверен. Проверьте значения перед сохранением.',!!errors.length);
   }catch(error){
    if(sequence!==uploadSequence||tab!==kind||scope!==currentScope)return;
    if(kind==='manual'){manualDraft=null;$('#cost-manual-import-preview').innerHTML='';}
-   else {draft=null;$('#cost-import-preview').innerHTML='';}
+   else {draft=null;$('#cost-import-preview').innerHTML='';beginImport()('failed','file-format');}
    inform(error.message,true);
   }
  }
@@ -412,7 +417,25 @@ export function initCosts(root,runtime){
  });
 
  root.costContext=()=>({section:tab==='minimum'?'Минимальные цены':tab==='manual'?'Ручной расчёт себестоимости':'Себестоимость',stores:names[tab==='minimum'?minimumMarket:scope],period:tab==='minimum'?getPreviousDashboardFinance(minimumMarket).periodLabel:'Текущие значения',reference:{kind:'costs',tab,scope:tab==='minimum'?minimumMarket:scope},data:structuredClone({scope:tab==='minimum'?minimumMarket:scope,totalRecords:tab==='minimum'?(marketRecords[minimumMarket]||[]).length:state.records.length,records:(tab==='minimum'?(marketRecords[minimumMarket]||[]):state.records).slice(0,200),manual:{rows:state.rows.slice(0,200),columns:columns(),costPools:state.costPools},finance:Object.fromEntries(Object.keys(names).filter(k=>k!=='all').map(k=>[k,getPreviousDashboardFinance(k)])),approvals:state.approvals.slice(0,200),note:'В контексте первые 200 строк; Выплаты и выручка за выбранный период; источник и полнота указаны в finance. Прибыль в процентах от себестоимости.'})});
- listen(document,'cost-source-open',e=>{const ref=e.detail;if(!ref||!['upload','manual','minimum'].includes(ref.tab))return;tab=ref.tab;if(Object.hasOwn(names,ref.scope)){if(tab==='minimum'&&ref.scope!=='all'){minimumMarket=ref.scope;openMarkets.add(ref.scope);}else scope=ref.scope;}renderContent();root.scrollIntoView({block:'start',behavior:'instant'});});
+ listen(document,'cost-source-open',e=>{
+  const ref=e.detail;
+  if(!ref||!['upload','manual','minimum'].includes(ref.tab))return;
+  tab=ref.tab;
+  if(Object.hasOwn(names,ref.scope)){
+   if(tab==='minimum'&&ref.scope!=='all'){minimumMarket=ref.scope;openMarkets.add(ref.scope);}
+   else scope=ref.scope;
+  }
+  renderContent();
+  const form=$('#cost-direct-form');
+  if(form&&permission('editCosts')&&typeof ref.sku==='string'&&Number.isFinite(ref.unitCost)&&ref.unitCost>=0&&ref.unitCost<=1e9){
+   form.elements.namedItem('identifier').value=ref.sku;
+   const amount=form.elements.namedItem('amount');
+   amount.value=ref.unitCost.toFixed(2);
+   form.scrollIntoView({block:'center',behavior:'instant'});
+   amount.focus({preventScroll:true});
+   inform('Себестоимость подставлена. Проверьте значения и сохраните при необходимости.');
+  }else root.scrollIntoView({block:'start',behavior:'instant'});
+ });
  listen(document,'dashboard-finance-updated',()=>{if(tab==='minimum')minimumView();});
  listen(document,'dashboard-finance-error',e=>inform(e.detail.message,true));
  listen(window,'focus',()=>{if(tab==='minimum')minimumView();});
