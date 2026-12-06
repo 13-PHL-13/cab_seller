@@ -42,3 +42,6 @@
 }
 
 .finance-cost-warning, .finance-cost-warning a { color:#a62620; font-weight:650; }
+.finance-ledger-search{display:flex;align-items:end;flex-wrap:wrap;gap:.5rem;margin:.65rem 0}
+.finance-ledger-search label{display:grid;gap:.25rem;min-width:0;max-width:100%}
+.finance-ledger-search input{width:100%;min-width:0}

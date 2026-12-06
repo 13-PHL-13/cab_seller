@@ -307,3 +307,18 @@ test('store finance retains expenses with missing profit inputs and signed adjus
  assert.equal(storeFinanceBars([0,-250,Infinity])[2].value,null);
  assert.ok(storeFinanceBars([null,null]).every(bar=>bar.value===null));
 });
+import { explainOrderChange } from '../src/lib/order-change.ts';
+
+test('order change reconciles and keeps identical articles in different stores separate', () => {
+  const order = (id, sku, units, amount) => ({
+    shop: { id, name: 'Test', marketplace: 'ozon' }, sku, sellerSku: sku, productId: null,
+    name: sku, units, amount,
+  });
+  const report = explainOrderChange([order(2, 'same', 7, 7)], [order(1, 'same', 12, 12), order(1, 'third', 3, 3)]);
+  assert.equal(report.total.units, -8);
+  assert.deepEqual(report.rows.map(row => row.units), [-12, 7, -3]);
+  assert.equal(report.total.cents, -800);
+  const missing = explainOrderChange([order(1, '', 2, null)], []);
+  assert.equal(missing.unlinked.units, 2);
+  assert.equal(missing.total.unknownAmounts, 1);
+});

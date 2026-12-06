@@ -2938,6 +2938,41 @@ router.get('/marketplace/finance/overview', async (req, res): Promise<void> => {
   res.json({ ...periods, shops, expenses, includeOwn });
 });
 
+router.get('/marketplace/finance/operations', requireCompanySection('finance'), async (req, res): Promise<void> => {
+  const id = storeIdFromRequest(req);
+  const date = req.query.date;
+  const query = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 120).toLocaleLowerCase('ru-RU') : '';
+  const page = Number(req.query.page ?? 1);
+  if (!id || typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isSafeInteger(page) || page < 1 || page > 200_000) {
+    res.status(400).json({ error: 'Проверьте день, магазин и страницу операций.' }); return;
+  }
+  const [connection] = (await Promise.all((['ozon', 'wildberries'] as const).map(platform =>
+    findConnections(companyIdFromRequest(req), platform, id, allowedStoreIds(req))))).flatMap(group => group ?? []);
+  if (!connection) { res.status(404).json({ error: 'Магазин недоступен.' }); return; }
+  type Source = Awaited<ReturnType<typeof getWildberriesFinanceReport | typeof getOzonFinanceReport>>;
+  const reports = await savedFinanceWindows<Source>(connection, date, date);
+  const exact = reports.filter(report => report.from === req.query.from && report.to === req.query.to);
+  const days = [...exact, ...reports.filter(report => !exact.includes(report))].map(report => {
+    const daily = report.marketplace === 'ozon' ? report.dailyDashboard : report.dashboardDaily;
+    return daily?.find(day => day.date === date && day.operations);
+  }).filter(day => day !== undefined);
+  const day = days[0];
+  if (!day?.operations) {
+    res.status(404).json({ error: 'Операции за этот день пока не сохранены.' }); return;
+  }
+  const total = day.operationsTotal ?? day.operations.length;
+  const matched = day.operations.filter(line => !query || [line.id, line.label, line.posting]
+    .some(value => value?.toLocaleLowerCase('ru-RU').includes(query)));
+  const pageSize = 50;
+  const confirmed = total === day.operations.length && day.operations.every(line => line.amount != null);
+  const ledgerCents = confirmed ? day.operations.reduce((sum, line) => sum + Math.round(line.amount! * 100), 0) : null;
+  const difference = ledgerCents !== null && day.revenue != null && day.expenses != null
+    ? (Math.round(day.revenue * 100) - Math.round(day.expenses * 100) - ledgerCents) / 100 : null;
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ date, total, available: day.operations.length, matches: matched.length, page, pageSize, difference, complete: confirmed,
+    rows: matched.slice((page - 1) * pageSize, page * pageSize) });
+});
+
 router.get('/marketplace/finance/balance', requireCompanySection('finance'), async (req, res): Promise<void> => {
   const storeId = storeIdFromRequest(req);
   if (!storeId) { res.status(400).json({ error: 'Выберите магазин для проверки выплат.' }); return; }

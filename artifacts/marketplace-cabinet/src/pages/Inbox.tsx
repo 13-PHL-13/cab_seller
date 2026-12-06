@@ -214,19 +214,24 @@ function InboxList({ tab, store, storageKey }: { tab: Tab; store: string; storag
   const savedEntry = params.get('entry');
   const [saved] = useState(() => {
     try { return JSON.parse(sessionStorage.getItem(storageKey + ':view') ?? '{}') as
-      { oldest?: boolean; mine?: boolean; review?: boolean; answered?: boolean; page?: number; scroll?: number }; }
+      { oldest?: boolean; mine?: boolean; review?: boolean; attention?: boolean; answered?: boolean; page?: number; scroll?: number }; }
     catch { return {}; }
   });
   const explicit = params.has('answered') || params.has('entry') || params.has('page') || params.has('sort');
   const [oldest, setOldest] = useState(() => explicit ? params.get('sort') === 'oldest' : !!saved.oldest);
   const [mine, setMine] = useState(!explicit && !!saved.mine);
   const [review, setReview] = useState(!explicit && !!saved.review);
+  const [attention, setAttention] = useState(params.get('queue') === 'attention' || !explicit && !!saved.attention);
+  const [targetHours, setTargetHours] = useState(() => {
+    const hours = Number(sessionStorage.getItem(storageKey + ':target-hours') ?? 24);
+    return [12,24,48,72].includes(hours) ? hours : 24;
+  });
   const [answered, setAnswered] = useState(explicit ? params.get('answered') === '1' : !!saved.answered);
   const [page, setPage] = useState(Math.min(332, Math.max(0, Math.trunc(Number(explicit ? params.get('page') : saved.page) || 0))));
   const [activeChat, setActiveChat] = useState(savedEntry && store ? store + ':' + savedEntry : '');
   const entries = useRef(new Map<string, HTMLDetailsElement>());
   const query = new URLSearchParams({ tab, answered: answered ? '1' : '0', page: String(page),
-    ...(store ? { storeId: store } : {}), ...(oldest && tab !== 'chats' ? { sort: 'oldest' } : {}) });
+    ...(store ? { storeId: store } : {}), ...((oldest || attention) && tab !== 'chats' ? { sort: 'oldest' } : {}) });
   const state = useInbox(mine ? '' : String(query));
   const area = useRef<HTMLDivElement>(null);
   const restored = useRef(false);
@@ -235,7 +240,7 @@ function InboxList({ tab, store, storageKey }: { tab: Tab; store: string; storag
     const target = scroller && getComputedStyle(scroller).overflowY === 'auto' ? scroller : window;
     const remember = () => {
       const scroll = target === window ? window.scrollY : (target as HTMLElement).scrollTop;
-      if (restored.current) sessionStorage.setItem(storageKey + ':view', JSON.stringify({ oldest, mine, review, answered, page, scroll }));
+      if (restored.current) sessionStorage.setItem(storageKey + ':view', JSON.stringify({ oldest, mine, review, attention, answered, page, scroll }));
     };
     if (!restored.current && (state?.data || mine)) {
       restored.current = true;
@@ -244,12 +249,20 @@ function InboxList({ tab, store, storageKey }: { tab: Tab; store: string; storag
     remember();
     target.addEventListener('scroll', remember, { passive: true });
     return () => target.removeEventListener('scroll', remember);
-  }, [storageKey, oldest, mine, review, answered, page, state?.data, explicit, savedEntry, saved.scroll]);
+  }, [storageKey, oldest, mine, review, attention, answered, page, state?.data, explicit, savedEntry, saved.scroll]);
+  const due = (value: string | number | null) => {
+    if (value == null || value === '') return null;
+    const created = new Date(value).getTime();
+    return Number.isFinite(created) ? created + targetHours * 3_600_000 : null;
+  };
+  const needsAttention = (item: { date: string | number | null; rating: number | null; answer?: string | null }) =>
+    !item.answer && (item.rating != null && item.rating <= 3 || (due(item.date) ?? Infinity) <= Date.now());
   const assigned = tasks.filter(task => task.assigneeUserId === workspace?.currentUserId && !['completed','archived'].includes(task.status) &&
     task.context?.reference?.startsWith('/inbox/' + tab + '?') && (!store || task.context.storeIds.includes(store)));
   const assign = (shop: Shop, entry: string, when: string) => {
     const reference = '/inbox/' + tab + '?' + new URLSearchParams({
-      store: String(shop.id), entry, page: String(page), answered: answered ? '1' : '0', ...(oldest ? { sort: 'oldest' } : {}),
+      store: String(shop.id), entry, page: String(page), answered: answered ? '1' : '0',
+      ...(oldest || attention ? { sort: 'oldest' } : {}), ...(attention ? { queue: 'attention' } : {}),
     });
     createTask({ section: tabs[tab], stores: 'ВБ · ' + shop.name, storeIds: [String(shop.id)], period: when, reference });
   };
@@ -262,21 +275,32 @@ function InboxList({ tab, store, storageKey }: { tab: Tab; store: string; storag
   }, [savedEntry, tab, store, state?.data]);
   return <div ref={area}>
     <div className="header-actions" aria-label="Очередь обращений">
-      <button className={'btn ' + (!mine && !answered ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!mine && !answered}
-        onClick={() => { setMine(false); setReview(false); setAnswered(false); setPage(0); }}>{tab === 'chats' ? 'Все чаты' : 'Нужен ответ'}</button>
+      <button className={'btn ' + (!mine && !answered && !attention ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!mine && !answered && !attention}
+        onClick={() => { setMine(false); setReview(false); setAttention(false); setAnswered(false); setPage(0); }}>{tab === 'chats' ? 'Все чаты' : 'Нужен ответ'}</button>
+      {tab !== 'chats' && <button className={'btn ' + (attention ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={attention}
+        onClick={() => { setMine(false); setReview(false); setAttention(true); setAnswered(false); setPage(0); }}>Требует внимания</button>}
       {tab !== 'chats' && <button className={'btn ' + (!mine && answered && !review ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!mine && answered && !review}
-        onClick={() => { setMine(false); setReview(false); setAnswered(true); setPage(0); }}>Обработанные</button>}
+        onClick={() => { setMine(false); setReview(false); setAttention(false); setAnswered(true); setPage(0); }}>Обработанные</button>}
       {tab !== 'chats' && <button className={'btn ' + (!mine && review ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!mine && review}
-        onClick={() => { setMine(false); setAnswered(true); setReview(true); setPage(0); }}>Ожидает подтверждения публикации</button>}
-      <button className={'btn ' + (mine ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={mine} onClick={() => { setReview(false); setMine(true); }}>
+        onClick={() => { setMine(false); setAttention(false); setAnswered(true); setReview(true); setPage(0); }}>Ожидает подтверждения публикации</button>}
+      <button className={'btn ' + (mine ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={mine} onClick={() => { setReview(false); setAttention(false); setMine(true); }}>
         Назначено мне{assigned.length > 0 && ' · ' + assigned.length}
       </button>
-      {!mine && tab !== 'chats' && <label>Порядок обращений{" "}
+      {!mine && !attention && tab !== 'chats' && <label>Порядок обращений{" "}
         <select className="select" value={oldest ? 'oldest' : 'newest'} onChange={event => { setOldest(event.target.value === 'oldest'); setPage(0); }}>
           <option value="newest">Как в выгрузке</option><option value="oldest">Дольше ждут ответа</option>
         </select>
       </label>}
     </div>
+    {attention && tab !== 'chats' && <section className="section-data-action">
+      <label>Внутренний срок ответа{' '}
+        <select className="select" value={targetHours} onChange={event=>{
+          const next=Number(event.target.value); setTargetHours(next);
+          sessionStorage.setItem(storageKey+':target-hours',String(next));
+        }}>{[12,24,48,72].map(hours=><option value={hours} key={hours}>{hours} ч.</option>)}</select>
+      </label>
+      <p className="card-sub">В выборке открытые обращения, у которых прошёл внутренний срок или оценка 3 и ниже. Срок считается от даты обращения и действует только в этой вкладке.</p>
+    </section>}
     {mine && <section className="card"><h2>Назначенные мне обращения</h2>
       {!assigned.length && <p className="card-sub">Здесь появятся поручения по обращениям, назначенные вам.</p>}
       {assigned.map(task => <div className="section-data-action" key={task.id}>
@@ -298,12 +322,14 @@ function InboxList({ tab, store, storageKey }: { tab: Tab; store: string; storag
         <p className="card-sub">Нужен ответ · {shop.unanswered} по магазину. На этой странице · {shop.items?.length ?? 0}.</p>}
       {review && shop.items && !shop.items.some(item => item.answer && !item.published) &&
         <p className="card-sub">На этой странице таких ответов нет.</p>}
+      {attention && shop.items && !shop.items.some(needsAttention) &&
+        <p className="card-sub">На этой странице нет открытых обращений по выбранным условиям.</p>}
       {(shop.items?.length === 0 || shop.chats?.length === 0) && !shop.waiting && <p className="card-sub">
         {state.error || shop.sync?.stale || shop.error ? 'В сохранённом списке на этой странице обращений нет.'
           : page > 0 ? 'На этой странице обращений нет.'
           : tab === 'chats' ? 'Переписок пока нет.' : answered ? 'Обработанных обращений пока нет.' : 'Нет обращений, которые ждут ответа.'}
       </p>}
-      {shop.items?.filter(item => !review || (item.answer && !item.published)).map((item, index, items) => <details className="inbox-entry" key={item.id}
+      {shop.items?.filter(item => (!review || (item.answer && !item.published)) && (!attention || item.id === savedEntry || needsAttention(item))).map((item, index, items) => <details className="inbox-entry" key={item.id}
         ref={element => {
           const key = shop.id + ':' + item.id;
           if (element) entries.current.set(key, element); else entries.current.delete(key);
@@ -314,6 +340,9 @@ function InboxList({ tab, store, storageKey }: { tab: Tab; store: string; storag
             <strong>{item.title || item.productTitle || 'Товар ВБ'}</strong>
             <span className="inbox-entry-meta">{[item.article, item.rating !== null ? item.rating + ' из 5' : '', date(item.date)].filter(Boolean).join(' · ')}</span>
             {item.answer && !item.published && <small>Публикация ещё не подтверждена</small>}
+            {attention && <small>{[(due(item.date) ?? Infinity) <= Date.now() && 'Внутренний срок прошёл',
+              item.rating !== null && item.rating <= 3 && 'Оценка 3 или ниже'].filter(Boolean).join(' · ')}
+              {due(item.date) && ' · Срок ' + date(due(item.date))}</small>}
             {(item.text || item.pros || item.cons) && <span className="inbox-preview">{item.text || item.pros || item.cons}</span>}
           </span>
           <ChevronDown size={18} aria-hidden="true" />
@@ -326,7 +355,7 @@ function InboxList({ tab, store, storageKey }: { tab: Tab; store: string; storag
         {item.answer && <p>Ответ магазина · {item.answer}</p>}
         {item.answer && <p className="card-sub">{item.published ? 'Публикация подтверждена ВБ' : 'ВБ пока не подтвердил публикацию'}</p>}
         {canCreate && <button type="button" className="btn btn-outline" onClick={() => assign(shop, item.id, date(item.date))}>Поручить ответ</button>}
-        {(!item.answer || item.editable) && <Reply tab={tab} shop={shop.id} id={item.id} existing={item.answer} answered={answered} page={page} oldest={oldest}
+        {(!item.answer || item.editable) && <Reply tab={tab} shop={shop.id} id={item.id} existing={item.answer} answered={answered} page={page} oldest={oldest || attention}
           next={!answered && items.slice(index + 1).some(entry => !entry.answer) ? () => {
             const next = items.slice(index + 1).find(entry => !entry.answer);
             const current = entries.current.get(shop.id + ':' + item.id);

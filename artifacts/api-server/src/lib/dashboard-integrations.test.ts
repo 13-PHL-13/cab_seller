@@ -11,7 +11,21 @@ import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { inspectOzonRealizationReport, parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
 import { campaignActivityState, campaignEarlyMinutes, campaignOrderHours, campaignOrderSources, campaignScheduleAction, campaignScheduleHours, campaignScheduleTiming, latestCampaignStatus, moscowHourSlot, ozonPlanningWindow } from './wb-campaign-planning.ts';
-import { photoCatalogCard, photoPlan, photoSize, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
+import { photoCatalogCard, photoPlan, photoSize, photoStockCoverage, stockSupportedPhotoDays, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
+
+test('stock coverage needs separate boundary observations for the same photo', () => {
+  const now = Date.parse('2026-12-05T10:00:00Z');
+  const before = { variant: 'a' as const, snapshotAt: now - 7_200_000, observedAt: now - 3_600_000, aggregate: false, quantity: 3 };
+  const after = { ...before, snapshotAt: now, observedAt: now };
+  const coverage = (observation: typeof before) => Object.values(photoStockCoverage('a', before.observedAt, now, before, observation))[0];
+  assert.equal(coverage(after)?.stock, 'available');
+  assert.equal(coverage({ ...after, quantity: 0 })?.stock, 'unknown');
+  assert.equal(coverage({ ...after, snapshotAt: before.snapshotAt })?.stock, 'unknown');
+  assert.deepEqual(photoStockCoverage('a', now - 4 * 3_600_000, now, before, after), {});
+  assert.deepEqual(stockSupportedPhotoDays({ '2026-12-05': 'a' }, {
+    '2026-12-05T07:00:00.000Z': { variant:'a', stock:'available', seconds:86_400 },
+  }), {});
+});
 
 test('publication diagnostics keep the correct article, attempt and errors', async t => {
   const cleaned = safePublicationPage('/v1/product/import/info', { result: { items: [

@@ -12,7 +12,8 @@ import { performanceHeaders } from './marketplace-promotion';
 import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat } from './ozon-photo-contract';
 import type { OzonStoreCredentials } from './ozon-performance';
 
-import { photoHash, photoPlan, photoTestDay, photoType, PHOTO_BYTES, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample, type Photo, type Variant, type FlatStat } from './wb-photo-plan';
+import { photoHash, photoPlan, photoStockCoverage, photoTestDay, photoType, PHOTO_BYTES, stockSupportedPhotoDays, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample,
+  type Photo, type Variant, type FlatStat, type PhotoCoverage, type PhotoStockObservation } from './wb-photo-plan';
 
 type PhotoRow = {
   id: string; connection_id: number; nm_id: string; sku: string; campaign_id: string | null;
@@ -21,6 +22,8 @@ type PhotoRow = {
   stop_requested: boolean; requested_photo: Photo | null; before_hash: string | null; original_hash: string | null;
   gallery: string | null; original: Buffer | null; image_a: Buffer; image_b: Buffer;
   samples: Record<string, Variant>;
+  hourly_coverage: PhotoCoverage;
+  stock_observation: PhotoStockObservation | null;
   ozon_sku: string | null;
   ozon_stats: Record<string, FlatStat>;
   ozon_import_task: string | null;
@@ -227,9 +230,11 @@ async function reportTest(connection: MarketplaceConnection, job: PhotoRow) {
       line => ozon ? line.ozonSku === job.ozon_sku || line.sku === job.sku : line.wbItemId === job.nm_id, true) : undefined;
     const complete = Boolean(stats?.complete && data?.sync.updatedAt && Date.parse(data.sync.updatedAt) >= readyAt);
     if (!complete && readyAt && Date.now() < readyAt + 3 * 86_400_000) throw new SyncDeferred(Date.now() + 30 * minute);
-    const report = summarizePhotoOrders(job.samples, new Map([...(stats?.totals ?? [])].map(([date, point]) => [date, point.units])), complete);
+    const comparable = stockSupportedPhotoDays(job.samples, job.hourly_coverage ?? {});
+    const report = summarizePhotoOrders(comparable, new Map([...(stats?.totals ?? [])].map(([date, point]) => [date, point.units])), complete);
     await pool.query("UPDATE wb_photo_tests SET state='done',report=$2,detail=$3,finished_at=COALESCE(finished_at,now()) WHERE id=$1",
-      [job.id, JSON.stringify(report), readyAt && !complete ? 'Заказы загрузились не полностью. Победитель не определён.' : null]);
+      [job.id, JSON.stringify(report), readyAt && !complete ? 'Заказы загрузились не полностью. Победитель не определён.'
+        : !report.a.dates.length ? 'Не набралось пар дней с подтверждённым наличием на обеих границах наблюдений.' : null]);
     return;
   }
   let stats: FlatStat[] = [];
@@ -289,7 +294,7 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
           FOR UPDATE
         ), confirmed AS (
           UPDATE wb_photo_tests AS test SET state=$2,variant=target,target=NULL,attempt_at=NULL,attempt_confirmed=NULL,ozon_import_task=NULL,
-            before_hash=$3,stable_since=now(),verified_at=now(),next_at=now()+$4*interval '1 minute',detail=$5,
+            before_hash=$3,stable_since=now(),verified_at=now(),stock_observation=NULL,next_at=now()+$4*interval '1 minute',detail=$5,
             finished_at=CASE WHEN $2 IN ('done','report') THEN COALESCE(finished_at,now()) ELSE finished_at END
           FROM pending WHERE test.id=pending.id
           RETURNING test.id,test.variant,test.verified_at,pending.attempt_at
@@ -314,22 +319,19 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
     const amounts = stock && platformStockAmounts(stock, connection.marketplace);
     const quantity = amounts?.get('sku:' + (job.ozon_sku ?? job.nm_id)) ?? amounts?.get('offer:' + job.sku);
     const confirmed = stock && !stock.more && !stock.sync.stale && quantity != null;
-    if ((job.variant === 'a' || job.variant === 'b') && job.verified_at && job.stable_since) {
-      const hour = 60 * minute;
-      const verified = job.verified_at.getTime();
-      const coverage: Record<string, { variant: Variant; stock: string; seconds: number }> = {};
-      if (now - verified <= 3 * hour) {
-        for (let cursor = verified; cursor < now;) {
-          const end = Math.min(now, (Math.floor(cursor / hour) + 1) * hour);
-          coverage[new Date(cursor).toISOString()] = {
-            variant: job.variant, stock: confirmed ? quantity! > 0 ? 'available' : 'empty' : 'unknown', seconds: (end - cursor) / 1000,
-          };
-          cursor = end;
-        }
+    if (job.variant === 'a' || job.variant === 'b') {
+      const snapshotAt = Date.parse(stock?.sync.updatedAt ?? '');
+      const observation: PhotoStockObservation | null = confirmed && stock && Number.isFinite(snapshotAt) && snapshotAt <= now
+        ? { observedAt:now, snapshotAt, quantity:quantity!, aggregate:stock.aggregate, variant:job.variant } : null;
+      const prior = job.stock_observation;
+      const sameSnapshot = observation && prior?.snapshotAt === observation.snapshotAt && prior.variant === observation.variant;
+      if (!sameSnapshot) {
+        const priorCheck = prior?.observedAt ?? job.verified_at?.getTime() ?? now;
+        const coverage = job.stable_since ? photoStockCoverage(job.variant, priorCheck, now, prior, observation) : {};
+        await pool.query(
+          'UPDATE wb_photo_tests SET hourly_coverage=hourly_coverage || $2::jsonb,stock_observation=$3 WHERE id=$1',
+          [job.id, JSON.stringify(coverage), observation ? JSON.stringify(observation) : null]);
       }
-      if (Object.keys(coverage).length) await pool.query(
-        'UPDATE wb_photo_tests SET hourly_coverage=hourly_coverage || $2::jsonb WHERE id=$1',
-        [job.id, JSON.stringify(coverage)]);
     }
     if (target !== 'original' && (!confirmed || !quantity)) {
       await pool.query("UPDATE wb_photo_tests SET stable_since=NULL,next_at=now()+interval '30 minutes',detail=$2 WHERE id=$1",

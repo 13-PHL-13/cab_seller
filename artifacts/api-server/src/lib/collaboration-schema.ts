@@ -11,6 +11,15 @@ export async function ensureCollaborationSchema():Promise<void>{
    ALTER TABLE company_tasks ADD COLUMN IF NOT EXISTS context jsonb;
    CREATE INDEX IF NOT EXISTS company_tasks_active_source_idx ON company_tasks(company_id,(context->>'sourceKey'))
      WHERE status NOT IN ('completed','archived') AND context ? 'sourceKey';
+   CREATE TABLE IF NOT EXISTS marketplace_event_reminders (
+     company_id uuid NOT NULL,
+     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     connection_id integer NOT NULL REFERENCES marketplace_connections(id) ON DELETE CASCADE,
+     source_key text NOT NULL,
+     due_on date NOT NULL,
+     context jsonb NOT NULL,
+     PRIMARY KEY(company_id,user_id,source_key)
+   );
    ALTER TABLE ai_conversations ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false;
    ALTER TABLE ai_conversations ADD COLUMN IF NOT EXISTS context_access jsonb;
    DO $$ BEGIN
@@ -86,6 +95,7 @@ export async function ensureCollaborationSchema():Promise<void>{
    ALTER TABLE wb_photo_tests ALTER COLUMN campaign_id DROP NOT NULL;
    ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS ozon_import_task text;
    ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS hourly_coverage jsonb NOT NULL DEFAULT '{}';
+   ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS stock_observation jsonb;
    CREATE TABLE IF NOT EXISTS ozon_campaign_schedules (
      connection_id integer NOT NULL REFERENCES marketplace_connections(id) ON DELETE CASCADE,
      campaign_id text NOT NULL,

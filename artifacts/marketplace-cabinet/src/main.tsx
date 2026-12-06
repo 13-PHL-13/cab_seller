@@ -24,6 +24,17 @@ function AuthScreen({ onAuthenticated, showOverview, initialMode = "login", veri
   const [invitationNotice, setInvitationNotice] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
   useEffect(() => {
+    if (!showOverview) return;
+    performance.mark("navigator-landing-ready");
+    const target = window.location.hash;
+    if (target === "#cabinet-auth" || target === "#cabinet-report") {
+      const section = document.getElementById(target.slice(1));
+      section?.scrollIntoView({ block: "start" });
+      (target === "#cabinet-auth" ? section?.querySelector("input") : section)?.focus({ preventScroll: true });
+      if (target === "#cabinet-report") performance.mark("navigator-demo-open");
+    }
+  }, [showOverview]);
+  useEffect(() => {
     if (window.location.pathname !== "/invitations/accept") return;
     const token = new URLSearchParams(window.location.search).get("token");
     if (!token) return;
@@ -216,14 +227,15 @@ function Root() {
   }
 
   const path = window.location.pathname;
-  const recovery = new URLSearchParams(window.location.search).get("auth") === "forgot";
+  const requestedAuth = new URLSearchParams(window.location.search).get("auth");
+  const recovery = requestedAuth === "forgot";
   const showOverview = path === "/" && !verification && !recovery;
   if (path === "/reset-password") return <ResetPasswordScreen />;
   if (showOverview && !user) return <>
     {checkError && <div className="info-banner" role="alert">{checkError}{" "}
       <button className="btn btn-outline" type="button" onClick={() => setAttempt(value => value + 1)}>Повторить проверку</button>
     </div>}
-    <AuthScreen showOverview initialMode="login" onAuthenticated={activeUser => {
+    <AuthScreen showOverview initialMode={requestedAuth === "register" ? "register" : "login"} onAuthenticated={activeUser => {
       signedIn.current = true;
       setUser(activeUser);
       setCheckError("");
@@ -245,6 +257,9 @@ function Root() {
     <App onLogout={logout} />
   </Suspense></ErrorBoundary>;
 }
+
+const fontStyles = document.querySelector<HTMLLinkElement>("#navigator-font");
+if (fontStyles) fontStyles.rel = "stylesheet";
 
 createRoot(document.getElementById("root")!, {
   onCaughtError: (error, errorInfo) => console.error(error, errorInfo.componentStack),

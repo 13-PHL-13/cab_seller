@@ -46,7 +46,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   const company = randomUUID();
   const otherCompany = randomUUID();
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRwcAAAAASUVORK5CYII=';
-  const request = (path: string, token?: string, options?: RequestInit) => fetch(origin + '/api' + (/^\/(workspace|tasks|marketplace)(?:\/|$)/.test(path) ? '' : '/support') + path, {
+  const request = (path: string, token?: string, options?: RequestInit) => fetch(origin + '/api' + (/^\/(workspace|tasks|marketplace|event-reminders)(?:[/?]|$)/.test(path) ? '' : '/support') + path, {
     ...options,
     headers: {
       Origin: origin,
@@ -91,7 +91,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
         marketplace text NOT NULL, store_name text NOT NULL, credentials_ciphertext text NOT NULL DEFAULT '',
         last_sync_at timestamptz, analytics_retry_at timestamptz, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());
       CREATE TABLE marketplace_sync_jobs (connection_id integer, kind text, state text, last_error text, next_attempt_at timestamptz,
-        result text, updated_at timestamptz);
+        result text, updated_at timestamptz, params jsonb, last_problem text, result_count integer);
       CREATE TABLE marketplace_sync_health_days (day date, connection_id integer, kind text, completed integer, incomplete integer);
       CREATE TABLE marketplace_sync_budgets (id text PRIMARY KEY, next_allowed_at timestamptz NOT NULL DEFAULT now());
     `);
@@ -137,9 +137,18 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       const source = '/tasks/source-links?' + new URLSearchParams({keys:key});
       const linked = async () => ((await (await request(source,'agent-fixture')).json()) as { links: { id: string | null }[] }).links;
       assert.equal((await linked())[0]?.id,tasks[0].id);
+      const reminder = JSON.stringify({ context: JSON.parse(body).context, dueDate: '2099-12-30' });
+      const savedReminders = async (token: string) => (await (await request('/event-reminders', token)).json()).reminders;
+      const saves = await Promise.all([1, 2].map(() => request('/event-reminders','agent-fixture',{ method: 'PUT', body: reminder })));
+      assert.deepEqual(saves.map(response => response.status), [204, 204]);
+      assert.deepEqual((await savedReminders('agent-fixture')).map((row: { dueDate: string }) => row.dueDate), ['2099-12-30']);
+      assert.deepEqual(await savedReminders('client-fixture'), []);
       await pool.query(`UPDATE company_memberships SET store_access='[]' WHERE user_id=$1 AND company_id=$2`,[agent,company]);
       assert.equal(await permitted('dashboard',store.id),false);
       assert.deepEqual(await linked(),[]);
+      assert.deepEqual(await savedReminders('agent-fixture'), []);
+      assert.equal((await request('/event-reminders','agent-fixture',{ method: 'PUT',body: reminder })).status, 403);
+      assert.equal((await request('/event-reminders?' + new URLSearchParams({ source: key }),'agent-fixture',{ method: 'DELETE' })).status, 204);
       await pool.query('DELETE FROM company_tasks WHERE id=$1',[tasks[0].id]);
       await pool.query('DELETE FROM company_memberships WHERE user_id=$1',[agent]);
       await pool.query('DELETE FROM sessions WHERE user_id=$1',[agent]);

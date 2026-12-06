@@ -86,7 +86,7 @@ export function financeOverviewDays(report: WildberriesFinanceResult | OzonFinan
   if (report.currency && !validCurrency(report.currency)) return [];
   if (report.marketplace === 'wildberries') return report.dashboardDaily?.map(day => ({
     date: day.date, sales: day.sales, returns: day.returns, revenue: day.revenue, expenses: day.expenses,
-    operations: day.operations, operationsTotal: day.operationsTotal,
+    operations: day.operations?.slice(0, 200), operationsTotal: day.operationsTotal,
     ...historicalProductCosts(day, links, history, reference), articles: wbArticles(day),
   })) ?? [];
   return report.dailyDashboard?.map(day => {
@@ -94,7 +94,7 @@ export function financeOverviewDays(report: WildberriesFinanceResult | OzonFinan
     return {
       date: day.date, sales: day.sales ?? null, returns: day.returns ?? null, revenue: day.revenue,
       expenses: day.expenses,
-      operations: day.operations, operationsTotal: day.operationsTotal,
+      operations: day.operations?.slice(0, 200), operationsTotal: day.operationsTotal,
       cost: day.revenue === 0 && day.sales === 0 && day.returns === 0 && day.accruedSales?.itemsComplete !== false ? 0 : null,
       ...(estimate?.cost != null && { estimatedCost: estimate.cost }),
       ...(estimate?.partialCost != null && { partialCost: estimate.partialCost, referenceCost: estimate.referenceCost }),

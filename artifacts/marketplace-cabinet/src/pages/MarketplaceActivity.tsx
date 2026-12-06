@@ -18,7 +18,9 @@ const commandLabels: Record<string, string> = { start: "Команда запу�
 const stateLabels: Record<string, string> = { running: "Кампания активна", paused: "Кампания на паузе",
   ended: "Кампания завершена", budget: "Кампания остановлена по бюджету", ready: "Кампания готова к запуску" };
 
-export function ScheduleWindows({ events, currentIssue }: { events: MarketplaceActivityEvent[]; currentIssue?: string | null }) {
+export function ScheduleWindows({ events, currentIssue, nextCheckAt }: {
+  events: MarketplaceActivityEvent[]; currentIssue?: string | null; nextCheckAt?: string | null;
+}) {
   const byPlan = new Map<string, MarketplaceActivityEvent>();
   for (const event of events) {
     if (event.kind !== "campaign-command" || event.source !== "schedule" || !event.plannedAt) continue;
@@ -26,24 +28,37 @@ export function ScheduleWindows({ events, currentIssue }: { events: MarketplaceA
     const previous = byPlan.get(key);
     if (!previous || event.confirmedAt && !previous.confirmedAt) byPlan.set(key, event);
   }
+  const attachedPauses = new Set<string>();
+  for (const event of byPlan.values()) {
+    if (event.value === "start" && event.plannedUntil && byPlan.has(event.plannedUntil + ":pause")) {
+      attachedPauses.add(event.plannedUntil + ":pause");
+    }
+  }
   return <details className="marketplace-activity">
     <summary>Интервалы расписания и подтверждения</summary>
     <p className="card-sub">Московское время. Подтверждение — первое чтение нового статуса с площадки. Фактическое время смены статуса может быть раньше.</p>
     {currentIssue && <p role="status">{currentIssue}</p>}
+    {nextCheckAt && <p>Следующая проверка · {time.format(new Date(nextCheckAt))} МСК</p>}
     {!byPlan.size && <p>Новые записи появятся после запуска или пропуска окна по расписанию.</p>}
-    <ol>{Array.from(byPlan.values()).slice(0, 20).map(event => {
+    <ol>{Array.from(byPlan.entries()).filter(([key]) => !attachedPauses.has(key)).slice(0, 20).map(([key,event]) => {
       const planned = Date.parse(event.plannedAt!);
       const confirmed = event.confirmedAt ? Date.parse(event.confirmedAt) : null;
       const delay = confirmed === null ? null : Math.max(0, Math.round((confirmed - planned) / 60_000));
       const label = event.missed ? "Окно пропущено" : confirmed !== null
         ? delay ? `Статус подтверждён через ${delay} мин.` : "Статус подтверждён вовремя"
         : event.accepted ? "Команда принята, ждём статус" : "Площадка не подтвердила приём команды";
-      return <li key={event.plannedAt + ":" + event.value}><div>
+      const pause = event.value === "start" && event.plannedUntil ? byPlan.get(event.plannedUntil + ":pause") : undefined;
+      return <li key={key}><div>
         <strong>{commandLabels[event.value]} · {label}</strong>
         <p>План · {time.format(planned)}{event.plannedUntil && " — " + time.format(new Date(event.plannedUntil))}</p>
         {!event.missed && <p>Отправка · {time.format(new Date(event.at))}</p>}
         {confirmed !== null && <p>Первое подтверждение · {time.format(confirmed)}</p>}
         {event.missed && <p>{event.reason || "Интервал закончился до подтверждённого запуска."}</p>}
+        {pause && <p>Пауза · отправка {time.format(new Date(pause.at))} · {pause.confirmedAt
+          ? "подтверждена " + time.format(new Date(pause.confirmedAt))
+          : pause.accepted ? "принята, ждём статус" : "приём команды пока не подтверждён"}</p>}
+        {!event.missed && confirmed === null && event === byPlan.values().next().value && currentIssue &&
+          <p className="card-sub">Состояние последней попытки · {currentIssue}</p>}
       </div></li>;
     })}</ol>
   </details>;

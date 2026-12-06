@@ -177,9 +177,16 @@ export async function loadCampaignDetails(platform: 'ozon' | 'wildberries', cred
   }
   const headers = await performanceHeaders(credentials);
   const root = 'https://api-performance.ozon.ru/api/client/campaign/' + campaignId;
+  const readDetails = async (response: Response) => {
+    try { return record(await response.json()); }
+    catch (error) {
+      if (error instanceof SyntaxError) throw new Error('Ozon: неожиданный формат ответа по кампании.');
+      throw error;
+    }
+  };
   if (mode !== 'products') {
     const response = await request(root + '/objects', headers, 'Проверьте доступ Performance API и тип кампании.');
-    const data = record(await response.json());
+    const data = await readDetails(response);
     if (!Array.isArray(data.list)) throw new Error('Ozon: ответ по объектам кампании не содержит список. Проверьте тип кампании и доступ Performance API.');
     return { items: list(data.list).map(row => text(row.id)).filter(Boolean).map(id => ({ id, settings: [] })) };
   }
@@ -187,7 +194,7 @@ export async function loadCampaignDetails(platform: 'ozon' | 'wildberries', cred
   for (let page = 1; page <= 60; page++) {
     const response = await request(root + '/v2/products?' + new URLSearchParams({ page: String(page), pageSize: '100' }), headers,
       'Проверьте доступ Performance API и тип кампании.');
-    const data = record(await response.json());
+    const data = await readDetails(response);
     if (!Array.isArray(data.products)) throw new Error('Ozon: ответ по товарам кампании получен в неизвестном формате.');
     for (const item of ozonCampaignItems(data.products, strategy)) items.set(item.id, item);
     if (data.products.length < 100) return { items: [...items.values()] };

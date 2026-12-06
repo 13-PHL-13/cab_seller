@@ -6,7 +6,7 @@ export const marketplaceSyncTime = (time: number | string) => {
   return Number.isFinite(date.getTime()) ? moscowTime.format(date) + ' МСК' : '—';
 };
 
-export type SyncProblem = 'subscription' | 'credential' | 'permission' | 'rate-limit' | 'transport' | 'provider';
+export type SyncProblem = 'subscription' | 'credential' | 'permission' | 'rate-limit' | 'transport' | 'provider' | 'response-shape';
 
 export function savedSyncProblem(message: string | null | undefined): SyncProblem | null {
   if (!message) return null;
@@ -15,6 +15,7 @@ export function savedSyncProblem(message: string | null | undefined): SyncProble
   if (/HTTP 403|недостаточно прав/i.test(message)) return 'permission';
   if (/HTTP 429|интервал запросов|лимит запросов/i.test(message)) return 'rate-limit';
   if (/тайм-?аут|сетев|DNS|TLS|TCP/i.test(message)) return 'transport';
+  if (/неожиданн[ыо]й? формат ответа|ответ.*неизвестном формате|ответ.*не содержит список/i.test(message)) return 'response-shape';
   return 'provider';
 }
 

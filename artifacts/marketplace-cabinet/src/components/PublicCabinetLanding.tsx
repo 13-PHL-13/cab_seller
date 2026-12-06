@@ -90,7 +90,10 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
               }}>
                 Создать аккаунт <ArrowRight size={18} aria-hidden="true" />
               </button>
-              <a href="#cabinet-report" onClick={() => reportRef.current?.focus({ preventScroll: true })}>Посмотреть пример отчёта</a>
+              <a href="#cabinet-report" onClick={() => {
+                performance.mark("navigator-demo-open");
+                reportRef.current?.focus({ preventScroll: true });
+              }}>Посмотреть пример отчёта</a>
               <a href="#cabinet-features">Посмотреть возможности</a>
             </div>
             <section className="landing-report-example" id="cabinet-report" ref={reportRef} tabIndex={-1} aria-labelledby="landing-report-title">

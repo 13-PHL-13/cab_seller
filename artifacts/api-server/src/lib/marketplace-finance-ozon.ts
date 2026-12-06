@@ -411,13 +411,15 @@ export function ozonDailyDashboard(rows:unknown[],from:string,to:string,types?:R
     const summary = ozonDashboardFinance(dailyRows);
     return { date, ...summary, ...(summary.revenue === null ? { sales: null, returns: null } : realizedParts(dailyRows)),
       operationsTotal: dailyRows.length,
-      operations: dailyRows.slice(0, 200).map(raw => {
+      operations: dailyRows.map(raw => {
         const row = asRecord(raw);
         const rawId = row.accrual_id ?? row.operation_id ?? row.id;
         const id = typeof rawId === 'string' ? rawId : typeof rawId === 'number' && Number.isSafeInteger(rawId) ? String(rawId) : null;
         const posting = asRecord(row.posting).posting_number ?? row.posting_number;
-        return { id, label: String(row.accrued_category ?? 'Начисление Ozon'), amount: amount(asRecord(row.total_amount).amount),
-          ...(typeof posting === 'string' && { posting }) };
+        const payoutDate = typeof row.payout_date === 'string' ? row.payout_date.slice(0, 10) : '';
+        return { id, label: String(types?.get(Number(row.accrual_type_id))?.name ?? row.accrued_category ?? 'Начисление Ozon'),
+          amount: amount(asRecord(row.total_amount).amount), ...(typeof posting === 'string' && { posting }),
+          ...(/^\d{4}-\d{2}-\d{2}$/.test(payoutDate) && { payoutDate }) };
       }),
       ...(summary.revenue !== null ? { accruedSales: ozonAccruedSales(dailyRows, date) } : {}),
       ...(types && {expenseBreakdown: ozonExpenseBreakdown(dailyRows,types)}) };

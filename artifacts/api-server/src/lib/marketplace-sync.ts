@@ -114,7 +114,7 @@ export async function datasetStatuses(connections: Pick<MarketplaceConnection, '
     accessed_at AS "lastRequestedAt",
     CASE WHEN last_error IS NOT NULL THEN last_problem END AS problem,
     marketplace_sync_jobs.revision = active.revision AS "currentConfiguration",
-    result IS NOT NULL AS "hasSavedResult",partial_result IS NOT NULL AS "hasPartialProgress"
+    result IS NOT NULL AS "hasSavedResult",partial_result IS NOT NULL AS "hasPartialProgress",result_count AS "resultCount"
     FROM marketplace_sync_jobs JOIN jsonb_to_recordset($1::jsonb) AS active(id integer,revision text)
       ON active.id=connection_id
     WHERE accessed_at>now()-interval '1 day'
@@ -547,6 +547,7 @@ export async function ensureMarketplaceSyncSchema(): Promise<void> {
     );
   `);
   await pool.query('ALTER TABLE marketplace_sync_jobs ADD COLUMN IF NOT EXISTS last_problem text');
+  await pool.query('ALTER TABLE marketplace_sync_jobs ADD COLUMN IF NOT EXISTS result_count integer');
   await pool.query("DELETE FROM marketplace_sync_health_days WHERE day < (now() AT TIME ZONE 'Europe/Moscow')::date - 30");
   await pool.query('ALTER TABLE marketplace_sync_budgets ADD COLUMN IF NOT EXISTS request_day text; ALTER TABLE marketplace_sync_budgets ADD COLUMN IF NOT EXISTS request_count integer NOT NULL DEFAULT 0');
   // Upgrade old generic Ozon parser failures once; safe HTTP errors below get
@@ -940,10 +941,15 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
       const ttl = job.kind === 'finance' && connection.marketplace === 'wildberries' ? 24 * 3600_000 : datasetTtl(job.kind, job.params);
       const attention = job.kind === 'attention' ? (value as { groups?: { kind: string; error?: string }[] }).groups ?? [] : [];
       const warning = attention.filter(group => group.error).map(group => (group.kind === 'returns' ? 'Возвраты' : 'Отмены') + ': ' + group.error).join(' · ') || null;
+      const resultCount = job.kind === 'campaign-details' && Array.isArray((value as { items?: unknown[] }).items)
+        ? (value as { items: unknown[] }).items.length : job.kind === 'inventory' &&
+            ['ozon-pvz-returns','wb-pvz-returns'].includes(job.params.inventorySource ?? '') &&
+            Array.isArray((value as { rows?: unknown[] }).rows) && !(value as { more?: boolean }).more
+          ? (value as { rows: unknown[] }).rows.length : null;
       await pool.query(`
         WITH written AS (
           UPDATE marketplace_sync_jobs SET result=$3,partial_result=NULL,state='ready',updated_at=$5,next_attempt_at=$4,
-            lease_until=NULL,lease_token=NULL,failures=0,last_error=$6,last_problem=NULL
+            lease_until=NULL,lease_token=NULL,failures=0,last_error=$6,last_problem=NULL,result_count=$7
           WHERE id=$1 AND lease_token=$2 RETURNING connection_id,kind
         )
         INSERT INTO marketplace_sync_health_days AS health(day,connection_id,kind,completed,incomplete)
@@ -951,7 +957,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
           ($6::text IS NULL)::int,($6::text IS NOT NULL)::int FROM written
         ON CONFLICT (day,connection_id,kind) DO UPDATE SET
           completed=health.completed+excluded.completed, incomplete=health.incomplete+excluded.incomplete`,
-      [job.id, token, serialized, new Date(Math.max(Date.now()+5000, sourceAt.getTime()+ttl)), sourceAt, warning]);
+      [job.id, token, serialized, new Date(Math.max(Date.now()+5000, sourceAt.getTime()+ttl)), sourceAt, warning, resultCount]);
       await pool.query('UPDATE marketplace_connections SET last_sync_at=GREATEST(last_sync_at,$2) WHERE id=$1', [connection.id,sourceAt]);
     }
   } catch (error) {
@@ -966,7 +972,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
       : context.deferredUntil.length ? Math.min(...context.deferredUntil) : now + (failures > 8 ? 24 : 1) * 3600_000;
     const pending = context.deferredErrors?.at(-1) ?? (error instanceof SyncDeferred ? error : undefined);
     const problem = subscription ? error.problem : deferred ? pending?.problem ?? 'rate-limit'
-      : error instanceof SyncRejected ? error.problem : 'provider';
+      : error instanceof SyncRejected ? error.problem : error instanceof Error ? savedSyncProblem(error.message) ?? 'provider' : 'provider';
     await pool.query(`
       WITH written AS (
         UPDATE marketplace_sync_jobs SET state=$3,next_attempt_at=$4,lease_until=NULL,lease_token=NULL,failures=$5,last_error=$6,last_problem=$8
