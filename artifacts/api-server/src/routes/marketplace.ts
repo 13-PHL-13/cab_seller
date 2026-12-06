@@ -1,4 +1,5 @@
 import { SyncDeferred, SyncRejected, marketplaceSyncTime, mergeSyncStatuses, savedSyncProblem } from '../lib/sync-context';
+import { auditSignalHistory } from '../lib/audit-signal-history';
 import { ozonOrdersToday, sharedSalesOrders, sharedPlatformStock, sharedDataset, sharedPromotion, sharedSnapshot, sharedWbCampaignOrders, savedFinanceWindows, savedWbCampaignBidRecommendations, datasetStatuses, reserveMarketplaceRequest, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, queueWbClusterRefresh, type CampaignOrders, type SyncStatus } from '../lib/marketplace-sync';
 import { getOzonFinanceReport, getOzonMarketplaceBuyoutCsv, ozonBuyoutReportUrl } from "../lib/marketplace-finance-ozon";
 import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
@@ -1333,6 +1334,20 @@ router.get('/marketplace/integrations/status', async (req, res): Promise<void> =
   });
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ datasets });
+});
+
+router.get('/marketplace/integrations/audit-signal-history', async (req, res): Promise<void> => {
+  if (!['owner', 'admin'].includes(req.companyRole ?? '')) { res.sendStatus(403); return; }
+  const storeId = storeIdFromRequest(req);
+  if (!storeId) { res.status(400).json({ error: 'Выберите подключённый магазин.' }); return; }
+  const company = companyIdFromRequest(req);
+  const allowed = allowedStoreIds(req);
+  const stores = await Promise.all((['ozon', 'wildberries'] as const).map(platform =>
+    findConnections(company, platform, storeId, allowed)));
+  const connection = stores.flatMap(result => result ?? [])[0];
+  if (!connection) { res.sendStatus(404); return; }
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json(await auditSignalHistory(connection));
 });
 
 router.post('/marketplace/quality/dimensions', async (req, res): Promise<void> => {

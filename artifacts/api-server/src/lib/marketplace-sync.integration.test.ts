@@ -67,6 +67,29 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     finance: async () => ({ value: 1 }), catalog: async () => [], buyouts:async()=>({daily:new Map()}),subscription:async()=>({type:"UNKNOWN",isPremium:null,advancedAnalytics:null,label:"Unknown",checkedAt:null}),
   };
   try {
+    await t.test('historical audit only counts matching observations for the active store and issues aggregate results', async () => {
+      const { auditSignalHistory } = await import('./audit-signal-history.ts');
+      const revision = createHash('sha256').update(ciphertext).digest('hex');
+      const observedAt = '2026-12-04T21:15:00Z';
+      const add = (id: string, kind: string, params: object, result: object, updatedAt: string, sourceRevision = revision) =>
+        pool.query(`INSERT INTO marketplace_sync_jobs(id,connection_id,revision,kind,params,result,updated_at,state)
+          VALUES($1,$2,$3,$4,$5,$6,$7,'ready')`,
+        [id, connection.id, sourceRevision, kind, JSON.stringify(params), packSyncResult(result), updatedAt]);
+      await add('audit-stock', 'inventory', { inventorySource: 'wb-stock-summary', to: '2026-12-03' },
+        { rows: [{ article: '101', available: 0 }, { article: '102', available: 5 }, { article: '103', available: null }] }, observedAt);
+      await add('audit-current-campaign', 'promotion', {}, {
+        campaigns: [{ status: '9', observedAt, items: [{ id: '101' }, { id: '103' }] },
+          { status: '9', observedAt: '2026-12-04T20:59:00Z', items: [{ id: '102' }] }],
+      }, observedAt);
+      await add('audit-former-revision', 'supply-detail', {}, { rows: [] }, observedAt, 'old-key');
+      await add('audit-current-day', 'orders', {}, {}, '2026-12-05T21:00:00Z');
+      const summary = await auditSignalHistory(connection, new Date('2026-12-06T00:00:00Z'));
+      assert.deepEqual(summary, { marketplace: 'wildberries', from: '2026-11-22', before: '2026-12-06',
+        savedDaysBySource: { 'wb-stock-summary': 1, promotion: 1 },
+        daysWithKnownStock: 1, daysWithKnownActiveCampaignProducts: 1, wbSameDayProductMatches: 1, wbSameDayZeroStockMatches: 1 });
+      assert.doesNotMatch(JSON.stringify(summary), /101|102|103|old-key/);
+      await pool.query("DELETE FROM marketplace_sync_jobs WHERE id LIKE 'audit-%'");
+    });
     await t.test('WB campaign orders reuse only confirmed closed days while the new window is pending', async () => {
       const window = { from: '2026-11-10', to: '2026-11-17' };
       const old = { from: '2026-11-09', to: '2026-11-15', sourceVersion: 2 };
