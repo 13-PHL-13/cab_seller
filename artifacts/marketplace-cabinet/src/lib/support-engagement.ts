@@ -6,30 +6,62 @@ export function trackSupportAction(event: 'photo-ready' | 'photo-queued' | 'sche
 }
 
 type OperationOutcome = 'sent' | 'partial' | 'failed';
+type OperationError = 'file-format' | 'validation' | 'request';
+type OperationPhase = 'opened' | 'preview' | 'submitted' | OperationOutcome;
 
 type OperationKind = 'photo' | 'ad-schedule' | 'bulk-price' | 'connect-store' | 'cost-import';
-type OperationAttempt = { operationId: string; attempt: number };
+type OperationAttempt = { operationId: string; attempt: number; visitId: string; submitted: boolean; observed: Set<OperationPhase> };
+let cachedVisit: { id: string; seen: number } | undefined;
+function operationVisit() {
+  const now = Date.now();
+  const recent = (visit: typeof cachedVisit) => visit && typeof visit.id === "string" && now - visit.seen >= 0 && now - visit.seen < 30 * 60_000;
+  const key = "navigator-operation-visit";
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? "null") ?? undefined;
+    if (recent(saved)) cachedVisit = saved;
+  } catch { /* Browser storage may be unavailable. */ }
+  const id = recent(cachedVisit) ? cachedVisit!.id : crypto.randomUUID();
+  cachedVisit = { id, seen: now };
+  try { localStorage.setItem(key, JSON.stringify(cachedVisit)); } catch { /* Keep a visit within this tab. */ }
+  return id;
+}
+
 export function createSupportOperation(kind: OperationKind, retry: { current: OperationAttempt | undefined } = { current: undefined }) {
-  return () => {
-    if (!globalThis.crypto?.randomUUID) return () => undefined;
+  function record(target: OperationAttempt, phase: OperationPhase, issue?: OperationError) {
+    if (target.observed.has(phase)) return;
+    target.observed.add(phase);
+    const outcome = phase === "opened" || phase === "preview" || phase === "submitted" ? "started" : phase;
+    void supportRequest('/operation', { method: 'POST', keepalive: true, body: JSON.stringify({
+      operationId: target.operationId, attempt: target.attempt, visitId: target.visitId, kind, outcome, phase, issue,
+    }) }).catch(() => undefined);
+  }
+  function targetFor(nextSubmission: boolean) {
+    if (!globalThis.crypto?.randomUUID) return;
+    const visitId = operationVisit();
     const previous = retry.current;
-    const target = previous && previous.attempt < 100
-      ? { ...previous, attempt: previous.attempt + 1 }
-      : { operationId: crypto.randomUUID(), attempt: 1 };
-    retry.current = target;
-    const record = (outcome: 'started' | OperationOutcome) => {
-      void supportRequest('/operation', { method: 'POST', keepalive: true,
-        body: JSON.stringify({ ...target, kind, outcome }) }).catch(() => undefined);
-    };
-    let finished = false;
-    record('started');
-    return (outcome: OperationOutcome) => {
-      if (finished) return;
-      finished = true;
-      if (outcome === 'sent' && retry.current === target) retry.current = undefined;
-      record(outcome);
+    if (previous?.visitId === visitId && previous.attempt < 100) {
+      if (!previous.submitted) return previous;
+      if (!nextSubmission) return previous;
+      return retry.current = { ...previous, attempt: previous.attempt + 1, submitted: false, observed: new Set() };
+    }
+    return retry.current = { operationId: crypto.randomUUID(), attempt: 1, visitId, submitted: false, observed: new Set() };
+  };
+  const begin = () => {
+    const target = targetFor(true);
+    if (!target) return () => undefined;
+    target.submitted = true;
+    record(target, "submitted");
+    return (outcome: OperationOutcome, issue?: OperationError) => {
+      if (target.observed.has("sent") || target.observed.has("failed") || target.observed.has("partial")) return;
+      if (outcome === "sent" && retry.current === target) retry.current = undefined;
+      record(target, outcome, issue);
     };
   };
+  begin.observe = (phase: "opened" | "preview") => {
+    const target = targetFor(false);
+    if (target) record(target, phase);
+  };
+  return begin;
 }
 
 export function useSupportOperation(kind: OperationKind) {

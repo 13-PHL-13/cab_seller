@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { ArrowRight, BarChart3, Boxes, CalendarClock, Image, MessagesSquare, Users } from "lucide-react";
 import { BrandLogo } from "@/components/Logo";
 import { formatMoney } from "@/lib/format";
@@ -67,6 +67,7 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
   const example = exampleReports[platform];
   const expenses = example.commission + example.delivery + example.advertising;
   const result = example.revenue - expenses - example.cost;
+  const reportRef = useRef<HTMLElement>(null);
   return (
     <main className="cabinet-landing">
       <header className="landing-wrap landing-nav">
@@ -80,8 +81,8 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
       <div className="landing-wrap">
         <section className="cabinet-landing-hero" aria-labelledby="landing-hero-title">
           <div className="landing-hero-copy">
-            <h1 id="landing-hero-title">Продажи, расходы и остатки в одном кабинете</h1>
-            <p>Для магазинов Ozon и Wildberries. Сравнивайте результаты магазинов, проверяйте остатки и управляйте рекламой по расписанию.</p>
+            <h1 id="landing-hero-title">Продажи Ozon и ВБ в одном кабинете</h1>
+            <p>Проверьте, что осталось после расходов, следите за запасами и управляйте рекламой по расписанию.</p>
             <div className="landing-hero-actions">
               <button type="button" aria-controls="cabinet-auth" disabled={authBusy} onClick={() => {
                 localStorage.setItem("navigator-first-marketplace", platform);
@@ -89,12 +90,14 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
               }}>
                 Создать аккаунт <ArrowRight size={18} aria-hidden="true" />
               </button>
-              <a href="#cabinet-report">Посмотреть пример отчёта</a>
+              <a href="#cabinet-report" onClick={() => reportRef.current?.focus({ preventScroll: true })}>Посмотреть пример отчёта</a>
               <a href="#cabinet-features">Посмотреть возможности</a>
             </div>
-            <p className="landing-availability">После регистрации понадобится API-ключ магазина. Первый отчёт появится, когда площадка передаст данные.</p>
-            <section className="landing-report-example" id="cabinet-report" aria-labelledby="landing-report-title">
+            <section className="landing-report-example" id="cabinet-report" ref={reportRef} tabIndex={-1} aria-labelledby="landing-report-title">
               <h2 id="landing-report-title">Финансовая сводка на учебных данных</h2>
+              <p className="landing-report-result" aria-live="polite" data-negative={result < 0}>
+                <strong>Результат · {formatMoney(result)}</strong>{result < 0 && " · расходы выше выручки"}
+              </p>
               <div className="landing-schedule-controls" role="group" aria-label="Площадка учебного отчёта">
                 {(Object.keys(exampleReports) as Array<keyof typeof exampleReports>).map(item =>
                   <button type="button" key={item} aria-pressed={item === platform} onClick={() => {
@@ -106,7 +109,6 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
                 <div><dt>Выручка</dt><dd>{formatMoney(example.revenue)}</dd></div>
                 <div><dt>Расходы с себестоимостью</dt><dd>{formatMoney(expenses + example.cost)}</dd></div>
               </dl>
-              <p aria-live="polite"><strong>Результат · {formatMoney(result)}</strong>{result < 0 && " · расходы выше выручки"}</p>
               <details>
                 <summary>Открыть расходы</summary>
                 <dl className="landing-schedule-summary">
@@ -118,6 +120,7 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
                 <p>В кабинете выручка и доступные начисления берутся из данных подключённого магазина. Себестоимость добавляет продавец.</p>
               </details>
             </section>
+            <p className="landing-availability">После регистрации понадобится API-ключ магазина. Первый отчёт появится, когда площадка передаст данные.</p>
           </div>
           <SchedulePreview />
         </section>

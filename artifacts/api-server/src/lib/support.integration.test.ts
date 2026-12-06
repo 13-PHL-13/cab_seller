@@ -173,6 +173,29 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       accountsStarted: 1, accountsCompleted: 1, accountsWithIssues: 0 }]);
     assert.deepEqual([health.sources[0].saved, health.sources[0].completed, health.sources[0].incomplete], [1, 3, 1]);
     assert.deepEqual(health.speed, [{ section: 'products', averageMs: 2000, samples: 2, slow: 1, buckets: [1, 1, 0, 0, 0] }]);
+    await t.test('owners can inspect minimal deduplicated operation steps associated with a visit', async () => {
+      const operationId = randomUUID();
+      const visitId = randomUUID();
+      const phase = (phase: string, outcome: string, issue?: string) => request('/operation', 'client-fixture', {
+        method: 'POST', body: JSON.stringify({ operationId, visitId, kind: 'cost-import', attempt: 1, phase, outcome, issue,
+          arbitraryText: 'this must not be persisted' }),
+      });
+      assert.equal((await phase('opened', 'started')).status, 204);
+      assert.equal((await phase('preview', 'started')).status, 204);
+      assert.equal((await phase('preview', 'started')).status, 204);
+      assert.equal((await phase('failed', 'failed', 'arbitrary')).status, 400);
+      assert.equal((await phase('failed', 'failed', 'validation')).status, 204);
+      const visitPath = '/users/health/operation-visits?kind=cost-import';
+      assert.equal((await request(visitPath, 'client-fixture')).status, 403);
+      const result = await request(visitPath, 'operator-fixture');
+      assert.equal(result.status, 200);
+      const { visits } = await result.json() as { visits: { userId: string; visitId: string; steps: Array<Record<string, unknown>> }[] };
+      assert.equal(visits.length, 1);
+      assert.equal(visits[0].userId, reporter);
+      assert.equal(visits[0].visitId, visitId);
+      assert.deepEqual(visits[0].steps.map(step => [step.phase, step.issue]), [['opened', null], ['preview', null], ['failed', 'validation']]);
+      assert.ok(visits[0].steps.every(step => Object.keys(step).sort().join(",") === "attempt,issue,offset,operationId,phase"));
+    });
     const speed = (stage: string) => request('/page-speed', 'client-fixture', {
       method: 'POST', body: JSON.stringify({ section: 'finance', stage, milliseconds: 61_000 }),
     });

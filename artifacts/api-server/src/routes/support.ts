@@ -4,12 +4,13 @@ import { json, Router, type IRouter, type Request } from 'express';
 import { requireUser } from '../middlewares/requireUser';
 import { isSupportId, isSupportOperator, readSupportScreenshot, SUPPORT_SCREENSHOT_HOURS } from '../lib/support-policy';
 import { engagementSections, listSignupSubmissions, loadSupportActivation, loadSupportActivity, loadSupportEngagement, loadSupportVisits, recordPageSpeed, recordSupportActivity,
-  loadSupportOperations, recordSupportEngagement, recordSupportEvent, recordSupportOperation, supportActivityTimezone, supportEventSections } from '../lib/support-store';
+  loadSupportOperations, loadSupportOperationVisits, recordSupportEngagement, recordSupportEvent, recordSupportOperation, supportActivityTimezone, supportEventSections } from '../lib/support-store';
 import { requireSameOrigin } from './auth';
 
 const router: IRouter = Router();
 const operator = (req: Request) => isSupportOperator(req.userId, process.env.SUPPORT_OPERATOR_USER_IDS);
 const pageSize = 25;
+const operationKinds = ['photo', 'ad-schedule', 'bulk-price', 'connect-store', 'cost-import'];
 
 router.use('/support', requireUser, (_req, res, next) => {
   res.set('Cache-Control', 'private, no-store');
@@ -85,14 +86,19 @@ router.post('/support/page-speed', requireSameOrigin, json({ limit: '1kb' }), as
 });
 
 router.post('/support/operation', requireSameOrigin, json({ limit: '1kb' }), async (req, res) => {
-  const { operationId, kind, attempt, outcome } = req.body ?? {};
+  const { operationId, kind, attempt, outcome, visitId, phase, issue } = req.body ?? {};
+  const stepOutcome = phase === 'opened' || phase === 'preview' || phase === 'submitted' ? 'started' : phase;
+  const hasStep = visitId !== undefined || phase !== undefined || issue !== undefined;
   if (!req.companyId || typeof operationId !== 'string' || !isSupportId(operationId) ||
-    !['photo', 'ad-schedule', 'bulk-price', 'connect-store', 'cost-import'].includes(kind) ||
+    !operationKinds.includes(kind) ||
     !Number.isInteger(attempt) || attempt < 1 || attempt > 100 ||
-    !['started', 'sent', 'partial', 'failed'].includes(outcome)) {
+    !['started', 'sent', 'partial', 'failed'].includes(outcome) ||
+    (hasStep && (typeof visitId !== 'string' || !isSupportId(visitId) ||
+      !['opened', 'preview', 'submitted', 'sent', 'partial', 'failed'].includes(phase) || stepOutcome !== outcome ||
+      (issue !== undefined && (phase !== 'failed' || !['file-format', 'validation', 'request'].includes(issue)))))) {
     res.sendStatus(400); return;
   }
-  await recordSupportOperation(req.userId!, req.companyId, operationId, kind, attempt, outcome);
+  await recordSupportOperation(req.userId!, req.companyId, operationId, kind, attempt, outcome, hasStep ? { visitId, phase, issue } : undefined);
   res.sendStatus(204);
 });
 
@@ -201,6 +207,12 @@ router.get('/support/users/health', async (_req, res) => {
     loadSupportOperations(),
   ]);
   res.json({ queue: queue.rows[0], sources: sources.rows, speed: speed.rows, operations, checkedAt: new Date().toISOString() });
+});
+
+router.get('/support/users/health/operation-visits', async (req, res) => {
+  const kind = req.query.kind;
+  if (typeof kind !== 'string' || !operationKinds.includes(kind)) { res.sendStatus(400); return; }
+  res.json({ visits: await loadSupportOperationVisits(kind) });
 });
 
 router.get('/support/users', async (req, res) => {

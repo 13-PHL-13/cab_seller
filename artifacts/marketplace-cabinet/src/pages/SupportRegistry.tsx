@@ -1,5 +1,5 @@
 import SortableTable from "@/components/SortableTable";
-import { Fragment, useEffect, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'wouter';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import DashboardChart, { Change } from '@/components/DashboardChart';
@@ -353,6 +353,48 @@ const operationNames: Record<string, string> = {
   'connect-store': 'Подключение магазина', 'cost-import': 'Сохранение импорта себестоимости',
 };
 
+type OperationVisit = { userId: string; visitId: string; startedAt: string; lastAt: string;
+  steps: { attempt: number; phase: string; issue: string | null; operationId: string; offset: number }[] };
+const operationPhases: Record<string, string> = {
+  opened: "Открыл действие", preview: "Посмотрел предпросмотр", submitted: "Начал отправку",
+  sent: "Принято сервисом", partial: "Принято частично", failed: "Подтверждена ошибка",
+};
+const operationIssues: Record<string, string> = {
+  "file-format": "Файл не удалось прочитать", validation: "Есть ошибки в данных", request: "Не удалось завершить запрос",
+};
+
+function OperationVisits({ kind, onClose }: { kind: string; onClose: () => void }) {
+  const [visits, setVisits] = useState<OperationVisit[]>();
+  const [error, setError] = useState("");
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    heading.current?.focus();
+    void supportRequest<{ visits: OperationVisit[] }>("/users/health/operation-visits?" + new URLSearchParams({ kind }),
+      { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) { setVisits(result.visits); setError(""); }
+    }).catch(reason => { if (!controller.signal.aborted) setError(reason.message); });
+    return () => controller.abort();
+  }, [kind, retry]);
+  return <section className="section-data-action" aria-labelledby="operation-visit-heading">
+    <h3 id="operation-visit-heading" tabIndex={-1} ref={heading}>{operationNames[kind] ?? kind} · затронутые визиты</h3>
+    <p className="support-muted">За последние 7 дней. До 50 визитов и 40 шагов в каждом. Время считается от первого записанного шага действия.</p>
+    {!visits && !error && <p role="status">Загружаем историю визитов…</p>}
+    {error && <p role="alert">{error}{" "}<button type="button" className="btn btn-outline" onClick={() => { setError(""); setRetry(x => x + 1); }}>Повторить</button></p>}
+    {visits?.length === 0 && <p>Для этих операций пока нет истории по шагам. Ранее учитывались только итоги попыток.</p>}
+    {visits?.map(visit => <details key={visit.userId + ":" + visit.visitId}>
+      <summary>{formatSupportDate(visit.startedAt)} — {formatSupportDate(visit.lastAt)} · {visit.steps.length} шагов</summary>
+      <ol className="support-history">{visit.steps.map(step => <li key={step.operationId + ":" + step.attempt + ":" + step.phase}>
+        <span>{operationPhases[step.phase] ?? step.phase} · попытка {step.attempt}{step.issue && " · " + operationIssues[step.issue]}</span>
+        <time>+{duration(step.offset)}</time>
+      </li>)}</ol>
+      <Link href={"/support/users/" + visit.userId}>Открыть карточку пользователя →</Link>
+    </details>)}
+    <button type="button" className="btn btn-outline" onClick={onClose}>Закрыть список визитов</button>
+  </section>;
+}
+
 export function SupportHealth() {
   type Source = { storeId: number; storeName: string; marketplace: string; kind: string; issues: number; saved: number;
     lastResult: string | null; nextAttempt: string | null; completed: number | null; incomplete: number | null };
@@ -363,6 +405,8 @@ export function SupportHealth() {
     speed: { section: string; samples: number; slow: number; averageMs: number; buckets?: number[] }[] };
   const [data, setData] = useState<Health>();
   const [error, setError] = useState('');
+  const [operation, setOperation] = useState("");
+  const visitTrigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const controller = new AbortController();
     const refresh = () => {
@@ -420,8 +464,15 @@ export function SupportHealth() {
           <ol>{data.operations.filter(row => row.started > 0 && row.unfinished + row.failed + row.partial > 0)
             .sort((a, b) => b.unfinished + b.failed + b.partial - a.unfinished - a.failed - a.partial).slice(0, 3).map(row =>
               <li key={row.kind}><strong>{operationNames[row.kind] ?? row.kind}</strong>
-                {' · '}{row.unfinished} без результата, {row.failed} с ошибкой, {row.partial} частично из {row.started} начатых.</li>)}</ol>
+                {' · '}{row.unfinished} без результата, {row.failed} с ошибкой, {row.partial} частично из {row.started} начатых.
+                {" "}<button className="btn btn-outline" type="button" onClick={event => {
+                  visitTrigger.current = event.currentTarget;
+                  setOperation(row.kind);
+                }}>Посмотреть визиты<span className="sr-only"> · {operationNames[row.kind] ?? row.kind}</span></button></li>)}</ol>
         </div>}
+        {operation && <OperationVisits key={operation} kind={operation} onClose={() => {
+          setOperation(""); visitTrigger.current?.focus();
+        }} />}
         {data.operations?.length ? <SortableTable label="Результаты действий пользователей" rows={data.operations} rowKey={row => row.kind} columns={[
           { key: 'kind', title: 'Действие', value: row => operationNames[row.kind] ?? row.kind },
           { key: 'started', title: 'Начато', numeric: true, value: row => row.started },

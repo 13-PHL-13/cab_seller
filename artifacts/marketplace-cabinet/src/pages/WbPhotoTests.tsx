@@ -20,7 +20,13 @@ type Test = {
 type Screen = { tests: Test[]; card: { name: string; sellerSku: string; storeName: string; quantity: number | null; confirmed: boolean; sale: boolean | null; updatedAt?: string | null } | null;
   marketplace?: "ozon" | "wildberries"; editable: boolean; detail?: string };
 type Stock = { id: number; amounts: Record<string, number | null>; confirmed: boolean; saleChecked: boolean; inSale?: Record<string, number | null>;
-  updatedAt?: string | null; saleUpdatedAt?: string | null; detail?: string };
+  updatedAt?: string | null; saleUpdatedAt?: string | null; detail?: string; stockSource?: StockSource; saleSource?: StockSource };
+type StockSource = { state: "waiting" | "failed" | "partial" | "stale" | "ready"; detail?: string;
+  updatedAt?: string | null; nextAttemptAt?: string | null };
+const sourceLabels: Record<StockSource["state"], string> = {
+  waiting: "Ожидаем ответ площадки", failed: "Площадка не подтвердила данные", partial: "Получена часть списка",
+  stale: "Выгрузка обновляется", ready: "Выгрузка подтверждена",
+};
 type Action = "stop" | "apply" | "restore" | "close";
 const path = "/api/marketplace/wb-photo-tests";
 const hoursFromSamples = (test: Test, variant: "a" | "b") =>
@@ -44,6 +50,11 @@ function PhotoTestPicker() {
   const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [stockAttempt, setStockAttempt] = useState(0);
   const [group, setGroup] = useState<string>();
+  const [checkingShop, setCheckingShop] = useState<number>();
+  const [retryMessage, setRetryMessage] = useState("");
+  const retryRequest = useRef<AbortController>(undefined);
+  const stockSequence = useRef(0);
+  useEffect(() => () => retryRequest.current?.abort(), []);
   useEffect(() => {
     const controller = new AbortController();
     void getStoreCatalog(controller.signal).then(data => {
@@ -62,20 +73,48 @@ function PhotoTestPicker() {
       timer = window.setTimeout(() => document.hidden ? schedule() : void refreshStock(), 30_000);
     }
     async function refreshStock() {
+      if (retryRequest.current) { schedule(); return; }
+      const sequence = ++stockSequence.current;
       try {
         const data = await workspaceRequest<{ shops: Stock[] }>(path + "?picker=1", { signal: controller.signal });
-        if (controller.signal.aborted) return;
-        setEligibility(data.shops);
-        setStockError("");
+        if (!controller.signal.aborted && sequence === stockSequence.current) {
+          setEligibility(data.shops);
+          setStockError("");
+        }
       } catch (reason) {
-        if (controller.signal.aborted) return;
-        setStockError(reason instanceof Error ? reason.message : "Не удалось проверить остатки.");
+        if (!controller.signal.aborted && sequence === stockSequence.current)
+          setStockError(reason instanceof Error ? reason.message : "Не удалось проверить остатки.");
       }
-      schedule();
+      if (!controller.signal.aborted) schedule();
     }
     void refreshStock();
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [stockAttempt]);
+  async function refreshShop(id: number) {
+    if (retryRequest.current) return;
+    const controller = new AbortController();
+    retryRequest.current = controller;
+    stockSequence.current++;
+    setCheckingShop(id);
+    setRetryMessage("");
+    try {
+      const value = await workspaceRequest<{ shops: Stock[] }>(path + "?picker=1&storeId=" + id, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      const shop = value.shops.find(item => item.id === id);
+      if (!shop) {
+        setEligibility(current => current?.filter(item => item.id !== id));
+        setRetryMessage("Магазин больше недоступен. Проверьте доступ.");
+        return;
+      }
+      setEligibility(current => [...(current ?? []).filter(item => item.id !== id), shop]);
+      setRetryMessage(shop.confirmed && shop.saleChecked ? "Выгрузки магазина подтверждены." : "Проверили состояние загрузки. Показываем доступный результат магазина.");
+    } catch (reason) {
+      if (!controller.signal.aborted) setRetryMessage(reason instanceof Error ? reason.message : "Не удалось проверить магазин.");
+    } finally {
+      retryRequest.current = undefined;
+      if (!controller.signal.aborted) setCheckingShop(undefined);
+    }
+  }
   const needle = query.trim().toLocaleLowerCase("ru");
   const visibleShops = (catalog?.shops ?? []).filter(shop => !marketplace || shop.marketplace === marketplace);
   const cards = (catalog?.cards ?? []).filter(card => visibleShops.some(shop => shop.id === card.storeId) && (!store || String(card.storeId) === store) &&
@@ -95,14 +134,18 @@ function PhotoTestPicker() {
       confirmed && units === 0 ? "Товара нет на складе площадки" :
       ozon && stock?.saleChecked && !Object.hasOwn(stock.inSale ?? {}, "offer:" + card.sellerSku) ? "Карточка Ozon вне продажи" :
       !confirmed || units === null ? stock?.detail ?? "Остаток пока не подтверждён" :
-      ozon && !stock?.saleChecked ? "Проверяем, есть ли товар в продаже" : null;
+      ozon && !stock?.saleChecked ? "Статус продажи Ozon ещё не подтверждён" : null;
     const checkedAt = typeof saleUnits === "number" ? stock?.saleUpdatedAt : stock?.updatedAt;
-    return { card, reason, marketplace: shop?.marketplace, stockLabel: (ozon ? "Ozon FBO" : "ВБ FBW") + " · " + (shop?.name ?? "Магазин") + " · " +
+    const pending = !!stock && ((!stock.saleChecked && ozon && !stock.detail) || !stock.confirmed) && !card.archived &&
+      !!sku && /^[1-9]\d{0,15}$/.test(card.externalId) && !(confirmed && units === 0);
+    return { card, reason, pending, marketplace: shop?.marketplace, stockLabel: (ozon ? "Ozon FBO" : "ВБ FBW") + " · " + (shop?.name ?? "Магазин") + " · " +
       (units === null ? "Остаток неизвестен" : number.format(units) + " шт." + (confirmed ? "" : " по последней выгрузке")) +
       (checkedAt ? " · выгрузка " + moscowTime.format(new Date(checkedAt)) + " МСК" : "") };
   });
   const products = evaluated.filter(item => item.reason === null);
-  const unavailable = evaluated.filter(item => item.reason !== null);
+  const pendingProducts = evaluated.filter(item => item.reason !== null && item.pending);
+  const unavailable = evaluated.filter(item => item.reason !== null && !item.pending);
+  const pendingShops = visibleShops.filter(item => pendingProducts.some(product => product.card.storeId === item.id));
   const groupProducts = group && !catalogError && !stockError ? products.filter(item => item.card.productId === group) : [];
   const ready = Boolean(catalog && eligibility && !catalogError && !stockError);
   return <section className="card">
@@ -149,6 +192,27 @@ function PhotoTestPicker() {
           </li>;
         })}
       </ul>
+      {!!pendingShops.length && <section className="photo-stock-check">
+        <h3>Товары с неподтверждёнными данными</h3>
+        {pendingShops.map(shop => {
+          const stock = eligibility?.find(item => item.id === shop.id);
+          return <div key={shop.id}>
+            <strong>{shop.marketplace === "ozon" ? "Ozon" : "ВБ"} · {shop.name}</strong>
+            {([["Остатки", stock?.stockSource], ["Продажа", stock?.saleSource]] as const).map(([label, source]) =>
+              source && <p className="card-sub" key={label}>{label} · {sourceLabels[source.state]}
+                {source.detail && ` · ${source.detail}`}
+                {source.updatedAt && ` · обновлено ${moscowTime.format(new Date(source.updatedAt))} МСК`}
+                {source.nextAttemptAt && ` · повтор ${moscowTime.format(new Date(source.nextAttemptAt))} МСК`}</p>)}
+            <button type="button" className="btn btn-outline" onClick={() => void refreshShop(shop.id)} disabled={checkingShop !== undefined}>
+              {checkingShop === shop.id ? "Проверяем…" : "Проверить снова"}
+            </button>
+            <ul className="photo-picker-list">{pendingProducts.filter(item => item.card.storeId === shop.id).map(({ card, reason, stockLabel }) =>
+              <li key={card.externalId}><div><strong>{card.productName ?? card.cardName} · {card.sellerSku}</strong>
+                <small>{stockLabel}</small></div><span>{reason}</span></li>)}</ul>
+          </div>;
+        })}
+      </section>}
+      {retryMessage && <p role="status" className="card-sub">{retryMessage}</p>}
       {!!unavailable.length && <details>
         <summary>Товары, которые пока не могут участвовать в A/B-тестах · {unavailable.length}</summary>
         <ul className="photo-picker-list">{unavailable.map(({ card, reason, stockLabel }) =>
@@ -250,6 +314,8 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
   const formats = "image/jpeg,image/png";
   const requireWbSize = products.some(item => item.marketplace === "wildberries");
   const ready = Boolean(photoB && selected.length && selected.every(item => photoA || received?.[keyOf(item)]));
+  useEffect(() => { beginGroup.observe("opened"); }, []);
+  useEffect(() => { if (ready) beginGroup.observe("preview"); }, [ready]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -363,6 +429,8 @@ function PhotoTestsScreen({ search }: { search: string }) {
   const selectedA = a ?? primary?.file;
   const permitted = Boolean(cardMode && !loadError && data?.editable && data.card?.sale && data.card.confirmed && (data.card.quantity ?? 0) > 0 &&
     !(data.tests.some(test => !["done", "report"].includes(test.state))));
+  useEffect(() => { if (permitted) beginPhotoTest.observe("opened"); }, [permitted]);
+  useEffect(() => { if (ready) beginPhotoTest.observe("preview"); }, [ready]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -430,7 +498,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
       setA(undefined);
       setB(undefined);
     } catch (reason) {
-      finish("failed");
+      finish("failed", "request");
       setError(reason instanceof Error ? reason.message : "Не удалось создать тест.");
     } finally { setBusy(false); }
   }

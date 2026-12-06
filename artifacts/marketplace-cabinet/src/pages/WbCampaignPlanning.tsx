@@ -18,6 +18,10 @@ const timeLabel = (hour: number) => String(hour).padStart(2, "0") + ":00";
 const startChoices = [{ minutes: 0, label: "По расписанию", example: "08:00" }, { minutes: 15, label: "За 15 минут", example: "07:45" },
   { minutes: 30, label: "За 30 минут", example: "07:30" }, { minutes: 45, label: "За 45 минут", example: "07:15" }];
 const moscowDateTime = new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short", timeZone: "Europe/Moscow" });
+const moscowWeekHour = new Intl.DateTimeFormat("ru-RU", {
+  weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Europe/Moscow",
+});
+const moscowMonday = Date.parse("2026-01-05T00:00:00+03:00");
 
 export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }: { storeId: number; campaignId: string; ozon?: boolean }) {
   const path = `/api/marketplace/promotion/${ozon ? "ozon" : "wb"}-planning/${encodeURIComponent(campaignId)}?storeId=${storeId}`;
@@ -29,6 +33,8 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
   const [check, setCheck] = useState(0);
+  const [weekView, setWeekView] = useState(() => !window.matchMedia("(max-width: 640px)").matches);
+  const [selectedDay, setSelectedDay] = useState(0);
   const beginSave = useSupportOperation("ad-schedule");
   useEffect(() => {
     const controller = new AbortController();
@@ -54,7 +60,20 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
   const earlyMinutes = earlyDraft ?? plan?.earlyMinutes ?? (plan?.earlyStart ? 15 : 0);
   const exampleStart = startChoices.find(choice => choice.minutes === earlyMinutes)?.example ?? "08:00";
   const selectedSet = new Set(selected);
+  const dayHours = hours.map(hour => hour + selectedDay * 24);
+  const intervals = new Map<number, number>();
+  for (const slot of dayHours) {
+    if (!selectedSet.has(slot)) continue;
+    const interval = campaignScheduleTiming(selected, campaignEarlyMinutes(earlyMinutes) ?? 0, moscowMonday + 3_600_000 * slot);
+    if (interval.since !== null) intervals.set(interval.since, interval.nextAt);
+  }
   const hasChanges = !!draft || autoDraft !== undefined || earlyDraft !== undefined;
+  useEffect(() => {
+    if (hasChanges) {
+      beginSave.observe("opened");
+      beginSave.observe("preview");
+    }
+  }, [hasChanges]);
   const skip = plan?.skip ?? null;
   const nextSchedule = campaignTimingWithSkip(selected, campaignEarlyMinutes(earlyMinutes) ?? 0, hasChanges ? null : skip);
   const nextWindow = nextSchedule.scheduled ? nextSchedule
@@ -96,7 +115,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
       setFeedback(result.enabled ? "Расписание сохранено. Автоуправление включено. Фактическое состояние кампании появится после сверки с площадкой." :
         "Расписание сохранено. Автоуправление выключено.");
     } catch (reason) {
-      finish("failed");
+      finish("failed", "request");
       setError(reason instanceof Error ? reason.message : "Не удалось сохранить расписание.");
     } finally { setBusy(false); }
   }
@@ -155,7 +174,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
         disabled={busy || (!plan.canEnable && !enabled)} onChange={event => setAutoDraft(event.target.checked)} /> Автоматически запускать и приостанавливать кампанию</label>}
       {(plan.canEnable || earlyMinutes > 0) && <div className="campaign-start-option">
         <label className="wb-photo-check"><span>Время запуска</span>
-          <select value={earlyMinutes} disabled={busy || !plan.editable || !plan.canEnable}
+          <select aria-label="Время запуска" value={earlyMinutes} disabled={busy || !plan.editable || !plan.canEnable}
             onChange={event => setEarlyDraft(Number(event.target.value))}>
             {startChoices.map(choice => <option key={choice.minutes} value={choice.minutes}>{choice.label}</option>)}
           </select>
@@ -169,7 +188,35 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
         <button type="button" className="btn btn-outline" onClick={() => setDraft(everyHour)}>Все часы</button>
         <button type="button" className="btn btn-outline" onClick={() => setDraft([])}>Очистить</button>
       </div>}
-      <HeatGrid label={ozon ? "Дни и часы работы кампании Ozon" : "Дни и часы работы кампании ВБ"}
+      <div className="header-actions" role="group" aria-label="Вид расписания">
+        <button type="button" className="btn btn-outline" aria-pressed={!weekView} onClick={() => setWeekView(false)}>Один день</button>
+        <button type="button" className="btn btn-outline" aria-pressed={weekView} onClick={() => setWeekView(true)}>Вся неделя</button>
+      </div>
+      {!weekView && <div className="campaign-day-editor">
+        <div className="header-actions">
+          <label className="form-field">День недели
+            <select className="select" value={selectedDay} onChange={event => setSelectedDay(Number(event.target.value))}>
+              {days.map((day, index) => <option key={day} value={index}>{day}</option>)}
+            </select>
+          </label>
+          {plan.editable && <button type="button" className="btn btn-outline" disabled={busy}
+            onClick={() => toggleSlots(dayHours)}>{dayHours.every(slot => selectedSet.has(slot)) ? "Очистить день" : "Выбрать весь день"}</button>}
+        </div>
+        <div className="campaign-day-hours" role="group" aria-label={days[selectedDay] + " · часы по Москве"}>
+          {dayHours.map((slot, hour) => <button type="button" key={slot} className="btn btn-outline"
+            aria-label={timeLabel(hour) + (counts ? ` · заказано ${counts[slot] ?? 0} шт.` : "")}
+            aria-pressed={selectedSet.has(slot)} disabled={busy || !plan.editable} onClick={() => toggleSlots([slot])}>
+            {timeLabel(hour)}{(counts?.[slot] ?? 0) > 0 && <small>{counts![slot]} шт.</small>}
+          </button>)}
+        </div>
+        <div className="campaign-schedule-status" aria-live="polite">
+          <strong>{days[selectedDay]} · интервалы по Москве</strong>
+          {selected.length === 168 ? <span>Показы без плановой паузы</span>
+            : !intervals.size ? <span>Часы в этот день не выбраны</span>
+            : Array.from(intervals, ([from, until]) => <span key={from}>Запуск {moscowWeekHour.format(from)} · пауза {moscowWeekHour.format(until)}</span>)}
+        </div>
+      </div>}
+      {weekView && <HeatGrid label={ozon ? "Дни и часы работы кампании Ozon" : "Дни и часы работы кампании ВБ"}
         onGroupToggle={plan.editable && !busy ? toggleSlots : undefined} selected={selectedSet} counts={counts}>
         {(cell, day, hour) => {
           const count = counts?.[cell] ?? 0;
@@ -182,7 +229,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
             {count || (!counts && isSelected ? "✓" : null)}
           </button>;
         }}
-      </HeatGrid>
+      </HeatGrid>}
       {hasChanges && <div className="campaign-schedule-status" aria-label="Сохранённое расписание">
         <strong>Сейчас сохранено</strong>
         {!plan.enabled || !savedHours.length ? <span>Автоуправление выключено</span> : savedHours.length === 168

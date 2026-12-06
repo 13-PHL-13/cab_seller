@@ -89,6 +89,12 @@
 .landing-schedule-summary dt { color: var(--landing-muted); font-size: .78rem; }
 .landing-schedule-summary dd { margin: 2px 0 0; font-size: 1.55rem; font-weight: 800; line-height: 1.18; font-variant-numeric: tabular-nums; }
 .landing-schedule-note { color: var(--landing-muted); font-size: .78rem; margin: 13px 0 0; }
+.landing-report-example { color: var(--landing-ink); scroll-margin-top: 16px; }
+.landing-hero-copy .landing-report-example p { color: var(--landing-ink); font-size: .9rem; line-height: 1.45; }
+.landing-hero-copy .landing-report-result[data-negative="true"] { color: #922f28; }
+.landing-report-example .landing-schedule-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 8px 0; }
+.landing-report-example .landing-schedule-summary dd { font-size: clamp(1rem, 3.5vw, 1.5rem); }
+.landing-report-example details { margin-top: 9px; }
 
 .landing-features { margin-block: clamp(38px, 7vw, 92px); }
 .landing-features h2, .landing-connect h2 { margin: 0 0 22px; font-size: clamp(1.68rem, 3.2vw, 2.5rem); font-weight: 800; line-height: 1.16; letter-spacing: -.04em; }
@@ -122,7 +128,8 @@
   .cabinet-landing-hero { border-radius: 20px; }
   .landing-hero-copy h1 { font-size: clamp(1.95rem, 7.2vw, 3rem); }
   .landing-hero-copy p { margin-top: 12px; }
-  .landing-hero-actions { margin-top: 18px; }
+  .landing-hero-actions { margin-top: 18px; gap: 10px 14px; }
+  .landing-report-example { margin-top: 16px; }
 }
 @media (max-width: 430px) {
   .cabinet-landing-hero { padding: 17px; }
