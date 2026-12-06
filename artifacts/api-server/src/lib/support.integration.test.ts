@@ -169,7 +169,8 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       speed: Array<{ section: string; averageMs: number; samples: number; slow: number; buckets: number[] }>;
       operations: Array<{ kind: string; started: number; sent: number; retried: number; failed: number }>;
     };
-    assert.deepEqual(health.operations, [{ kind: 'ad-schedule', started: 1, retried: 1, sent: 1, partial: 0, failed: 0, unfinished: 0 }]);
+    assert.deepEqual(health.operations, [{ kind: 'ad-schedule', started: 1, retried: 1, sent: 1, partial: 0, failed: 0, unfinished: 0,
+      accountsStarted: 1, accountsCompleted: 1, accountsWithIssues: 0 }]);
     assert.deepEqual([health.sources[0].saved, health.sources[0].completed, health.sources[0].incomplete], [1, 3, 1]);
     assert.deepEqual(health.speed, [{ section: 'products', averageMs: 2000, samples: 2, slow: 1, buckets: [1, 1, 0, 0, 0] }]);
     const speed = (stage: string) => request('/page-speed', 'client-fixture', {
@@ -249,14 +250,28 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     assert.equal(sent.status, 201);
     const share = await sent.json() as { id: string };
     const viewPath = `/users/${reporter}/screenshots/${share.id}/views`;
+    const diagnostics = { source: 'orders', problem: 'permission', observedAt: new Date().toISOString(),
+      requestRef: 'support-error-fixture' };
+    const publishDiagnostics = (consent: boolean) => request('/diagnostics', 'client-fixture', {
+      method: 'POST', body: JSON.stringify({ ...diagnostics, consent }),
+    });
+    assert.equal((await publishDiagnostics(false)).status, 400);
+    const report = await publishDiagnostics(true);
+    assert.equal(report.status, 201);
+    const receipt = await report.json() as { id: string };
+    assert.deepEqual(await (await publishDiagnostics(true)).json(), receipt);
     assert.equal((await request(viewPath, 'outsider-fixture', { method: 'POST' })).status, 403);
     assert.equal((await request(viewPath, 'operator-fixture', { method: 'POST', headers: { Origin: 'https://foreign.invalid' } })).status, 403);
     const details = await (await request(`/users/${reporter}`, 'operator-fixture')).json() as {
       screenshots: Array<{ id: string }>; connections: Array<{ providerStatus: string }>; errors: Array<{ requestRef: string }>;
+      diagnostics: Array<{ id: string; source: string; requestRef: string }>;
     };
     assert.equal(details.screenshots[0].id, share.id);
     assert.equal(details.connections[0].providerStatus, '429');
     assert.equal(details.errors[0].requestRef, 'support-error-fixture');
+    assert.equal(details.diagnostics[0].id, receipt.id);
+    assert.equal(details.diagnostics[0].source, 'orders');
+    assert.equal(details.diagnostics[0].requestRef, 'support-error-fixture');
     const image = await request(viewPath, 'operator-fixture', { method: 'POST' });
     assert.equal(image.status, 200);
     assert.equal(image.headers.get('cache-control'), 'private, no-store');
