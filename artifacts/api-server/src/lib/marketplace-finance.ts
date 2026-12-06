@@ -60,8 +60,7 @@ const FIELDS = [
 
 const rubles = (value: number) => Math.round(value * 100) / 100;
 
-export type LedgerOperation = { id: string | null; label: string; amount: number | null; posting?: string };
-const maxLedgerRows = 200;
+export type LedgerOperation = { id: string | null; label: string; amount: number | null; posting?: string; payoutDate?: string };
 
 export type WbFinanceDay = {
   date: string;
@@ -134,7 +133,7 @@ export function wbFinanceDays(input: unknown[], from: string, to: string): WbFin
     }
     day.adjustments += amount(row.additionalPayment);
     day.operationsTotal = (day.operationsTotal ?? 0) + 1;
-    if (day.operations!.length < maxLedgerRows) {
+    {
       const expense = amount(row.deliveryService ?? row.deliveryRub) + amount(row.paidStorage ?? row.storageFee) +
         amount(row.paidAcceptance ?? row.acceptance) + amount(row.penalty) + deduction - amount(row.additionalPayment);
       day.operations!.push({ id: textField(row, 'rrdId') || null,

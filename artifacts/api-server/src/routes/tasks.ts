@@ -1,10 +1,11 @@
 import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { Router, type IRouter } from 'express';
-import { db, companyMembershipsTable, companyTaskMessagesTable, companyTasksTable, usersTable } from '@workspace/db';
+import { db, pool, companyMembershipsTable, companyTaskMessagesTable, companyTasksTable, usersTable } from '@workspace/db';
 import { requireUser } from '../middlewares/requireUser';
 import { requireCompanySection } from '../middlewares/requireCompanyAccess';
 import { taskTransition, validateDeadline, type TaskAction } from '../lib/task-policy';
-import { parseTaskBlock, mayReceiveBlock, visibleTaskContext, validTaskSourceKey } from '../lib/task-block';
+import { parseTaskBlock, mayReceiveBlock, visibleTaskContext, validTaskSourceKey, type TaskBlockContext } from '../lib/task-block';
+import { requireSameOrigin } from './auth';
 const router: IRouter = Router();
 router.use('/tasks', requireUser, requireCompanySection('tasks'));
 router.use('/tasks', (_req, res, next) => { res.setHeader('Cache-Control', 'private, no-store'); next(); });
@@ -18,14 +19,56 @@ router.get('/tasks/source-links', async(req,res,next)=>{
   const rows = await db.select({ task: companyTasksTable, assignee: usersTable.email }).from(companyTasksTable)
     .leftJoin(usersTable,eq(companyTasksTable.assigneeUserId,usersTable.id))
     .where(and(eq(companyTasksTable.companyId,req.companyId!),
-      sql`${companyTasksTable.status} NOT IN ('completed','archived')`,
-      inArray(sql<string>`${companyTasksTable.context}->>'sourceKey'`, keys))).orderBy(desc(companyTasksTable.updatedAt));
+      inArray(sql<string>`${companyTasksTable.context}->>'sourceKey'`, keys)))
+    .orderBy(sql`(${companyTasksTable.status} IN ('completed','archived')) ASC`,desc(companyTasksTable.updatedAt));
+  const seen = new Set<string>();
   res.json({ links: rows.flatMap(({task,assignee}) => {
     const source = visibleTaskContext(req.companyPermissions,task.context).context?.sourceKey;
-    if (!source) return [];
-    return [{ source, id: involved(task,req.userId!) ? task.id : null, assignee: assignee?.split('@')[0] ?? null }];
+    if (!source || seen.has(source)) return [];
+    seen.add(source);
+    const owns = involved(task,req.userId!);
+    return [{ source, id: owns ? task.id : null, assignee: assignee?.split('@')[0] ?? null,
+      ...(owns && { dueDate:task.dueDate, dueTime:task.dueTime, updatedAt:task.updatedAt, status:task.status }) }];
   }) });
  }catch(error){next(error);}
+});
+router.use('/event-reminders', requireUser, requireCompanySection('events'), (_req, res, next) => {
+  res.setHeader('Cache-Control','private, no-store'); next();
+});
+router.get('/event-reminders', async(req,res,next)=>{
+  try {
+    const rows = await pool.query<{ source: string; dueDate: string; context: TaskBlockContext }>(`
+      SELECT source_key AS source, due_on::text AS "dueDate", context FROM marketplace_event_reminders
+      WHERE company_id=$1 AND user_id=$2 ORDER BY due_on,source_key
+    `, [req.companyId,req.userId]);
+    res.json({ reminders:rows.rows.filter(row=>req.companyPermissions && mayReceiveBlock(req.companyPermissions,row.context)) });
+  } catch (error) { next(error); }
+});
+router.put('/event-reminders', requireSameOrigin, async(req,res,next)=>{
+  try {
+    let context: TaskBlockContext | null;
+    try { context = parseTaskBlock(req.body?.context); } catch { res.sendStatus(400); return; }
+    const dueDate = req.body?.dueDate;
+    if (!context?.sourceKey || context.sectionId !== 'events' || !context.reference?.startsWith('/events?') ||
+      typeof dueDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || !Number.isFinite(Date.parse(dueDate)) ||
+      new Date(Date.parse(dueDate)).toISOString().slice(0,10) !== dueDate) { res.sendStatus(400); return; }
+    if (!req.companyPermissions || !mayReceiveBlock(req.companyPermissions,context)) { res.sendStatus(403); return; }
+    const result = await pool.query(`
+      INSERT INTO marketplace_event_reminders(company_id,user_id,connection_id,source_key,due_on,context)
+      SELECT c.company_id,$2,c.id,$4,$5,$6 FROM marketplace_connections c WHERE c.company_id=$1 AND c.id=$3
+      ON CONFLICT(company_id,user_id,source_key) DO UPDATE SET due_on=EXCLUDED.due_on,context=EXCLUDED.context
+    `, [req.companyId,req.userId,Number(context.storeIds[0]),context.sourceKey,dueDate,JSON.stringify(context)]);
+    res.sendStatus(result.rowCount ? 204 : 404);
+  } catch (error) { next(error); }
+});
+router.delete('/event-reminders', requireSameOrigin, async(req,res,next)=>{
+  try {
+    const source = req.query.source;
+    if (typeof source !== 'string' || !validTaskSourceKey(source)) { res.sendStatus(400); return; }
+    await pool.query('DELETE FROM marketplace_event_reminders WHERE company_id=$1 AND user_id=$2 AND source_key=$3',
+      [req.companyId,req.userId,source]);
+    res.sendStatus(204);
+  } catch (error) { next(error); }
 });
 router.get('/tasks', async(req,res,next)=>{
  try {

@@ -870,3 +870,9 @@ details[open] > summary .card-details-open { display: inline; }
 
 
 
+.public-start {
+  max-width: 42rem;
+  margin: 8vh auto;
+  padding: 1.25rem;
+}
+.public-start a { text-decoration: underline; }

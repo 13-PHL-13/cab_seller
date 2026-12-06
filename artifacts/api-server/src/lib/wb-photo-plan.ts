@@ -3,6 +3,10 @@ import sharp from 'sharp';
 
 export type Variant = 'a' | 'b';
 export type Photo = Variant | 'original';
+export type PhotoStockObservation = {
+  observedAt: number; snapshotAt: number; quantity: number; aggregate: boolean; variant: Variant;
+};
+export type PhotoCoverage = Record<string, { variant: Variant; stock: 'available' | 'empty' | 'unknown'; seconds: number; bounded?: true }>;
 
 const day = 86_400_000;
 const minute = 60_000;
@@ -62,6 +66,33 @@ export function verifiedPhotoSample(start: string, now: number, variant: Photo |
   const { sample } = photoPlan(start, now);
   return sample && variant === sample.variant && since && checked &&
     since.getTime() <= midnight(sample.date) && now - checked.getTime() <= 3 * 60 * minute ? sample : null;
+}
+
+export function photoStockCoverage(variant: Variant, checkedAt: number, now: number,
+  before: PhotoStockObservation | null, after: PhotoStockObservation | null): PhotoCoverage {
+  const hour = 60 * minute;
+  if (!Number.isFinite(checkedAt) || now <= checkedAt || now - checkedAt > 3 * hour) return {};
+  const stock = before && after && before.variant === variant && after.variant === variant && before.observedAt >= checkedAt &&
+    before.observedAt < after.observedAt && after.observedAt === now && before.snapshotAt < after.snapshotAt &&
+    before.aggregate === after.aggregate && before.quantity === after.quantity
+    ? after.quantity > 0 ? 'available' : 'empty' : 'unknown';
+  const coverage: PhotoCoverage = {};
+  for (let cursor = checkedAt; cursor < now;) {
+    const end = Math.min(now, (Math.floor(cursor / hour) + 1) * hour);
+    coverage[new Date(cursor).toISOString()] = { variant, stock, seconds:(end-cursor)/1000, bounded:true };
+    cursor = end;
+  }
+  return coverage;
+}
+
+export function stockSupportedPhotoDays(samples: Record<string, Variant>, coverage: PhotoCoverage) {
+  const covered = new Map<string, number>();
+  for (const [at, point] of Object.entries(coverage)) {
+    if (!point.bounded || point.stock !== 'available') continue;
+    const date = photoTestDay(Date.parse(at));
+    if (samples[date] === point.variant) covered.set(date, (covered.get(date) ?? 0) + point.seconds);
+  }
+  return Object.fromEntries(Object.entries(samples).filter(([date]) => (covered.get(date) ?? 0) >= day/1000 - 1));
 }
 
 export type FlatStat = { advertId?: number | string; nmId?: number | string; date?: string; views?: number; clicks?: number };

@@ -337,30 +337,60 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
 }
 
 type ReplenishmentEstimate = {
-  quantity: number; horizon: number; buffer: number; available: number; incoming: number | null; sourceAt?: string | null;
+  quantity: number; horizon: number; buffer: number; available: number; incoming: number | null; sourceAt?: string | null; daily: number;
+  arrival?: string;
 };
-type ReplenishmentDraftItem = { key: string; shop: string; title: string; estimate: ReplenishmentEstimate; selectedAt: string };
+type ReplenishmentDraftItem = { key: string; shop: string; title: string; estimate: ReplenishmentEstimate; selectedAt: string; manual?: string };
 
-function useReplenishmentDraft() {
-  const [items, setItems] = useState<ReplenishmentDraftItem[]>([]);
+function useReplenishmentDraft(area: 'wb' | 'ozon', store: string) {
+  const { workspace } = useCollaboration();
+  const scope = workspace ? ['replenishment-draft',workspace.activeCompanyId,workspace.currentUserId,area,store].join(':') : '';
+  const [record, setRecord] = useState<{scope:string;items:ReplenishmentDraftItem[];savedAt?:string}>({scope:'',items:[]});
+  useEffect(() => {
+    if (!scope) return;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(scope) ?? 'null');
+      setRecord({scope,items:Array.isArray(saved?.items) ? saved.items : [],savedAt:saved?.savedAt});
+    } catch { setRecord({scope,items:[]}); }
+  },[scope]);
+  const items = record.scope === scope ? record.items : [];
+  const change = (update:(current:ReplenishmentDraftItem[])=>ReplenishmentDraftItem[]) => {
+    setRecord(current => ({scope,items:update(current.scope === scope ? current.items : [])}));
+  };
+  const chosenShop = items[0]?.key.split(':')[0];
   return {
-    items,
+    items, savedAt:record.scope === scope ? record.savedAt : undefined,
+    allowed(key:string) { return !chosenShop || key.split(':')[0] === chosenShop; },
     pick(item: Omit<ReplenishmentDraftItem, 'selectedAt'>, checked: boolean) {
-      setItems(current => checked ? [...current.filter(entry => entry.key !== item.key), { ...item, selectedAt: new Date().toISOString() }]
+      if (checked && chosenShop && item.key.split(':')[0] !== chosenShop) return;
+      change(current => checked ? [...current.filter(entry => entry.key !== item.key), { ...item, selectedAt: new Date().toISOString() }]
         : current.filter(entry => entry.key !== item.key));
     },
     update(key: string, estimate: ReplenishmentEstimate) {
-      setItems(current => current.map(item => item.key === key ? { ...item, estimate, selectedAt: new Date().toISOString() } : item));
+      change(current => current.map(item => item.key === key ? { ...item, estimate, selectedAt: new Date().toISOString() } : item));
     },
-    remove(key: string) { setItems(current => current.filter(entry => entry.key !== key)); },
+    adjust(key:string, manual:string) { change(current=>current.map(item=>item.key===key?{...item,manual}:item)); },
+    finish() {
+      const savedAt = new Date().toISOString();
+      if (scope) {
+        try { sessionStorage.setItem(scope,JSON.stringify({items,savedAt})); } catch { return false; }
+      } else return false;
+      setRecord({scope,items,savedAt});
+      return true;
+    },
+    remove(key: string) { change(current => current.filter(entry => entry.key !== key)); },
   };
 }
 
 function ReplenishmentDraft({ draft, estimates }: { draft: ReturnType<typeof useReplenishmentDraft>; estimates: Map<string, ReplenishmentEstimate> }) {
+  const [writeError, setWriteError] = useState(false);
   if (draft.items.length === 0) return null;
+  const valid = draft.items.every(item => item.manual === undefined || item.manual === '' ||
+    /^\d+$/.test(item.manual) && Number(item.manual) <= 1_000_000);
+  const units = draft.items.reduce((sum,item)=>sum+Number(item.manual || item.estimate.quantity),0);
   return <section className="card">
     <h4>Список к пополнению · {draft.items.length} поз.</h4>
-    <p className="card-sub">Внутренний черновик. Для оформления поставки используйте действие нужного магазина.</p>
+    <p className="card-sub">Одна поставка — один магазин. Список сохраняется в этой вкладке. Подтверждённый приход показан отдельно, срок указан при его наличии.</p>
     <ul>{draft.items.map(item => {
       const now = estimates.get(item.key);
       const was = item.estimate;
@@ -370,6 +400,14 @@ function ReplenishmentDraft({ draft, estimates }: { draft: ReturnType<typeof use
         <span>{item.shop} · {item.title} · <strong>{formatField(was.quantity)} шт.</strong></span>
         <p className="card-sub">Горизонт {was.horizon} дн. · запас {was.buffer} дн. · выбрано {inventoryDate(item.selectedAt)}
           {was.sourceAt && ' · данные от ' + inventoryDate(was.sourceAt)}</p>
+        <p className="card-sub">Доступно {formatField(was.available)} шт. · спрос {formatField(was.daily)} шт./день
+          {was.daily > 0 && ' · запаса на ' + formatField(was.available / was.daily) + ' дн.'}</p>
+        <p className="card-sub">{was.incoming == null ? 'Приход не подтверждён' : 'Подтверждённый приход · ' + formatField(was.incoming) + ' шт.'}
+          {Boolean(was.incoming) && ' · ' + (was.arrival ? 'плановая дата ' + inventoryDate(was.arrival) : 'срок не передан')}</p>
+        <label>Количество к поставке · {item.title}
+          <input type="number" min={0} max={1000000} step={1} value={item.manual ?? String(was.quantity)}
+            onChange={event=>draft.adjust(item.key,event.target.value)} />
+        </label>
         {changed && <p role="status">Было {formatField(was.quantity)} шт. → рассчитано сейчас {formatField(now.quantity)} шт.</p>}
         {!now && <p role="status">Пересчёт пока недоступен. В черновике сохранено выбранное количество.</p>}
         <div className="header-actions">
@@ -378,12 +416,15 @@ function ReplenishmentDraft({ draft, estimates }: { draft: ReturnType<typeof use
         </div>
       </li>;
     })}</ul>
+    <button className="btn btn-primary" type="button" disabled={!valid} onClick={() => setWriteError(!draft.finish())}>Сохранить список поставки</button>
+    {draft.savedAt && <p role="status">Черновик сохранён · {draft.items.length} поз. · {formatField(units)} шт.</p>}
+    {writeError && <p role="alert">Браузер не сохранил черновик. Список остаётся открытым в этой вкладке.</p>}
   </section>;
 }
 
 function WbReplenishment({ store, article }: { store: string; article?: string }) {
   const result = useInventory('wb-stock-summary', store, 0);
-  const draft = useReplenishmentDraft();
+  const draft = useReplenishmentDraft('wb',store);
   const [horizon, setHorizon] = useState('14');
   const [buffer, setBuffer] = useState('7');
   const days = Number(horizon) + Number(buffer);
@@ -409,7 +450,7 @@ function WbReplenishment({ store, article }: { store: string; article?: string }
         const need = Math.max(0, Math.ceil(row.sold * days / 28) - row.available - (acceptance ?? 0));
         const entry = { article: String(row.article ?? ''), title: String(row.title ?? ''), available: row.available, daily, acceptance, need };
         estimates.set(shop.id + ':' + entry.article, { quantity: need, horizon: Number(horizon), buffer: Number(buffer),
-          available: row.available, incoming: acceptance, sourceAt: shop.sync?.updatedAt });
+          available: row.available, incoming: acceptance, sourceAt: shop.sync?.updatedAt, daily });
         return need ? [entry] : [];
       }).sort((a, b) => a.available / a.daily - b.available / b.daily || b.need - a.need);
       return <section key={shop.id} className="section-data-action">
@@ -431,6 +472,7 @@ function WbReplenishment({ store, article }: { store: string; article?: string }
             const key = shop.id + ':' + row.article;
             const item = { key, shop: 'ВБ · ' + shop.name, title: row.title || row.article, estimate: estimates.get(key)! };
             return <input type="checkbox" aria-label={'Добавить в список · ' + (row.title || row.article)}
+              disabled={!draft.allowed(item.key)}
               checked={draft.items.some(entry => entry.key === item.key)} onChange={event => draft.pick(item, event.target.checked)} />;
           } },
         ]} />}
@@ -443,7 +485,7 @@ function WbReplenishment({ store, article }: { store: string; article?: string }
 
 function FboReplenishment({ store, region, article }: { store: string; region?: string; article?: string }) {
   const result = useInventory('platform-stock', store, 0);
-  const draft = useReplenishmentDraft();
+  const draft = useReplenishmentDraft('ozon',store);
   const { workspace } = useCollaboration();
   const canDraft = workspace?.role === 'owner' || workspace?.role === 'admin';
   const [draftProposal, setDraftProposal] = useState<{ shop: Shop; row: Replenishment }>();
@@ -473,7 +515,7 @@ function FboReplenishment({ store, region, article }: { store: string; region?: 
       const calculations = available ? replenishment(available, days) : [];
       for (const row of calculations) estimates.set(shop.id + ':' + row.article + ':' + row.clusterId, {
         quantity: row.quantity, horizon: Number(horizon), buffer: Number(buffer), available: row.available,
-        incoming: row.transit, sourceAt: shop.sync?.updatedAt,
+        incoming: row.transit, sourceAt: shop.sync?.updatedAt, daily: row.demand,
       });
       const suggestions = calculations.filter(row => row.quantity > 0)
         .sort((a, b) => a.available / a.demand - b.available / b.demand || b.quantity - a.quantity);
@@ -497,6 +539,7 @@ function FboReplenishment({ store, region, article }: { store: string; region?: 
               const item = { key, shop: 'Ozon · ' + shop.name + ' · ' + row.region,
                 title: row.title || row.article, estimate: estimates.get(key)! };
               return <input type="checkbox" aria-label={'Добавить в список · ' + (row.title || row.article) + ' · ' + row.region}
+                disabled={!draft.allowed(item.key)}
                 checked={draft.items.some(entry => entry.key === item.key)} onChange={event => draft.pick(item, event.target.checked)} />;
             } },
             ...(canDraft ? [{ key: 'draft', title: 'Поставка', sortable: false, value: () => null, render: (row: Replenishment) =>

@@ -38,7 +38,7 @@ router.post('/support/diagnostics', requireSameOrigin, json({ limit: '1kb' }), a
   const { source, problem, observedAt, requestRef, consent } = req.body ?? {};
   const time = typeof observedAt === 'string' ? Date.parse(observedAt) : NaN;
   if (consent !== true || typeof source !== 'string' || !/^[a-z][a-z0-9-]{1,60}$/.test(source)
-      || !['subscription', 'credential', 'permission', 'rate-limit', 'transport', 'provider'].includes(problem)
+      || !['subscription', 'credential', 'permission', 'rate-limit', 'transport', 'provider', 'response-shape'].includes(problem)
       || !Number.isFinite(time) || time > Date.now() + 60_000 || time < Date.now() - 86_400_000) {
     res.status(400).json({ error: 'Проверьте сведения и подтвердите отправку диагностики.' }); return;
   }
@@ -185,7 +185,13 @@ router.get('/support/users/health', async (_req, res) => {
         SELECT connection_id,kind,count(*) FILTER (WHERE state IN ('waiting','blocked'))::int AS issues,
           count(*) FILTER (WHERE result IS NOT NULL)::int AS saved,
           max(updated_at) FILTER (WHERE result IS NOT NULL) AS "lastResult",
-          min(next_attempt_at) FILTER (WHERE state IN ('waiting','queued')) AS "nextAttempt"
+          min(next_attempt_at) FILTER (WHERE state IN ('waiting','queued')) AS "nextAttempt",
+          (array_agg(coalesce(last_problem,CASE WHEN last_error ~ 'HTTP 403' THEN 'permission' WHEN last_error ~ 'HTTP 429' THEN 'rate-limit' END)
+            ORDER BY next_attempt_at DESC NULLS LAST) FILTER (WHERE state IN ('waiting','blocked') AND last_error IS NOT NULL))[1] AS problem,
+          (array_agg(coalesce(params->>'inventorySource',params->>'campaignMode',params->>'inboxTab')
+            ORDER BY next_attempt_at DESC NULLS LAST) FILTER (WHERE state IN ('waiting','blocked') AND last_error IS NOT NULL))[1] AS source,
+          (array_agg(params ORDER BY updated_at DESC NULLS LAST) FILTER (WHERE result IS NOT NULL))[1] AS "savedParams",
+          (array_agg(result_count ORDER BY updated_at DESC NULLS LAST) FILTER (WHERE result IS NOT NULL))[1] AS "resultCount"
         FROM marketplace_sync_jobs GROUP BY connection_id,kind
       ), rates AS (
         SELECT connection_id,kind,sum(completed)::int AS completed,sum(incomplete)::int AS incomplete
@@ -194,7 +200,8 @@ router.get('/support/users/health', async (_req, res) => {
         GROUP BY connection_id,kind
       )
       SELECT c.id AS "storeId",c.store_name AS "storeName",c.marketplace,j.kind,
-        j.issues,j.saved,j."lastResult",j."nextAttempt",r.completed,r.incomplete
+        j.issues,j.saved,j."lastResult",j."nextAttempt",j.problem,j.source,j."resultCount",
+        j."savedParams"->>'from' AS "savedFrom",j."savedParams"->>'to' AS "savedTo",r.completed,r.incomplete
       FROM jobs j JOIN marketplace_connections c ON c.id=j.connection_id
       LEFT JOIN rates r ON r.connection_id=c.id AND r.kind=j.kind
       ORDER BY j.issues DESC,j."lastResult" DESC NULLS LAST,c.id,j.kind LIMIT 120`),

@@ -66,6 +66,8 @@ export default function DashboardChart({
   metricNotes,
   currentDay,
   dayReportHref,
+  priorDayComparable,
+  priorToRange,
 }: {
   title: string;
   dates: string[];
@@ -80,6 +82,8 @@ export default function DashboardChart({
   metricNotes?: Array<string | null>;
   currentDay?: string;
   dayReportHref?: (date: string) => string;
+  priorDayComparable?: (metric: DashboardMetric, index: number) => boolean;
+  priorToRange?: DashboardPoint;
 }) {
   const container = useRef<HTMLDivElement>(null),
     [width, setWidth] = useState(800),
@@ -390,7 +394,6 @@ export default function DashboardChart({
             <div className="chart-detail-header">
               <strong>{slotLabel(active, true)}</strong>
               {active === currentDayIndex && currentDayStatus && <span>{currentDayStatus} · МСК</span>}
-              {!metricOnly && <span>Изменение к предыдущему дню</span>}
             </div>
             <div className="chart-tooltip-rows">
               {metricOnly ? <div className="chart-tooltip-row">
@@ -403,10 +406,11 @@ export default function DashboardChart({
               </div> : rows.map(([key, name]) => {
                 const metric = key as DashboardMetric,
                   value = current?.[active]?.[metric] ?? null,
-                  prior = active
+                  prior = priorDayComparable && !priorDayComparable(metric, active) ? null : active
                     ? (current?.[active - 1]?.[metric] ?? null)
-                    : (previous?.at(-1)?.[metric] ?? null),
-                  comparison = previous?.[active]?.[metric] ?? null;
+                    : ((priorToRange ?? previous?.at(-1))?.[metric] ?? null),
+                  comparison = previous?.[active]?.[metric] ?? null,
+                  format = key.includes("Amount") || key === "margin" ? money : quantity;
                 return (
                   <div className="chart-tooltip-row" key={key}>
                     <span className="chart-tooltip-label">{name}</span>
@@ -415,12 +419,13 @@ export default function DashboardChart({
                         ? money(value)
                         : quantity(value)}
                     </strong>
-                    <Change value={value} previous={prior} />
+                    <span className="chart-tooltip-detail">
+                      Предыдущий день: {format(prior)}{' '}
+                      {prior !== null && <Change value={value} previous={prior} />}
+                    </span>
                     <span className="chart-tooltip-detail previous">
-                      Пред. период:{" "}
-                      {key.includes("Amount")
-                        ? money(comparison)
-                        : quantity(comparison)}
+                      Сопоставимый день прошлого периода: {format(comparison)}{' '}
+                      {comparison !== null && <Change value={value} previous={comparison} />}
                     </span>
                   </div>
                 );

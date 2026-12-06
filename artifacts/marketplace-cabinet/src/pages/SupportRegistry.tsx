@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import DashboardChart, { Change } from '@/components/DashboardChart';
 import { type SupportShare, type SupportView, supportRequest, formatSupportDate } from '../lib/support-api';
 import { sectionNames } from '../lib/support-engagement';
+import { datasetName, sourceName, integrationProblemLabel } from '@/lib/integration-labels';
 import './support.css';
 
 type SupportUser = { id: string; email: string; status: string; createdAt: string; verifiedAt: string | null; lastLoginAt: string | null };
@@ -397,7 +398,8 @@ function OperationVisits({ kind, onClose }: { kind: string; onClose: () => void 
 
 export function SupportHealth() {
   type Source = { storeId: number; storeName: string; marketplace: string; kind: string; issues: number; saved: number;
-    lastResult: string | null; nextAttempt: string | null; completed: number | null; incomplete: number | null };
+    lastResult: string | null; nextAttempt: string | null; completed: number | null; incomplete: number | null;
+    savedFrom?: string | null; savedTo?: string | null; source?: string | null; problem?: string | null; resultCount?: number | null };
   type Health = { checkedAt: string; queue: { queued: number; running: number; waiting: number; blocked: number;
     due: number; oldestDue: string | null }; sources: Source[];
     operations?: { kind: string; started: number; sent: number; partial: number; failed: number; retried: number; unfinished: number;
@@ -445,7 +447,13 @@ export function SupportHealth() {
         <SortableTable label="Источники данных магазинов" rows={data.sources} rowKey={source => source.storeId + ':' + source.kind}
           columns={[
             { key: 'shop', title: 'Магазин', value: source => (source.marketplace === 'ozon' ? 'Ozon' : 'ВБ') + ' · ' + source.storeName },
-            { key: 'kind', title: 'Источник', value: source => sectionNames[source.kind] ?? source.kind },
+            { key: 'kind', title: 'Источник', value: source => (source.source && sourceName[source.source]) ||
+              datasetName[source.kind] || sectionNames[source.kind] || 'Другой источник',
+              render: source => <Link href={'/settings/integrations?' + new URLSearchParams({
+                storeId:String(source.storeId),kind:source.kind,...(source.source ? {source:source.source} : {}),
+              })}>{(source.source && sourceName[source.source]) || datasetName[source.kind] || sectionNames[source.kind] || 'Другой источник'}</Link> },
+            { key: 'state', title: 'Состояние', value: source => integrationProblemLabel(source.problem) ??
+              (source.resultCount === 0 ? 'Загружено · записей нет' : source.lastResult ? 'Есть сохранённые данные' : 'Успешной выгрузки пока нет') },
             { key: 'issues', title: 'С проблемой', value: source => source.issues, numeric: true },
             { key: 'saved', title: 'С выгрузкой', value: source => source.saved, numeric: true },
             { key: 'completed', title: 'Успешно за 7 дней', value: source => source.completed === null ? null : source.completed / (source.completed + (source.incomplete ?? 0)),
@@ -453,7 +461,9 @@ export function SupportHealth() {
                 const total = (source.completed ?? 0) + (source.incomplete ?? 0);
                 return total ? `${Math.round(100 * (source.completed ?? 0) / total)}% · ${source.completed} из ${total}` : 'Пока нет попыток';
               } },
-            { key: 'updated', title: 'Последний результат', value: source => source.lastResult, render: source => formatSupportDate(source.lastResult) },
+            { key: 'updated', title: 'Последняя успешная выгрузка', value: source => source.lastResult, render: source =>
+              <>{formatSupportDate(source.lastResult)}
+                {source.savedFrom && source.savedTo && <small className="integration-detail">Охват · {source.savedFrom} — {source.savedTo}</small>}</> },
             { key: 'next', title: 'Следующий повтор', value: source => source.nextAttempt, render: source => formatSupportDate(source.nextAttempt) },
           ]} />
         <Link className="btn btn-card-action" href="/settings/integrations">Открыть журнал текущей компании →</Link>

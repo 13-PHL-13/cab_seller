@@ -1010,8 +1010,8 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         return metrics.every(metric => typeof point?.[metric] === "number");
       }).map(store => store.id));
       const missing = own.filter(store => !present.has(store.id));
-      return missing.length ? "Полные данные по " + present.size + " из " + own.length + " магазинов. Сведения неполные: " +
-        missing.map(store => platformName(store.marketplace) + " · " + store.storeName).join(", ") + "." : null;
+      return !own.length ? null : "Данные по " + present.size + " из " + own.length + " магазинов." +
+        (missing.length ? " Ожидаем: " + missing.map(store => platformName(store.marketplace) + " · " + store.storeName).join(", ") + "." : "");
     };
     const coverageLabels = { orders: 'Заказы', orderAmount: 'Сумма заказов', bought: 'Выкупы',
       boughtAmount: 'Сумма выкупов', views: 'Переходы', carts: 'Корзина' };
@@ -1029,8 +1029,11 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         {coveredDates.length === 0 ? " · Полных дней пока нет"
           : coveredDates.length < dates.length ? " · Данные по " + dateLabel(chartWindow.to) + ", последние дни ещё загружаются" : " · " + dates.length + " дн."}
       </p>
+      {kind === "orders" && !loading && !!own.length && <p className="card-sub">Завершённых сопоставимых дней · {
+        dates.filter((date, index) => date < today && metrics.every(metric => comparable(metric, index))).length
+      }. Точка за сегодня может измениться до полуночи по Москве.</p>}
       {!loading && <CoverageNotice stores={own} window={chartWindow} metrics={coherent?coverageMetrics:metrics} previous={chartPrevious} coherent={coherent} />}
-      {!loading && dates.includes(today) && coverageForDate(today) &&
+      {!loading && dates.includes(today) && gapByStore.some(item => item.gaps.some(gap => gap.days.includes(today))) &&
         <p className="card-sub">Сегодня по Москве. {coverageForDate(today)}</p>}
       {!loading && gapByStore.map(({store, gaps}) => <SourceCoverage key={store.id} store={store.id} sync={chosen.syncByStore?.[store.id]}
         problem={gaps.flatMap(({metric}) => chosen.stores.find(item => item.id === store.id)?.data.reasons?.[metric] ?? [])[0]}
@@ -1060,8 +1063,13 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         current={currentPoints}
         currentDay={today}
         metricNotes={dates.map(coverageForDate)}
+        priorToRange={previousPoints.at(-1)}
+        priorDayComparable={(metric, index) => index > 0
+          ? sameDailyMetricCohort(own, chosen, chosen, dates[index], dates[index - 1], metric)
+          : Boolean(previousDates.at(-1) && Date.parse(dates[0]) - Date.parse(previousDates.at(-1)!) === 86_400_000 &&
+            sameDailyMetricCohort(own, chosen, chartPrevious, dates[0], previousDates.at(-1)!, metric))}
         dayReportHref={kind === "orders" ? (day: string) => "/sales/report/orders?" + new URLSearchParams({
-          from: day, to: day, platform: own.length > 0 && own.every(shop => shop.marketplace === own[0].marketplace) ? own[0].marketplace : "all",
+          from: day, to: day, origin: "orders-chart", platform: own.length > 0 && own.every(shop => shop.marketplace === own[0].marketplace) ? own[0].marketplace : "all",
           ...(own.length === 1 ? { store: String(own[0].id) } : {}),
         }) : undefined}
         previous={previousPoints.map((p,index)=>Object.fromEntries(Object.entries(p).map(([key,value])=>[key,key==='date'||comparable(key as DashboardMetric,index)?value:null])) as DashboardPoint)}

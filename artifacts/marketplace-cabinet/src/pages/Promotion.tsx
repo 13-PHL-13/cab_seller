@@ -15,6 +15,7 @@ import WbClusterSettings from "./WbClusterSettings";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { formatMoscowDateTime } from "@/lib/format";
 import { useSavedReport } from "@/lib/use-saved-report";
+import type { CogsMinPriceResult, StoreCatalog } from "@/lib/cogs-api";
 import { calendarDays, change, completeSum, coveredChartDates, money, quantity } from "@/lib/dashboard-model";
 import "./section-data.css";
 import "./dashboard-prototype.css";
@@ -770,7 +771,7 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
     {canBatch && <button className="btn btn-outline" type="button" onClick={() => batchPicker.current?.showModal()}>
       Добавить сразу несколько товаров
     </button>}
-    {canBatch && <ActionBatchPicker dialog={batchPicker} shop={shop} products={candidates} loadedAt={report?.receivedAt}
+    {canBatch && <ActionBatchPicker dialog={batchPicker} shop={shop} products={candidates} loadedAt={report?.receivedAt} finance={finance}
       url={basePath + "/batch-add?" + new URLSearchParams({ storeId: String(shop.id) })}
       readUrl={basePath + "?" + new URLSearchParams({ storeId: String(shop.id), period })}
       onSaved={() => setRefreshKey(key => key + 1)} />}
@@ -855,8 +856,8 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
   </>;
 }
 
-function ActionBatchPicker({ dialog, shop, products, url, readUrl, onSaved, loadedAt }: {
-  dialog: { current: HTMLDialogElement | null }; shop: Shop; products: ActionProduct[]; url: string; readUrl: string; onSaved: () => void; loadedAt?: number;
+function ActionBatchPicker({ dialog, shop, products, url, readUrl, onSaved, loadedAt, finance }: {
+  dialog: { current: HTMLDialogElement | null }; shop: Shop; products: ActionProduct[]; url: string; readUrl: string; onSaved: () => void; loadedAt?: number; finance: boolean;
 }) {
   const wb = shop.marketplace === "wildberries";
   const [selected, setSelected] = useState<string[]>([]);
@@ -869,6 +870,26 @@ function ActionBatchPicker({ dialog, shop, products, url, readUrl, onSaved, load
   const [checking, setChecking] = useState(false);
   const chosen = products.filter(item => selected.includes(item.id));
   const actionPrice = (item: ActionProduct) => wb ? item.limit : item.limit && Math.min(item.limit, item.price && item.price > 0 ? item.price : item.limit);
+  const market = wb ? "wildberries" : "ozon";
+  const estimate = useSavedReport<CogsMinPriceResult>(finance && review ? "/api/cogs/min-prices?" +
+    new URLSearchParams({storeId:String(shop.id),marketplace:market}) : "");
+  const catalog = useSavedReport<StoreCatalog>(finance && review ? "/api/cogs/store-catalog?base=1" : "");
+  const earnings = estimate?.data?.sources?.[market];
+  const payoutRate = earnings && !earnings.pending && earnings.coveredStoreDays > 0 && earnings.coveredStoreDays === earnings.totalStoreDays &&
+    earnings.revenue != null && earnings.payout != null && earnings.revenue > 0 && earnings.payout >= 0 && earnings.payout <= earnings.revenue
+    ? earnings.payout / earnings.revenue : null;
+  const economics = new Map(chosen.map(item => {
+    const matches = catalog?.data?.cards?.filter(card => card.storeId === shop.id &&
+      (card.externalId === item.id || Boolean(item.sku && card.sellerSku === item.sku))) ?? [];
+    const ids = new Set(matches.map(card => card.productId).filter(Boolean));
+    const row = ids.size === 1 ? estimate?.data?.rows?.find(entry=>ids.has(entry.productId)) : undefined;
+    const cost = row && Number.isFinite(row.unitCost) && row.unitCost > 0 ? row.unitCost : null;
+    const price = actionPrice(item);
+    const deductions = price != null && payoutRate != null ? Math.round(price * (1 - payoutRate) * 100) / 100 : null;
+    const margin = price != null && cost != null && deductions != null ? Math.round((price - cost - deductions) * 100) / 100 : null;
+    return [item.id,{cost,deductions,margin}];
+  }));
+  const calculated = [...economics.values()].filter(result=>result.margin !== null);
   const threshold = (item: ActionProduct) => Math.round(Number(item.minimum) * 100) / 100;
   const validPrice = (item: ActionProduct) => actionPrice(item) != null && actionPrice(item)! > 0 && actionPrice(item)! >= threshold(item);
   const blocked = chosen.some(item => !validPrice(item) || item.stock === 0 || item.quarantined ||
@@ -912,9 +933,22 @@ function ActionBatchPicker({ dialog, shop, products, url, readUrl, onSaved, load
     <p className="card-sub">{shopLabel(shop)} · выбрано {selected.length} из 20</p>
     {review && <p className="card-sub">По подтверждённым условиям готовы {ready} из {chosen.length}. Остаток и пересечения с акциями показаны по доступным данным.
       {loadedAt && " Список получен " + formatMoscowDateTime(loadedAt) + "."}</p>}
+    {review && finance && <p className="card-sub" role="status">
+      Оценка экономики · рассчитано {calculated.length} из {chosen.length}, убыточных или без запаса маржи {calculated.filter(item=>item.margin! <= 0).length}.
+      {estimate?.data?.from && <> Коэффициент удержаний по завершённым дням {estimate.data.from} — {estimate.data.to} этого магазина.</>}
+      {' '}Расчёт на штуку, фактические расходы акции могут отличаться.
+    </p>}
     {review ? <ul>{chosen.map(item => <li key={item.id}>
       <strong>{item.name || item.sku || item.id}</strong>
-      <p>Сейчас {money(item.price)} → в акции {money(actionPrice(item))} · Наш минимум {money(Number(item.minimum) || null)}</p>
+      {finance && <p>Сейчас {money(item.currentPrice ?? item.price)} → в акции {money(actionPrice(item))} · Наш минимум {money(Number(item.minimum) || null)}</p>}
+      {finance && (() => {
+        const result = economics.get(item.id)!;
+        return <p className="card-sub">Себестоимость {money(result.cost)} · оценка удержаний {money(result.deductions)} · {
+          result.margin === null ? (result.cost === null ? "Нет подтверждённой себестоимости" : "Не хватает данных по удержаниям")
+            : result.margin < 0 ? "Убыточно по оценке · " + money(result.margin) : result.margin === 0 ? "Без запаса маржи"
+              : "Положительный результат по оценке · " + money(result.margin)
+        }</p>;
+      })()}
       {!validPrice(item) && <p role="alert">{actionPrice(item) == null || actionPrice(item)! <= 0 ? "Цена акции не подтверждена." : "Цена ниже внутреннего минимума."}</p>}
       <p className="card-sub">{item.stock == null ? "Остаток для акции не подтверждён." : "Остаток для акции · " + quantity(item.stock) + " шт."}
         {item.minStock != null && " Требуется · " + quantity(item.minStock) + " шт."}

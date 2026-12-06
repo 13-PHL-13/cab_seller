@@ -8,7 +8,7 @@ import { useSavedReport } from '@/lib/use-saved-report';
 import ReportRefreshError from '@/components/ReportRefreshError';
 import { createSellerExpense } from '@/lib/marketplace-api';
 import { calendarDays, change, money } from '@/lib/dashboard-model';
-import { alignedFinanceResult, bankStatement, companyExpensePeriod, financeMetric, financeWeeks, shopExpenseComparison, sumAmounts, type AmountKey, type FinanceOverview, type Range } from '@/lib/finance-overview';
+import { alignedFinanceResult, bankStatement, companyExpensePeriod, financeMetric, financeWeeks, shopExpenseComparison, sumAmounts, type AmountKey, type FinanceDay, type FinanceOverview, type Range } from '@/lib/finance-overview';
 import { readLocalCsv } from '@/lib/local-csv';
 import { useReportSpeed } from '@/lib/support-engagement';
 import './finance.css';
@@ -31,6 +31,60 @@ const windowLabel = (range: Range) => dateLabel(range.from) + ' — ' + dateLabe
 const shopName = (shop: { name: string; marketplace: string }) => (shop.marketplace === 'ozon' ? 'Ozon · ' : 'ВБ · ') + shop.name;
 const signedMoney = (amount: number | null) => amount === null ? '—' : (amount > 0 ? '+' : '') + money(amount);
 const detailsUrl = (store: string) => store ? '?storeId=' + encodeURIComponent(store) : '';
+
+type LedgerPage = {
+  total: number; available: number; matches: number; pageSize: number; difference: number | null; complete: boolean;
+  rows: NonNullable<FinanceDay['operations']>;
+};
+
+function FinanceOperations({ day, store, range }: { day: FinanceDay; store: number; range: Range }) {
+  const [active, setActive] = useState(false);
+  const [page, setPage] = useState(1);
+  const [value, setValue] = useState('');
+  const [search, setSearch] = useState('');
+  const params = new URLSearchParams({storeId:String(store),date:day.date,from:range.from,to:range.to,page:String(page),search});
+  const report = useSavedReport<LedgerPage>(active ? '/api/marketplace/finance/operations?' + params : '');
+  const response = Array.isArray(report?.data?.rows) ? report.data : undefined;
+  const preview = day.operations ?? [];
+  const total = response?.total ?? day.operationsTotal ?? preview.length;
+  const local = preview.filter(line => [line.id, line.label, line.posting].some(text => text?.toLocaleLowerCase('ru-RU').includes(search.toLocaleLowerCase('ru-RU'))));
+  const rows = response?.rows ?? local.slice((page - 1) * 50, page * 50);
+  const available = response?.available ?? preview.length;
+  const matches = response?.matches ?? local.length;
+  const pageSize = response?.pageSize ?? 50;
+  const allAmountsKnown = response?.complete ?? (available === total && preview.every(line => line.amount != null));
+  const difference = response ? response.difference
+    : allAmountsKnown && day.revenue != null && day.expenses != null
+      ? sumAmounts([day.revenue, -day.expenses, ...preview.map(line => -line.amount!)]) : null;
+  return <details className="section-data-action" onToggle={event => setActive(event.currentTarget.open)}>
+    <summary>Строки операций площадки · {available} из {total}</summary>
+    {active && <>
+      <p className="card-sub">Дата начисления {dateLabel(day.date)}. Дата выплаты указана в строке, если её передала площадка.</p>
+      <form className="finance-ledger-search" onSubmit={event => { event.preventDefault(); setPage(1); setSearch(value.trim()); }}>
+        <label>Номер операции, отправление или статья<input type="search" maxLength={120} value={value} onChange={event => setValue(event.target.value)} /></label>
+        <button className="btn btn-outline" type="submit">Найти операции</button>
+        {search && <button className="btn btn-outline" type="button" onClick={() => { setValue(''); setSearch(''); setPage(1); }}>Сбросить поиск</button>}
+      </form>
+      {!report && <p role="status">Проверяем сохранённые операции за день…</p>}
+      {report?.error && <p role="status">{report.error} Показаны доступные строки дневной сводки.</p>}
+      {available < total && <p role="status">Сохранено {available} из {total} строк. Полный список появится после следующей успешной выгрузки.</p>}
+      {!rows.length && <p role="status">{search ? 'Поиск не нашёл операций среди сохранённых строк.' : 'Сохранённых строк на этой странице пока нет.'}</p>}
+      <dl className="finance-article-list">{rows.map((line, index) => <div key={String(line.id) + ':' + index}>
+        <dt>{line.label}{line.id && ' · № ' + line.id}{line.posting && ' · отправление ' + line.posting}
+          {line.payoutDate && <small> · Выплата {dateLabel(line.payoutDate)}</small>}</dt>
+        <dd>{money(line.amount)}</dd>
+      </div>)}</dl>
+      <div className="section-data-action" aria-label="Страницы операций">
+        <p role="status">{rows.length ? `Показаны ${(page - 1) * pageSize + 1}–${(page - 1) * pageSize + rows.length} из ${matches}` : `Найдено ${matches}`}</p>
+        {page > 1 && <button className="btn btn-outline btn-sm" type="button" onClick={() => setPage(page - 1)}>Предыдущая страница</button>}{' '}
+        {(page * pageSize < matches || (!response && !search && page * pageSize < total && page * pageSize === available)) &&
+          <button className="btn btn-outline btn-sm" type="button" onClick={() => setPage(page + 1)}>Следующая страница</button>}
+      </div>
+      {difference !== null && difference !== 0 && <p role="status">Разница, требующая сверки · {money(difference)}</p>}
+      {(!allAmountsKnown || rows.some(line => !line.id)) && <p className="card-sub">У части строк отсутствует ключ или подтверждённая сумма. Связь с выплатой по таким строкам пока не установлена.</p>}
+    </>}
+  </details>;
+}
 
 const overviewLoading = (data: FinanceOverview) => data.shops.some(shop => [shop.current, shop.previous]
   .some(period => period.waiting || period.sync?.stale && period.sync.state !== 'blocked'));
@@ -617,18 +671,7 @@ export default function Finance() {
             <summary>{dateLabel(day.date)} · Начислено {money(day.revenue == null || day.expenses == null ? null : sumAmounts([day.revenue, -day.expenses]))}</summary>
             <p className="card-sub">Продажи {money(day.sales)} · Возвраты {money(day.returns == null ? null : -day.returns)} · Расходы площадки {money(day.expenses)}</p>
             <p className="card-sub">Себестоимость {money(day.cost ?? day.estimatedCost ?? null)}{day.cost == null && day.estimatedCost != null && " · оценка"}. Собственные расходы ведутся отдельно по компании.</p>
-            {day.operations && <details className="section-data-action">
-              <summary>Строки операций площадки · {day.operations.length} из {day.operationsTotal ?? day.operations.length}</summary>
-              <dl className="finance-article-list">{day.operations.map((line, index) => <div key={String(line.id) + ':' + index}>
-                <dt>{line.label}{line.id && " · № " + line.id}{line.posting && " · отправление " + line.posting}</dt>
-                <dd>{money(line.amount)}</dd>
-              </div>)}</dl>
-              {day.revenue != null && day.expenses != null && day.operations.length === day.operationsTotal &&
-                day.operations.every(line => line.amount != null) &&
-                sumAmounts([day.revenue, -day.expenses, ...day.operations.map(line => -line.amount!)]) !== 0 &&
-                <p role="status">Разница, требующая сверки · {money(sumAmounts([day.revenue, -day.expenses, ...day.operations.map(line => -line.amount!)]))}</p>}
-              {day.operations.some(line => !line.id || line.amount == null) && <p className="card-sub">У части строк отсутствует ключ или подтверждённая сумма. Связь с выплатой пока не установлена.</p>}
-            </details>}
+            {day.operations && <FinanceOperations key={shop.id + ':' + data.current.from + ':' + day.date} day={day} store={shop.id} range={data.current} />}
             {day.articles.map(article => article.details?.length
               ? <details className="section-data-action" key={article.key}>
                   <summary>{article.title} · {money(article.amount)}</summary>

@@ -8,7 +8,8 @@ import DashboardChart from "@/components/DashboardChart";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { getMarketplaceStores, type MarketplaceStore } from "@/lib/marketplace-api";
 import { useCollaboration } from "@/components/CollaborationProvider";
-import { calendarDays, change, money, quantity } from "@/lib/dashboard-model";
+import { calendarDays, change, money, moscowDate, quantity } from "@/lib/dashboard-model";
+import { explainOrderChange } from "@/lib/order-change";
 import SalesAttention from "./SalesAttention";
 import DataNotice from "@/components/DataNotice";
 import { SellerDeliveryReports } from "./Inventory";
@@ -300,7 +301,7 @@ function OrdersTable({ items, finance, preview, full }: { items: Row[]; finance:
   const productSku = params.get("productSku");
   const [status, setStatus] = useState<(typeof orderView)[number]["id"]>(() =>
     orderView.find(item => item.id === params.get("status"))?.id ?? "all");
-  const [query, setQuery] = useProductSearch('posting', ["productSku", "productId"]);
+  const [query, setQuery] = useProductSearch('posting', ["productSku", "productId", "marketplaceSku", "catalogProduct"]);
   const [limit, setLimit] = useState(50);
   const filtered = items.filter(row => (status === "all" ? row.category !== "return"
     : status === "active" ? activeOrderStatuses.has(row.status)
@@ -309,6 +310,8 @@ function OrdersTable({ items, finance, preview, full }: { items: Row[]; finance:
     : row.category === status) &&
     (order ? row.orderNumber === order && String(row.shop.id) === selectedStore(params) && row.shop.marketplace === params.get("platform")
       : posting ? row.orderNumber === posting
+      : params.has("marketplaceSku") ? row.category === "order" && row.sku === params.get("marketplaceSku")
+      : params.has("catalogProduct") ? row.category === "order" && row.productId === params.get("catalogProduct")
       : productSku ? row.category === "order" && (row.sellerSku === productSku || row.sku === params.get("productId"))
       : (row.orderNumber + " " + row.sellerSku + " " + row.name).toLocaleLowerCase("ru").includes(query.trim().toLocaleLowerCase("ru"))));
   return <>
@@ -964,6 +967,56 @@ function SeasonExperiment({ filters }: { filters: Filters }) {
   </details>;
 }
 
+function SalesChangeReport({ filters }: { filters: Filters }) {
+  const [open, setOpen] = useState(false);
+  const [limit, setLimit] = useState(30);
+  const today = moscowDate();
+  const yesterday = new Date(Date.parse(today) - 86_400_000).toISOString().slice(0, 10);
+  const closed = { ...filters, to: filters.to < today ? filters.to : yesterday };
+  const valid = closed.to >= closed.from;
+  const prior = valid ? previousOrderRange(closed) : closed;
+  const { value: current, error: currentError } = useOrders(closed, open && valid);
+  const { value: previous, error: previousError } = useOrders(prior, open && valid);
+  const comparable = orderChartPeriod(valid ? closed : { ...closed, from: closed.to }, current, previous).comparableRows;
+  const comparison = comparable && explainOrderChange(resultRows(current).filter(row => row.category === "order"), comparable);
+  const finance = current?.finance && previous?.finance;
+  const signed = (value: number, format: (number: number) => string) => (value > 0 ? "+" : "") + format(value);
+  return <details className="card sales-change-report" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary><strong>Что изменило число заказов</strong></summary>
+    {open && (!valid ? <p>Выберите период хотя бы с одним завершённым днём по Москве.</p> : <>
+      <p className="card-sub">{closed.from} — {closed.to} и {prior.from} — {prior.to} · {calendarDays(closed.from, closed.to).length} дн. · заказано без отмен</p>
+      {(currentError || previousError) && <p role="status">{currentError ?? previousError}</p>}
+      {comparison ? <>
+        <p><strong>{signed(comparison.total.units, quantity)} шт.</strong>
+          {finance && <> · {comparison.total.unknownAmounts ? "Сумма подтверждена частично" : signed(comparison.total.cents / 100, money)}</>}
+        </p>
+        {comparison.unlinked.lines > 0 && <p className="card-sub">Без идентификатора карточки · {comparison.unlinked.lines} строк · вклад {signed(comparison.unlinked.units, quantity)} шт.</p>}
+        {!comparison.rows.length ? <p>По сопоставимым товарам изменений нет.</p> : <>
+          <SortableTable label="Вклад товаров в изменение заказов" rows={comparison.rows} rowKey={row => row.key} limit={limit} columns={[
+            { key: "item", title: "Товар и магазин", value: row => row.product.name, render: ({ product }) =>
+              <>{product.name || product.sellerSku || product.sku}<br /><small>{shopLabel(product.shop)} · {product.sellerSku || product.sku}</small></> },
+            { key: "units", title: "Вклад, шт.", value: row => row.units, render: row => signed(row.units, quantity) },
+            ...(finance ? [{ key: "amount", title: "Вклад, ₽", value: (row: typeof comparison.rows[number]) => row.unknownAmounts ? "" : row.cents,
+              render: (row: typeof comparison.rows[number]) => row.unknownAmounts ? "Сумма уточняется" : signed(row.cents / 100, money) }] : []),
+            { key: "orders", title: "Строки заказов", value: row => row.lines, render: ({ product }) => {
+              const identity: Record<string, string> = product.sku ? { marketplaceSku: product.sku } : product.productId
+                ? { catalogProduct: product.productId } : { productSku: product.sellerSku };
+              const link = (range: Filters) => "/sales/report/orders?" + new URLSearchParams({
+                ...range, ...identity, store: String(product.shop.id), platform: product.shop.marketplace,
+              });
+              return <><Link href={link(closed)}>Текущий</Link>{" · "}<Link href={link(prior)}>Предыдущий</Link></>;
+            } },
+          ]} />
+          {comparison.rows.length > limit && <button className="btn btn-card-action" type="button" onClick={() => setLimit(count => count + 30)}>
+            Показать ещё товары · {limit} из {comparison.rows.length}
+          </button>}
+        </>}
+      </> : <DataNotice state={(current && previous) || currentError || previousError ? "partial" : "loading"}
+        text={(current && previous) || currentError || previousError ? "Сравнение появится, когда оба периода будут подтверждены по одним и тем же магазинам." : "Проверяем заказы за два периода…"} />}
+    </>)}
+  </details>;
+}
+
 export default function SalesDetails({ period = "current", detail, ...filters }: Filters & { period?: string; detail?: SalesReport }) {
   const { value, error } = useOrders(filters);
   const { value: previous } = useOrders(previousOrderRange(filters), Boolean(value));
@@ -973,7 +1026,8 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
   const products = useMemo(() => summaries(orders), [orders]);
   const leaders = products.slice(0, 5);
   const returnCoverage = hasReturnCoverage(value, filters.from);
-  const posting = new URLSearchParams(useSearch()).get('posting');
+  const searchParams = new URLSearchParams(useSearch());
+  const posting = searchParams.get('posting');
   const qualityReport = detail === 'orders' && filters.platform === 'ozon' && posting && filters.store
     ? '/quality?' + new URLSearchParams({ source: 'postings', store: filters.store })
     : null;
@@ -982,6 +1036,10 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
     {detail && <header className="page-header"><div>
       {qualityReport && <Link className="btn btn-outline btn-sm" href={qualityReport}>К отчёту качества</Link>}
       <h1>{salesReports[detail]}</h1>
+      {detail === 'orders' && searchParams.get('origin') === 'orders-chart' && <p className="card-sub">
+        Заказы из точки графика за {filters.from} по Москве. График показывает сводку площадки, здесь загружаются отдельные строки.
+        {!chartPeriod.full && ' Если список пока неполный, строки появятся по мере подтверждения выгрузки.'}
+      </p>}
       {qualityReport && <p className="card-sub">Отправление {posting} · {filters.from} — {filters.to}</p>}
     </div></header>}
     <Coverage data={value} error={error} from={filters.from} />
@@ -1031,6 +1089,7 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
       {!detail && <Link className="btn btn-card-action" href={reportLink("delivery")}>Открыть отчёт о доставке →</Link>}
     </section>}
     {!detail && <SeasonExperiment key={filters.platform + ":" + filters.store} filters={filters} />}
+    {!detail && <SalesChangeReport filters={filters} />}
     {(!detail || detail === "orders") && <section className="card" id="all-orders">{!detail && <h2>{salesReports.orders}</h2>}
       <OrdersTable items={all} finance={Boolean(value?.finance)} preview={!detail} full={chartPeriod.full} />
       {!detail && <Link className="btn btn-card-action" href={reportLink("orders")}>Открыть все заказы →</Link>}

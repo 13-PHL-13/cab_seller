@@ -8,41 +8,24 @@ import ReportRefreshError from '@/components/ReportRefreshError';
 import { useCollaboration } from '@/components/CollaborationProvider';
 import { getMarketplaceStores, type MarketplaceStore } from '@/lib/marketplace-api';
 import type { WorkspaceStore } from '@/lib/workspace-api';
-import SourceTask, { taskSourceKey, useSourceTaskLinks } from '@/components/SourceTask';
+import SourceTask, { taskSourceKey, useSourceTaskLinks, type EventReminder } from '@/components/SourceTask';
+
+import { datasetName, sourceName, integrationProblemLabel } from '@/lib/integration-labels';
 
 type Notice = { id: string; title: string; body: string; date: string; orderNumber?: string; category?: string; action?: string };
 type Shop = { id: number; name: string; marketplace: string; error?: string; waiting?: boolean; notices?: Notice[];
   sync?: { updatedAt: string | null; stale: boolean; state: string } };
 type Dataset = { storeId: number; storeName: string; marketplace: string; kind: string; source?: string | null; state: string;
-  problem?: 'subscription' | 'credential' | 'permission' | 'rate-limit' | 'transport' | 'provider' | null;
+  problem?: 'subscription' | 'credential' | 'permission' | 'rate-limit' | 'transport' | 'provider' | 'response-shape' | null;
   from?: string | null; to?: string | null; lastRequestedAt?: string;
   currentConfiguration?: boolean;
-  sourceUpdatedAt: string | null; nextAttemptAt: string; hasSavedResult: boolean; hasPartialProgress?: boolean; error?: string | null };
+  sourceUpdatedAt: string | null; nextAttemptAt: string; hasSavedResult: boolean; hasPartialProgress?: boolean; error?: string | null;
+  resultCount?: number | null };
 const readDate = (value?: string | null) => value
   ? /^\d{4}-\d{2}-\d{2}$/.test(value) ? value.split('-').reverse().join('.') : new Date(value).toLocaleString('ru-RU')
   : '—';
 const nameOf = (platform: string) => platform === 'ozon' ? 'Ozon' : 'ВБ';
 const stage: Record<string, string> = { ready: 'Загружено', running: 'Загружается', queued: 'В очереди', waiting: 'Ожидает повтора', blocked: 'Требуется проверка' };
-const datasetName: Record<string, string> = { snapshot: 'Дашборд', finance: 'Финансы', 'finance-balance': 'Балансы и выплаты',
-  catalog: 'Каталог', orders: 'Заказы', promotion: 'Продвижение', 'catalog-prices': 'Цены', attention: 'Требует внимания',
-  inventory: 'Запасы и поставки', quality: 'Качество и штрафы', notices: 'Новости и уведомления', 'wb-order-feed': 'Лента заказов ВБ',
-  'wb-inbox': 'Отзывы и вопросы ВБ', 'wb-chat-events': 'Чаты ВБ', 'wb-funnel-day': 'Воронка ВБ за день', 'wb-funnel-week': 'Воронка ВБ за неделю',
-  'search-terms': 'Поисковые запросы', 'campaign-details': 'Настройки кампании', 'action-products': 'Товары акции',
-  placement: 'Стоимость размещения FBO', 'buyer-price': 'Цены на витрине Ozon', subscription: 'Тариф Ozon', 'wb-finance-documents': 'Финансовые документы ВБ',
-  'ozon-ad-phrases': 'Поисковые фразы рекламы Ozon', 'wb-cluster-settings': 'Ставки и минус-фразы ВБ',
-  'supply-detail': 'Карточка поставки', 'product-publication': 'Проверка публикации товара', documents: 'Документы товаров Ozon',
-  'ozon-seller-actions': 'Акции продавца Ozon', buyouts: 'Выкупы' };
-
-const sourceName: Record<string, string> = {
-  'platform-stock': 'Остатки на складах площадки', 'seller-stock': 'Остатки на складах продавца',
-  'wb-stock-summary': 'Остатки ВБ по товарам и выкупы', 'ozon-campaign-stock': 'Остатки Ozon FBO для кампаний',
-  'ozon-pvz-returns': 'Возвраты Ozon к получению', 'wb-pvz-returns': 'Возвраты ВБ к получению',
-  'wb-warehouse-remains': 'Резервный складской отчёт ВБ',
-  'ozon-sellable-stock': 'Остатки товаров Ozon в продаже',
-  supplies: 'Поставки', warehouses: 'Склады', 'removal-stock': 'Вывоз со склада Ozon', 'removal-supply': 'Вывоз с поставки Ozon',
-  reviews: 'Доступ к отзывам Ozon', questions: 'Доступ к вопросам Ozon',
-  billing: 'Рекламный баланс', 'daily-limit': 'Дневной лимит рекламы', products: 'Товары кампании', objects: 'Объекты кампании',
-};
 const diagnose = (item: Dataset) => {
   const detail = item.error?.split('Данные загружаются в фоне.')[0].trim();
   if (item.marketplace === 'wildberries' && item.source === 'platform-stock' && detail?.includes('403')) {
@@ -59,11 +42,13 @@ const sourceKey = (item: Dataset) => [item.storeId, item.kind, item.source ?? ''
 const isSubscription = (item: Dataset) => item.problem === 'subscription' ||
   (!item.problem && item.marketplace === 'ozon' && /ограничения подписки/i.test(item.error ?? ''));
 const statusText = (item: Dataset) => isSubscription(item) ? 'Ограничение тарифа'
+  : item.problem === 'response-shape' ? integrationProblemLabel(item.problem)!
   : item.problem === 'credential' ? 'Площадка отклонила ключ'
   : item.problem === 'permission' ? 'Не хватает доступа к источнику'
   : item.problem === 'rate-limit' && item.state === 'waiting' ? 'Ждём разрешённый интервал'
   : item.problem === 'transport' && item.state === 'waiting' ? 'Площадка не отвечает'
   : item.state === 'ready' && item.error ? 'Часть данных недоступна'
+  : item.state === 'ready' && item.resultCount === 0 ? 'Загружено · записей нет'
   : stage[item.state] ?? 'Состояние неизвестно';
 const retryTime = (item: Dataset) => ['ready', 'blocked'].includes(item.state) && !isSubscription(item) ? null : item.nextAttemptAt;
 function diagnosticLink(item: Dataset) {
@@ -138,8 +123,12 @@ function NoticeList({ path, label, details, storeId, platform, resetFilters }: {
 }) {
   const result = useStoreReport<{ shops: Shop[] }>(path, pending, storeId);
   const visibleShops = result?.data?.shops.filter(shop => !platform || shop.marketplace === platform);
+  const important = !details && path === '/api/marketplace/notices';
+  const [reminderRevision, setReminderRevision] = useState(0);
+  const reminders = useSavedReport<{ reminders: EventReminder[] }>(important ? '/api/event-reminders' : '',
+    undefined, reminderRevision);
   const taskLinks = useSourceTaskLinks(details ? [] : (visibleShops ?? []).flatMap(shop => (shop.notices ?? [])
-    .filter(notice => notice.action).map(notice => taskSourceKey('events', shop.id, [path, notice.category, notice.id].join(':')))));
+    .filter(notice => notice.action || important).map(notice => taskSourceKey('events', shop.id, [path, notice.category, notice.id].join(':')))));
   const selectedNotice = new URLSearchParams(useSearch()).get('event');
   return <section className="card" aria-label={label}>
     <h2>{label}</h2>
@@ -166,7 +155,9 @@ function NoticeList({ path, label, details, storeId, platform, resetFilters }: {
           from: notice.date.slice(0, 10), to: notice.date.slice(0, 10), store: String(shop.id), platform: shop.marketplace, order: notice.orderNumber,
           ...(notice.category === 'return' ? { status: 'return' } : {}),
         })}>Открыть заказ →</Link>}
-        {notice.action && <SourceTask links={taskLinks} context={{
+        {(notice.action || important) && <SourceTask links={taskLinks} reminders={reminders?.data?.reminders}
+          onReminder={important && Number.isFinite(Date.parse(notice.date)) && reminders?.data
+            ? () => setReminderRevision(value => value + 1) : undefined} context={{
           sectionId: 'events', section: notice.title, stores: nameOf(shop.marketplace) + ' · ' + shop.name,
           period: readDate(notice.date), storeIds: [String(shop.id)],
           sourceKey: taskSourceKey('events', shop.id, [path, notice.category, notice.id].join(':')),
@@ -263,7 +254,10 @@ function SignalHistoryCoverage({ stores, initialStore }: { stores: WorkspaceStor
 }
 
 export function IntegrationStatus() {
-  const filter = new URLSearchParams(useSearch()).get('storeId') ?? undefined;
+  const params = new URLSearchParams(useSearch());
+  const filter = params.get('storeId') ?? undefined;
+  const requestedKind = params.get('kind');
+  const requestedSource = params.get('source');
   const { workspace } = useCollaboration();
   const [revision, setRevision] = useState(0);
   const appliedStore = filter ?? localStorage.getItem('navigator-active-store-id');
@@ -271,7 +265,8 @@ export function IntegrationStatus() {
     '/api/marketplace/integrations/status' + (appliedStore ? '?' + new URLSearchParams({ storeId: appliedStore }) : ''),
     pendingDatasets, revision,
   );
-  const datasets = result?.data?.datasets ?? [];
+  const full = result?.data?.datasets ?? [];
+  const datasets = full.filter(item => (!requestedKind || item.kind === requestedKind) && (!requestedSource || item.source === requestedSource));
   const current = currentDatasets(datasets.filter(item => item.currentConfiguration !== false));
   const overdueThreshold = Date.now() - 10 * 60_000;
   const delayed = current.filter(item => ['queued', 'waiting'].includes(item.state)
@@ -285,6 +280,11 @@ export function IntegrationStatus() {
     <section className="card">
       <h2>Текущее состояние источников</h2>
       <p className="card-sub">Время по Москве. Период относится к запросу, дата последней загрузки — к сохранённому результату.</p>
+      {(requestedKind || requestedSource) && <p>
+        <strong>{(requestedSource && sourceName[requestedSource]) || (requestedKind && datasetName[requestedKind]) || 'Выбранный источник'}</strong>{' · '}
+        <Link href={'/settings/integrations' + (filter ? '?' + new URLSearchParams({storeId:filter}) : '')}>Все источники этого магазина</Link>
+        {result?.data && !datasets.length && <small className="integration-detail">В текущей компании у этого источника нет записей за сутки или магазин недоступен.</small>}
+      </p>}
       <button className="btn btn-outline btn-sm" type="button" onClick={() => setRevision(current => current + 1)}>Обновить диагностику</button>
       <p className="card-sub">Кнопка читает журнал. Повторы выполняет очередь с учётом лимитов площадок.</p>
       {!result && <p role="status">Получаем состояние загрузок…</p>}

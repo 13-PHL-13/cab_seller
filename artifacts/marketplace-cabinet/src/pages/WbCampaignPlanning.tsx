@@ -35,6 +35,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
   const [check, setCheck] = useState(0);
   const [weekView, setWeekView] = useState(() => !window.matchMedia("(max-width: 640px)").matches);
   const [selectedDay, setSelectedDay] = useState(0);
+  const [historyDay, setHistoryDay] = useState("");
   const beginSave = useSupportOperation("ad-schedule");
   useEffect(() => {
     const controller = new AbortController();
@@ -68,6 +69,14 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
     if (interval.since !== null) intervals.set(interval.since, interval.nextAt);
   }
   const hasChanges = !!draft || autoDraft !== undefined || earlyDraft !== undefined;
+  const historyAnchor = Date.parse(historyDay + "T00:00:00+03:00");
+  const historyWindows = new Map<number, number>();
+  if (Number.isFinite(historyAnchor) && selected.length > 0 && selected.length < 168) {
+    for (const hour of hours) {
+      const window = campaignScheduleTiming(selected, campaignEarlyMinutes(earlyMinutes) ?? 0, historyAnchor + hour * 3_600_000);
+      if (window.scheduled && window.since !== null) historyWindows.set(window.since, window.nextAt);
+    }
+  }
   useEffect(() => {
     if (hasChanges) {
       beginSave.observe("opened");
@@ -244,6 +253,18 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
           : nextStart !== null && <span>{nextSchedule.scheduled ? "Текущий интервал с " : "Ближайший запуск "}
             {moscowDateTime.format(nextStart)} · пауза {moscowDateTime.format(nextWindow.nextAt)} МСК</span>}
       </div>}
+      {!!selected.length && <details className="campaign-start-help">
+        <summary>Проверить расписание на прошлой дате</summary>
+        <p>Предпросмотр выбранных часов по Москве. Команды на площадку не отправляются.</p>
+        <label>Дата для проверки<input type="date" value={historyDay}
+          max={new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Moscow",year:"numeric",month:"2-digit",day:"2-digit"}).format()}
+          onChange={event => setHistoryDay(event.target.value)} /></label>
+        {Number.isFinite(historyAnchor) && <div aria-live="polite">
+          {selected.length === 168 ? <p>Показы без плановой паузы.</p> : historyWindows.size ? <ul>
+            {Array.from(historyWindows, ([start, pause]) => <li key={start}>Запуск {moscowDateTime.format(start)} · пауза {moscowDateTime.format(pause)} МСК</li>)}
+          </ul> : <p>По выбранным часам на эту дату нет интервалов.</p>}
+        </div>}
+      </details>}
       {skip && <div className="campaign-schedule-status">
         <strong>Разовый пропуск</strong>
         <span>{moscowDateTime.format(skip.from)} — {moscowDateTime.format(skip.until)} МСК</span>
@@ -271,7 +292,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
       </div>
     </>}
     {plan?.history && <>
-      <ScheduleWindows events={plan.history} currentIssue={plan.scheduleDetail} />
+      <ScheduleWindows events={plan.history} currentIssue={plan.scheduleDetail} nextCheckAt={plan.enabled ? plan.nextCheckAt : null} />
       <MarketplaceActivity events={plan.history} />
     </>}
     {error && <p role="alert">{error}</p>}

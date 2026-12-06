@@ -3,7 +3,11 @@ import { useEffect, useState } from "react";
 import { CircleAlert } from "lucide-react";
 import { Link } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
-import { money } from "@/lib/dashboard-model";
+import { money, moscowDate } from "@/lib/dashboard-model";
+import { useCollaboration } from "@/components/CollaborationProvider";
+import type { EventReminder } from "@/components/SourceTask";
+import { useSavedReport } from "@/lib/use-saved-report";
+import { datasetName, integrationProblemLabel, sourceName } from "@/lib/integration-labels";
 
 type Group = {
   kind: "cancellations" | "returns";
@@ -22,6 +26,76 @@ const hasNoRequests = (group: Group) => group.total === 0 && group.items.length 
 const requestCount = (group: Group) => group.error ? "не удалось получить заявки"
   : group.total ?? (group.items.length ? `Показано ${group.items.length}` : "Количество уточняется");
 const savedRequests = "Показаны заявки из последней выгрузки.";
+
+type QueueSource = {
+  storeId: number; kind: string; source?: string | null; state: string; problem?: string | null;
+  from?: string | null; to?: string | null; lastRequestedAt?: string | null;
+  nextAttemptAt?: string | null; currentConfiguration?: boolean;
+};
+type QueueItem = { key: string; shop: Shop; reason: string; action: string; href: string; priority: number; due?: string };
+
+function DashboardQueue({ shops, store, saved }: { shops: Shop[] | null; store: string; saved: boolean }) {
+  const [open, setOpen] = useState(false);
+  const { workspace } = useCollaboration();
+  const member = workspace?.members.find(person => person.userId === workspace.currentUserId);
+  const can = (section: string) => workspace?.role === "owner" || workspace?.role === "admin" || Boolean(member?.sections.includes(section));
+  const settings = useSavedReport<{ datasets: QueueSource[] }>(open && can("settings")
+    ? "/api/marketplace/integrations/status" + (store ? "?" + new URLSearchParams({ storeId: store }) : "") : "");
+  const reminders = useSavedReport<{ reminders: EventReminder[] }>(open && can("events") ? "/api/event-reminders" : "");
+  const byId = new Map((shops ?? []).map(shop => [shop.id, shop]));
+  const items: QueueItem[] = [];
+  for (const shop of byId.values()) {
+    if (can("inventory") && (shop.pickup?.count ?? 0) > 0) items.push({
+      key: "pickup:" + shop.id, shop, priority: shop.pickup?.partial ? 3 : 1, action: "Открыть возвраты к получению",
+      href: "/inventory?section=pickup-returns&store=" + shop.id,
+      reason: "К получению · " + shop.pickup!.count + (shop.pickup?.partial ? " · последняя доступная выгрузка" : ""),
+    });
+    if (can("analytics")) for (const group of shop.groups) {
+      if (group.error || (group.total ?? group.items.length) <= 0) continue;
+      items.push({ key: group.kind + ":" + shop.id, shop, priority: group.kind === "cancellations" ? 1 : 2,
+        action: "Открыть заявки", reason: title(group.kind) + " · " + requestCount(group) + (saved || shop.sync?.stale ? " · сохранённые данные" : ""),
+        href: "/sales?" + new URLSearchParams({ platform: shop.marketplace, store: String(shop.id), block: "sales-attention" }) });
+    }
+  }
+  for (const item of reminders?.data?.reminders ?? []) {
+    const shop = byId.get(Number(item.context.storeIds[0]));
+    if (shop && item.dueDate <= moscowDate()) items.push({ key: item.source, shop, due: item.dueDate, priority: 0,
+      reason: item.context.section, href: item.context.reference || "/events", action: "Открыть событие" });
+  }
+  const current = new Map<string, QueueSource>();
+  for (const item of settings?.data?.datasets ?? []) {
+    if (!byId.has(item.storeId) || item.currentConfiguration === false) continue;
+    const key = [item.storeId, item.kind, item.source ?? ""].join(":");
+    const previous = current.get(key);
+    const order = (row: QueueSource) => (row.to ?? row.from ?? "") + "\u0001" + (row.lastRequestedAt ?? "");
+    if (!previous || order(item) > order(previous)) current.set(key, item);
+  }
+  for (const [key, item] of current) {
+    if (item.problem === "subscription" || item.problem === "rate-limit") continue;
+    if (item.state !== "blocked" && !(item.state === "waiting" && Date.parse(item.nextAttemptAt ?? "") < Date.now() - 10 * 60_000)) continue;
+    const label = (item.source && sourceName[item.source]) || datasetName[item.kind] || "Источник данных";
+    items.push({ key, shop: byId.get(item.storeId)!, priority: ["orders", "inventory", "campaign-details", "promotion"].includes(item.kind) ? 2 : 3,
+      reason: label + " · " + (integrationProblemLabel(item.problem) ?? "Обновление задерживается"),
+      href: "/settings/integrations?" + new URLSearchParams({ storeId: String(item.storeId), kind: item.kind, ...(item.source ? { source: item.source } : {}) }),
+      action: "Проверить источник" });
+  }
+  const ranked = items.sort((a, b) => a.priority - b.priority || (a.due ?? "9999").localeCompare(b.due ?? "9999") ||
+    shopName(a.shop).localeCompare(shopName(b.shop), "ru") || a.key.localeCompare(b.key)).slice(0, 5);
+  const waiting = !shops || (can("settings") && !settings) || (can("events") && !reminders);
+  const incomplete = settings?.error || reminders?.error || saved;
+  return <details className="attention-clear" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Задачи на сегодня</summary>
+    {open && <>
+      <p className="card-sub">До пяти действий по доступным магазинам. Сначала напоминания со сроком и заявки, затем сбои загрузки.</p>
+      {waiting && <p role="status">Проверяем доступные сигналы…</p>}
+      {incomplete && <p role="status">Часть источников уточняется. Проверьте дату и состояние данных.</p>}
+      {ranked.length ? <ol>{ranked.map(item => <li key={item.key} className="section-data-action">
+        <strong>{shopName(item.shop)}</strong> · {item.reason}{item.due && " · срок " + dateLabel(item.due)}
+        <div><Link href={item.href}>{item.action} →</Link></div>
+      </li>)}</ol> : !waiting && !incomplete && <p>Срочных действий по доступным данным нет.</p>}
+    </>}
+  </details>;
+}
 
 function PlacementLine({ shop }: { shop: Shop }) {
   if (!shop.placement) return null;
@@ -66,6 +140,7 @@ export default function SalesAttention({ dashboard, platform, store, financeAler
     const clear = byStore.filter(({ shop, clear }) => clear.length || shop.placement?.amount === 0 && !shop.placement.detail);
     return <section className="card dashboard-attention" id="sales-attention">
       <h2 className="attention-heading"><CircleAlert size={20} aria-hidden="true" />Требует внимания</h2>
+      <DashboardQueue shops={shops} store={store} saved={Boolean(error)} />
       {error && <p className="card-sub" role="status">{error}</p>}
       {!shops && !error && <p className="card-sub" role="status">Проверяем заявки магазинов…</p>}
       {shops && !error && !alerts.length && !financeAlerts.length && <p className="card-sub">По доступным данным срочных действий нет.</p>}

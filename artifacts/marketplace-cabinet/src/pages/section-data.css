@@ -1,6 +1,7 @@
 .section-data-page { display:grid; gap:16px; min-width:0; }
 .section-data-page > .card, .section-data-campaign { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; min-width:0; }
 .section-data-page .table-wrap, .sales-details .table-wrap { min-width:0; max-width:100%; overflow:auto; }
+.sales-change-report { grid-template-columns:minmax(0,1fr); min-width:0; }
 .section-data-chart { min-width:0; }
 .chart-units { display: flex; gap: 5px; margin-bottom: 5px; }
 .campaign-edit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); align-items: start; gap: 10px; }
