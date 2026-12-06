@@ -7,6 +7,7 @@ import { acceptInvitation, askForAccess, changeMemberAccess, createCompany, decl
   type WorkspaceInviteDetails, type WorkspaceMember } from "@/lib/workspace-api";
 import { AccessChanges, AccessEditor, AccessOverview, accessSectionLabels, REQUEST_STATUS, ROLE_LABEL, storesLabel } from "@/components/TeamAccess";
 import { useCurrentSubsection } from "@/components/sidebar-navigation";
+import ActionAccessCheck from "@/components/ActionAccessCheck";
 const statusLabel = (item: WorkspaceInvitation) => item.acceptedAt ? "Принято" : item.revokedAt ? "Отозвано"
   : new Date(item.expiresAt).getTime() <= Date.now() ? "Истекло" : "Ожидает принятия";
 const inviteDates = new Intl.DateTimeFormat("ru-RU", { timeZone: "Asia/Yekaterinburg", dateStyle: "short", timeStyle: "short" });
@@ -185,6 +186,7 @@ export default function TeamPage() {
       <h2>Мой доступ</h2>
       <p className="card-sub">{companyName}</p>
       <AccessOverview access={self} stores={storeOptions} />
+      {workspace && <ActionAccessCheck key={workspace.activeCompanyId} workspace={workspace} selfOnly />}
       <AccessHistory key={workspace?.activeCompanyId + ':' + self.userId} userId={self.userId} stores={storeOptions} />
       {canManage && <Link className="btn btn-card-action" href="/team?section=members">Управление доступом участников →</Link>}
       {self.role !== "owner" && <div className="team-access-history">
@@ -214,6 +216,7 @@ export default function TeamPage() {
         <p className="card-sub">Роль, магазины и действия каждого сотрудника.</p></div>
         {canManage && <button className="btn btn-primary" type="button" onClick={() => setEditor({})}><UserPlus size={17} /> Пригласить сотрудника</button>}
       </div>
+      {canManage && <ActionAccessCheck key={workspace.activeCompanyId} workspace={workspace} />}
       {canManage && <div className="team-access-history" id="team-access-requests">
         <h3>Запросы доступа{pending.length ? " · " + pending.length : ""}</h3>
         {requestError && <p role="alert">{requestError}</p>}

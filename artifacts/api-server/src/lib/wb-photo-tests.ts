@@ -309,11 +309,29 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
   if (current.hash !== job.before_hash) throw new PhotoTestNeedsReview('Главное фото изменилось вне теста. Проверьте карточку.');
   const plan = photoPlan(job.start_day, now);
   const target = job.requested_photo ?? (job.stop_requested ? 'original' : plan.target);
-  if (!job.campaign_id && !job.requested_photo && !job.stop_requested && target !== 'original') {
+  if (!job.campaign_id && !job.requested_photo && !job.stop_requested) {
     const stock = await sharedPlatformStock(connection, true).catch(() => undefined);
     const amounts = stock && platformStockAmounts(stock, connection.marketplace);
     const quantity = amounts?.get('sku:' + (job.ozon_sku ?? job.nm_id)) ?? amounts?.get('offer:' + job.sku);
-    if (!stock || stock.more || stock.sync.stale || !quantity) {
+    const confirmed = stock && !stock.more && !stock.sync.stale && quantity != null;
+    if ((job.variant === 'a' || job.variant === 'b') && job.verified_at && job.stable_since) {
+      const hour = 60 * minute;
+      const verified = job.verified_at.getTime();
+      const coverage: Record<string, { variant: Variant; stock: string; seconds: number }> = {};
+      if (now - verified <= 3 * hour) {
+        for (let cursor = verified; cursor < now;) {
+          const end = Math.min(now, (Math.floor(cursor / hour) + 1) * hour);
+          coverage[new Date(cursor).toISOString()] = {
+            variant: job.variant, stock: confirmed ? quantity! > 0 ? 'available' : 'empty' : 'unknown', seconds: (end - cursor) / 1000,
+          };
+          cursor = end;
+        }
+      }
+      if (Object.keys(coverage).length) await pool.query(
+        'UPDATE wb_photo_tests SET hourly_coverage=hourly_coverage || $2::jsonb WHERE id=$1',
+        [job.id, JSON.stringify(coverage)]);
+    }
+    if (target !== 'original' && (!confirmed || !quantity)) {
       await pool.query("UPDATE wb_photo_tests SET stable_since=NULL,next_at=now()+interval '30 minutes',detail=$2 WHERE id=$1",
         [job.id, quantity === 0 && !stock?.sync.stale ? 'Тест приостановлен: товар закончился на складах площадки.' : 'Ждём подтверждения остатка на складах площадки.']);
       return;

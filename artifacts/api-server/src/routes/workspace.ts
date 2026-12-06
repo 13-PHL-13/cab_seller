@@ -7,6 +7,7 @@ import {
 import { createOpaqueToken, hashToken, normalizeEmail } from "../lib/auth";
 import { sendCompanyInvitationEmail } from "../lib/mailer";
 import { requireUser } from "../middlewares/requireUser";
+import { canApproveCompanyPrices, canEditCompanyCogs, canOpenCompanySection, canReadCompanyFinance } from "../middlewares/requireCompanyAccess";
 import { requireSameOrigin } from "./auth";
 import { accessRevision, accessSnapshot, accessValues, canChangeAccess, isAccessManager, type AccessRole } from "../lib/workspace-access";
 
@@ -25,6 +26,36 @@ function companyStores(id: string) {
     marketplace: marketplaceConnectionsTable.marketplace }).from(marketplaceConnectionsTable)
     .where(eq(marketplaceConnectionsTable.companyId, id)).orderBy(marketplaceConnectionsTable.storeName, marketplaceConnectionsTable.id);
 }
+
+router.get("/workspace/action-access", async (req, res, next) => {
+  try {
+    const { member: target, store: shop, action } = req.query;
+    const id = typeof shop === "string" && /^[1-9]\d{0,9}$/.test(shop) ? Number(shop) : 0;
+    if (typeof target !== "string" || !invitationId(target) || !id ||
+        (action !== "dashboard" && action !== "finance" && action !== "price" && action !== "cost")) {
+      res.status(400).json({ error: "Выберите сотрудника, магазин и действие." }); return;
+    }
+    if (!isAdmin(req) && target !== userId(req)) { res.sendStatus(403); return; }
+    const company = companyId(req);
+    const [[member], [store]] = await Promise.all([
+      db.select().from(companyMembershipsTable).where(and(eq(companyMembershipsTable.companyId, company),
+        eq(companyMembershipsTable.userId, target))).limit(1),
+      db.select({ id: marketplaceConnectionsTable.id }).from(marketplaceConnectionsTable).where(and(
+        eq(marketplaceConnectionsTable.companyId, company), eq(marketplaceConnectionsTable.id, id))).limit(1),
+    ]);
+    if (!member || !store) { res.status(404).json({ error: "Сотрудник или магазин недоступен." }); return; }
+    const section = action === "price" || action === "cost" ? "products" : action;
+    const storeAllowed = member.storeAccess === "all" || member.storeAccess.includes(String(id));
+    const sectionAllowed = canOpenCompanySection(member, member.role, section);
+    const featureAllowed = action === "price" ? canReadCompanyFinance(member, member.role) && canEditCompanyCogs(member, member.role) && canApproveCompanyPrices(member, member.role)
+      : action === "finance" ? canReadCompanyFinance(member, member.role)
+      : action === "cost" ? canEditCompanyCogs(member, member.role) : true;
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ allowed: storeAllowed && sectionAllowed && featureAllowed,
+      reason: !storeAllowed ? "У сотрудника нет доступа к этому магазину." : !sectionAllowed ? "Роли закрыт этот раздел." :
+        !featureAllowed ? "Для действия требуется отдельное разрешение." : "Действие разрешено ролью в этом магазине." });
+  } catch (error) { next(error); }
+});
 
 router.get("/workspace", async (req, res, next) => {
   try {

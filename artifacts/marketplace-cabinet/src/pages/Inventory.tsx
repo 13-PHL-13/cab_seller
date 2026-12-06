@@ -108,10 +108,70 @@ function replenishment(rows: Row[], days: number): Replenishment[] {
 const inventoryPending = (data: Result) => data.shops.some(shop => shop.waiting || shop.acceptanceWaiting ||
   (shop.sync?.stale && shop.sync.state !== 'blocked'));
 
-function useInventory(source: string, store: string, revision: number) {
+function useInventory(source: string, store: string, revision: number, enabled = true) {
   const key = String(new URLSearchParams({ source, ...(store ? { storeId: store } : {}) }));
   const path = ['wb-pickup', 'wb-dbs', 'wb-dbw'].includes(source) ? '/api/marketplace/sales/delivery' : '/api/marketplace/inventory';
-  return useSavedReport<Result>(path + '?' + key, inventoryPending, revision);
+  return useSavedReport<Result>(enabled ? path + '?' + key : '', inventoryPending, revision);
+}
+
+type PriorityItem = { article: string; title: string; region?: string; available: number; demand: number; incoming: number | null; shop: Shop };
+type StockSignals = { matches: { article: string; name: string; href: string; updatedAt: string }[] };
+
+function ReplenishmentPriority({ store, market }: { store: string; market?: string }) {
+  const { workspace, canCreate, createTask } = useCollaboration();
+  const [open, setOpen] = useState(false);
+  const [chosen, setChosen] = useState<number>();
+  const ozon = useInventory('platform-stock', store, 0, open && market !== 'wildberries');
+  const wb = useInventory('wb-stock-summary', store, 0, open && market !== 'ozon');
+  const usable = (shop: Shop) => !shop.more && !shop.error && !shop.waiting && shop.sync?.stale !== true;
+  const priorities: PriorityItem[] = (ozon?.data?.shops ?? []).filter(shop => shop.marketplace === 'ozon' && usable(shop))
+    .flatMap(shop => replenishment(shop.rows ?? [], 14).map(item => ({
+      shop, article: item.article, title: item.title, region: item.region, available: item.available, demand: item.demand, incoming: item.transit,
+    })));
+  for (const shop of (wb?.data?.shops ?? []).filter(usable)) {
+    for (const row of shop.rows ?? []) if (row.article && typeof row.available === 'number' && row.available >= 0 &&
+      typeof row.sold === 'number' && row.sold > 0) {
+      priorities.push({ shop, article: String(row.article), title: String(row.title || ''), available: row.available,
+        demand: row.sold / 28, incoming: shop.acceptance ? shop.acceptance[String(row.article)] ?? 0 : null });
+    }
+  }
+  const first = priorities.sort((a, b) => a.available / a.demand - b.available / b.demand).slice(0, 10);
+  const member = workspace?.members.find(item => item.userId === workspace.currentUserId);
+  const canReadPromotion = workspace?.role === 'owner' || workspace?.role === 'admin' || member?.sections.includes('funnel');
+  const matching = [...new Set(first.filter(item => item.shop.id === chosen).map(item => item.article))];
+  const signals = useSavedReport<StockSignals>(open && chosen && matching.length && canReadPromotion
+    ? '/api/marketplace/inventory/replenishment-signals?' + new URLSearchParams({ storeId: String(chosen), articles: matching.join('~') }) : '');
+  return <details className="section-data-action" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Что пополнить первым</summary>
+    {open && <>
+      <p className="card-sub">До десяти позиций с наименьшим запасом. Дни запаса — доступное количество, делённое на продажи в день за 28 дней. Поставки в пути указаны отдельно.</p>
+      <ReportRefreshError report={ozon} /><ReportRefreshError report={wb} />
+      {!first.length && <p role="status">Расчёт появится, когда площадка подтвердит доступный остаток и положительный спрос. При нулевом спросе срок запаса не рассчитывается.</p>}
+      <ol>{first.map(item => {
+        const slug = item.shop.id + ':' + item.article + ':' + (item.region ?? '');
+        const name = (item.shop.marketplace === 'ozon' ? 'Ozon' : 'ВБ') + ' · ' + item.shop.name;
+        const linked = signals?.data?.matches.filter(match => match.article === item.article) ?? [];
+        return <li className="section-data-action" key={slug}>
+          <strong>{item.title || item.article} · {formatField(item.available / item.demand)} дн. запаса</strong>
+          <p>{name} · {item.article}{item.region && " · " + item.region} · доступно {item.available} шт.</p>
+          <p className="card-sub">В пути и на приёмке · {item.incoming == null ? 'уточняется' : item.incoming + ' шт.'}
+            {item.shop.sync?.updatedAt && ' · остаток от ' + inventoryDate(item.shop.sync.updatedAt)}</p>
+          {canReadPromotion && chosen === item.shop.id ? <>
+            <ReportRefreshError report={signals} />
+            {linked.length > 0 ? <ul>{linked.map(match => <li key={match.href}><Link href={match.href}>{match.name}</Link>
+              {' · ' + inventoryDate(match.updatedAt)}</li>)}</ul>
+              : <p className="card-sub">{signals?.data ? "В доступных выгрузках участие не подтверждено." : "Сверяем сохранённые кампании и акции…"}</p>}
+          </> : canReadPromotion && <button type="button" className="btn btn-outline btn-sm" onClick={() => setChosen(item.shop.id)}>Проверить продвижение и акции</button>}
+          {canCreate && <button type="button" className="btn btn-outline btn-sm" onClick={() => createTask({
+            sectionId: 'inventory', section: 'Пополнение · ' + (item.title || item.article), stores: name, storeIds: [String(item.shop.id)],
+            period: 'Средний спрос за 28 дней', reference: '/inventory?' + new URLSearchParams({
+              section: 'supplies', store: String(item.shop.id), article: item.article, ...(item.region ? { region: item.region } : {}),
+            }),
+          })}>Поручить пополнение</button>}
+        </li>;
+      })}</ol>
+    </>}
+  </details>;
 }
 
 function StockEdit({ shop, row, close, refresh }: { shop: Shop; row: Row; close: () => void; refresh: () => void }) {
@@ -523,6 +583,7 @@ export default function Inventory() {
     </section>}
     {selectedSection === "inventory-supplies" && <section className="card" id="inventory-supplies">
       <h2>Поставки</h2>
+      <ReplenishmentPriority key={store} store={store} market={selectedMarket} />
       {selectedMarket !== 'wildberries' && <FboReplenishment store={store} region={region} article={article} />}
       {selectedMarket !== 'ozon' && <WbReplenishment store={store} article={article} />}
       <ExpandReport source="supplies" store={store} />

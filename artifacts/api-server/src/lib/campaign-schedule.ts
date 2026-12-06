@@ -128,8 +128,8 @@ async function checkSchedule(platform: SchedulePlatform, connectionId: number, c
   const table = campaignScheduleTable(platform);
   const args = [connectionId, campaignId];
   const { rows: [row] } = await pool.query<{ hours: number[]; early_minutes: CampaignEarlyMinutes; updated_at: Date;
-    skip_from: Date | null; skip_until: Date | null; next_at: Date }>(
-    `SELECT hours,${campaignEarlyMinutesSql(platform)} AS early_minutes,updated_at,skip_from,skip_until,next_at FROM ${table}
+    skip_from: Date | null; skip_until: Date | null; next_at: Date; detail: string | null }>(
+    `SELECT hours,${campaignEarlyMinutesSql(platform)} AS early_minutes,updated_at,skip_from,skip_until,next_at,detail FROM ${table}
       WHERE connection_id=$1 AND campaign_id=$2 AND enabled AND next_at<=now()`, args);
   if (!row) return;
   const skip = row.skip_from && row.skip_until ? { from: row.skip_from.getTime(), until: row.skip_until.getTime() } : null;
@@ -141,7 +141,7 @@ async function checkSchedule(platform: SchedulePlatform, connectionId: number, c
   try {
     const expired = expiredCampaignWindow(row.hours, row.early_minutes, skip, row.next_at.getTime(), Date.now());
     if (expired && expired.from >= row.updated_at.getTime()) {
-      await recordExpiredCampaignWindow(connectionId, campaignId, expired);
+      await recordExpiredCampaignWindow(connectionId, campaignId, expired, row.detail ?? '');
     }
     const [store] = await db.select().from(marketplaceConnectionsTable).where(eq(marketplaceConnectionsTable.id, connectionId));
     if (!store || store.marketplace !== platform) return;
@@ -174,7 +174,8 @@ async function checkSchedule(platform: SchedulePlatform, connectionId: number, c
             }
             return defer;
           });
-          await recordCampaignCommand(store.id, campaignId, command, 'schedule', result, schedule.since);
+          await recordCampaignCommand(store.id, campaignId, command, 'schedule', result, schedule.scheduled ? schedule.since : row.next_at.getTime(),
+            schedule.scheduled ? schedule.nextAt : null);
           time = Math.min(time, Date.now() + (result.accepted ? 2 : 5) * minute);
           detail = result.accepted ? name + ' принял команду. Проверяем состояние.' : name + ' пока не подтвердил команду. Проверим состояние перед повтором.';
           if (result.accepted) await queueCampaignRefresh(store).catch(() => undefined);

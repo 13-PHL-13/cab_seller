@@ -4,13 +4,29 @@ import { db, companyMembershipsTable, companyTaskMessagesTable, companyTasksTabl
 import { requireUser } from '../middlewares/requireUser';
 import { requireCompanySection } from '../middlewares/requireCompanyAccess';
 import { taskTransition, validateDeadline, type TaskAction } from '../lib/task-policy';
-import { parseTaskBlock, mayReceiveBlock, visibleTaskContext } from '../lib/task-block';
+import { parseTaskBlock, mayReceiveBlock, visibleTaskContext, validTaskSourceKey } from '../lib/task-block';
 const router: IRouter = Router();
 router.use('/tasks', requireUser, requireCompanySection('tasks'));
 router.use('/tasks', (_req, res, next) => { res.setHeader('Cache-Control', 'private, no-store'); next(); });
 const uuid = (id: unknown): id is string => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
 const canIssue = (req: import('express').Request) => req.companyRole === 'owner' || req.companyRole === 'admin' || Boolean(req.companyPermissions?.canIssueTasks);
 const involved = (task: {createdBy:string;assigneeUserId:string|null;delegators:string[]}, id:string) => task.createdBy === id || task.assigneeUserId === id || task.delegators.includes(id);
+router.get('/tasks/source-links', async(req,res,next)=>{
+ try {
+  const keys = typeof req.query.keys === 'string' ? req.query.keys.split('~') : [];
+  if (!keys.length || keys.length > 100 || keys.some(key => !validTaskSourceKey(key))) { res.sendStatus(400); return; }
+  const rows = await db.select({ task: companyTasksTable, assignee: usersTable.email }).from(companyTasksTable)
+    .leftJoin(usersTable,eq(companyTasksTable.assigneeUserId,usersTable.id))
+    .where(and(eq(companyTasksTable.companyId,req.companyId!),
+      sql`${companyTasksTable.status} NOT IN ('completed','archived')`,
+      inArray(sql<string>`${companyTasksTable.context}->>'sourceKey'`, keys))).orderBy(desc(companyTasksTable.updatedAt));
+  res.json({ links: rows.flatMap(({task,assignee}) => {
+    const source = visibleTaskContext(req.companyPermissions,task.context).context?.sourceKey;
+    if (!source) return [];
+    return [{ source, id: involved(task,req.userId!) ? task.id : null, assignee: assignee?.split('@')[0] ?? null }];
+  }) });
+ }catch(error){next(error);}
+});
 router.get('/tasks', async(req,res,next)=>{
  try {
   const rows=await db.select().from(companyTasksTable).where(and(eq(companyTasksTable.companyId,req.companyId!),or(eq(companyTasksTable.createdBy,req.userId!),eq(companyTasksTable.assigneeUserId,req.userId!),sql`${req.userId!} = ANY(${companyTasksTable.delegators})`))).orderBy(desc(companyTasksTable.updatedAt));
@@ -35,6 +51,18 @@ router.post('/tasks',async(req,res,next)=>{
    const [member]=await tx.select().from(companyMembershipsTable).where(and(eq(companyMembershipsTable.companyId,req.companyId!),eq(companyMembershipsTable.userId,assignee),sql`(${companyMembershipsTable.role} IN ('owner','admin') OR ${companyMembershipsTable.sections} ? 'tasks')`)).limit(1);
    if(!member)throw new Error('У исполнителя нет доступа к поручениям этой компании.');
    if(context&&!mayReceiveBlock(member,context))throw new Error('У исполнителя нет доступа к поручениям этой компании.');
+   if(context?.sourceKey){
+    const source = context.sourceKey;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${req.companyId! + ":" + source}, 0))`);
+    const [existing] = await tx.select().from(companyTasksTable).where(and(eq(companyTasksTable.companyId,req.companyId!),
+      sql`${companyTasksTable.status} NOT IN ('completed','archived')`,
+      eq(sql<string>`${companyTasksTable.context}->>'sourceKey'`, source))).orderBy(desc(companyTasksTable.updatedAt)).limit(1);
+    if (existing) {
+      if (involved(existing,req.userId!)) return existing;
+      res.status(409).json({error:'По этому событию уже есть открытое поручение. Обновите экран источника.'});
+      return null;
+    }
+   }
    const [task]=await tx.insert(companyTasksTable).values({companyId:req.companyId!,createdBy:req.userId!,assigneeUserId:assignee,title,description,...deadline,context}).returning();
    await tx.insert(companyTaskMessagesTable).values({taskId:task.id,authorUserId:req.userId!,body:'Создано поручение',type:'status'});return task;
   }).catch(error=>{if((error as Error).message==='У исполнителя нет доступа к поручениям этой компании.'){res.status(400).json({error:(error as Error).message});return null;}throw error;});

@@ -402,6 +402,8 @@ export function SupportHealth() {
     due: number; oldestDue: string | null }; sources: Source[];
     operations?: { kind: string; started: number; sent: number; partial: number; failed: number; retried: number; unfinished: number;
       accountsStarted?: number; accountsCompleted?: number; accountsWithIssues?: number }[];
+    weeks?: { kind: string; period: "current" | "previous"; started: number; completed: number; repeated: number;
+      firstIssue: string | null; affectedAccounts: number | null; from: string; until: string }[];
     speed: { section: string; samples: number; slow: number; averageMs: number; buckets?: number[] }[] };
   const [data, setData] = useState<Health>();
   const [error, setError] = useState('');
@@ -458,6 +460,24 @@ export function SupportHealth() {
       </section>
       <section className="card support-card">
         <h2>Действия пользователей</h2>
+        <details className="section-data-action">
+          <summary>Завершение и повторы за две недели</summary>
+          <p className="support-muted">Два периода по семь завершённых дней, МСК. Один аккаунт считается один раз. Повтор — несколько самостоятельных операций, включая использование в разных компаниях.</p>
+          {["photo", "ad-schedule", "cost-import"].map(kind => <section className="section-data-action" key={kind}>
+            <h3>{operationNames[kind]}</h3>
+            {data.weeks?.filter(row => row.kind === kind).map(row => <div key={row.period}>
+              <strong>{row.period === "current" ? "Последние 7 дней" : "Предыдущие 7 дней"}</strong>
+              <p className="support-muted">{formatSupportDate(row.from)} — {formatSupportDate(new Date(Date.parse(row.until) - 1).toISOString())}</p>
+              {row.started > 0 ? <p>Начали {row.started} · Завершили {row.completed} ({Math.round(100 * row.completed / row.started)}%) · Использовали повторно {row.repeated}</p> : <p>За этот период попыток нет.</p>}
+              {row.firstIssue && <p>Частый первый шаг с ошибкой · {operationPhases[row.firstIssue] ?? row.firstIssue} · {row.affectedAccounts} аккаунтов.</p>}
+            </div>)}
+            {data.weeks?.some(row => row.kind === kind && row.period === "current" && row.affectedAccounts) &&
+              <button type="button" className="btn btn-outline" onClick={event => {
+                visitTrigger.current = event.currentTarget;
+                setOperation(kind);
+              }}>Посмотреть затронутые визиты</button>}
+          </section>)}
+        </details>
         <p className="support-muted">За последние 7 дней. Незавершённые — операции, по которым за 15 минут не было результата. В таблице учитывается состояние после последней попытки.</p>
         {!!data.operations?.some(row => row.started > 0) && <div className="section-data-action">
           <h3>Где чаще прерываются операции</h3>

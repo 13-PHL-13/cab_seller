@@ -6,6 +6,7 @@ import { captureDashboardBlock } from "@/lib/dashboard-snapshot";
 import type { BlockContext } from "@/lib/dashboard-model";
 import { makeRuntime, type CommerceBootstrap, type CommerceRuntime } from "@/commerce/runtime";
 import CurrencyPurchase from "./CurrencyPurchase";
+import { reportReference } from "@/lib/report-reference";
 import { initCosts } from "@/commerce/costs.js";
 import { initUnitEconomics } from "@/commerce/unit.js";
 import { commerceContext } from "@/commerce/context";
@@ -115,13 +116,11 @@ function CommercePage({ kind }: { kind: "costs" | "unit" }) {
                 storeIds: boot.stores.map((s) => s.id),
                 reference:
                   kind === "costs"
-                    ? "/products/minimum?" +
-                      new URLSearchParams({
+                    ? reportReference("/products/minimum", {
                         tab: source?.reference?.tab ?? "minimum",
                         scope: source?.reference?.scope ?? "all",
                       })
-                    : "/finance/unit?" +
-                      new URLSearchParams({
+                    : reportReference("/finance/unit", {
                         from: source?.reference?.filters?.from ?? "",
                         to: source?.reference?.filters?.to ?? "",
                         platform: source?.reference?.filters?.platform ?? "all",

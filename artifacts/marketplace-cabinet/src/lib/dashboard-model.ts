@@ -20,7 +20,7 @@ export interface DashboardWindow {
   to: string;
   stores: DashboardStore[];
   partialErrors: string[];
-  syncByStore?: Record<number, { state: string; stale: boolean; updatedAt: string | null; nextAttemptAt: string }>;
+  syncByStore?: Record<number, { state: string; stale: boolean; updatedAt: string | null; nextAttemptAt: string; issue?: string }>;
 }
 
 const moscowCalendar = new Intl.DateTimeFormat("sv-SE", {
@@ -28,10 +28,11 @@ const moscowCalendar = new Intl.DateTimeFormat("sv-SE", {
 });
 export const moscowDate = (now: Date | number = Date.now()) => moscowCalendar.format(now);
 export interface BlockContext {
-  sectionId?: 'products';
+  sectionId?: 'products' | 'dashboard' | 'analytics' | 'funnel' | 'inventory' | 'events' | 'quality' | 'inbox' | 'finance';
   section: string;
   stores: string;
   period: string;
+  sourceKey?: string;
   storeIds: string[];
   reference?: string;
   sourceUpdatedAt?: string;

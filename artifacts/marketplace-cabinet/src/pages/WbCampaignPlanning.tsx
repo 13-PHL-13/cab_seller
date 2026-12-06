@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { trackSupportAction, useSupportOperation } from "@/lib/support-engagement";
-import MarketplaceActivity, { type MarketplaceActivityEvent } from "./MarketplaceActivity";
+import MarketplaceActivity, { ScheduleWindows, type MarketplaceActivityEvent } from "./MarketplaceActivity";
 import { campaignEarlyMinutes, campaignScheduleTiming, campaignTimingWithSkip, nextCampaignInterval,
   type CampaignScheduleSkip } from "../../../api-server/src/lib/campaign-schedule-timing";
 import "./wb-tools.css";
@@ -270,7 +270,10 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
         </span>}
       </div>
     </>}
-    {plan?.history && <MarketplaceActivity events={plan.history} />}
+    {plan?.history && <>
+      <ScheduleWindows events={plan.history} currentIssue={plan.scheduleDetail} />
+      <MarketplaceActivity events={plan.history} />
+    </>}
     {error && <p role="alert">{error}</p>}
   </section>;
 }

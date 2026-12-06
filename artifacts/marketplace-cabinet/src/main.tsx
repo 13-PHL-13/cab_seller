@@ -54,7 +54,10 @@ function AuthScreen({ onAuthenticated, showOverview, initialMode = "login", veri
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error ?? "Не удалось выполнить запрос.");
       if (mode === "login") onAuthenticated(payload.user);
-      else if (mode === "register") setMessage("Откройте ссылку из письма, чтобы подтвердить почту. " + (payload.message ?? "Проверьте почту и папку «Спам»."));
+      else if (mode === "register") {
+        localStorage.setItem("navigator-first-report-pending", "1");
+        setMessage("Откройте ссылку из письма, чтобы подтвердить почту. " + (payload.message ?? "Проверьте почту и папку «Спам»."));
+      }
       else setMessage(payload.message ?? "Проверьте почту.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Ошибка соединения с сервером.");

@@ -1,5 +1,5 @@
 import { SyncDeferred, SyncRejected, marketplaceSyncTime, mergeSyncStatuses, savedSyncProblem } from '../lib/sync-context';
-import { auditSignalHistory } from '../lib/audit-signal-history';
+import { auditSignalHistory, savedReplenishmentSignals } from '../lib/audit-signal-history';
 import { ozonOrdersToday, sharedSalesOrders, sharedPlatformStock, sharedDataset, sharedPromotion, sharedSnapshot, sharedWbCampaignOrders, savedFinanceWindows, savedWbCampaignBidRecommendations, datasetStatuses, marketplaceWorkerStatus, reserveMarketplaceRequest, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, queueWbClusterRefresh, type CampaignOrders, type SyncStatus } from '../lib/marketplace-sync';
 import { getOzonFinanceReport, getOzonMarketplaceBuyoutCsv, ozonBuyoutReportUrl } from "../lib/marketplace-finance-ozon";
 import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
@@ -669,7 +669,7 @@ router.route('/marketplace/promotion/:planning/:campaignId')
 
 const photoForm = multer({ limits: { files: 2, fileSize: PHOTO_BYTES, fields: 3, fieldSize: 256 } })
   .fields([{ name: 'a', maxCount: 1 }, { name: 'b', maxCount: 1 }]);
-const photoTestFields = 'id,connection_id,nm_id,sku,title,campaign_name,(campaign_id IS NULL) AS by_orders,state,variant,start_day,created_at,detail,report,samples,' +
+const photoTestFields = 'id,connection_id,nm_id,sku,title,campaign_name,(campaign_id IS NULL) AS by_orders,state,variant,start_day,created_at,detail,report,samples,hourly_coverage,' +
   "CASE WHEN ozon_sku IS NULL THEN 'wildberries' ELSE 'ozon' END AS marketplace,original IS NOT NULL AS has_original";
 const photoTestId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const photoCanEdit = (req: Express.Request) => req.companyRole === 'owner' || req.companyRole === 'admin';
@@ -1356,6 +1356,19 @@ router.get('/marketplace/integrations/status', async (req, res): Promise<void> =
   });
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ datasets, worker: marketplaceWorkerStatus() });
+});
+
+router.get('/marketplace/inventory/replenishment-signals', requireCompanySection('funnel'), async (req, res): Promise<void> => {
+  const storeId = storeIdFromRequest(req);
+  const articles = typeof req.query.articles === 'string' ? req.query.articles.split('~') : [];
+  if (!storeId || !articles.length || articles.length > 10 || articles.some(article => !article || article.length > 100)) {
+    res.status(400).json({ error: 'Выберите до десяти товаров одного магазина.' }); return;
+  }
+  const [connection] = (await Promise.all((['ozon','wildberries'] as const).map(platform =>
+    findConnections(companyIdFromRequest(req), platform, storeId, allowedStoreIds(req))))).flatMap(group => group ?? []);
+  if (!connection) { res.status(404).json({ error: 'Магазин недоступен.' }); return; }
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ matches: await savedReplenishmentSignals(connection, articles) });
 });
 
 router.get('/marketplace/integrations/audit-signal-history', async (req, res): Promise<void> => {
@@ -2094,6 +2107,13 @@ router.post('/marketplace/promotion/actions/:actionId/batch-add', requireSameOri
     }
     const result = await sharedDataset<Awaited<ReturnType<typeof loadActionProducts>>>(store, 'action-products', { actionId });
     if (!actionProductListReady(result)) { res.status(409).json({ error: 'Дождитесь полной загрузки товаров акции.' }); return; }
+    const unavailable = new Set(result.products.filter(product => product.quarantined || product.stock === 0 ||
+      product.stock != null && product.minStock != null && product.stock < product.minStock).map(product => product.id));
+    if (entries.some(item => unavailable.has(item.productId))) {
+      res.status(409).json({ error: 'Изменились остатки или доступность товаров. Проверьте готовность перед отправкой.',
+        products: entries.filter(item => unavailable.has(item.productId)).map(item => item.productId) });
+      return;
+    }
     const { rows } = await pool.query<{ id: string; minimum: string }>(`
       SELECT CASE WHEN c.marketplace='ozon' THEN (l.item->>'marketplaceData')::jsonb->>'productId' ELSE l.external_id END AS id,
         m.minimum_price::text AS minimum
@@ -2408,7 +2428,22 @@ router.get(["/marketplace/dashboard", "/marketplace/sales/dashboard", "/marketpl
   const detailLayout = req.query.layout === 'prototype' || req.query.layout === 'platform';
   const previous = req.query.view === 'previous';
   let { from, to } = req.query.layout === 'prototype' ? dashboardWindow(previous ? 'previous' : 'current') : periodDates(period);
-  if (req.query.layout === 'platform' && previous) {
+  const start = req.query.from;
+  const end = req.query.to;
+  if (start !== undefined || end !== undefined) {
+    const day = 86_400_000;
+    const valid = (value: unknown): value is string => typeof value === "string" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) &&
+      new Date(Date.parse(value)).toISOString().slice(0, 10) === value;
+    if (!valid(start) || !valid(end) || start > end || end > dashboardWindow('current').to || Date.parse(end) - Date.parse(start) >= 31 * day) {
+      res.status(400).json({ error: "Выберите корректные даты отчёта." });
+      return;
+    }
+    const span = Date.parse(end) - Date.parse(start) + day;
+    from = previous ? new Date(Date.parse(start) - span).toISOString().slice(0, 10) : start;
+    to = previous ? new Date(Date.parse(start) - day).toISOString().slice(0, 10) : end;
+  }
+  if (req.query.layout === 'platform' && previous && start === undefined) {
     const day = 86_400_000;
     const span = Date.parse(to) - Date.parse(from) + day;
     to = new Date(Date.parse(from) - day).toISOString().slice(0, 10);
@@ -2823,7 +2858,21 @@ router.get('/marketplace/finance/overview', async (req, res): Promise<void> => {
   const company = companyIdFromRequest(req);
   const modes: Marketplace[] = platform === 'ozon' || platform === 'wildberries' ? [platform] : ['ozon', 'wildberries'];
   const connections = (await Promise.all(modes.map(mode => findConnections(company, mode, storeId, allowedStoreIds(req))))).flatMap(group => group ?? []);
-  const periods = completedFinanceWindows();
+  let periods = completedFinanceWindows();
+  if (req.query.from !== undefined || req.query.to !== undefined) {
+    const start = req.query.from, end = req.query.to;
+    const day = 86_400_000;
+    const valid = (date: unknown): date is string => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+      Number.isFinite(Date.parse(date)) && new Date(Date.parse(date)).toISOString().slice(0, 10) === date;
+    if (!valid(start) || !valid(end) || start > end || end > periods.current.to || Date.parse(end) - Date.parse(start) >= 31 * day) {
+      res.status(400).json({ error: 'Выберите до 31 завершённого дня для сверки начислений.' }); return;
+    }
+    const span = Date.parse(end) - Date.parse(start) + day;
+    periods = { current: { from: start, to: end }, previous: {
+      from: new Date(Date.parse(start) - span).toISOString().slice(0, 10),
+      to: new Date(Date.parse(start) - day).toISOString().slice(0, 10),
+    } };
+  }
   const includeOwn = platform === 'all' && !storeId && allowedStoreIds(req) === 'all';
   type FinanceProductLink = { store: number | null; id: string; sku: string; externalId: string; costSku: string };
   const wbStoreIds = connections.filter(item => item.marketplace === 'wildberries').map(item => item.id);

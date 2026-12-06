@@ -208,20 +208,43 @@ function ChatHistory({ shop, chat }: { shop: number; chat: Chat }) {
   </div>;
 }
 
-function InboxList({ tab, store }: { tab: Tab; store: string }) {
+function InboxList({ tab, store, storageKey }: { tab: Tab; store: string; storageKey: string }) {
   const { workspace, tasks, openTask, createTask, canCreate } = useCollaboration();
   const params = new URLSearchParams(useSearch());
   const savedEntry = params.get('entry');
-  const [oldest, setOldest] = useState(() => params.get('sort') === 'oldest');
-  const [mine, setMine] = useState(false);
-  const [review, setReview] = useState(false);
-  const [answered, setAnswered] = useState(params.get('answered') === '1');
-  const [page, setPage] = useState(Math.min(332, Math.max(0, Math.trunc(Number(params.get('page')) || 0))));
+  const [saved] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem(storageKey + ':view') ?? '{}') as
+      { oldest?: boolean; mine?: boolean; review?: boolean; answered?: boolean; page?: number; scroll?: number }; }
+    catch { return {}; }
+  });
+  const explicit = params.has('answered') || params.has('entry') || params.has('page') || params.has('sort');
+  const [oldest, setOldest] = useState(() => explicit ? params.get('sort') === 'oldest' : !!saved.oldest);
+  const [mine, setMine] = useState(!explicit && !!saved.mine);
+  const [review, setReview] = useState(!explicit && !!saved.review);
+  const [answered, setAnswered] = useState(explicit ? params.get('answered') === '1' : !!saved.answered);
+  const [page, setPage] = useState(Math.min(332, Math.max(0, Math.trunc(Number(explicit ? params.get('page') : saved.page) || 0))));
   const [activeChat, setActiveChat] = useState(savedEntry && store ? store + ':' + savedEntry : '');
   const entries = useRef(new Map<string, HTMLDetailsElement>());
   const query = new URLSearchParams({ tab, answered: answered ? '1' : '0', page: String(page),
     ...(store ? { storeId: store } : {}), ...(oldest && tab !== 'chats' ? { sort: 'oldest' } : {}) });
   const state = useInbox(mine ? '' : String(query));
+  const area = useRef<HTMLDivElement>(null);
+  const restored = useRef(false);
+  useEffect(() => {
+    const scroller = area.current?.closest('main');
+    const target = scroller && getComputedStyle(scroller).overflowY === 'auto' ? scroller : window;
+    const remember = () => {
+      const scroll = target === window ? window.scrollY : (target as HTMLElement).scrollTop;
+      if (restored.current) sessionStorage.setItem(storageKey + ':view', JSON.stringify({ oldest, mine, review, answered, page, scroll }));
+    };
+    if (!restored.current && (state?.data || mine)) {
+      restored.current = true;
+      if (!explicit && saved.scroll && !savedEntry) target.scrollTo({ top: saved.scroll });
+    }
+    remember();
+    target.addEventListener('scroll', remember, { passive: true });
+    return () => target.removeEventListener('scroll', remember);
+  }, [storageKey, oldest, mine, review, answered, page, state?.data, explicit, savedEntry, saved.scroll]);
   const assigned = tasks.filter(task => task.assigneeUserId === workspace?.currentUserId && !['completed','archived'].includes(task.status) &&
     task.context?.reference?.startsWith('/inbox/' + tab + '?') && (!store || task.context.storeIds.includes(store)));
   const assign = (shop: Shop, entry: string, when: string) => {
@@ -237,7 +260,7 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
     element.open = true;
     element.scrollIntoView({ block: 'nearest' });
   }, [savedEntry, tab, store, state?.data]);
-  return <div>
+  return <div ref={area}>
     <div className="header-actions" aria-label="Очередь обращений">
       <button className={'btn ' + (!mine && !answered ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={!mine && !answered}
         onClick={() => { setMine(false); setReview(false); setAnswered(false); setPage(0); }}>{tab === 'chats' ? 'Все чаты' : 'Нужен ответ'}</button>
@@ -271,6 +294,8 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
     {state?.data?.shops.map(shop => <section className="card" key={shop.id}>
       <h2>ВБ · {shop.name}</h2>
       <Status shop={shop} />
+      {!mine && !answered && tab !== 'chats' && shop.unanswered != null &&
+        <p className="card-sub">Нужен ответ · {shop.unanswered} по магазину. На этой странице · {shop.items?.length ?? 0}.</p>}
       {review && shop.items && !shop.items.some(item => item.answer && !item.published) &&
         <p className="card-sub">На этой странице таких ответов нет.</p>}
       {(shop.items?.length === 0 || shop.chats?.length === 0) && !shop.waiting && <p className="card-sub">
@@ -385,27 +410,37 @@ function OzonCounterAccess({ shops, feature }: { shops?: OzonInboxShop[]; featur
 export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTab; replies?: boolean }) {
   const [, navigate] = useLocation();
   const search = new URLSearchParams(useSearch());
-  const store = search.get('store') ?? '';
-  const [available, setAvailable] = useState<{ id: number; storeName: string }[]>([]);
+  const { workspace, error: workspaceError } = useCollaboration();
+  const storageKey = ['navigator-inbox-list', workspace?.activeCompanyId, workspace?.currentUserId, ozon ?? tab ?? 'overview'].join(':');
+  const store = search.get('store') ?? (workspace ? sessionStorage.getItem(storageKey + ':store') : null) ?? '';
+  const [available, setAvailable] = useState<{ id: number; storeName: string; marketplace: string }[]>([]);
   const globalStore = localStorage.getItem('navigator-active-store-id');
-  const filter = globalStore ? '?' + new URLSearchParams({ storeId: globalStore }) : '';
+  const ozonStore = ozon ? store : globalStore;
+  const filter = ozonStore ? '?' + new URLSearchParams({ storeId: ozonStore }) : '';
   const ozonReport = useSavedReport<OzonInboxReport>(replies || tab ? '' : '/api/marketplace/inbox/ozon-access' + filter, ozonInboxUpdating);
   const ozonShops = ozonReport?.data?.shops;
+  const explicitStore = search.get('store');
   useEffect(() => {
-    if (ozon) return;
+    if (workspace && explicitStore !== null) sessionStorage.setItem(storageKey + ':store', explicitStore);
+  }, [workspace, storageKey, explicitStore]);
+  useEffect(() => {
     const controller = new AbortController();
     void workspaceRequest<{ stores: { id: number; storeName: string; marketplace: string }[] }>('/api/marketplace/stores', { signal: controller.signal })
-      .then(result => setAvailable(result.stores.filter(item => item.marketplace === 'wildberries')))
+      .then(result => setAvailable(result.stores.filter(item => item.marketplace === (ozon ? 'ozon' : 'wildberries'))))
       .catch(() => undefined);
     return () => controller.abort();
   }, [ozon]);
   return <div className="inbox-page">
     <div className="page-header">
       <h1>{replies ? 'Автоответы ВБ на 5 звёзд' : ozon ? ozonEntries[ozon].title : tab ? tabs[tab] : 'Отзывы и чаты'}</h1>
-      {!ozon && !replies && <label className="form-field"><span>Магазин ВБ</span>
-        <select value={store} onChange={event => navigate(tab ? url(tab, event.target.value)
-          : '/inbox' + (event.target.value ? '?' + new URLSearchParams({ store: event.target.value }) : ''))}>
-          <option value="">Все магазины ВБ</option>
+      {!replies && <label className="form-field"><span>{ozon ? 'Магазин Ozon' : 'Магазин ВБ'}</span>
+        <select value={store} onChange={event => {
+          const id = event.target.value;
+          if (workspace) sessionStorage.setItem(storageKey + ':store', id);
+          navigate(ozon ? '/inbox/ozon-' + ozon + '?' + new URLSearchParams({ store: id })
+            : tab ? url(tab, id) : '/inbox?' + new URLSearchParams({ store: id }));
+        }}>
+          <option value="">{ozon ? 'Все магазины Ozon' : 'Все магазины ВБ'}</option>
           {store && !available.some(shop => String(shop.id) === store) && <option value={store}>Выбранный магазин ВБ</option>}
           {available.map(shop => <option key={shop.id} value={String(shop.id)}>{shop.storeName}</option>)}
         </select>
@@ -417,7 +452,9 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
       <ReportRefreshError report={ozonReport} />
       {(!ozonReport?.error || ozonShops) && <OzonCounterAccess shops={ozonShops} feature={ozon} />}
       <OzonSellerLink {...ozonEntries[ozon]} />
-    </section> : tab ? <InboxList key={tab + ':' + store + ':' + search.get('entry')} tab={tab} store={store} /> : <>
+    </section> : tab ? workspace
+      ? <InboxList key={[storageKey, store, search.toString()].join(':')} tab={tab} store={store} storageKey={storageKey + ':' + store} />
+      : <p role="status">{workspaceError || 'Получаем настройки рабочего списка…'}</p> : <>
       <section><h2>ВБ</h2><Overview store={store} />
         <Link className="btn btn-card-action" href="/inbox/wb-auto-replies">Автоответы ВБ на 5 звёзд →</Link>
       </section>

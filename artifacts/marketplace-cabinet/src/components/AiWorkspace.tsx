@@ -1,5 +1,6 @@
 import { createContext,useContext,useEffect,useRef,useState,type ReactNode,type FormEvent } from 'react';
 import { Link } from 'wouter';
+import { internalReportReference } from '@/lib/report-reference';
 import { createPortal } from 'react-dom';
 import { Layers,Plus,Send,Sparkles,X } from 'lucide-react';
 import { useCollaboration } from './CollaborationProvider';
@@ -93,7 +94,7 @@ function analyticsSource(ai: AiContext): { section?: string; stores?: string; pe
   catch { return {}; }
 }
 
-function Messages(){const ai=useAiWorkspace();const source=analyticsSource(ai);const ref=useRef<HTMLDivElement>(null);useEffect(()=>{const el=ref.current;if(el)el.scrollTop=el.scrollHeight;},[ai.messages,ai.busy]);return <div className="chat-messages" ref={ref} role="log" aria-label="Переписка" aria-live="polite">{ai.attached&&<div className="ai-source-preview"><strong>Прикреплена аналитика</strong><p>{source.section??'Данные выбранного раздела'}</p><p>{[source.stores,source.period].filter(Boolean).join(' · ')}</p>{source.reference&&/^(?:\/\?block=|\/(?:costs|unit)\?)/.test(source.reference)&&<Link href={source.reference}>Открыть блок</Link>}</div>}{ai.loading?<p className="gpt-empty">Загружаем переписку…</p>:ai.messages.length?ai.messages.map((m,i)=><div className={`chat-bubble ${m.role}`} key={i}><span className="bubble-label">{m.role==='user'?'Вы':ai.status?.model||'ИИ-помощник'}</span>{m.content}</div>):<p className="gpt-empty">Обсудите идею, подготовьте текст или задайте любой вопрос.</p>}{ai.busy&&<p className="gpt-empty">Формирую ответ…</p>}{ai.error&&<p role="alert" className="task-error">{ai.error}</p>}</div>;}
+function Messages(){const ai=useAiWorkspace();const source=analyticsSource(ai);const reference=internalReportReference(source.reference);const ref=useRef<HTMLDivElement>(null);useEffect(()=>{const el=ref.current;if(el)el.scrollTop=el.scrollHeight;},[ai.messages,ai.busy]);return <div className="chat-messages" ref={ref} role="log" aria-label="Переписка" aria-live="polite">{ai.attached&&<div className="ai-source-preview"><strong>Прикреплена аналитика</strong><p>{source.section??'Данные выбранного раздела'}</p><p>{[source.stores,source.period].filter(Boolean).join(' · ')}</p>{reference && <Link href={reference}>Открыть блок</Link>}</div>}{ai.loading?<p className="gpt-empty">Загружаем переписку…</p>:ai.messages.length?ai.messages.map((m,i)=><div className={`chat-bubble ${m.role}`} key={i}><span className="bubble-label">{m.role==='user'?'Вы':ai.status?.model||'ИИ-помощник'}</span>{m.content}</div>):<p className="gpt-empty">Обсудите идею, подготовьте текст или задайте любой вопрос.</p>}{ai.busy&&<p className="gpt-empty">Формирую ответ…</p>}{ai.error&&<p role="alert" className="task-error">{ai.error}</p>}</div>;}
 function Composer({ full = false }: { full?: boolean }) {
   const ai = useAiWorkspace();
   const disabled = ai.busy || ai.loading || ai.contextUnavailable || !!ai.chats.find(chat => chat.id === ai.selected)?.archived;

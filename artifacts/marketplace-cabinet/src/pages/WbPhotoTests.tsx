@@ -10,6 +10,7 @@ type Metrics = { dates: string[]; views: number; clicks: number; ctr: number | n
 type OrderMetrics = { dates: string[]; units: number };
 type Test = {
   history?: MarketplaceActivityEvent[];
+  hourly_coverage?: Record<string, { variant: "a" | "b"; stock: "available" | "empty" | "unknown"; seconds: number }>;
   id: string; sku: string; title: string; campaign_name: string; by_orders?: boolean; state: string;
   marketplace?: "ozon" | "wildberries";
   variant: "a" | "b" | "original" | null; start_day: string; detail: string | null; has_original: boolean;
@@ -598,6 +599,32 @@ function PhotoTestsScreen({ search }: { search: string }) {
         </details>}
       </figure>)}</div>
       {test.history && <MarketplaceActivity events={test.history} photoTest />}
+      <details className="section-data-action">
+        <summary>Покрытие по часам и остаткам</summary>
+        <p className="card-sub">Каждый час учитывается между двумя проверками одного и того же фото. Статус запаса взят на момент проверки. Пропуски между проверками не входят в сравнение.</p>
+        {(["a", "b"] as const).map(variant => {
+          const intervals = Object.entries(test.hourly_coverage ?? {}).filter(([, point]) => point.variant === variant);
+          const inspectedHours = (records: typeof intervals) => records.reduce((sum, [, point]) => sum + point.seconds, 0) / 3600;
+          const stocked = intervals.filter(([, point]) => point.stock === "available");
+          const confirmedDays = test.report?.mode === "orders" ? test.report[variant].dates : [];
+          const comparableHours = confirmedDays.length * 24;
+          const matched = inspectedHours(stocked.filter(([at]) => confirmedDays.includes(new Date(Date.parse(at) + 3 * 3_600_000).toISOString().slice(0, 10))));
+          return <div key={variant}>
+            <strong>{label[variant]}</strong>
+            <p>Фото подтверждено · {intervals.length ? number.format(inspectedHours(intervals)) + " ч." : "пока нет записей"}
+              {" · "}С остатком {number.format(inspectedHours(stocked))} ч. · Без остатка {number.format(inspectedHours(intervals.filter(([, point]) => point.stock === "empty")))} ч.
+              {" · "}Остаток неизвестен {number.format(inspectedHours(intervals.filter(([, point]) => point.stock === "unknown")))} ч.</p>
+            {test.report?.mode === "orders" && comparableHours > 0 && matched >= comparableHours - 1 / 3600 &&
+              <p>Заказы за полностью покрытые часы · {number.format(test.report[variant].units / comparableHours)} шт./ч.</p>}
+            {intervals.length > 0 && <details><summary>Интервалы проверки</summary>
+              <ul>{intervals.sort(([a], [b]) => b.localeCompare(a)).slice(0, 30).map(([at, point]) => <li key={at}>
+                {new Date(at).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} МСК · {point.stock === "available" ? "товар в наличии" :
+                  point.stock === "empty" ? "нулевой остаток" : "остаток не подтверждён"}</li>)}</ul>
+            </details>}
+          </div>;
+        })}
+        {test.by_orders && <p className="card-sub">Метрика показов для этого теста отсутствует. Сравниваем заказы по полным сопоставимым дням.</p>}
+      </details>
       {!test.report && <p className="card-sub">Результат пока недоступен · подтверждённых полных дней {Object.keys(test.samples ?? {}).length}.</p>}
       {test.report && <p>{test.report.mode === "orders" ? test.report.higher ? "Заказано больше за сопоставимые дни · " + label[test.report.higher]
         : !test.report.a.dates.length ? "Пока недостаточно сопоставимых дней." : test.report.a.units === test.report.b.units ? "Количество заказанных штук совпало." : "Для вывода не хватает подтверждённых заказов."

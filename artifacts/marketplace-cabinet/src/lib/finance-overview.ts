@@ -11,6 +11,8 @@ export type FinanceDay = {
   referenceCost?: boolean;
   articles: Article[]; missingCost: { sku: string; date: string; quantity: number }[];
   unclassified?: FinanceLine[];
+  operations?: { id: string | null; label: string; amount: number | null; posting?: string }[];
+  operationsTotal?: number;
 };
 export type FinancePeriod = { days: FinanceDay[]; detail?: string; waiting?: boolean; sync?: { stale: boolean; state: string; updatedAt?: string } };
 export type FinanceShop = { id: number; name: string; marketplace: string; current: FinancePeriod; previous: FinancePeriod };

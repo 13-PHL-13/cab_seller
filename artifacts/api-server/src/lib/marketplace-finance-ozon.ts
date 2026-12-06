@@ -410,6 +410,15 @@ export function ozonDailyDashboard(rows:unknown[],from:string,to:string,types?:R
     const dailyRows = rows.filter(raw=>asRecord(raw).date===date);
     const summary = ozonDashboardFinance(dailyRows);
     return { date, ...summary, ...(summary.revenue === null ? { sales: null, returns: null } : realizedParts(dailyRows)),
+      operationsTotal: dailyRows.length,
+      operations: dailyRows.slice(0, 200).map(raw => {
+        const row = asRecord(raw);
+        const rawId = row.accrual_id ?? row.operation_id ?? row.id;
+        const id = typeof rawId === 'string' ? rawId : typeof rawId === 'number' && Number.isSafeInteger(rawId) ? String(rawId) : null;
+        const posting = asRecord(row.posting).posting_number ?? row.posting_number;
+        return { id, label: String(row.accrued_category ?? 'Начисление Ozon'), amount: amount(asRecord(row.total_amount).amount),
+          ...(typeof posting === 'string' && { posting }) };
+      }),
       ...(summary.revenue !== null ? { accruedSales: ozonAccruedSales(dailyRows, date) } : {}),
       ...(types && {expenseBreakdown: ozonExpenseBreakdown(dailyRows,types)}) };
   });

@@ -327,7 +327,7 @@ function OzonFinanceDocuments({ stores, canCheck }: { stores: { id: number; stor
   if (!stores.length) return null;
   return <details className="section-data-action">
     <summary>Документы Ozon по месяцам</summary>
-    <form onSubmit={submit}>
+    <form className="finance-documents-form" onSubmit={submit}>
       <div className="form-grid">
         <label>Магазин Ozon<select value={store} required disabled={busy} onChange={event => { setSelected(event.target.value); setPending(false); setStatus(''); setStage(undefined); }}>
           {stores.length > 1 && <option value="">Выберите магазин</option>}
@@ -403,12 +403,18 @@ export default function Finance() {
   const [, navigate] = useLocation();
   const query = new URLSearchParams(useSearch());
   const store = query.get('store') ?? localStorage.getItem('navigator-active-store-id') ?? '';
+  const from = query.get('from');
+  const to = query.get('to');
   const section = sections.find(([id]) => id === 'finance-' + query.get('section'))?.[0];
   const details = (id: string, selected = store) => {
     const filters = new URLSearchParams(query);
     filters.set('platform', platform);
     filters.set('store', selected);
     filters.set('section', id.slice(8));
+    if (data && ['finance-accruals', 'finance-balance'].includes(id)) {
+      filters.set('from', data.current.from);
+      filters.set('to', data.current.to);
+    }
     return '/finance?' + filters;
   };
   const platform = query.get('platform') ?? 'all';
@@ -429,7 +435,8 @@ export default function Finance() {
   }, []);
   const needsOverview = !section || section === 'finance-overview' || section === 'finance-accruals' || section === 'finance-cost';
   const report = useSavedReport<FinanceOverview>(needsOverview ? '/api/marketplace/finance/overview?' +
-    new URLSearchParams({ marketplace: platform, ...(store ? { storeId: store } : {}) }) : '', overviewLoading, refresh);
+    new URLSearchParams({ marketplace: platform, ...(store ? { storeId: store } : {}),
+      ...(from && to ? { from, to } : {}) }) : '', overviewLoading, refresh);
   const balanceShops = stores.filter(item => (platform === 'all' || item.marketplace === platform) && (!store || String(item.id) === store))
     .map(item => ({ id: item.id, name: item.storeName, marketplace: item.marketplace }));
   const data = report?.data;
@@ -465,7 +472,7 @@ export default function Finance() {
   }
   return <div className="finance-page">
     <header className="page-header">
-      <div><h1>Финансы</h1>{data && <p className="card-sub">Последние 30 завершённых дней · {windowLabel(data.current)}</p>}</div>
+      <div><h1>Финансы</h1>{data && <p className="card-sub">{from && to ? 'Период сверки' : 'Последние 30 завершённых дней'} · {windowLabel(data.current)}</p>}</div>
       <div className="header-actions">
         <label className="form-field">Площадка<select value={platform} onChange={event => changeFilter('platform', event.target.value)}>
           <option value="all">Все площадки</option><option value="ozon">Ozon</option><option value="wildberries">ВБ</option>
@@ -602,8 +609,26 @@ export default function Finance() {
           ? <p className="card-sub" key={index} role="status">{windowLabel(index === 0 ? data.current : data.previous)} · {period.detail}</p> : null)}
         {shop.current.days.length > 0 && <>
           <p className="card-sub">{shop.current.days.length} дн. с данными{shop.current.sync?.stale && ' · Идёт обновление'}</p>
-          {shop.current.days.filter(day => day.articles.length || day.unclassified?.length).slice().reverse().map(day => <details key={day.date}>
-            <summary>{dateLabel(day.date)} · {money(day.expenses)}</summary>
+          <Link className="btn btn-outline btn-sm" href={details('finance-balance', String(shop.id))}>
+            Сверить выплаты магазина →
+          </Link>
+          <p className="card-sub">Начисления относятся к датам операций. Выплата и поступление в банк учитываются отдельно. Связь с выплатой проверяется по данным площадки.</p>
+          {shop.current.days.filter(day => day.revenue != null || day.expenses != null || day.articles.length || day.unclassified?.length).slice().reverse().map(day => <details key={day.date}>
+            <summary>{dateLabel(day.date)} · Начислено {money(day.revenue == null || day.expenses == null ? null : sumAmounts([day.revenue, -day.expenses]))}</summary>
+            <p className="card-sub">Продажи {money(day.sales)} · Возвраты {money(day.returns == null ? null : -day.returns)} · Расходы площадки {money(day.expenses)}</p>
+            <p className="card-sub">Себестоимость {money(day.cost ?? day.estimatedCost ?? null)}{day.cost == null && day.estimatedCost != null && " · оценка"}. Собственные расходы ведутся отдельно по компании.</p>
+            {day.operations && <details className="section-data-action">
+              <summary>Строки операций площадки · {day.operations.length} из {day.operationsTotal ?? day.operations.length}</summary>
+              <dl className="finance-article-list">{day.operations.map((line, index) => <div key={String(line.id) + ':' + index}>
+                <dt>{line.label}{line.id && " · № " + line.id}{line.posting && " · отправление " + line.posting}</dt>
+                <dd>{money(line.amount)}</dd>
+              </div>)}</dl>
+              {day.revenue != null && day.expenses != null && day.operations.length === day.operationsTotal &&
+                day.operations.every(line => line.amount != null) &&
+                sumAmounts([day.revenue, -day.expenses, ...day.operations.map(line => -line.amount!)]) !== 0 &&
+                <p role="status">Разница, требующая сверки · {money(sumAmounts([day.revenue, -day.expenses, ...day.operations.map(line => -line.amount!)]))}</p>}
+              {day.operations.some(line => !line.id || line.amount == null) && <p className="card-sub">У части строк отсутствует ключ или подтверждённая сумма. Связь с выплатой пока не установлена.</p>}
+            </details>}
             {day.articles.map(article => article.details?.length
               ? <details className="section-data-action" key={article.key}>
                   <summary>{article.title} · {money(article.amount)}</summary>
