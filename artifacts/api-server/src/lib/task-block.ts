@@ -5,6 +5,8 @@ export interface TaskBlockContext {
   period: string;
   storeIds: string[];
   reference?: string;
+  sourceUpdatedAt?: string;
+  partial?: boolean;
   image?: { dataUrl: string; width: number; height: number; at: string };
 }
 export function parseTaskBlock(value: unknown): TaskBlockContext | null {
@@ -34,6 +36,10 @@ export function parseTaskBlock(value: unknown): TaskBlockContext | null {
     v.reference.length < 1000
   )
     result.reference = v.reference;
+  if (typeof v.sourceUpdatedAt === "string" && v.sourceUpdatedAt.length <= 32 && Number.isFinite(Date.parse(v.sourceUpdatedAt))) {
+    result.sourceUpdatedAt = new Date(v.sourceUpdatedAt).toISOString();
+  }
+  if (typeof v.partial === "boolean") result.partial = v.partial;
   if (v.image) {
     const image = v.image as Record<string, unknown>;
     if (

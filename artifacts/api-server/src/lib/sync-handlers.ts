@@ -67,9 +67,9 @@ export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
     if (connection.marketplace !== 'ozon' && connection.marketplace !== 'wildberries') throw new Error('Неизвестная площадка.');
     return loadAttention(connection.marketplace, decryptCredentials(connection.credentialsCiphertext));
   },
-  'wb-inbox': (connection, { inboxTab, answered, page }) => {
+  'wb-inbox': (connection, { inboxTab, answered, page, oldest }) => {
     if (connection.marketplace !== 'wildberries' || !isInboxTab(inboxTab)) throw new Error('Вкладка обращений ВБ недоступна.');
-    return loadInbox(decryptCredentials<{ apiKey: string }>(connection.credentialsCiphertext).apiKey, inboxTab, Boolean(answered), page ?? 0);
+    return loadInbox(decryptCredentials<{ apiKey: string }>(connection.credentialsCiphertext).apiKey, inboxTab, Boolean(answered), page ?? 0, oldest);
   },
   'wb-chat-events': (connection, { cursor }) => {
     if (connection.marketplace !== 'wildberries') throw new Error('История чатов ВБ недоступна.');

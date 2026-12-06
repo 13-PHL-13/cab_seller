@@ -23,7 +23,7 @@ import { ozonPlacementReportParams, ozonReportWindow } from './ozon-generated-re
 import { safePublicationPage } from './product-publication-status';
 
 export type DatasetKind = 'snapshot' | 'finance' | 'finance-balance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'campaign-details' | 'search-terms' | 'ozon-ad-phrases' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed' | 'wb-inbox' | 'wb-chat-events' | 'inventory' | 'quality' | 'notices' | 'wb-finance-documents' | 'supply-detail' | 'ozon-seller-actions' | 'ozon-inbox-access' | 'wb-cluster-settings' | 'product-publication';
-type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number; sku?: string; campaignId?: string; campaignMode?: string; strategy?: string; inboxTab?: string; answered?: boolean; page?: number; cursor?: number; inventorySource?: InventorySource; qualitySource?: QualitySource; taskId?: string;
+type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number; sku?: string; campaignId?: string; campaignMode?: string; strategy?: string; inboxTab?: string; answered?: boolean; page?: number; oldest?: boolean; cursor?: number; inventorySource?: InventorySource; qualitySource?: QualitySource; taskId?: string;
   supplyId?: string; preorder?: boolean; supplySource?: SupplyDetailSource; candidates?: boolean; calendar?: 'moscow' };
 type Job = { id: string; connection_id: number; revision: string; kind: DatasetKind; params: Params; generation: Date; lease_token: string; failures: number; result: string | null; partial_result: string | null; updated_at: Date | null };
 type Handler = (connection: MarketplaceConnection, params: Params) => Promise<unknown>;
@@ -869,8 +869,8 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
         CASE WHEN kind='orders' AND params->>'sourceVersion'='4' THEN 0
         WHEN kind='orders' AND params->>'to'=$4 THEN 1
         WHEN kind='inventory' AND params->>'inventorySource' IN ('platform-stock','seller-stock','wb-pvz-returns','wb-warehouse-remains','ozon-pvz-returns','wb-stock-summary','ozon-sellable-stock') THEN 1
-        WHEN kind='wb-funnel-week' THEN 1
-        WHEN kind='finance' AND params @> $3::jsonb THEN 1 ELSE 2 END,
+        WHEN kind='wb-funnel-week' THEN 2
+        WHEN kind='finance' AND params @> $3::jsonb THEN 2 ELSE 3 END,
         next_attempt_at,accessed_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`, [token, Object.keys(handlers), completedFinanceWindows().current, moscowDate()]);
   const job = rows[0] as Job | undefined;
   if (!job) return false;
@@ -982,7 +982,16 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
   return true;
 }
 
+let workerStartedAt: string | null = null;
+let lastSuccessfulPollAt: string | null = null;
+
+export function marketplaceWorkerStatus() {
+  return { startedAt: workerStartedAt, lastSuccessfulPollAt };
+}
+
 export function startMarketplaceSync(handlers: Handlers, keepAlive = false): () => void {
+  workerStartedAt = new Date().toISOString();
+  lastSuccessfulPollAt = null;
   let stopped = false;
   let running = false;
   let refreshing = false;
@@ -1009,6 +1018,7 @@ export function startMarketplaceSync(handlers: Handlers, keepAlive = false): () 
     running = true;
     try {
       for (let i = 0; i < 8 && !stopped; i++) if (!await workOne(handlers)) break;
+      if (!stopped) lastSuccessfulPollAt = new Date().toISOString();
     }
     catch { console.warn('Marketplace queue unavailable; durable leases will recover on the next tick.'); }
     finally { running = false; }

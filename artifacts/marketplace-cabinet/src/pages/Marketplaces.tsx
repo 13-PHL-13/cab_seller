@@ -1,25 +1,32 @@
 import { useEffect, useState } from "react";
 import { Link } from "wouter";
 import { Plug, RefreshCw } from "lucide-react";
-import { formatMoney, formatNumber } from "@/lib/format";
+import { formatMoney, formatMoscowDateTime, formatNumber } from "@/lib/format";
 import { getMarketplaceConnections, getMarketplaceDashboard, getMarketplaceStores, formatApiError } from "@/lib/marketplace-api";
 import type { MarketplaceConnection, MarketplaceDashboard, MarketplaceStore } from "@/lib/marketplace-api";
 import { workspaceRequest } from "@/lib/collaboration-api";
-
-type StoreDataset = { storeId: number; kind: string; state: string; hasSavedResult: boolean; hasPartialProgress?: boolean };
+import { latestDataset, ordersState, type StoreDataset } from "@/lib/integration-status";
 
 function StoreProgress({ stores, datasets }: { stores: MarketplaceStore[]; datasets?: StoreDataset[] }) {
   if (!stores.length) return null;
   return <ul className="mp-store-progress">{stores.map(store => {
-    const orders = datasets?.find(row => row.storeId === store.id && row.kind === 'orders' && row.hasSavedResult);
-    const snapshot = datasets?.find(row => row.storeId === store.id && row.kind === 'snapshot' && row.hasSavedResult);
-    const active = datasets?.find(row => row.storeId === store.id && row.kind === 'orders');
+    const rows = datasets?.filter(row => row.storeId === store.id) ?? [];
+    const current = rows.filter(row => row.currentConfiguration !== false);
+    const active = latestDataset(current.filter(row => row.kind === "orders"));
+    const snapshot = latestDataset(current.filter(row => row.kind === "snapshot"));
+    const savedOrders = rows.filter(row => row.kind === "orders" && row.hasSavedResult)
+      .sort((a, b) => (b.sourceUpdatedAt ?? "").localeCompare(a.sourceUpdatedAt ?? ""))[0];
+    const keyProblem = current.some(row => row.state === "blocked" && ["credential", "permission"].includes(row.problem ?? ""));
     return <li key={store.id}>
       <div><strong>{store.storeName}</strong>
-        <small>Ключ проверен</small>
-        <small>{orders ? 'Заказы загружены' : active?.state === 'blocked' ? 'Загрузка заказов требует проверки'
-          : active ? 'Первая выгрузка заказов выполняется' : datasets ? 'В журнале за сутки нет записи о заказах' : 'Состояние выгрузки в журнале'}</small>
-        <small>{snapshot ? 'Отчёт доступен' : 'Состояние отчёта в журнале загрузок'}</small>
+        <small>{keyProblem ? "Проверьте ключ или его права" : current.some(row => row.state === "ready")
+          ? "Текущее подключение отвечает" : "Состояние ключа в журнале загрузок"}</small>
+        <small>{datasets ? ordersState(active) : "Состояние выгрузки в журнале"}</small>
+        {savedOrders && (active?.state !== "ready" || active !== savedOrders) && <small>
+          Сохранённые заказы{savedOrders.sourceUpdatedAt ? ' · ' + formatMoscowDateTime(savedOrders.sourceUpdatedAt) : ''}
+          {savedOrders.currentConfiguration === false ? ' · предыдущее подключение' : ''}
+        </small>}
+        <small>{snapshot?.state === "ready" && snapshot.hasSavedResult ? 'Отчёт доступен' : 'Состояние отчёта в журнале загрузок'}</small>
       </div>
       <div className="header-actions">
         <Link className="btn btn-outline" href={'/dashboard/' + store.id}>Дашборд магазина →</Link>
@@ -51,7 +58,7 @@ export default function MarketplacesPage() {
       if (stats.status === "fulfilled") setDashboard(stats.value);
       if (storeRows.status === "fulfilled") setStores(storeRows.value.stores);
       if (progress.status === "fulfilled") setDatasets(progress.value.datasets);
-      const failure = [rows, stats, storeRows].find(result => result.status === "rejected");
+      const failure = [rows, stats, storeRows, progress].find(result => result.status === "rejected");
       if (failure?.status === "rejected") setError(formatApiError(failure.reason));
     } catch (reason) {
       setError(formatApiError(reason));

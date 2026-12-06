@@ -9,6 +9,7 @@ import ReportRefreshError from '@/components/ReportRefreshError';
 import { createSellerExpense } from '@/lib/marketplace-api';
 import { calendarDays, change, money } from '@/lib/dashboard-model';
 import { alignedFinanceResult, bankStatement, financeMetric, financeWeeks, shopExpenseComparison, sumAmounts, type AmountKey, type FinanceOverview, type Range } from '@/lib/finance-overview';
+import { readLocalCsv } from '@/lib/local-csv';
 import { useReportSpeed } from '@/lib/support-engagement';
 import './finance.css';
 import './dashboard-prototype.css';
@@ -47,6 +48,9 @@ function BalancePanel({ shops, store, accrualsHref }: {
 }) {
   const [choice, setChoice] = useState(store || (shops.length === 1 ? String(shops[0].id) : ''));
   const [entries, setEntries] = useState<ReturnType<typeof bankStatement> | null>(null);
+  const [statement, setStatement] = useState<ReturnType<typeof readLocalCsv>>();
+  const [dateColumn, setDateColumn] = useState(-1);
+  const [amountColumn, setAmountColumn] = useState(-1);
   const [confirmed, setConfirmed] = useState<Record<number, string>>({});
   const [error, setError] = useState('');
   const [reading, setReading] = useState(false);
@@ -57,6 +61,7 @@ function BalancePanel({ shops, store, accrualsHref }: {
     statementRead.current++;
     setChoice(next);
     setEntries(null);
+    setStatement(undefined);
     setConfirmed({});
     setError('');
     setReading(false);
@@ -67,16 +72,35 @@ function BalancePanel({ shops, store, accrualsHref }: {
     const currentRead = ++statementRead.current;
     setError('');
     setEntries(null);
+    setStatement(undefined);
     setConfirmed({});
     setReading(true);
     try {
       if (file.size > 2_000_000) throw new Error('Чтобы загрузить выписку, уменьшите CSV до 2 МБ.');
       const text = await file.text();
-      if (statementRead.current === currentRead) setEntries(bankStatement(text));
+      if (statementRead.current === currentRead) {
+        const csv = readLocalCsv(text);
+        setStatement(csv);
+        const date = csv.headers.findIndex(header => /^(дата|date|дата операции)$/i.test(header));
+        const amount = csv.headers.findIndex(header => /^(сумма|amount|поступление|кредит)$/i.test(header));
+        setDateColumn(date);
+        setAmountColumn(amount);
+        if (date >= 0 && amount >= 0) setEntries(bankStatement(csv, { date, amount }));
+      }
     } catch (error) {
       if (statementRead.current === currentRead) setError(error instanceof Error ? error.message : 'Не удалось прочитать выписку.');
     } finally {
       if (statementRead.current === currentRead) setReading(false);
+    }
+  }
+  function previewStatement() {
+    if (!statement) return;
+    setError('');
+    setConfirmed({});
+    try { setEntries(bankStatement(statement, { date: dateColumn, amount: amountColumn })); }
+    catch (reason) {
+      setEntries(null);
+      setError(reason instanceof Error ? reason.message : 'Не удалось прочитать выписку.');
     }
   }
   return <>
@@ -99,9 +123,24 @@ function BalancePanel({ shops, store, accrualsHref }: {
         <span>Выписка по этому магазину</span>
         <input type="file" accept=".csv,text/csv" onChange={event => { void read(event.target.files?.[0]); event.target.value = ''; }} />
       </label>
-      <p className="card-sub">CSV с колонками «Дата;Сумма». Оставьте поступления от выбранного магазина.
-        Номера банковских платежей не передаются в этом отчёте Ozon. Проверьте подходящие операции и отметьте их вручную.
-        Выписка обрабатывается в браузере.</p>
+      <p className="card-sub">Выберите в CSV столбцы даты и суммы. Сопоставляйте только поступления выбранного магазина. Выписка обрабатывается в браузере.</p>
+      {statement && <fieldset className="section-data-action">
+        <legend>Столбцы банковской выписки</legend>
+        <div className="form-grid">
+          <label className="form-field">Дата<select value={dateColumn} onChange={event => { setDateColumn(Number(event.target.value)); setEntries(null); }}>
+            <option value={-1}>Выберите столбец</option>
+            {statement.headers.map((header, index) => <option key={index} value={index}>{header || "Столбец " + (index + 1)}</option>)}
+          </select></label>
+          <label className="form-field">Сумма<select value={amountColumn} onChange={event => { setAmountColumn(Number(event.target.value)); setEntries(null); }}>
+            <option value={-1}>Выберите столбец</option>
+            {statement.headers.map((header, index) => <option key={index} value={index}>{header || "Столбец " + (index + 1)}</option>)}
+          </select></label>
+        </div>
+        <button className="btn btn-outline" type="button" onClick={previewStatement}
+          disabled={dateColumn < 0 || amountColumn < 0 || dateColumn === amountColumn}>Посмотреть поступления</button>
+        {entries && <p role="status">Поступлений к сверке · {entries.length}
+          {entries[0] && ' · первая строка ' + dateLabel(entries[0].date) + ' · ' + money(entries[0].amount)}</p>}
+      </fieldset>}
       {reading && <p role="status">Читаем выписку в браузере…</p>}
       {error && <p role="alert">{error}</p>}
       <div className="finance-rows">
@@ -136,7 +175,7 @@ function BalancePanel({ shops, store, accrualsHref }: {
             {Boolean(options?.length) && <fieldset>
               <legend>Поступления из выписки</legend>
               {options?.map(item => <label className="form-field" key={item.index}>
-                <span>{dateLabel(item.date)} · {money(item.amount)}{item.candidate && ' · совпадает сумма'}
+                <span>Выписка · {dateLabel(item.date)} · {money(item.amount)}{item.candidate ? ' · совпадает сумма выплаты Ozon' : ' · дата внутри периода Ozon'}
                   {item.date > row.to && ' · поступило после периода'}</span>
                 <input type="checkbox" checked={confirmed[item.index] === period} onChange={event => {
                   const checked = event.target.checked;

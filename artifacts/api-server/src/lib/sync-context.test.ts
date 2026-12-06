@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadWbCatalogPrices } from './marketplace-catalog.ts';
 import { syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, syncContext, providerFetch, SyncDeferred, mergeSyncStatuses, providerTransportFailure, deferredRetryAt } from './sync-context.ts';
-import { campaignScheduleTiming, campaignTimingWithSkip, nextCampaignInterval } from './campaign-schedule-timing.ts';
+import { campaignScheduleTiming, campaignTimingWithSkip, expiredCampaignWindow, nextCampaignInterval } from './campaign-schedule-timing.ts';
 
 test('one skipped Moscow campaign interval includes early start and leaves adjacent intervals intact', () => {
   const date = (clock: string) => Date.parse('2026-12-07T' + clock + ':00+03:00');
@@ -124,4 +124,13 @@ test('a combined finance report discloses its oldest and waiting store',()=>{
   ]);
   assert.equal(combined.stale,true);assert.equal(combined.state,'waiting');
   assert.equal(combined.updatedAt,'2026-11-19T10:00:00Z');assert.equal(combined.nextAttemptAt,'2026-11-20T18:00:00Z');
+});
+test('an overdue check records only a closed start window including the configured lead', () => {
+  const timestamp = (hour: string) => Date.parse('2026-12-07T' + hour + ':00+03:00');
+  const hours = [8, 9, 10];
+  assert.equal(expiredCampaignWindow(hours, 30, null, timestamp('07:30'), timestamp('08:10')), null);
+  assert.deepEqual(expiredCampaignWindow(hours, 30, null, timestamp('07:30'), timestamp('11:12')),
+    { from: timestamp('07:30'), until: timestamp('11:00') });
+  assert.equal(expiredCampaignWindow(hours, 30, { from: timestamp('07:30'), until: timestamp('11:00') },
+    timestamp('07:30'), timestamp('11:12')), null);
 });

@@ -23,6 +23,7 @@ export interface CommerceRuntime {
   permission: (name: string) => boolean;
   persist: (kind: string, state: State) => void;
   persistConfirmed: (kind: string, state: State) => Promise<void>;
+  refreshCostState: () => Promise<State>;
   getPreviousDashboardFinance: (market: string) => State;
   getUnitSnapshot: () => State;
   dispose: () => void;
@@ -139,6 +140,14 @@ export function makeRuntime(
       n === "approvePrices" ? boot.permissions.approve : boot.permissions.edit,
     persist: (kind, state) => enqueue(kind, state),
     persistConfirmed: (kind, state) => new Promise((resolve, reject) => enqueue(kind, state, { resolve, reject })),
+    refreshCostState: async () => {
+      const latest = await request<CommerceBootstrap>("/api/commerce/bootstrap");
+      if (disposed || latest.companyId !== boot.companyId) throw new Error("Выбрана другая компания. Откройте нужный каталог.");
+      values.costs = latest.states.costs?.state ?? { ...empty, records: latest.records };
+      revisions.costs = latest.states.costs?.revision ?? 0;
+      failed = false;
+      return structuredClone(values.costs);
+    },
     getPreviousDashboardFinance: (m) => finance[m],
     getUnitSnapshot: () => ({
       listings: boot.listings,

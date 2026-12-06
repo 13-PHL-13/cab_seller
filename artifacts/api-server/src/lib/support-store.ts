@@ -23,6 +23,14 @@ export async function ensureSupportSchema(): Promise<void> {
       );
       CREATE INDEX IF NOT EXISTS support_screenshot_views_reporter_idx
         ON support_screenshot_views(user_id, company_id, viewed_at DESC);
+      CREATE TABLE IF NOT EXISTS support_diagnostics (
+        id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        company_id uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+        source text NOT NULL, problem text NOT NULL, observed_at timestamptz NOT NULL, request_ref text,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        UNIQUE(user_id, company_id, source, problem, observed_at)
+      );
+      CREATE INDEX IF NOT EXISTS support_diagnostics_reporter_idx ON support_diagnostics(user_id, created_at DESC);
       CREATE TABLE IF NOT EXISTS support_recent_errors (
         user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         company_id uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -81,6 +89,9 @@ export async function ensureSupportSchema(): Promise<void> {
         PRIMARY KEY (user_id,company_id,operation_id,kind)
       );
       CREATE INDEX IF NOT EXISTS support_operation_attempts_recent_idx ON support_operation_attempts(updated_at);
+      ALTER TABLE support_operation_attempts DROP CONSTRAINT IF EXISTS support_operation_attempts_kind_check;
+      ALTER TABLE support_operation_attempts ADD CONSTRAINT support_operation_attempts_kind_check
+        CHECK(kind IN ('photo','ad-schedule','bulk-price','connect-store','cost-import'));
       CREATE TABLE IF NOT EXISTS support_signup_submissions (
         day date NOT NULL, status integer NOT NULL, amount integer NOT NULL DEFAULT 0,
         PRIMARY KEY (day,status)
@@ -100,6 +111,7 @@ export async function purgeExpiredSupportScreenshots(): Promise<void> {
   await pool.query("DELETE FROM support_visit_activity WHERE kind<>'first-report' AND bucket<extract(epoch FROM now()-interval '90 days')::bigint / 60");
   await pool.query("DELETE FROM support_page_speed WHERE day < current_date - 30");
   await pool.query("DELETE FROM support_operation_attempts WHERE updated_at < now()-interval '30 days'");
+  await pool.query("DELETE FROM support_diagnostics WHERE created_at < now()-interval '30 days'");
   await pool.query("DELETE FROM support_signup_submissions WHERE day < current_date - 90");
 }
 
@@ -218,6 +230,9 @@ export async function recordSupportOperation(userId: string, companyId: string, 
 export async function loadSupportOperations() {
   return (await pool.query(`
     SELECT kind, count(*)::integer AS started,
+      count(DISTINCT user_id)::integer AS "accountsStarted",
+      count(DISTINCT user_id) FILTER (WHERE outcome='sent')::integer AS "accountsCompleted",
+      count(DISTINCT user_id) FILTER (WHERE outcome='failed' OR outcome='started' AND updated_at<now()-interval '15 minutes')::integer AS "accountsWithIssues",
       count(*) FILTER (WHERE attempt>1)::integer AS retried,
       count(*) FILTER (WHERE outcome='sent')::integer AS sent,
       count(*) FILTER (WHERE outcome='partial')::integer AS partial,

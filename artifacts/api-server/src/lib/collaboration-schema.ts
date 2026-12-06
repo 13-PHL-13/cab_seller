@@ -133,6 +133,7 @@ export async function ensureCollaborationSchema():Promise<void>{
      accepted boolean
    );
    ALTER TABLE marketplace_campaign_activity ADD COLUMN IF NOT EXISTS planned_at timestamptz;
+   ALTER TABLE marketplace_campaign_activity ADD COLUMN IF NOT EXISTS missed boolean NOT NULL DEFAULT false;
    CREATE INDEX IF NOT EXISTS marketplace_campaign_activity_campaign_idx
      ON marketplace_campaign_activity(connection_id,campaign_id,occurred_at DESC);
    CREATE INDEX IF NOT EXISTS ozon_campaign_schedule_due_idx ON ozon_campaign_schedules(next_at) WHERE enabled;

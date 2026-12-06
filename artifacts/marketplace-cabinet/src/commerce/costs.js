@@ -4,6 +4,7 @@ import {readTabularFile} from './costs-file.js';
 import {MANUAL_HEADERS,validateManualImport,priceCosts} from './costs-manual.js';
 import {costProducts,costTemplateRows,findCostProduct,validateCatalogCostImport} from './costs-catalog.js';
 import {costDiagram,costDatalist,directCostForm,downloadCostTemplate,missingCostProducts,minimumPriceDates} from './costs-controls.js';
+import {createSupportOperation} from '../lib/support-engagement';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>Number(n).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' ₽';
 const names={all:'Все площадки — общая себестоимость',wb:'ВБ',ozon:'Ozon'};
@@ -16,12 +17,15 @@ export function initCosts(root,runtime){
  try{state=loadCostState(readScoped(COST_KEY));}catch{state=demoCostState();}
  if(!readScoped(COST_KEY)&&currentCompany()?.id!=='demo-main'){state.rows=[];for(const pool of Object.values(state.costPools))pool.total=0;}
  let tab='minimum',scope='all',minimumMarket='wb',minimumQuery='',draft=null,draftScope='all',notice='',addCount='1',manualDraft=null,minimumRecords=[],marketRecords={},marketQueries={},openMarkets=new Set(['wb']);
+ let draftSource = null;
+ let concurrentlyChanged = new Set();
+ const beginImport = createSupportOperation('cost-import');
  const catalog=()=>costProducts(runtime.costCatalog(),scope);
  let saving=false, uploadSequence=0;
  const $=s=>root.querySelector(s),columns=()=>[...(scope==='avito'?AVITO_COMPONENTS:COMPONENTS),...state.customColumns];
  function inform(text,error=false){const status=$('#cost-status');status.textContent=text;status.classList.toggle('is-error',error);}
  function save(){try{runtime.persist('costs',state);return true;}catch{inform('Не удалось сохранить расчёт на сервере. Сохраните введённые значения и повторите.',true);return false;}}
- async function saveChanges(change, message, afterSave) {
+ async function saveChanges(change, message, afterSave, onFailure) {
   if(saving)return;
   const original=structuredClone(state);
   change();
@@ -32,7 +36,10 @@ export function initCosts(root,runtime){
    if(!abort.signal.aborted){afterSave?.();inform(message);$('#cost-status').scrollIntoView({block:'nearest'});}
   } catch(error) {
    state=original;
-   if(!abort.signal.aborted){renderContent();inform(error.message,true);}
+   if(!abort.signal.aborted){
+    const explained = await onFailure?.(error);
+    if (!explained) { renderContent(); inform(error.message,true); }
+   }
   } finally {saving=false;}
  }
  function shell(){root.innerHTML=`<header class="cost-page-head"><div><h1>Себестоимость и минимальные цены</h1><p>От затрат на товар — к цене с нужной прибылью</p></div><span class="cost-local-badge">Расчёты компании</span></header><nav class="cost-tabs" aria-label="Разделы себестоимости">${[['minimum','Минимальные цены'],['upload','Загрузить себестоимость товаров'],['manual','Рассчитать себестоимость вручную']].map(([id,label])=>`<button type="button" data-cost-tab="${id}" aria-current="${tab===id?'page':'false'}">${label}</button>`).join('')}</nav><p class="cost-demo-note">Себестоимость и выбранные цены сохраняются на сервере компании. Период выплат и выручки можно выбрать в минимальных ценах. Выбор цены не отправляет её на маркетплейс.</p><p id="cost-status" class="cost-status" role="status" aria-live="polite">${esc(notice)}</p><div id="cost-content"></div><dialog id="cost-column-dialog" class="cost-column-dialog" aria-labelledby="cost-column-title"><form id="cost-column-form" autocomplete="off"><h2 id="cost-column-title">Добавить расход</h2><p>Столбец появится в таблице, а общая сумма и способ распределения — над ней.</p><label>Название столбца<input name="columnName" id="cost-column-name" required maxlength="60" autocomplete="off" placeholder="Например, Упаковка"></label><p id="cost-column-error" class="cost-status is-error" role="alert"></p><div class="cost-actions"><button type="button" class="cost-secondary" id="cost-column-cancel">Отменить</button><button type="submit" class="cost-primary">Добавить столбец</button></div></form></dialog>`;renderContent();}
@@ -70,8 +77,16 @@ export function initCosts(root,runtime){
   const rows=d.items.map(item=>({...item,before:recordBySku.get(item.sku)}));
   const changed=rows.filter(item=>item.before!==undefined&&item.before!==item.cost).length;
   const added=rows.filter(item=>item.before===undefined).length;
-  const errors=d.errors.length?`<ul class="cost-errors">${d.errors.slice(0,30).map(e=>`<li>Строка ${e.row}, ${esc(e.sku||'без артикула')}: ${esc(e.error)}</li>`).join('')}</ul><button type="button" class="cost-secondary" id="cost-download-errors">Скачать список ошибок</button><p class="cost-hint">Исправьте ошибки и загрузите файл снова.</p>`:'';
-  const table=sortedRows('upload',rows,(row,key)=>row[key]).slice(0,50).map(row=>`<tr><th>${esc(row.sku)}</th><td>${row.before===undefined?'—':money(row.before)}</td><td>${money(row.cost)}</td><td>${row.before===undefined?'Новая запись':row.before===row.cost?'Без изменения':'Обновление'}</td></tr>`).join('');
+  const errors=d.errors.length && draftSource ? `<details class="section-data-action" open><summary>Исправить проблемные строки</summary>
+   <form id="cost-fix-import">${d.errors.slice(0,30).map(item => `<fieldset class="section-data-action">
+    <legend>Строка ${item.row} · ${esc(item.error)}</legend>
+    <div class="form-grid">${draftSource[0].map((header, column) => header ? `<label>${esc(header)}
+      <input name="${item.row}-${column}" value="${esc(draftSource[item.row - 1]?.[column] ?? '')}"></label>` : '').join('')}</div>
+   </fieldset>`).join('')}
+    <div class="cost-actions"><button type="submit" class="cost-secondary">Проверить исправления</button>
+      <button type="button" class="cost-secondary" id="cost-download-errors">Скачать список ошибок</button></div>
+   </form></details>` : '';
+  const table=sortedRows('upload',rows,(row,key)=>row[key]).slice(0,50).map(row=>`<tr><th>${esc(row.sku)}</th><td>${row.before===undefined?'—':money(row.before)}</td><td>${money(row.cost)}</td><td>${concurrentlyChanged.has(row.sku)?'Значение изменили в другом окне':row.before===undefined?'Новая запись':row.before===row.cost?'Без изменения':'Обновление'}</td></tr>`).join('');
   $('#cost-import-preview').innerHTML=`<div class="cost-import-summary"><strong>Проверка файла · ${d.items.length} готовых строк · ${d.errors.length} ошибок</strong><span>Сохранение для «${esc(names[draftScope])}»</span><p>Новых значений ${added} · перезапишется ${changed}</p></div>${errors}<div class="cost-table-wrap"><table class="cost-table"><thead><tr>${sortHeader('upload','sku','Артикул продавца')}${sortHeader('upload','before','Было, ₽',{numeric:true})}${sortHeader('upload','cost','Станет, ₽',{numeric:true})}<th>Результат</th></tr></thead><tbody>${table}</tbody></table></div>${d.items.length>50?'<p class="cost-hint">Первые 50 строк предпросмотра. Сохранятся все проверенные строки.</p>':''}<div class="cost-actions"><button type="button" class="cost-primary" id="cost-apply-import"${d.errors.length||!d.items.length?' disabled':''}>Сохранить себестоимость (${d.items.length})</button><button type="button" class="cost-secondary" id="cost-cancel-import">Отменить</button></div>`;
  }
  function poolRows(cols){return cols.filter(c=>c.id!=='purchase').map(c=>{
@@ -240,16 +255,31 @@ export function initCosts(root,runtime){
    await saveChanges(()=>{},'Общие расходы сохранены. Проверьте расчёт и сохраните себестоимость товаров.');
    return;
   }
-  if(target.id==='cost-cancel-import'){draft=null;uploadView();return;}
+  if(target.id==='cost-cancel-import'){draft=null;draftSource=null;uploadView();return;}
   if(target.id==='cost-download-errors'&&draft?.errors.length){
    const rows=[['Строка','Товар','Ошибка'],...draft.errors.map(item=>[item.row,item.sku??'',item.error])];
    downloadCostTemplate(rows,'Ошибки загрузки себестоимости.xlsx');
    return;
   }
   if(target.id==='cost-apply-import'&&draft&&!draft.errors.length){
+   if (saving) return;
+   const result = beginImport();
+   let saved = false;
    await saveChanges(()=>{state.records=mergeCosts(state.records,draft.items,draftScope);},
     'Себестоимость сохранена в разделе «Сохранённая себестоимость». Товаров: '+draft.items.length+'.',
-    ()=>{draft=null;uploadView();});
+    ()=>{saved=true;draft=null;draftSource=null;concurrentlyChanged.clear();uploadView();}, async error => {
+     if (error.status !== 409) return false;
+     try {
+      const before = new Map(state.records.filter(item => item.scope === draftScope).map(item => [item.sku,item.cost]));
+      state = loadCostState(JSON.stringify(await runtime.refreshCostState()));
+      const after = new Map(state.records.filter(item => item.scope === draftScope).map(item => [item.sku,item.cost]));
+      concurrentlyChanged = new Set(draft.items.filter(item => before.get(item.sku) !== after.get(item.sku)).map(item => item.sku));
+      uploadView();
+      inform('Данные обновились в другом окне. Проверьте последние сохранённые суммы и подтвердите ещё раз.', true);
+      return true;
+     } catch { return false; }
+    });
+   result(saved ? 'sent' : 'failed');
    return;
   }
   if(target.id==='cost-cancel-manual-import'){manualDraft=null;manualView();return;}
@@ -315,7 +345,7 @@ export function initCosts(root,runtime){
    const rows=await readTabularFile(file);
    if(sequence!==uploadSequence||tab!==kind||scope!==currentScope)return;
    if(kind==='manual'){manualDraft=validateManualImport(rows);manualImportPreview();}
-   else {draft=validateCatalogCostImport(rows,catalog());draftScope=currentScope;importPreview();}
+   else {draft=validateCatalogCostImport(rows,catalog());draftSource=rows;draftScope=currentScope;concurrentlyChanged.clear();importPreview();}
    const errors=(kind==='manual'?manualDraft:draft).errors;
    inform(errors.length?'Исправьте отмеченные строки и загрузите файл снова.':'Файл проверен. Проверьте значения перед сохранением.',!!errors.length);
   }catch(error){
@@ -339,6 +369,22 @@ export function initCosts(root,runtime){
  });
  listen(root,'submit',async event=>{
   const form=event.target;
+  if (form.id === 'cost-fix-import') {
+   event.preventDefault();
+   if (!draftSource || !draft || saving || !permission('editCosts')) return;
+   const updated = draftSource.map(row => [...row]);
+   for (const [field, value] of new FormData(form)) {
+    const [row, column] = field.split('-').map(Number);
+    updated[row - 1][column] = value;
+   }
+   try {
+    draft = validateCatalogCostImport(updated, costProducts(runtime.costCatalog(), draftScope));
+    draftSource = updated;
+    importPreview();
+    inform(draft.errors.length ? 'Есть строки, которые ещё нужно исправить.' : 'Исправления проверены. Проверьте итог и подтвердите сохранение.', !!draft.errors.length);
+   } catch (error) { inform(error.message, true); }
+   return;
+  }
   if(form.matches('[data-direct-price]')){event.preventDefault();await saveManualMinimum(form);return;}
   if(!['cost-direct-form','cost-copy-form','cost-period-form'].includes(form.id))return;
   event.preventDefault();

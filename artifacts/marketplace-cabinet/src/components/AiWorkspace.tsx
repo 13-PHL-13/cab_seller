@@ -86,7 +86,8 @@ export function AiProvider({children}:{children:ReactNode}){
  return <Context.Provider value={{chats,selected,messages:contextUnavailable?[]:messages,draft,setDraft:value=>setDrafts(d=>({...d,[selected??'new']:value})),select:id=>{if(!busy&&selected!==id){setLoading(true);setAttached(false);setMessages([]);setSelected(id);}},create,openBlock:async(context)=>{await create(context);setPanelOpen(true);},send,rename:title=>modify({title}),archive:()=>modify({archived:!selectedChat?.archived}),busy,loading,error,status,analytics,setAnalytics,attached:attached&&!contextUnavailable,attach:value=>{if(!contextUnavailable)setAttached(value);},panelOpen,setPanelOpen,allowed,contextUnavailable}}>{children}</Context.Provider>;
 }
 function analyticsSource(ai: AiContext): { section?: string; stores?: string; period?: string; reference?: string;
-  at?: string; sourceUpdatedAt?: string; data?: unknown; finances?: unknown } {
+  at?: string; sourceUpdatedAt?: string; partial?: boolean; data?: unknown; finances?: unknown;
+  coverage?: Array<{ excluded?: unknown[] }> } {
   const saved = ai.chats.find(chat => chat.id === ai.selected)?.context;
   try { return JSON.parse(saved && saved !== '{}' ? saved : ai.analytics) ?? {}; }
   catch { return {}; }
@@ -107,6 +108,8 @@ function Composer({ full = false }: { full?: boolean }) {
         {source.period && <li>Период · {source.period}</li>}
         {source.data != null && <li>Показатели выбранного блока</li>}
         {source.finances != null && <li>Финансовая сводка</li>}
+        {(source.partial === true || Array.isArray(source.coverage) && source.coverage.some(item => item?.excluded?.length)) &&
+          <li>Часть данных за выбранный период пока недоступна</li>}
         {Number.isFinite(attachmentTime) && <li>{source.sourceUpdatedAt ? 'Данные выгружены' : 'Снимок сформирован'} {' '}
           {new Date(attachmentTime).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' })} МСК</li>}
       </ul>

@@ -77,8 +77,8 @@ function Overview({ store }: { store: string }) {
   </div>;
 }
 
-function Reply({ tab, shop, id, existing, answered, page, next }: {
-  tab: Tab; shop: number; id: string; existing: string; answered: boolean; page: number; next?: () => void;
+function Reply({ tab, shop, id, existing, answered, page, next, oldest = false }: {
+  tab: Tab; shop: number; id: string; existing: string; answered: boolean; page: number; next?: () => void; oldest?: boolean;
 }) {
   const { workspace } = useCollaboration();
   const draftKey = workspace ? ['navigator-inbox', workspace.activeCompanyId, workspace.currentUserId, shop, tab, id].join(':') : '';
@@ -111,7 +111,7 @@ function Reply({ tab, shop, id, existing, answered, page, next }: {
     setError('');
     try {
       await workspaceRequest('/api/marketplace/inbox/reply?storeId=' + shop, {
-        method: 'POST', body: JSON.stringify({ tab, id, message: text, answered, page }),
+        method: 'POST', body: JSON.stringify({ tab, id, message: text, answered, page, oldest }),
       });
       markSent();
     } catch (error) {
@@ -124,7 +124,8 @@ function Reply({ tab, shop, id, existing, answered, page, next }: {
   async function checkReply() {
     setState('checking');
     setError('');
-    const query = new URLSearchParams({ tab, storeId: String(shop), ...(tab === 'chats' ? { chatId: id } : { answered: '1', page: String(page) }) });
+    const query = new URLSearchParams({ tab, storeId: String(shop), ...(tab === 'chats' ? { chatId: id } : { answered: '1', page: String(page),
+      ...(oldest ? { sort: 'oldest' } : {}) }) });
     try {
       const result = await workspaceRequest<{ shops: Shop[] }>('/api/marketplace/inbox?' + query);
       const snapshot = result.shops.find(item => item.id === shop);
@@ -211,6 +212,7 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
   const { workspace, tasks, openTask, createTask, canCreate } = useCollaboration();
   const params = new URLSearchParams(useSearch());
   const savedEntry = params.get('entry');
+  const [oldest, setOldest] = useState(() => params.get('sort') === 'oldest');
   const [mine, setMine] = useState(false);
   const [review, setReview] = useState(false);
   const [answered, setAnswered] = useState(params.get('answered') === '1');
@@ -218,13 +220,13 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
   const [activeChat, setActiveChat] = useState(savedEntry && store ? store + ':' + savedEntry : '');
   const entries = useRef(new Map<string, HTMLDetailsElement>());
   const query = new URLSearchParams({ tab, answered: answered ? '1' : '0', page: String(page),
-    ...(store ? { storeId: store } : {}) });
+    ...(store ? { storeId: store } : {}), ...(oldest && tab !== 'chats' ? { sort: 'oldest' } : {}) });
   const state = useInbox(mine ? '' : String(query));
   const assigned = tasks.filter(task => task.assigneeUserId === workspace?.currentUserId && !['completed','archived'].includes(task.status) &&
     task.context?.reference?.startsWith('/inbox/' + tab + '?') && (!store || task.context.storeIds.includes(store)));
   const assign = (shop: Shop, entry: string, when: string) => {
     const reference = '/inbox/' + tab + '?' + new URLSearchParams({
-      store: String(shop.id), entry, page: String(page), answered: answered ? '1' : '0',
+      store: String(shop.id), entry, page: String(page), answered: answered ? '1' : '0', ...(oldest ? { sort: 'oldest' } : {}),
     });
     createTask({ section: tabs[tab], stores: 'ВБ · ' + shop.name, storeIds: [String(shop.id)], period: when, reference });
   };
@@ -246,6 +248,11 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
       <button className={'btn ' + (mine ? 'btn-primary' : 'btn-outline')} type="button" aria-pressed={mine} onClick={() => { setReview(false); setMine(true); }}>
         Назначено мне{assigned.length > 0 && ' · ' + assigned.length}
       </button>
+      {!mine && tab !== 'chats' && <label>Порядок обращений{" "}
+        <select className="select" value={oldest ? 'oldest' : 'newest'} onChange={event => { setOldest(event.target.value === 'oldest'); setPage(0); }}>
+          <option value="newest">Как в выгрузке</option><option value="oldest">Дольше ждут ответа</option>
+        </select>
+      </label>}
     </div>
     {mine && <section className="card"><h2>Назначенные мне обращения</h2>
       {!assigned.length && <p className="card-sub">Здесь появятся поручения по обращениям, назначенные вам.</p>}
@@ -281,6 +288,7 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
           <span className="inbox-entry-summary">
             <strong>{item.title || item.productTitle || 'Товар ВБ'}</strong>
             <span className="inbox-entry-meta">{[item.article, item.rating !== null ? item.rating + ' из 5' : '', date(item.date)].filter(Boolean).join(' · ')}</span>
+            {item.answer && !item.published && <small>Публикация ещё не подтверждена</small>}
             {(item.text || item.pros || item.cons) && <span className="inbox-preview">{item.text || item.pros || item.cons}</span>}
           </span>
           <ChevronDown size={18} aria-hidden="true" />
@@ -293,7 +301,7 @@ function InboxList({ tab, store }: { tab: Tab; store: string }) {
         {item.answer && <p>Ответ магазина · {item.answer}</p>}
         {item.answer && <p className="card-sub">{item.published ? 'Публикация подтверждена ВБ' : 'ВБ пока не подтвердил публикацию'}</p>}
         {canCreate && <button type="button" className="btn btn-outline" onClick={() => assign(shop, item.id, date(item.date))}>Поручить ответ</button>}
-        {(!item.answer || item.editable) && <Reply tab={tab} shop={shop.id} id={item.id} existing={item.answer} answered={answered} page={page}
+        {(!item.answer || item.editable) && <Reply tab={tab} shop={shop.id} id={item.id} existing={item.answer} answered={answered} page={page} oldest={oldest}
           next={!answered && items.slice(index + 1).some(entry => !entry.answer) ? () => {
             const next = items.slice(index + 1).find(entry => !entry.answer);
             const current = entries.current.get(shop.id + ':' + item.id);

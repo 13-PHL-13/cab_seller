@@ -7,6 +7,7 @@ import { useCollaboration } from '@/components/CollaborationProvider';
 import { workspaceRequest } from '@/lib/collaboration-api';
 import { getMarketplaceStores, type MarketplaceStore } from '@/lib/marketplace-api';
 import { useSavedReport } from '@/lib/use-saved-report';
+import { sumAmounts } from '@/lib/finance-overview';
 
 const reports = [
   { id: 'rating', label: 'Рейтинги Ozon', platform: 'ozon' },
@@ -29,6 +30,18 @@ type Result = { from: string; to: string; shops: {
 }[] };
 const qualityWaiting = (report: Result) =>
   report.shops.some(shop => shop.waiting || (shop.sync?.stale && shop.sync.state !== 'blocked'));
+
+function repeatedReasons(rows: Row[]) {
+  const groups = new Map<string, Row[]>();
+  for (const row of rows) {
+    const reason = row.detail?.trim() || row.title.trim();
+    const key = JSON.stringify([reason, row.sellerSku ?? "", row.currency ?? ""]);
+    const group = groups.get(key) ?? [];
+    group.push(row);
+    groups.set(key, group);
+  }
+  return [...groups].filter(([, entries]) => entries.length > 1).sort((a, b) => b[1].length - a[1].length);
+}
 
 const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
 function formatDate(value: string) {
@@ -100,6 +113,30 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
       {violations && shop.rows && (shop.rows.length > 0 || !shop.error && !shop.waiting && !shop.sync?.stale && !shop.truncated && !report?.error) &&
         <p className="card-sub"><strong>Записей с нарушениями · {number.format(shop.rows.length)}</strong>
           {shop.truncated && ' на загруженной странице'}</p>}
+      {!preview && (violations || source.id === 'measurements') && shop.rows && repeatedReasons(shop.rows).length > 0 && <details>
+        <summary>Повторяющиеся записи по причинам и артикулам</summary>
+        {shop.truncated && <p className="card-sub">Группы охватывают загруженную часть отчёта.</p>}
+        {repeatedReasons(shop.rows).map(([key, rows]) => {
+          const first = rows[0];
+          const charges = rows.flatMap(item => item.charge == null ? [] : [item.charge]);
+          const reversals = rows.flatMap(item => item.reversal == null ? [] : [item.reversal]);
+          return <details key={key} className="section-data-action">
+            <summary>{first.detail?.trim() || first.title} · {first.sellerSku || 'Артикул не указан'} · {rows.length} записей</summary>
+            {Boolean(charges.length || reversals.length) && <p>
+              {charges.length > 0 && "Начислено " + displayMoney(sumAmounts(charges), first.currency)}
+              {reversals.length > 0 && " · Сторно " + displayMoney(sumAmounts(reversals), first.currency)}
+            </p>}
+            <ul>{rows.map((row, index) => <li key={row.id + ':' + index}>
+              {row.title}{row.date && ' · ' + formatDate(row.date)}
+              {row.photos?.map((url, photo) => <div key={photo}><a href={url} target="_blank" rel="noreferrer">Фото замера {photo + 1}</a></div>)}
+              {source.platform === 'wildberries' && canOpenProduct && row.sellerSku && <Link className="btn btn-outline btn-sm"
+                href={'/products/catalog?' + new URLSearchParams({ store: String(shop.id), article: row.sellerSku })}>Открыть товар</Link>}
+              {source.id === 'postings' && canOpenOrders && result && row.id && <Link className="btn btn-outline btn-sm"
+                href={'/sales/report/orders?' + new URLSearchParams({ store: String(shop.id), platform: 'ozon', from: result.from, to: result.to, posting: row.id })}>Открыть отправление</Link>}
+            </li>)}</ul>
+          </details>;
+        })}
+      </details>}
       {shop.rows?.length === 0 && !shop.error && !report?.error && (
         shop.sync?.state === 'blocked' ? <DataNotice state="unavailable" text="Обновление отчёта остановлено. Проверьте подключение магазина." />
           : shop.waiting || shop.sync?.stale || shop.truncated ? <DataNotice state="partial"

@@ -34,6 +34,8 @@ export interface BlockContext {
   period: string;
   storeIds: string[];
   reference?: string;
+  sourceUpdatedAt?: string;
+  partial?: boolean;
   image?: { dataUrl: string; width: number; height: number; at: string };
 }
 export function completeSum(

@@ -6,8 +6,8 @@ import { campaignCommand, isOzonClickCampaign, performanceHeaders, submitCampaig
 import type { OzonStoreCredentials } from './ozon-performance';
 import { SyncDeferred, SyncRejected } from './sync-context';
 import { campaignActivityState, campaignScheduleAction, type CampaignEarlyMinutes } from './wb-campaign-planning';
-import { campaignTimingWithSkip } from './campaign-schedule-timing';
-import { lastAcceptedCampaignCommand, observeCampaignActivity, recordCampaignCommand } from './campaign-activity';
+import { campaignTimingWithSkip, expiredCampaignWindow } from './campaign-schedule-timing';
+import { lastAcceptedCampaignCommand, observeCampaignActivity, recordCampaignCommand, recordExpiredCampaignWindow } from './campaign-activity';
 import { logger } from './logger';
 
 export type SchedulePlatform = 'ozon' | 'wildberries';
@@ -128,8 +128,8 @@ async function checkSchedule(platform: SchedulePlatform, connectionId: number, c
   const table = campaignScheduleTable(platform);
   const args = [connectionId, campaignId];
   const { rows: [row] } = await pool.query<{ hours: number[]; early_minutes: CampaignEarlyMinutes; updated_at: Date;
-    skip_from: Date | null; skip_until: Date | null }>(
-    `SELECT hours,${campaignEarlyMinutesSql(platform)} AS early_minutes,updated_at,skip_from,skip_until FROM ${table}
+    skip_from: Date | null; skip_until: Date | null; next_at: Date }>(
+    `SELECT hours,${campaignEarlyMinutesSql(platform)} AS early_minutes,updated_at,skip_from,skip_until,next_at FROM ${table}
       WHERE connection_id=$1 AND campaign_id=$2 AND enabled AND next_at<=now()`, args);
   if (!row) return;
   const skip = row.skip_from && row.skip_until ? { from: row.skip_from.getTime(), until: row.skip_until.getTime() } : null;
@@ -139,6 +139,10 @@ async function checkSchedule(platform: SchedulePlatform, connectionId: number, c
   let detail = '';
   let enabled = true;
   try {
+    const expired = expiredCampaignWindow(row.hours, row.early_minutes, skip, row.next_at.getTime(), Date.now());
+    if (expired && expired.from >= row.updated_at.getTime()) {
+      await recordExpiredCampaignWindow(connectionId, campaignId, expired);
+    }
     const [store] = await db.select().from(marketplaceConnectionsTable).where(eq(marketplaceConnectionsTable.id, connectionId));
     if (!store || store.marketplace !== platform) return;
     const credentials = decryptCredentials<OzonStoreCredentials>(store.credentialsCiphertext);

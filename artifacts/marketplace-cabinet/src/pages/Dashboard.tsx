@@ -327,11 +327,14 @@ function Block({
     stores
       .map((s) => `${s.storeName} · ${platformName(s.marketplace)}`)
       .join(", ") || "Нет подключённых магазинов";
+  const provenance = sourceData as { sourceUpdatedAt?: string; coverage?: Array<{ excluded: unknown[] }> } | null;
   const context: BlockContext = {
     section: title,
     stores: storeText,
     period,
     storeIds: stores.map((s) => String(s.id)),
+    sourceUpdatedAt: provenance?.sourceUpdatedAt,
+    partial: provenance?.coverage?.some(item => item.excluded.length > 0),
     reference:
       "/?" +
       new URLSearchParams({
@@ -955,15 +958,39 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
       return missing.length ? "Полные данные по " + present.size + " из " + own.length + " магазинов. Сведения неполные: " +
         missing.map(store => platformName(store.marketplace) + " · " + store.storeName).join(", ") + "." : null;
     };
+    const coverageLabels = { orders: 'Заказы', orderAmount: 'Сумма заказов', bought: 'Выкупы',
+      boughtAmount: 'Сумма выкупов', views: 'Переходы', carts: 'Корзина' };
+    const gapByStore = own.map(store => {
+      const points = new Map(chosen.stores.find(item => item.id === store.id)?.data.daily.map(day => [day.date, day]));
+      return { store, gaps: metrics.map(metric => ({
+        metric,
+        days: dates.filter(day => typeof points.get(day)?.[metric] !== 'number'),
+      })) };
+    }).filter(item => item.gaps.some(gap => gap.days.length > 0));
     return (
       <>
       <p className="dashboard-coverage" role="note">
         {datesLabel(chosen)} · МСК
-        {coveredDates.length < dates.length ? " · Данные по " + dateLabel(chartWindow.to) + ", последние дни ещё загружаются" : " · " + dates.length + " дн."}
+        {coveredDates.length === 0 ? " · Полных дней пока нет"
+          : coveredDates.length < dates.length ? " · Данные по " + dateLabel(chartWindow.to) + ", последние дни ещё загружаются" : " · " + dates.length + " дн."}
       </p>
       {!loading && <CoverageNotice stores={own} window={chartWindow} metrics={coherent?coverageMetrics:metrics} previous={chartPrevious} coherent={coherent} />}
       {!loading && dates.includes(today) && coverageForDate(today) &&
         <p className="card-sub">Сегодня по Москве. {coverageForDate(today)}</p>}
+      {!loading && gapByStore.length > 0 && <details className="store-finance-details">
+        <summary>Покрытие графика по магазинам</summary>
+        {gapByStore.map(({ store, gaps }) => <div key={store.id}>
+          <p><strong>{platformName(store.marketplace)} · {store.storeName}</strong></p>
+          {gaps.map(({metric, days}) => <p className="card-sub" key={metric}>
+            {coverageLabels[metric as keyof typeof coverageLabels] ?? metric} · {dates.length - days.length} из {dates.length} дн.
+            {days.length ? " · отсутствуют " + days.map(dateLabel).join(", ") : ""}
+          </p>)}
+          <Link className="btn btn-outline btn-sm" href={"/settings/integrations?storeId=" + store.id}>Состояние источников магазина →</Link>
+        </div>)}
+        {metrics.map(metric => <p className="card-sub" key={metric}>
+          {coverageLabels[metric as keyof typeof coverageLabels] ?? metric} · сравнимых дней {dates.filter((_, index) => comparable(metric, index)).length} из {dates.length}.
+        </p>)}
+      </details>}
       <DashboardChart
         title={label}
         dates={dates}
@@ -1051,6 +1078,8 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     from: chosen.from,
     to: chosen.to,
     stores: chosen.stores.filter((s) => own.some((o) => o.id === s.id)),
+    sourceUpdatedAt: own.map(item => chosen.syncByStore?.[item.id]?.updatedAt)
+      .filter((value): value is string => Boolean(value)).sort()[0],
     coverage: keys.map(key=>({metric:key,excluded:metricCoverage(own,chosen,key).excluded})),
   });
   if (embedded) return <div className="prototype-dashboard">
@@ -1505,7 +1534,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                         small
                       >
                         <p className="card-sub finance-period-label">{financePeriodTitle}</p>
-                        <StoreRevenueAndSpend result={spend} />
+                        <StoreRevenueAndSpend result={spend} storeId={s.id} platform={s.marketplace} />
                         <details className="store-finance-details">
                           <summary>Расшифровка выручки и расходов</summary>
                         <p className={"store-revenue store-margin" + ((marginValue ?? 0) < 0 ? " store-balance-deficit" : "")}>
@@ -1789,7 +1818,9 @@ function ExpenseVariance({ value, previous, share, previousTotal }: { value: num
   </small>;
 }
 
-function StoreRevenueAndSpend({ result }: { result: ReturnType<typeof shopRevenueAndSpend> }) {
+function StoreRevenueAndSpend({ result, storeId, platform }: {
+  result: ReturnType<typeof shopRevenueAndSpend>; storeId: number; platform: string;
+}) {
   if (!result) return <p className="store-finance-note">Для сравнения нужны выручка и расходы за одни и те же дни.</p>;
   const values = [
     { label: "Выручка после возвратов", amount: result.revenue, previous: result.priorRevenue },
@@ -1827,6 +1858,17 @@ function StoreRevenueAndSpend({ result }: { result: ReturnType<typeof shopRevenu
         </dd>}
       </div>)}
     </dl>
+    <p className="card-sub">
+      В столбце расходов · расходы площадки {money(result.platformSpend)}
+      {result.cost !== null ? " + себестоимость " + money(result.cost) : " · себестоимость пока не учтена"}.
+    </p>
+    {!result.completeCost && <p className="card-sub">
+      Себестоимость подтверждена за {result.confirmedCostDays} из {result.days} учтённых дней.{" "}
+      <Link href={"/finance?" + new URLSearchParams({ section: "cost", store: String(storeId), platform })}>
+        {result.missingCostSkus ? "Открыть пропуски · " + result.missingCostSkus + " арт." : "Проверить себестоимость магазина"} →
+      </Link>
+    </p>}
+    {result.priorSpend === null && <p className="card-sub">Расходы без сравнения · для сравнения нужны те же статьи и дни в прошлом периоде.</p>}
   </figure>;
 }
 

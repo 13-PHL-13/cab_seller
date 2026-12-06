@@ -1,4 +1,5 @@
 import { calendarDays } from './dashboard-model.ts';
+import { localCsvDate, readLocalCsv } from './local-csv.ts';
 
 export type Range = { from: string; to: string };
 type FinanceLine = { label: string; amount: number };
@@ -179,21 +180,27 @@ export function shopRevenueAndSpend(data: FinanceOverview | undefined, shop: Fin
     days: entries.length,
     totalDays: dates.length,
     costDays: availableCosts.length,
+    confirmedCostDays: entries.filter(({ day }) => day.cost != null && !day.referenceCost).length,
+    missingCostSkus: new Set(entries.flatMap(({ day }) => day.missingCost?.map(item => item.sku) ?? []).filter(Boolean)).size,
     completeCost,
   };
 }
 
-export function bankStatement(text: string) {
-  const [header, ...lines] = text.replace(/^\uFEFF/, '').trim().split(/\r?\n/);
-  if (!/^(дата|date);(сумма|amount)$/i.test(header?.trim() ?? '')) throw new Error('Первая строка CSV должна содержать «Дата;Сумма».');
-  return lines.filter(line => line.trim()).map((line, index) => {
-    const [date, raw, ...extra] = line.split(';').map(value => value.trim());
+export function bankStatement(text: string | ReturnType<typeof readLocalCsv>, columns?: { date: number; amount: number }) {
+  const { headers, rows } = typeof text === 'string' ? readLocalCsv(text) : text;
+  const picked = columns ?? {
+    date: headers.findIndex(header => /^(дата|date)$/i.test(header)),
+    amount: headers.findIndex(header => /^(сумма|amount|поступление|кредит)$/i.test(header)),
+  };
+  if (picked.date < 0 || picked.amount < 0 || picked.date === picked.amount) throw new Error('Выберите отдельные столбцы даты и суммы.');
+  return rows.map((line, index) => {
+    const date = localCsvDate(line[picked.date] ?? '');
+    const raw = line[picked.amount];
+    if (!raw?.trim()) return null;
     const money = raw?.replace(/\s/g, '').replace(',', '.') ?? '';
-    const timestamp = Date.parse(date);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== date
-      || !/^\d{1,12}(?:\.\d{1,2})?$/.test(money) || Number(money) <= 0 || extra.length) {
-      throw new Error(`Строка ${index + 2}. Укажите дату ГГГГ-ММ-ДД и положительную сумму в рублях.`);
+    if (!date || !/^-?\d{1,12}(?:\.\d{1,2})?$/.test(money)) {
+      throw new Error(`Строка ${index + 2}. Проверьте дату и сумму в выбранных столбцах.`);
     }
     return { date, amount: Number(money) };
-  });
+  }).filter((entry): entry is { date: string; amount: number } => entry !== null && entry.amount > 0);
 }

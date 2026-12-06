@@ -7,6 +7,7 @@ export type MarketplaceActivityEvent = {
   confirmedAt?: string | null;
   source?: "manual" | "schedule" | null;
   accepted?: boolean | null;
+  missed?: boolean;
 };
 
 const time = new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "medium", timeZone: "Europe/Moscow" });
@@ -24,9 +25,10 @@ export default function MarketplaceActivity({ events, photoTest = false }: { eve
         const labels = event.kind === "photo" ? photoLabels : event.kind === "campaign-state" ? stateLabels : commandLabels;
         return <li key={event.kind + event.at + index}>
           <time dateTime={event.at}>{time.format(new Date(event.at))}</time>
-          <div><strong>{labels[event.value] ?? "Обновление"}</strong>
+          <div><strong>{event.missed ? "Запуск пропущен" : labels[event.value] ?? "Обновление"}</strong>
             {event.kind === "photo" && event.sentAt && <small>Замена отправлена · {time.format(new Date(event.sentAt))}</small>}
-            {event.kind === "campaign-command" && <small>{event.source === "schedule" ? "По расписанию" : "Вручную"} · {event.accepted
+            {event.missed && <small>Окно показа прошло. Команда за прошедшее окно больше не отправляется.</small>}
+            {event.kind === "campaign-command" && !event.missed && <small>{event.source === "schedule" ? "По расписанию" : "Вручную"} · {event.accepted
               ? "Площадка приняла команду" : "Площадка пока не подтвердила приём"}</small>}
             {event.plannedAt && <small>По плану · {time.format(new Date(event.plannedAt))}</small>}
             {event.confirmedAt && <small>Состояние подтверждено · {time.format(new Date(event.confirmedAt))}</small>}

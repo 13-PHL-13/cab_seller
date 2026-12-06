@@ -7,8 +7,9 @@ export function trackSupportAction(event: 'photo-ready' | 'photo-queued' | 'sche
 
 type OperationOutcome = 'sent' | 'partial' | 'failed';
 
-export function useSupportOperation(kind: 'photo' | 'ad-schedule' | 'bulk-price') {
-  const retry = useRef<{ operationId: string; attempt: number } | undefined>(undefined);
+type OperationKind = 'photo' | 'ad-schedule' | 'bulk-price' | 'connect-store' | 'cost-import';
+type OperationAttempt = { operationId: string; attempt: number };
+export function createSupportOperation(kind: OperationKind, retry: { current: OperationAttempt | undefined } = { current: undefined }) {
   return () => {
     if (!globalThis.crypto?.randomUUID) return () => undefined;
     const previous = retry.current;
@@ -29,6 +30,11 @@ export function useSupportOperation(kind: 'photo' | 'ad-schedule' | 'bulk-price'
       record(outcome);
     };
   };
+}
+
+export function useSupportOperation(kind: OperationKind) {
+  const retry = useRef<OperationAttempt | undefined>(undefined);
+  return createSupportOperation(kind, retry);
 }
 
 export const sectionNames: Record<string, string> = {

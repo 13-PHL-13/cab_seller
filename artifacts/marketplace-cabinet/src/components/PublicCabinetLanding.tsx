@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { ArrowRight, BarChart3, Boxes, CalendarClock, Image, MessagesSquare, Users } from "lucide-react";
 import { BrandLogo } from "@/components/Logo";
+import { formatMoney } from "@/lib/format";
 import "./public-cabinet-landing.css";
 
 const features = [
@@ -19,8 +20,8 @@ const leadOptions = [
   { minutes: 45, label: "За 45 мин", start: "07:15" },
 ];
 const exampleReports = {
-  ozon: { name: "Ozon", revenue: "320 000 ₽", expenses: "340 000 ₽", insight: "Расходы выше выручки на 20 000 ₽ до учёта себестоимости." },
-  wb: { name: "Wildberries", revenue: "180 000 ₽", expenses: "120 000 ₽", insight: "После расходов площадки остаётся 60 000 ₽ до учёта себестоимости." },
+  ozon: { name: "Ozon", revenue: 100_000, commission: 35_000, delivery: 15_000, advertising: 20_000, cost: 40_000 },
+  wb: { name: "Wildberries", revenue: 100_000, commission: 30_000, delivery: 20_000, advertising: 15_000, cost: 30_000 },
 };
 
 function SchedulePreview() {
@@ -64,6 +65,8 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
   const [platform, setPlatform] = useState<keyof typeof exampleReports>(() =>
     localStorage.getItem("navigator-first-marketplace") === "wb" ? "wb" : "ozon");
   const example = exampleReports[platform];
+  const expenses = example.commission + example.delivery + example.advertising;
+  const result = example.revenue - expenses - example.cost;
   return (
     <main className="cabinet-landing">
       <header className="landing-wrap landing-nav">
@@ -100,10 +103,20 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
                   }}>{exampleReports[item].name}</button>)}
               </div>
               <dl className="landing-schedule-summary">
-                <div><dt>Выручка</dt><dd>{example.revenue}</dd></div>
-                <div><dt>Расходы площадки</dt><dd>{example.expenses}</dd></div>
+                <div><dt>Выручка</dt><dd>{formatMoney(example.revenue)}</dd></div>
+                <div><dt>Расходы с себестоимостью</dt><dd>{formatMoney(expenses + example.cost)}</dd></div>
               </dl>
-              <p aria-live="polite">{example.insight}</p>
+              <p aria-live="polite"><strong>Результат · {formatMoney(result)}</strong>{result < 0 && " · расходы выше выручки"}</p>
+              <details>
+                <summary>Открыть расходы</summary>
+                <dl className="landing-schedule-summary">
+                  <div><dt>Комиссия площадки</dt><dd>{formatMoney(example.commission)}</dd></div>
+                  <div><dt>Доставка</dt><dd>{formatMoney(example.delivery)}</dd></div>
+                  <div><dt>Реклама</dt><dd>{formatMoney(example.advertising)}</dd></div>
+                  <div><dt>Себестоимость</dt><dd>{formatMoney(example.cost)}</dd></div>
+                </dl>
+                <p>В кабинете выручка и доступные начисления берутся из данных подключённого магазина. Себестоимость добавляет продавец.</p>
+              </details>
             </section>
           </div>
           <SchedulePreview />

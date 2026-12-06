@@ -33,6 +33,25 @@ router.post('/support/activity', requireSameOrigin, async (req, res) => {
   res.sendStatus(204);
 });
 
+router.post('/support/diagnostics', requireSameOrigin, json({ limit: '1kb' }), async (req, res) => {
+  const { source, problem, observedAt, requestRef, consent } = req.body ?? {};
+  const time = typeof observedAt === 'string' ? Date.parse(observedAt) : NaN;
+  if (consent !== true || typeof source !== 'string' || !/^[a-z][a-z0-9-]{1,60}$/.test(source)
+      || !['subscription', 'credential', 'permission', 'rate-limit', 'transport', 'provider'].includes(problem)
+      || !Number.isFinite(time) || time > Date.now() + 60_000 || time < Date.now() - 86_400_000) {
+    res.status(400).json({ error: 'Проверьте сведения и подтвердите отправку диагностики.' }); return;
+  }
+  const reference = typeof requestRef === 'string' && /^[a-zA-Z0-9-]{1,80}$/.test(requestRef) ? requestRef : null;
+  const { rows: [diagnosis] } = await pool.query(`
+    INSERT INTO support_diagnostics(id,user_id,company_id,source,problem,observed_at,request_ref)
+    VALUES($1,$2,$3,$4,$5,$6,(SELECT request_ref FROM support_recent_errors
+      WHERE user_id=$2 AND company_id=$3 AND request_ref=$7 LIMIT 1))
+    ON CONFLICT(user_id,company_id,source,problem,observed_at) DO UPDATE SET source=EXCLUDED.source
+    RETURNING id`,
+  [randomUUID(), req.userId, req.companyId, source, problem, new Date(time), reference]);
+  res.status(201).json({ id: diagnosis.id });
+});
+
 router.post('/support/engagement', requireSameOrigin, json({ limit: '1kb' }), async (req, res) => {
   const { section, from, to } = req.body ?? {};
   const now = Math.floor(Date.now() / 1000);
@@ -68,7 +87,7 @@ router.post('/support/page-speed', requireSameOrigin, json({ limit: '1kb' }), as
 router.post('/support/operation', requireSameOrigin, json({ limit: '1kb' }), async (req, res) => {
   const { operationId, kind, attempt, outcome } = req.body ?? {};
   if (!req.companyId || typeof operationId !== 'string' || !isSupportId(operationId) ||
-    !['photo', 'ad-schedule', 'bulk-price'].includes(kind) ||
+    !['photo', 'ad-schedule', 'bulk-price', 'connect-store', 'cost-import'].includes(kind) ||
     !Number.isInteger(attempt) || attempt < 1 || attempt > 100 ||
     !['started', 'sent', 'partial', 'failed'].includes(outcome)) {
     res.sendStatus(400); return;
@@ -207,7 +226,7 @@ router.get('/support/users', async (req, res) => {
 router.get('/support/users/:userId', async (req, res) => {
   const { userId } = req.params;
   if (!isSupportId(userId)) { res.sendStatus(404); return; }
-  const [user, companies, connections, screens, views, errors] = await Promise.all([
+  const [user, companies, connections, screens, views, errors, diagnostics] = await Promise.all([
     pool.query(`SELECT id, email, status, created_at AS "createdAt", email_verified_at AS "verifiedAt",
       last_login_at AS "lastLoginAt" FROM users WHERE id=$1`, [userId]),
     pool.query(`SELECT c.id, c.name, m.role FROM company_memberships m
@@ -233,9 +252,14 @@ router.get('/support/users/:userId', async (req, res) => {
     pool.query(`SELECT company_id AS "companyId",section, request_ref AS "requestRef", status, occurred_at AS "occurredAt"
       FROM support_recent_errors WHERE user_id=$1 AND occurred_at>now()-interval '30 days'
       ORDER BY occurred_at DESC LIMIT 20`, [userId]),
+    pool.query(`SELECT d.id, d.company_id AS "companyId", d.source, d.problem,
+      d.observed_at AS "observedAt", d.request_ref AS "requestRef"
+      FROM support_diagnostics d JOIN company_memberships m ON m.user_id=d.user_id AND m.company_id=d.company_id
+      WHERE d.user_id=$1 AND d.created_at>now()-interval '30 days' ORDER BY d.created_at DESC LIMIT 20`, [userId]),
   ]);
   if (!user.rows[0]) { res.sendStatus(404); return; }
-  res.json({ user: user.rows[0], companies: companies.rows, connections: connections.rows, screenshots: screens.rows, views: views.rows, errors: errors.rows });
+  res.json({ user: user.rows[0], companies: companies.rows, connections: connections.rows, screenshots: screens.rows, views: views.rows, errors: errors.rows,
+    diagnostics: diagnostics.rows });
 });
 
 router.post('/support/users/:userId/screenshots/:id/views', requireSameOrigin, async (req, res) => {

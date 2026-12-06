@@ -3,9 +3,54 @@ import { Link, useSearch } from 'wouter';
 import { LifeBuoy } from 'lucide-react';
 import { SupportViews } from './SupportRegistry';
 import { type SupportShare, type SupportView, supportRequest, formatSupportDate } from '../lib/support-api';
+import { formatMoscowDateTime } from '../lib/format';
 import './support.css';
 
 type SupportShareStatus = { canViewUsers: boolean; screenshot: SupportShare | null; views: SupportView[] };
+const diagnosticProblems: Record<string, string> = {
+  subscription: "Ограничение подписки", credential: "Подключение отклонено", permission: "Недостаточно прав",
+  "rate-limit": "Лимит запросов", transport: "Сетевой сбой", provider: "Ошибка источника",
+};
+
+function DiagnosticDraft({ query }: { query: URLSearchParams }) {
+  const source = query.get("source") ?? "";
+  const problem = query.get("problem") ?? "";
+  const observedAt = query.get("at") ?? "";
+  const [consent, setConsent] = useState(false);
+  const [cleared, setCleared] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [sent, setSent] = useState("");
+  if (cleared || !/^[a-z][a-z0-9-]{1,60}$/.test(source)
+    || !Object.hasOwn(diagnosticProblems, problem) || !Number.isFinite(Date.parse(observedAt))) return null;
+  async function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !consent || sent) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await supportRequest<{ id: string }>("/diagnostics", {
+        method: "POST", body: JSON.stringify({ source, problem, observedAt, consent }),
+      });
+      setSent(result.id);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Ошибка отправки диагностики."); }
+    finally { setBusy(false); }
+  }
+  return <section className="card support-card">
+    <h2>Черновик для поддержки</h2>
+    <dl><dt>Раздел</dt><dd>Состояние интеграций</dd><dt>Источник</dt><dd>{source}</dd>
+      <dt>Состояние</dt><dd>{diagnosticProblems[problem]}</dd><dt>Сведения подготовлены</dt><dd>{formatMoscowDateTime(observedAt)}</dd></dl>
+    {sent ? <p role="status">Диагностика отправлена · {sent}</p> : <form className="support-form" onSubmit={send}>
+      <label><input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} />
+        Передать указанные сведения в поддержку</label>
+      <div className="header-actions">
+        <button className="btn btn-primary" type="submit" disabled={!consent || busy}>Отправить диагностику</button>
+        <button className="btn btn-outline" type="button" disabled={busy} onClick={() => setCleared(true)}>Очистить черновик</button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </form>}
+  </section>;
+}
 
 export default function SupportPage() {
   const search = useSearch();
@@ -91,6 +136,7 @@ export default function SupportPage() {
     </header>
     {error && <p role="alert" className="support-error">{error}</p>}
     {notice && <p role="status" className="support-notice">{notice}</p>}
+    <DiagnosticDraft key={search} query={new URLSearchParams(search)} />
     <div className="support-columns">
       <section className="card support-card" aria-labelledby="support-report-title">
         <h2 id="support-report-title"><LifeBuoy size={19} aria-hidden="true" /> Снимок для поддержки</h2>
