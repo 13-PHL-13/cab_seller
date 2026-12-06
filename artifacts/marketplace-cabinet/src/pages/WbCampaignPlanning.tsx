@@ -10,7 +10,7 @@ type Plan = { from?: string; to?: string; schedule?: number[] | null; hours?: nu
   skip?: CampaignScheduleSkip | null;
   enabled?: boolean; earlyMinutes?: number; earlyStart?: boolean; canEnable?: boolean; history?: MarketplaceActivityEvent[]; scheduleDetail?: string | null; lastCheckedAt?: string; nextCheckAt?: string;
   stale?: boolean; pending?: boolean; detail?: string; missingHours?: number; editable?: boolean; products?: number | null;
-  nextOrdersAttemptAt?: string };
+  nextOrdersAttemptAt?: string; savedWindow?: { from: string; to: string } };
 const days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const hours = Array.from({ length: 24 }, (_, index) => index);
 const everyHour = Array.from({ length: 168 }, (_, index) => index);
@@ -127,7 +127,9 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
     </p>}
     {!plan && !error && <p role="status">Загружаем заказы…</p>}
     {plan?.detail && <p role="status">{plan.detail}</p>}
-    {counts && plan?.stale && <p className="card-sub">Показана последняя доступная выгрузка.</p>}
+    {counts && plan?.stale && <p className="card-sub">{plan.savedWindow
+      ? `Сохранённые заказы за ${plan.savedWindow.from} — ${plan.savedWindow.to}.`
+      : "Показана последняя доступная выгрузка."}</p>}
     {plan?.nextOrdersAttemptAt && <p className="card-sub">Следующая загрузка заказов · {moscowDateTime.format(new Date(plan.nextOrdersAttemptAt))} МСК</p>}
     {counts && <HeatGrid label="Все заказы товаров кампании по часам" counts={counts}>
       {(cell, day, hour) => {

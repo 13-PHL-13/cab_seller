@@ -47,8 +47,8 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
   process.env.SESSION_SECRET = 'isolated-sync-test-fixture';
   const { pool } = await import('@workspace/db');
   const { encryptCredentials } = await import('./marketplace-credentials.ts');
-  const { datasetStatuses, ensureMarketplaceSyncSchema, sharedDataset, sharedPromotion, sharedSnapshot, startMarketplaceSync, workOne } = await import('./marketplace-sync.ts');
-  const { providerFetch, SyncDeferred } = await import('./sync-context.ts');
+  const { datasetStatuses, ensureMarketplaceSyncSchema, sharedDataset, sharedPromotion, sharedSnapshot, sharedWbCampaignOrders, startMarketplaceSync, workOne } = await import('./marketplace-sync.ts');
+  const { packSyncResult, providerFetch, SyncDeferred } = await import('./sync-context.ts');
   const { ensureGeneratedReportsSchema, isOzonReportFile, ozonPlacementReportParams } = await import('./ozon-generated-reports.ts');
   assert.ok(isOzonReportFile('https://ir.ozone.ru/s3/item-picture-6/example.csv'));
   assert.ok(!isOzonReportFile('https://ir.ozone.ru.example.invalid/example.csv'));
@@ -67,6 +67,29 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     finance: async () => ({ value: 1 }), catalog: async () => [], buyouts:async()=>({daily:new Map()}),subscription:async()=>({type:"UNKNOWN",isPremium:null,advancedAnalytics:null,label:"Unknown",checkedAt:null}),
   };
   try {
+    await t.test('WB campaign orders reuse only confirmed closed days while the new window is pending', async () => {
+      const window = { from: '2026-11-10', to: '2026-11-17' };
+      const old = { from: '2026-11-09', to: '2026-11-15', sourceVersion: 2 };
+      const lines = ['2026-11-09', '2026-11-10', '2026-11-14', '2026-11-15'].map(date => ({ id: date, date }));
+      await assert.rejects(sharedDataset(connection, 'orders', old), SyncDeferred);
+      await pool.query(`UPDATE marketplace_sync_jobs SET result=$1,state='ready',updated_at=$2,next_attempt_at=now()+interval '1 hour'
+        WHERE connection_id=$3 AND kind='orders'`,
+      [packSyncResult({ sources: [{ source: 'ВБ', lines }] }), new Date('2026-11-15T11:00:00Z'), connection.id]);
+      const result = await sharedWbCampaignOrders(connection, window.from, window.to);
+      assert.deepEqual(result.savedWindow, { from: '2026-11-10', to: '2026-11-14' });
+      assert.equal(result.sync.stale, true);
+      assert.equal(result.sync.state, 'waiting');
+      assert.deepEqual(result.sources[0]?.lines.map(line => line.date), ['2026-11-10', '2026-11-14']);
+      const rotated = { ...connection, credentialsCiphertext: encryptCredentials({ apiKey: 'rotated' }) };
+      await assert.rejects(sharedWbCampaignOrders(rotated, window.from, window.to), SyncDeferred);
+      await pool.query(`UPDATE marketplace_sync_jobs SET result=$1,state='ready',updated_at=now(),next_attempt_at=now()+interval '1 hour'
+        WHERE connection_id=$2 AND kind='orders' AND params->>'from'=$3`,
+      [packSyncResult({ sources: [{ source: 'ВБ', lines: [] }] }), connection.id, window.from]);
+      const ready = await sharedWbCampaignOrders(connection, window.from, window.to);
+      assert.equal(ready.savedWindow, undefined);
+      assert.deepEqual(ready.sources[0]?.lines, []);
+      await pool.query("DELETE FROM marketplace_sync_jobs WHERE connection_id=$1 AND kind='orders'", [connection.id]);
+    });
     await assert.rejects(sharedDataset(connection, 'snapshot', { from: 'a', to: 'b' }), SyncDeferred);
     await Promise.all([sharedDataset(connection,'snapshot',{from:'a',to:'b'}).catch(()=>{}),sharedDataset(connection,'snapshot',{from:'a',to:'b'}).catch(()=>{})]);
     assert.equal(Number((await pool.query('SELECT count(*) FROM marketplace_sync_jobs')).rows[0].count),1);
