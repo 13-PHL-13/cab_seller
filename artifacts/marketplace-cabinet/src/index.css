@@ -13,7 +13,7 @@
   --card: #ffffff;
   --border: #e6eaee;
   --text: #16232e;
-  --muted: #7a8894;
+  --muted: #576b78;
 
   --sidebar-bg: #0d1f1a;
   --sidebar-item: #22423a;
@@ -338,6 +338,8 @@ main [id] { scroll-margin-top: 96px; }
 
 .card-title { font-weight: 700; font-size: 15px; margin: 0; }
 .card-sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.chart-date-select { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .65rem; padding: .35rem .5rem; font-size: .8125rem; color: #576b78; }
+.chart-date-select select { min-height: 44px; max-width: 100%; }
 
 .card-head {
   display: flex;

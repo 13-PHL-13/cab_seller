@@ -376,6 +376,14 @@ export default function DashboardChart({
           ))}
         </svg>
       </div>
+      {compact && !categoryLabels && dates.length > 0 && <label className="chart-date-select">
+        <span>Дата графика</span>
+        <select value={active ?? ""} onChange={event => setActive(event.target.value === "" ? null : Number(event.target.value))}
+          onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setActive(null); } }}>
+          <option value="">Выберите дату</option>
+          {dates.map((date, index) => <option key={date} value={index}>{slotLabel(index, true)}</option>)}
+        </select>
+      </label>}
       <div
         data-chart-kind={metricOnly ? "metric" : title.includes("Воронка") ? "funnel" : "commerce"}
         className={"chart-detail-dock " + (active !== null ? "is-open" : "")}

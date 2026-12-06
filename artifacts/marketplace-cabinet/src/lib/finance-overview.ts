@@ -13,6 +13,7 @@ export type FinanceDay = {
   unclassified?: FinanceLine[];
   operations?: { id: string | null; label: string; amount: number | null; posting?: string; payoutDate?: string }[];
   operationsTotal?: number;
+  snapshot?: { id: string; from: string; to: string };
 };
 export type FinancePeriod = { days: FinanceDay[]; detail?: string; waiting?: boolean; sync?: { stale: boolean; state: string; updatedAt?: string } };
 export type FinanceShop = { id: number; name: string; marketplace: string; current: FinancePeriod; previous: FinancePeriod };

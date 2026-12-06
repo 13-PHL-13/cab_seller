@@ -5,6 +5,8 @@ import { Link, useLocation, useSearch } from "wouter";
 import { LabelList, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { chartNumber, useChartValueLabels } from "@/components/chart-value-labels";
 import { CostsPage } from "@/pages/Commerce";
+import { completedFinanceWindows } from "@/lib/finance-comparison";
+import { moscowDate } from "@/lib/dashboard-model";
 import { catalogBarcodes, getCogsMinPrices, getStoreCatalog, setStoreCatalogLink, setStoreCatalogVisibility, setStoreMinimum, type StoreCatalog as Catalog, type StoreCatalogCard } from "@/lib/cogs-api";
 import PriceEditor from "./PriceEditor";
 import BulkPrices from "./BulkPrices";
@@ -70,8 +72,12 @@ function StoreMinimumForm({ card, store }: { card: StoreCatalogCard; store: Cata
   const [error, setError] = useState("");
   const [margin, setMargin] = useState("0");
   const [calculating, setCalculating] = useState(false);
-  const [estimate, setEstimate] = useState<{ from: string; to: string; minimumPrice: number | null; error: string | null; revenue: number | null;
-    payout: number | null; payoutRate: number | null; targetMargin: number; coveredDays: number; totalDays: number }>();
+  const windows = completedFinanceWindows(moscowDate());
+  const [primary, setPrimary] = useState(windows.current);
+  const [secondary, setSecondary] = useState(windows.previous);
+  const [compare, setCompare] = useState(false);
+  const [estimates, setEstimates] = useState<Array<{ from: string; to: string; minimumPrice: number | null; error: string | null; revenue: number | null;
+    payout: number | null; payoutRate: number | null; targetMargin: number; coveredDays: number; totalDays: number }>>([]);
   const [calculationError, setCalculationError] = useState("");
 
   async function calculate() {
@@ -81,20 +87,34 @@ function StoreMinimumForm({ card, store }: { card: StoreCatalogCard; store: Cata
       setCalculationError("Введите целевую маржу от 0 до 60%.");
       return;
     }
+    const ranges = compare ? [primary, secondary] : [primary];
+    if (ranges.some(range => !range.from || !range.to || range.from > range.to || range.to > windows.current.to ||
+      Date.parse(range.to) - Date.parse(range.from) >= 30 * 86_400_000)) {
+      setCalculationError("В каждом периоде выберите до 30 завершённых дней включительно.");
+      return;
+    }
     setCalculating(true);
-    setEstimate(undefined);
+    setEstimates([]);
     setCalculationError("");
     try {
-      const result = await getCogsMinPrices(marginValue, { storeId: card.storeId, productId: card.productId });
+      const productId = card.productId;
+      const results = await Promise.allSettled(ranges.map(range =>
+        getCogsMinPrices(marginValue, { storeId: card.storeId, productId, ...range })));
+      setEstimates(results.map((response, index) => {
+      if (response.status === "rejected") return { ...ranges[index], minimumPrice: null, error: response.reason instanceof Error
+        ? response.reason.message : "Отчёт этого периода недоступен.", revenue: null, payout: null, payoutRate: null,
+        targetMargin: marginValue, coveredDays: 0, totalDays: 0 };
+      const result = response.value;
       const selected = result.rows.find(row => row.productId === card.productId)
         ?.marketplaces.find(row => row.marketplace === store.marketplace);
       const source = result.sources[store.marketplace];
-      setEstimate({ from: result.from, to: result.to, revenue: source?.revenue ?? null, payout: source?.payout ?? null,
+      return { from: result.from, to: result.to, revenue: source?.revenue ?? null, payout: source?.payout ?? null,
         coveredDays: source?.coveredStoreDays ?? 0, totalDays: source?.totalStoreDays ?? 0,
         payoutRate: selected?.payoutRate ?? null, targetMargin: result.targetMarginPercent,
         minimumPrice: selected?.minimumPrice ?? null,
         error: selected?.error ?? (selected ? null : "Расчёт для магазина недоступен."),
-      });
+      };
+      }));
     } catch (reason) {
       setCalculationError(reason instanceof Error ? reason.message : "Не удалось рассчитать цену.");
     } finally {
@@ -121,12 +141,23 @@ function StoreMinimumForm({ card, store }: { card: StoreCatalogCard; store: Cata
   return <form className="card" onSubmit={save}>
     <h2>Минимальная цена товара в магазине</h2>
     <p>{card.productName ?? card.cardName} · {card.sellerSku} · {store.name}</p>
-    <p className="card-sub">Расчёт использует отчёт магазина за последние 30 завершённых дней, включая вчера.</p>
+    <p className="card-sub">Выручка магазина берётся после возвратов. По умолчанию используются последние 30 завершённых дней, включая вчера.</p>
+    <label><input type="checkbox" checked={compare} disabled={calculating} onChange={event => {
+      setCompare(event.target.checked); setEstimates([]);
+    }} /> Сравнить два периода</label>
+    {(compare ? [[primary, setPrimary], [secondary, setSecondary]] as const : [[primary, setPrimary]] as const)
+      .map(([range, setRange], index) => <fieldset key={index} className="header-actions" disabled={calculating}>
+        <legend>{index === 0 ? "Основной период" : "Период сравнения"}</legend>
+        <label>С <input type="date" aria-label={index === 0 ? "Основной период с" : "Период сравнения с"} value={range.from}
+          max={windows.current.to} onChange={event => { setRange({ ...range, from: event.target.value }); setEstimates([]); }} /></label>
+        <label>По <input type="date" aria-label={index === 0 ? "Основной период по" : "Период сравнения по"} value={range.to}
+          max={windows.current.to} onChange={event => { setRange({ ...range, to: event.target.value }); setEstimates([]); }} /></label>
+      </fieldset>)}
     <div className="header-actions">
       <label>Целевая маржа, % <input className="input" type="number" min={0} max={60} step="any" value={margin}
         disabled={calculating} onChange={event => {
           setMargin(event.target.value);
-          setEstimate(undefined);
+          setEstimates([]);
           setCalculationError("");
         }} /></label>
       <button className="btn btn-outline" type="button" disabled={calculating} onClick={() => void calculate()}>
@@ -134,11 +165,11 @@ function StoreMinimumForm({ card, store }: { card: StoreCatalogCard; store: Cata
       </button>
     </div>
     {calculationError && <p role="alert">{calculationError}</p>}
-    {estimate && <div role="status">
+    {estimates.map((estimate, index) => <div role="status" key={index}>
       <p>Финансовый отчёт {store.marketplace === "ozon" ? "Ozon" : "ВБ"} за {
         date.format(new Date(estimate.from + "T12:00:00"))} — {date.format(new Date(estimate.to + "T12:00:00"))}</p>
       {(estimate.revenue !== null || estimate.payout !== null) && <p>
-        Выручка {estimate.revenue === null ? "—" : rubles.format(estimate.revenue)} ·
+        Выручка после возвратов {estimate.revenue === null ? "—" : rubles.format(estimate.revenue)} ·
         К перечислению {estimate.payout === null ? "—" : rubles.format(estimate.payout)} · Данные за {estimate.coveredDays} из {estimate.totalDays} дн.
       </p>}
       {estimate.payoutRate !== null && <p>Доля к перечислению по отчёту {
@@ -148,7 +179,9 @@ function StoreMinimumForm({ card, store }: { card: StoreCatalogCard; store: Cata
         <strong>{rubles.format(estimate.minimumPrice)}</strong>
         <button className="btn btn-outline" type="button" onClick={() => setValue(String(estimate.minimumPrice))}>Подставить в поле</button>
       </div> : <p>{estimate.error ?? "Расчёт пока недоступен."}</p>}
-    </div>}
+    </div>)}
+    {estimates.length === 2 && estimates[0].minimumPrice !== null && estimates[1].minimumPrice !== null &&
+      <p>Минимум в основном периоде относительно второго · {rubles.format(estimates[0].minimumPrice - estimates[1].minimumPrice)}</p>}
     <div className="header-actions">
       <label>Наш минимум, ₽ <input className="input" inputMode="decimal" value={value}
         onChange={event => { setValue(event.target.value); setMessage(""); }} /></label>

@@ -78,7 +78,7 @@ function SupportActivity({ period }: { period: number }) {
     <div className="support-activity-heading">
       <div><h2>Активность пользователей</h2><p className="support-muted">Уникальные аккаунты по дням. Время Екатеринбурга.</p></div>
       <div className="support-online"><strong>{activity && !error ? counts.format(activity.online) : '—'}</strong>
-        <span>Онлайн за 5 минут</span>
+        <span>Видимая вкладка за 5 минут</span>
       </div>
     </div>
     {error && <p role="status" className="support-muted">Статистика временно недоступна.</p>}
@@ -189,9 +189,9 @@ function SupportEngagement({ period, userId }: { period: string; userId?: string
   const comparable = !!(data?.startedOn && dates.length && data.startedOn < offsetDay(dates[0], -length));
   const byDate = new Map(data?.days.map(day => [day.date, day.seconds]));
   const secondsOn = (date: string) => data?.startedOn && date >= data.startedOn ? byDate.get(date) ?? 0 : null;
-  const minutesOn = (date: string) => {
+  const roundedSeconds = (date: string) => {
     const seconds = secondsOn(date);
-    return seconds === null ? null : seconds === 0 ? 0 : Math.max(1, Math.round(seconds / 60));
+    return seconds === null ? null : Math.round(seconds);
   };
   return <section className="card support-card support-activity">
     <h2>{userId ? 'Время пользователя в кабинете' : 'Время в кабинете по разделам'}</h2>
@@ -209,11 +209,11 @@ function SupportEngagement({ period, userId }: { period: string; userId?: string
           <p><small>В среднем на аккаунт</small><strong>{duration(data.total / data.users)}</strong></p>
         </>}
       </div>
-      <div className="prototype-dashboard"><DashboardChart title="Активное время по дням, мин" dates={dates} metricOnly bar
+      <div className="prototype-dashboard"><DashboardChart title="Активное время по дням, с" dates={dates} metricOnly bar
         series={[
-          { key: 'minutes', label: 'Активное время, мин', color: '#227c70', values: dates.map(minutesOn) },
-          ...(comparable ? [{ key: 'previous', label: 'Предыдущий период, мин', color: '#92a49f', previous: true,
-            values: dates.map(date => minutesOn(offsetDay(date, -length))) }] : []),
+          { key: 'seconds', label: 'Активное время, с', color: '#227c70', values: dates.map(roundedSeconds) },
+          ...(comparable ? [{ key: 'previous', label: 'Предыдущий период, с', color: '#92a49f', previous: true,
+            values: dates.map(date => roundedSeconds(offsetDay(date, -length))) }] : []),
         ]} /></div>
       <SortableTable label="Активное время по разделам" rows={data.sections.filter(row => row.seconds > 0 || (comparable && row.previous > 0))}
         rowKey={row => row.section} initialSort={{ key: userId ? 'time' : 'users', ascending: false }} columns={[
@@ -340,7 +340,7 @@ function SupportVisits({ userId, period }: { userId: string; period: string }) {
     {failed ? <p role="alert">Не удалось загрузить визиты.</p> : !visits ? <p role="status">Загружаем визиты…</p>
       : !visits.length ? <p className="support-muted">За выбранный период визитов нет.</p>
         : visits.map(visit => <details key={visit.startedAt} className="section-data-action">
-          <summary>{formatSupportDate(visit.startedAt)} — {formatSupportDate(visit.lastAt)} · {Math.round(visit.seconds / 60)} мин. активности</summary>
+          <summary>{formatSupportDate(visit.startedAt)} — {formatSupportDate(visit.lastAt)} · {duration(visit.seconds)} активности</summary>
           <p>{visit.sections.map(section => sectionNames[section] ?? section).join(' · ')}</p>
           {visit.events.length > 0 && <ul className="support-history">{visit.events.map(event =>
             <li key={event.kind + event.at}><span>{visitEventNames[event.kind] ?? event.kind}</span>
@@ -405,6 +405,7 @@ export function SupportHealth() {
     operations?: { kind: string; started: number; sent: number; partial: number; failed: number; retried: number; unfinished: number;
       accountsStarted?: number; accountsCompleted?: number; accountsWithIssues?: number }[];
     weeks?: { kind: string; period: "current" | "previous"; started: number; completed: number; repeated: number;
+      previewed?: number; submitted?: number; firstSuccess?: number; retryAccounts?: number; retrySuccess?: number;
       firstIssue: string | null; affectedAccounts: number | null; from: string; until: string }[];
     speed: { section: string; samples: number; slow: number; averageMs: number; buckets?: number[] }[] };
   const [data, setData] = useState<Health>();
@@ -478,7 +479,11 @@ export function SupportHealth() {
             {data.weeks?.filter(row => row.kind === kind).map(row => <div key={row.period}>
               <strong>{row.period === "current" ? "Последние 7 дней" : "Предыдущие 7 дней"}</strong>
               <p className="support-muted">{formatSupportDate(row.from)} — {formatSupportDate(new Date(Date.parse(row.until) - 1).toISOString())}</p>
-              {row.started > 0 ? <p>Начали {row.started} · Завершили {row.completed} ({Math.round(100 * row.completed / row.started)}%) · Использовали повторно {row.repeated}</p> : <p>За этот период попыток нет.</p>}
+              {row.started > 0 ? <p>Открыли {row.started} · Предпросмотр {row.previewed ?? "—"} · Отправили {row.submitted ?? "—"} ·
+                Принято сервисом {row.completed} ({Math.round(100 * row.completed / row.started)}%) · Использовали повторно {row.repeated}</p> : <p>За этот период попыток нет.</p>}
+              {row.started >= 5 && (row.retryAccounts ?? 0) >= 5 && <p>Принято с первой попытки · {row.firstSuccess ?? "—"} из {row.started}.
+                Принято с повторной · {row.retrySuccess ?? "—"} из {row.retryAccounts}.</p>}
+              {row.started > 0 && kind !== "cost-import" && <p className="support-muted">Подтверждение площадки проверяется в журнале кампании или теста.</p>}
               {row.firstIssue && <p>Частый первый шаг с ошибкой · {operationPhases[row.firstIssue] ?? row.firstIssue} · {row.affectedAccounts} аккаунтов.</p>}
             </div>)}
             {data.weeks?.some(row => row.kind === kind && row.period === "current" && row.affectedAccounts) &&

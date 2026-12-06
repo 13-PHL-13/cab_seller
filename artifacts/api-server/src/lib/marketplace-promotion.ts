@@ -18,7 +18,7 @@ export type Campaign = {
   budgetMode?: 'daily' | 'weekly';
   observedAt?: string;
 };
-export type CampaignDay = { id: string; date: string; orders: number | null; expense: number | null; orderAmount: number | null; placement?: string; views?: number | null; clicks?: number | null };
+export type CampaignDay = { id: string; date: string; orders: number | null; expense: number | null; orderAmount: number | null; placement?: string; views?: number | null; clicks?: number | null; carts?: number | null };
 export type SearchTerm = { text: string; views: number | null; clicks: number | null; buyers: number | null; orders: number | null };
 export type Action = { id: string; name: string; type: string; from: string; to: string; eligible: number | null; participating: number | null; voucher?: boolean; autoAddDates?: string[] };
 export type MarketingData = { campaigns: Campaign[]; days: CampaignDay[]; actions: Action[]; errors: string[]; campaignReportVersion?: number };
@@ -284,7 +284,7 @@ async function wbDays(apiKey: string, campaigns: Campaign[], from: string, to: s
       const date = text(item.date).slice(0, 10), id = text(item.advertId);
       if (!id || !date) continue;
       const rub = !item.currency || item.currency === 'RUB';
-      days.push({ id, date, orders: number(item.orders), expense: rub ? number(item.sum) : null, orderAmount: rub ? number(item.sumPrice) : null, placement: text(item.placement), views: number(item.views), clicks: number(item.clicks) });
+      days.push({ id, date, orders: number(item.orders), expense: rub ? number(item.sum) : null, orderAmount: rub ? number(item.sum_price ?? item.sumPrice) : null, placement: text(item.placement), views: number(item.views), clicks: number(item.clicks), carts: number(item.atbs) });
     }
   }
   return days;
@@ -399,6 +399,16 @@ export async function loadWbSearchTerms(apiKey: string, from: string, to: string
     .filter(item => Number.isSafeInteger(item.advertId) && item.advertId > 0)
     .sort((a, b) => a.advertId - b.advertId || a.nmId - b.nmId);
   const terms = new Map<string, SearchTerm>();
+  const productTerms = new Map<string, Map<string, SearchTerm>>();
+  const addTerm = (target: Map<string, SearchTerm>, stat: Record<string, unknown>, phrase: string) => {
+    const prior = target.get(phrase);
+    const sum = (field: 'views' | 'clicks' | 'orders') => {
+      const value = number(stat[field]);
+      return value === null || prior?.[field] === null ? null : (prior?.[field] ?? 0) + value;
+    };
+    target.set(phrase, { text: phrase, views: sum('views'), clicks: sum('clicks'), orders: sum('orders'), buyers: null });
+  };
+  const top = (values: Map<string, SearchTerm>) => [...values.values()].sort((a, b) => (b.views ?? -1) - (a.views ?? -1)).slice(0, 15);
   let partial = false;
   for (let offset = 0; offset < items.length; offset += 100) {
     const response = await providerFetch('https://advert-api.wildberries.ru/adv/v1/normquery/stats', {
@@ -417,15 +427,16 @@ export async function loadWbSearchTerms(apiKey: string, from: string, to: string
       const stat = record(day.stat);
       const phrase = text(stat.normQuery).trim();
       if (!phrase) continue;
-      const prior = terms.get(phrase);
-      const sum = (field: 'views' | 'clicks' | 'orders') => {
-        const value = number(stat[field]);
-        return value === null || prior?.[field] === null ? null : (prior?.[field] ?? 0) + value;
-      };
-      terms.set(phrase, { text: phrase, views: sum('views'), clicks: sum('clicks'), orders: sum('orders'), buyers: null });
+      addTerm(terms, stat, phrase);
+      const nmId = text(item.nmId ?? item.nm_id ?? item.nmID);
+      if (/^[1-9]\d*$/.test(nmId)) {
+        const product = productTerms.get(nmId) ?? new Map<string, SearchTerm>();
+        addTerm(product, stat, phrase);
+        productTerms.set(nmId, product);
+      }
     }
   }
-  return { terms: [...terms.values()].sort((a, b) => (b.views ?? -1) - (a.views ?? -1)).slice(0, 15), partial, from, to };
+  return { terms: top(terms), productTerms: Object.fromEntries([...productTerms].map(([id, values]) => [id, top(values)])), partial, from, to };
 }
 
 export async function loadOzonSearchTerms(credentials: OzonStoreCredentials, sku: string, from: string, to: string) {

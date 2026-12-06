@@ -1,4 +1,5 @@
 import { providerFetch, SyncDeferred, SyncRejected, syncContext } from './sync-context.ts';
+import { unitAccrual } from './unit-finance.ts';
 type RecordValue = Record<string, unknown>;
 
 export type OzonFinanceTotals = {
@@ -411,6 +412,27 @@ export function ozonDailyDashboard(rows:unknown[],from:string,to:string,types?:R
     const summary = ozonDashboardFinance(dailyRows);
     return { date, ...summary, ...(summary.revenue === null ? { sales: null, returns: null } : realizedParts(dailyRows)),
       operationsTotal: dailyRows.length,
+      unitAccruals: dailyRows.flatMap(raw => {
+        const row = asRecord(raw);
+        const posting = asRecord(row.posting);
+        const [product, ...others] = asArray(posting.products).map(asRecord);
+        if (row.accrued_category !== 'POSTING' || !product || others.length) return [];
+        const id = row.accrual_id ?? row.operation_id ?? row.id;
+        const sku = String(product.sku ?? '');
+        const quantity = amount(product.quantity);
+        const net = amount(asRecord(row.total_amount).amount);
+        const revenue = ozonDashboardFinance([row]).revenue;
+        const commission = asRecord(product.commission);
+        const delivery = asRecord(product.delivery);
+        if ((typeof id !== 'string' && !Number.isSafeInteger(id)) || !/^[1-9]\d*$/.test(sku) ||
+          net === null || revenue === null || (revenue !== 0 && (quantity === null || !Number.isSafeInteger(quantity) || quantity <= 0))) return [];
+        const orderDate = typeof posting.order_date === 'string' ? posting.order_date.slice(0, 10) : undefined;
+        const accrual = unitAccrual(String(id), date, { externalProductId: sku,
+          orderDate: orderDate && /^\d{4}-\d{2}-\d{2}$/.test(orderDate) ? orderDate : undefined },
+        revenue, net, Math.sign(revenue) * (quantity ?? 0),
+        -(amount(asRecord(commission.commission).amount) ?? 0), -(amount(asRecord(delivery.total_accrued).amount) ?? 0));
+        return accrual ? [accrual] : [];
+      }),
       operations: dailyRows.map(raw => {
         const row = asRecord(raw);
         const rawId = row.accrual_id ?? row.operation_id ?? row.id;

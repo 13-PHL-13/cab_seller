@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { trackSupportAction, useSupportOperation } from "@/lib/support-engagement";
+import { calendarDays, money, quantity, moscowDate } from "@/lib/dashboard-model";
 import MarketplaceActivity, { ScheduleWindows, type MarketplaceActivityEvent } from "./MarketplaceActivity";
 import { campaignEarlyMinutes, campaignScheduleTiming, campaignTimingWithSkip, nextCampaignInterval,
   type CampaignScheduleSkip } from "../../../api-server/src/lib/campaign-schedule-timing";
@@ -23,7 +24,46 @@ const moscowWeekHour = new Intl.DateTimeFormat("ru-RU", {
 });
 const moscowMonday = Date.parse("2026-01-05T00:00:00+03:00");
 
-export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }: { storeId: number; campaignId: string; ozon?: boolean }) {
+type ComparisonDay = { date: string; orders: number | null; expense: number | null };
+
+function CampaignChangeComparison({ history, data, shop, conflicts }: {
+  history: MarketplaceActivityEvent[]; data: ComparisonDay[]; shop: string; conflicts: Array<{ name: string; from: string; to: string }>;
+}) {
+  const confirmed = history.filter(item => item.kind === "campaign-command" && item.accepted && item.confirmedAt && !item.missed)
+    .slice().reverse().find(item => Number.isFinite(Date.parse(item.confirmedAt!)));
+  const day = confirmed?.confirmedAt ? moscowDate(new Date(confirmed.confirmedAt)) : "";
+  if (!day) return null;
+  const shift = (days: number) => new Date(Date.parse(day) + days * 86_400_000).toISOString().slice(0, 10);
+  const ranges = [{ from: shift(-7), to: shift(-1), title: "До изменения" }, { from: shift(1), to: shift(7), title: "После изменения" }];
+  const byDate = new Map(data.map(row => [row.date, row]));
+  const today = moscowDate();
+  const overlapping = conflicts.filter(action => action.from.slice(0, 10) <= ranges[1].to && action.to.slice(0, 10) >= ranges[0].from);
+  const changes = history.some(item => item !== confirmed && item.kind === "campaign-command" && item.confirmedAt &&
+    moscowDate(new Date(item.confirmedAt)) >= ranges[0].from && moscowDate(new Date(item.confirmedAt)) <= ranges[1].to);
+  return <details className="section-data-action">
+    <summary>Сравнить до и после подтверждённого изменения · пилот</summary>
+    <p>{shop} · изменение подтверждено {moscowDateTime.format(new Date(confirmed!.confirmedAt!))} МСК.</p>
+    <p className="card-sub">Сравниваем по семь дней с одинаковым набором дней недели. День изменения исключён.</p>
+    {ranges.map(range => {
+      const matched = calendarDays(range.from, range.to).map(date => date < today ? byDate.get(date) : undefined);
+      const rows = matched.filter((row): row is ComparisonDay => row !== undefined && (row.orders !== null || row.expense !== null));
+      const total = (key: "orders" | "expense") => rows.length === 7 && rows.every(row => row[key] !== null)
+        ? rows.reduce((sum, row) => sum + row[key]!, 0) : null;
+      return <div key={range.from} className="section-data-action">
+        <strong>{range.title} · {range.from} — {range.to}</strong>
+        <p>Дней с данными · {rows.length} из 7. Заказано · {quantity(total("orders"))}. Расходы · {money(total("expense"))}.</p>
+      </div>;
+    })}
+    {overlapping.length > 0 && <p className="card-sub">В периоде есть акции магазина · {overlapping.map(action => action.name).slice(0, 3).join(" · ")}.</p>}
+    {changes && <p className="card-sub">Журнал содержит другие подтверждённые изменения в этих окнах.</p>}
+    <p className="card-sub">Историческое наличие и неизменность состава товаров в этих окнах не подтверждены. Показано наблюдаемое изменение показателей кампании.</p>
+  </details>;
+}
+
+export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, comparison, shop = "", conflicts = [] }: {
+  storeId: number; campaignId: string; ozon?: boolean; comparison?: ComparisonDay[]; shop?: string;
+  conflicts?: Array<{ name: string; from: string; to: string }>;
+}) {
   const path = `/api/marketplace/promotion/${ozon ? "ozon" : "wb"}-planning/${encodeURIComponent(campaignId)}?storeId=${storeId}`;
   const [plan, setPlan] = useState<Plan>();
   const [draft, setDraft] = useState<number[]>();
@@ -31,7 +71,16 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
   const [earlyDraft, setEarlyDraft] = useState<number>();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
+  const [copiedDraft, setCopiedDraft] = useState<{ hours: number[]; earlyMinutes: number } | null>(() => {
+    try {
+      const value = JSON.parse(sessionStorage.getItem(`campaign-draft:${storeId}:${campaignId}`) ?? "null");
+      const hours = Array.isArray(value?.hours) ? [...new Set<number>(value.hours.filter((slot: unknown) =>
+        typeof slot === "number" && Number.isInteger(slot) && slot >= 0 && slot < 168))] : [];
+      return hours.length ? { hours, earlyMinutes: campaignEarlyMinutes(value.earlyMinutes) ?? 0 } : null;
+    } catch { return null; }
+  });
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [check, setCheck] = useState(0);
   const [weekView, setWeekView] = useState(() => !window.matchMedia("(max-width: 640px)").matches);
   const [selectedDay, setSelectedDay] = useState(0);
@@ -45,8 +94,9 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
         const result = await workspaceRequest<Plan>(path, { signal: controller.signal });
         if (controller.signal.aborted) return;
         setPlan(result);
+        setLoadError("");
       } catch (reason) {
-        if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Данные кампании недоступны.");
+        if (!controller.signal.aborted) setLoadError(reason instanceof Error ? reason.message : "Данные кампании недоступны.");
       } finally {
         if (!controller.signal.aborted) timer = window.setTimeout(refresh, 45_000);
       }
@@ -153,7 +203,8 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
     {plan?.from && <p className="card-sub">{plan.from} — {plan.to}
       {plan.products == null ? " · Состав кампании не подтверждён" : ` · Товаров в кампании ${plan.products}`}
     </p>}
-    {!plan && !error && <p role="status">Загружаем заказы…</p>}
+    {!plan && !loadError && <p role="status">Загружаем заказы…</p>}
+    {loadError && <p role="alert">{loadError}</p>}
     {plan?.detail && <p role="status">{plan.detail}</p>}
     {counts && plan?.stale && <p className="card-sub">{plan.savedWindow
       ? `Сохранённые заказы за ${plan.savedWindow.from} — ${plan.savedWindow.to}.`
@@ -169,6 +220,13 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
     {!!plan?.missingHours && <p className="card-sub">Без указанного часа заказа · {plan.missingHours} шт.</p>}
     {plan && Object.hasOwn(plan, "schedule") && <>
       <h3>Расписание показов</h3>
+      {plan.editable && copiedDraft && <div className="info-banner">
+        <p>Есть черновик часов из истории товара · {copiedDraft.hours.length} ч.</p>
+        <button type="button" className="btn btn-outline" onClick={() => {
+          setDraft(copiedDraft.hours); setEarlyDraft(copiedDraft.earlyMinutes); setCopiedDraft(null);
+          sessionStorage.removeItem(`campaign-draft:${storeId}:${campaignId}`);
+        }}>Подставить часы в расписание</button>
+      </div>}
       <p className="card-sub">{plan.canEnable
         ? "Московское время. Сервис запускает и приостанавливает кампанию по расписанию. Ручной запуск или пауза в Навигаторе выключает автоуправление."
         : "Московское время · Для этой кампании расписание сейчас доступно как план."}</p>
@@ -294,6 +352,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false }
     {plan?.history && <>
       <ScheduleWindows events={plan.history} currentIssue={plan.scheduleDetail} nextCheckAt={plan.enabled ? plan.nextCheckAt : null} />
       <MarketplaceActivity events={plan.history} />
+      {comparison && <CampaignChangeComparison history={plan.history} data={comparison} shop={shop} conflicts={conflicts} />}
     </>}
     {error && <p role="alert">{error}</p>}
   </section>;

@@ -5,7 +5,7 @@ import sharp from 'sharp';
 import { loadWbPublicationErrors, safePublicationPage, wbPublicationIssue } from './product-publication-status.ts';
 import { loadAttention } from './marketplace-attention.ts';
 import { actionProductCommand, actionProductListReady, campaignCommand, loadActionProducts, loadOzonSearchTerms, loadWbCampaignBid, loadWbClusterSettings, wbClusterCommand, type Action, type ActionProduct, type Campaign } from './marketplace-promotion.ts';
-import { assertReplaySafe, syncContext, syncPolicy } from './sync-context.ts';
+import { assertReplaySafe, SyncDeferred, syncContext, syncPolicy } from './sync-context.ts';
 import { loadInventory, loadOzonPickupBarcode, platformStockAmounts, safeInventoryPage, wbStockSummaryWindow } from './marketplace-inventory.ts';
 import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { inspectOzonRealizationReport, parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
@@ -155,6 +155,30 @@ test('pickup returns use collection status and keep label codes out of saved row
     const wbResult = await loadInventory('wildberries', { apiKey: 'test' }, 'wb-pvz-returns', '', '2026-12-03');
     assert.deepEqual(wbResult.rows.map(row => row.id), ['ready']);
   });
+});
+
+test('WB returns resume from the saved offset after a provider delay', async () => {
+  const offsets: string[] = [];
+  const from = '2026-11-27', to = '2026-12-03';
+  const keys = { apiKey: 'test' };
+  const row = (srid: string) => ({ srid, nmId: 42, readyToReturnDt: to, returnStatus: 'Готов к выдаче' });
+  const first = await syncContext.run({ deferredUntil: [], fetch: async url => {
+    const offset = new URL(url).searchParams.get('offset')!;
+    offsets.push(offset);
+    if (offset === '0') return Response.json({ count: 2, report: [row('first')] });
+    throw new SyncDeferred(Date.now() + 60000, 'provider');
+  } }, () => loadInventory('wildberries', keys, 'wb-pvz-returns', from, to));
+  assert.equal(first.more, true);
+  assert.equal(first.continuation?.cursor, 1);
+  const sourceTimes: number[] = [];
+  const last = await syncContext.run({ deferredUntil: [], sourceTimes, inventoryProgress: first, fetch: async url => {
+    offsets.push(new URL(url).searchParams.get('offset')!);
+    return Response.json({ count: 2, report: [row('second')] });
+  } }, () => loadInventory('wildberries', keys, 'wb-pvz-returns', from, to));
+  assert.deepEqual(offsets, ['0', '1', '1']);
+  assert.deepEqual(last.rows.map(row => row.id), ['first', 'second']);
+  assert.equal(last.more, false);
+  assert.deepEqual(sourceTimes, [first.continuation?.startedAt]);
 });
 
 test('pickup barcode accepts Ozon PNG and JSON envelope', async () => {

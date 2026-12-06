@@ -157,3 +157,12 @@
   min-height: 30px; margin-inline-end: 8px; border: 1px solid var(--border);
   border-radius: 6px; background: #e5f2ec; color: #194f41; padding: 4px 9px;
 }
+.promotion-page, .promotion-page .card, .promotion-page .campaign-editor,
+.promotion-page .campaign-edit-form, .promotion-page .campaign-edit-form > * { min-width: 0; max-width: 100%; }
+.promotion-page .campaign-edit-form input, .promotion-page .campaign-edit-form select { min-width: 0; max-width: 100%; }
+.promotion-action-links { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem; padding: .75rem 0; }
+.promotion-action-links li { overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .promotion-page .campaign-edit-form { grid-template-columns: minmax(0, 1fr); }
+  .promotion-page .campaign-editor summary { white-space: normal; }
+}

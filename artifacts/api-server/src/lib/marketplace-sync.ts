@@ -157,7 +157,11 @@ async function overlappingSavedDatasets<T>(connection: MarketplaceConnection, ki
 }
 
 export async function savedFinanceWindows<T>(connection: MarketplaceConnection, from: string, to: string) {
-  return (await overlappingSavedDatasets<T>(connection, 'finance', from, to)).map(record => record.data);
+  return (await savedFinanceWindowSnapshots<T>(connection, from, to)).map(record => record.data);
+}
+
+export function savedFinanceWindowSnapshots<T>(connection: MarketplaceConnection, from: string, to: string) {
+  return overlappingSavedDatasets<T>(connection, 'finance', from, to);
 }
 
 function pendingDatasetStatus(error: unknown, updatedAt: string | null = null): SyncStatus {
@@ -781,9 +785,15 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
       headers: { ...responseHeaders, 'x-navigator-fetched-at': cached.rows[0].fetched_at.toISOString() },
     });
   }
-  const budget = hash(`${budgetScope(connection)}:${policy.group}`);
+  const scope = budgetScope(connection);
+  const budget = hash(`${scope}:${policy.group}`);
   try {await reserveBudget(budget, policy.interval,policy.group==='ozon:analytics'?50:undefined);}
-  catch(error){if(error instanceof SyncDeferred)throw new SyncDeferred(error.retryAt,'budget',`${source}: соблюдаем интервал запросов.`);throw error;}
+  catch (error) {
+    if (!(error instanceof SyncDeferred)) throw error;
+    const shared = policy.group === 'wb:finance' && scope === hash(`wb:basic:company:${connection.companyId}`);
+    throw new SyncDeferred(error.retryAt, 'budget', `${source}: соблюдаем интервал запросов.${shared
+      ? ' Подключения ВБ с неопределённым профилем продавца используют общий лимит компании.' : ''}`);
+  }
   let response: Response;
   const ozonPickupReturns = job.kind === 'inventory' && job.params.inventorySource === 'ozon-pvz-returns' && path === '/v1/returns/list';
   const requestStarted = performance.now();
@@ -910,6 +920,10 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
     }
     const handler = handlers[job.kind];
     if (!handler) throw new Error('Нет обработчика для этого набора данных.');
+    if (job.kind === 'inventory' && job.partial_result &&
+      ['ozon-pvz-returns', 'wb-pvz-returns'].includes(job.params.inventorySource ?? '')) {
+      context.inventoryProgress = unpackSyncResult(job.partial_result);
+    }
     const value = await syncContext.run(context, () => handler(connection!, job.params));
     const sourceAt = new Date(context.sourceTimes?.length ? Math.min(...context.sourceTimes) : Date.now());
     if (job.kind === 'promotion') {
@@ -941,6 +955,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
       const ttl = job.kind === 'finance' && connection.marketplace === 'wildberries' ? 24 * 3600_000 : datasetTtl(job.kind, job.params);
       const attention = job.kind === 'attention' ? (value as { groups?: { kind: string; error?: string }[] }).groups ?? [] : [];
       const warning = attention.filter(group => group.error).map(group => (group.kind === 'returns' ? 'Возвраты' : 'Отмены') + ': ' + group.error).join(' · ') || null;
+      const incomplete = Boolean(warning) || (value as { more?: boolean }).more === true;
       const resultCount = job.kind === 'campaign-details' && Array.isArray((value as { items?: unknown[] }).items)
         ? (value as { items: unknown[] }).items.length : job.kind === 'inventory' &&
             ['ozon-pvz-returns','wb-pvz-returns'].includes(job.params.inventorySource ?? '') &&
@@ -954,10 +969,10 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
         )
         INSERT INTO marketplace_sync_health_days AS health(day,connection_id,kind,completed,incomplete)
         SELECT (now() AT TIME ZONE 'Europe/Moscow')::date,connection_id,kind,
-          ($6::text IS NULL)::int,($6::text IS NOT NULL)::int FROM written
+          (NOT $8::boolean)::int,($8::boolean)::int FROM written
         ON CONFLICT (day,connection_id,kind) DO UPDATE SET
           completed=health.completed+excluded.completed, incomplete=health.incomplete+excluded.incomplete`,
-      [job.id, token, serialized, new Date(Math.max(Date.now()+5000, sourceAt.getTime()+ttl)), sourceAt, warning, resultCount]);
+      [job.id, token, serialized, new Date(Math.max(Date.now()+5000, sourceAt.getTime()+ttl)), sourceAt, warning, resultCount, incomplete]);
       await pool.query('UPDATE marketplace_connections SET last_sync_at=GREATEST(last_sync_at,$2) WHERE id=$1', [connection.id,sourceAt]);
     }
   } catch (error) {
@@ -1100,7 +1115,8 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       add('ozon-seller-actions', { page: 0 });
       add('ozon-inbox-access', { inboxTab: 'reviews' });
       add('ozon-inbox-access', { inboxTab: 'questions' });
-      for (const inventorySource of ['ozon-logistics', 'ozon-pickup-planning', 'ozon-pickup-history', 'ozon-pvz-returns', 'ozon-campaign-stock'] as const) add('inventory', { inventorySource, ...(inventorySource === 'ozon-campaign-stock' ? { sourceVersion: 2 } : {}) });
+      for (const inventorySource of ['ozon-logistics', 'ozon-pickup-planning', 'ozon-pickup-history', 'ozon-pvz-returns'] as const) add('inventory', { inventorySource });
+      for (const inventorySource of ['ozon-campaign-stock', 'ozon-sellable-stock'] as const) add('inventory', { inventorySource, sourceVersion: 2 });
       for (const inventorySource of ['removal-stock', 'removal-supply'] as const) add('inventory', { inventorySource, ...finance.current });
     }
     await Promise.allSettled([

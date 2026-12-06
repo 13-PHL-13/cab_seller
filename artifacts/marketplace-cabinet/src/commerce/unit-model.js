@@ -12,6 +12,7 @@ const fields=['orders','bought','cancellations','returns','revenue','commission'
 export function summarize(rows,unavailable=false){
  if(rows.some(r=>r.unknown)||(!rows.length&&unavailable))return {...Object.fromEntries([...fields,'expenses','payout','margin','profit','unitProfit','unitCost','profitRate','markup','drr','buyoutRate'].map(k=>[k,null])),missingCost:rows.reduce((n,r)=>n+(r.missingCost||0),0),missingTax:0};
  const r=Object.fromEntries(fields.map(k=>[k,sum(rows,k)]));
+ if(rows.some(row=>row.fromAccrual)){r.orders=null;r.cancellations=null;}
  r.missingCost=rows.reduce((n,x)=>n+(x.missingCost||0),0);r.missingTax=rows.reduce((n,x)=>n+(x.missingTax||0),0);
  r.expenses=moneyRound(r.commission+r.logistics+r.ads+r.other+r.tax+r.extra);
  r.payout=moneyRound(r.revenue-r.commission-r.logistics-r.other);
@@ -22,7 +23,7 @@ export function summarize(rows,unavailable=false){
  r.profitRate=r.revenue&&r.profit!==null?r.profit/r.revenue*100:null;
  r.markup=r.cost&&r.profit!==null?r.profit/r.cost*100:null;
  r.drr=r.revenue?r.ads/r.revenue*100:null;
- const finished=r.bought+r.cancellations+r.returns;r.buyoutRate=finished?r.bought/finished*100:null;
+ const finished=r.bought+r.cancellations+r.returns;r.buyoutRate=r.cancellations!==null&&finished?r.bought/finished*100:null;
  return r;
 }
 export function dateRange(from,to){
@@ -39,16 +40,25 @@ export function unitRows({listings,operations,stores,links={},costFor,settings={
  // Дополнительные расходы распределяются по выручке полного месяца магазина,
  // до фильтра по товару/дню. Поэтому поиск не меняет прибыль единицы.
  const monthOps=new Map(),allocatedExtra=new Map();
- for(const o of operations){if(!allowed.has(o.storeId))continue;const date=basis==='orders'?o.orderDate:(o.saleDate||o.orderDate);const k=JSON.stringify([o.storeId,date.slice(0,7)]);if(!monthOps.has(k))monthOps.set(k,[]);monthOps.get(k).push(o);}
- for(const [key,ops] of monthOps){const [id,month]=JSON.parse(key),total=Number(settings[id]?.monthly?.[month]||0),weights=ops.map(o=>Math.max(0,o.revenue));if(!weights.some(Boolean))continue;const allocations=allocateDelivery(total,weights);ops.forEach((o,i)=>allocatedExtra.set(o.id,allocations[i]));}
+ for(const o of operations){if(!allowed.has(o.storeId))continue;const date=basis==='orders'?o.orderDate:(o.saleDate||o.orderDate);if(!date)continue;const k=JSON.stringify([o.storeId,date.slice(0,7)]);if(!monthOps.has(k))monthOps.set(k,[]);monthOps.get(k).push(o);}
+ for(const [key,ops] of monthOps){
+  const [id,month]=JSON.parse(key),monthStart=month+'-01',next=new Date(monthStart+'T00:00:00Z');
+  next.setUTCMonth(next.getUTCMonth()+1);
+  const monthEnd=new Date(next.getTime()-86400000).toISOString().slice(0,10);
+  if(source==='api'&&(!complete||from>monthStart||to<monthEnd))continue;
+  const total=Number(settings[id]?.monthly?.[month]||0),weights=ops.map(o=>Math.max(0,o.revenue));
+  if(!weights.some(Boolean))continue;
+  const allocations=allocateDelivery(total,weights);ops.forEach((o,i)=>allocatedExtra.set(o.id,allocations[i]));
+ }
  const all=[];
  for(const o of operations){const l=ls.get(listingKey({storeId:o.storeId,id:o.listingId}));if(!l)continue;
   const date=basis==='orders'?o.orderDate:(o.saleDate||o.orderDate);
-  const s=allowed.get(l.storeId),cost=costFor(l,s.platform,o.orderDate),config=settings[s.id]||{};
+  if(!date)continue;
+  const s=allowed.get(l.storeId),cost=o.fromAccrual&&o.bought<0&&!o.orderDate?null:costFor(l,s.platform,o.orderDate||date),config=settings[s.id]||{};
   if(basis==='sales'&&o.orderDate>=from&&o.orderDate<=to)all.push({...Object.fromEntries(fields.map(k=>[k,0])),id:o.id+':order',date:o.orderDate,storeId:o.storeId,listing:l,store:s,groupId:groupKey(l,links),orders:o.orders,missingCost:0,missingTax:0});
   if(date<from||date>to)continue;
   const taxRate=config.taxRate??(source==='demo'?6:null);
-  all.push({...o,orders:basis==='sales'?0:o.orders,date,listing:l,store:s,groupId:groupKey(l,links),cost:cost===null?0:moneyRound(cost*o.bought),missingCost:cost===null?o.bought:0,missingTax:taxRate===null&&o.revenue?1:0,tax:moneyRound(o.revenue*Number(taxRate)/100),extra:allocatedExtra.get(o.id)||0});
+  all.push({...o,orders:basis==='sales'?0:o.orders,date,listing:l,store:s,groupId:groupKey(l,links),cost:cost===null?0:moneyRound(cost*o.bought),missingCost:cost===null?Math.abs(o.bought):0,missingTax:taxRate===null&&o.revenue?1:0,tax:moneyRound(o.revenue*Number(taxRate)/100),extra:allocatedExtra.get(o.id)||0});
  }
  if(source==='api'&&!complete){
   const reported=new Set(all.map(row=>listingKey(row.listing)));

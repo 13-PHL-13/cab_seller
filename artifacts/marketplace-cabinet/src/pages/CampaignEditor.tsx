@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { workspaceRequest } from "@/lib/collaboration-api";
-import { getStoreCatalog } from "@/lib/cogs-api";
+import { getStoreCatalog, type StoreCatalog } from "@/lib/cogs-api";
+import { useSavedReport } from "@/lib/use-saved-report";
+import { campaignEarlyMinutes, campaignScheduleTiming, nextCampaignInterval } from "../../../api-server/src/lib/campaign-schedule-timing";
+import { formatMoscowDateTime } from "@/lib/format";
 
 type EditableCampaign = {
   id: string; name: string; type?: string; payment?: string; strategy?: string; commands?: CampaignAction[]; placements?: string[]; budgetMode?: "daily" | "weekly";
@@ -26,8 +29,70 @@ const placementLabels: Record<string, string> = { search: "Поиск", recommen
 
 type EditorProps = {
   shop: { id: number; name: string; marketplace: string }; campaign?: EditableCampaign;
+  historyCampaigns?: Pick<EditableCampaign, "id" | "name">[];
   onCreated?: (id: string) => void;
 };
+
+function DraftScheduleHistory({ shop, campaigns, onCopy }: { shop: EditorProps["shop"]; campaigns: NonNullable<EditorProps["historyCampaigns"]>;
+  onCopy: (draft: { hours: number[]; earlyMinutes: number } | undefined) => void }) {
+  const [open, setOpen] = useState(false);
+  const [catalog, setCatalog] = useState<StoreCatalog>();
+  const [productId, setProduct] = useState("");
+  const [campaignId, setCampaign] = useState("");
+  const [early, setEarly] = useState(0);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState("");
+  const ozon = shop.marketplace === "ozon";
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    void getStoreCatalog(controller.signal).then(setCatalog).catch(reason => {
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Каталог недоступен.");
+    });
+    return () => controller.abort();
+  }, [open]);
+  const products = (catalog?.cards ?? []).filter(card => card.storeId === shop.id && !card.archived).flatMap(card => {
+    let id = card.externalId;
+    if (ozon) {
+      try { id = String(JSON.parse(card.marketplaceData).ozonSku ?? ""); } catch { return []; }
+    }
+    return /^[1-9]\d{0,19}$/.test(id) ? [{ id, name: card.cardName, sku: card.sellerSku }] : [];
+  });
+  const source = useSavedReport<{ sku?: string; hours?: number[]; from?: string; to?: string; pending?: boolean; stale?: boolean;
+    detail?: string; missingHours?: number }>(open && campaignId && productId
+    ? `/api/marketplace/promotion/${ozon ? "ozon" : "wb"}-planning/${campaignId}?` +
+      new URLSearchParams({ storeId: String(shop.id), sku: productId }) : "", data => Boolean(data.pending || data.stale));
+  const data = source?.data;
+  const usable = data?.sku === productId && data.hours?.length === 168 && !data.stale && !data.pending && !data.detail && !data.missingHours;
+  const slots = usable ? data.hours!.flatMap((value, slot) => value > 0 ? [slot] : []) : [];
+  const minutes = campaignEarlyMinutes(early) ?? 0;
+  const timing = slots.length ? campaignScheduleTiming(slots, minutes) : undefined;
+  const next = timing?.scheduled && timing.since !== null ? { from: timing.since, until: timing.nextAt } : nextCampaignInterval(slots, minutes);
+  const reset = () => { setCopied(false); onCopy(undefined); };
+  return <details className="section-data-action" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Подобрать часы по заказам товара</summary>
+    <p className="card-sub">{ozon ? "Ozon FBO · создание отправления, FBS · переход в обработку." : "ВБ · время заказа из ленты."} Часы по Москве.</p>
+    <label>Товар <select value={productId} onChange={event => { setProduct(event.target.value); reset(); }}>
+      <option value="">Выберите товар магазина</option>
+      {products.map(card => <option key={card.id} value={card.id}>{card.sku} · {card.name}</option>)}
+    </select></label>
+    <label>Предыдущая кампания <select value={campaignId} onChange={event => { setCampaign(event.target.value); reset(); }}>
+      <option value="">Выберите кампанию для проверки товара</option>
+      {campaigns.map(campaign => <option key={campaign.id} value={campaign.id}>{campaign.name}</option>)}
+    </select></label>
+    <label>Начало показа <select value={early} onChange={event => { setEarly(Number(event.target.value)); reset(); }}>
+      {[0,15,30,45].map(minutes => <option key={minutes} value={minutes}>{minutes ? "За " + minutes + " мин." : "По расписанию"}</option>)}
+    </select></label>
+    {(source?.error || error) && <p role="alert">{source?.error ?? error}</p>}
+    {data && <p role="status">{data.from} — {data.to} · {data.detail ?? (usable ? "История подтверждена" : "Ждём полную историю заказов")}</p>}
+    {timing && <p className="card-sub">Часов с заказами · {slots.length}.
+      {next && <> Запуск {formatMoscowDateTime(next.from)} · остановка {formatMoscowDateTime(next.until)} МСК.</>}</p>}
+    {!!slots.length && <button type="button" className="btn btn-outline" disabled={copied} onClick={() => {
+      onCopy({ hours: slots, earlyMinutes: early }); setCopied(true);
+    }}>{copied ? "Часы добавлены в черновик" : "Взять часы с заказами в черновик"}</button>}
+    {copied && <p className="card-sub">После создания кампании расписание откроется как черновик. Для включения потребуется сохранить его отдельно.</p>}
+  </details>;
+}
 
 function CampaignPicker({ shop, campaign, selected, onSelect }: {
   shop: EditorProps["shop"]; campaign?: EditableCampaign; selected: string[]; onSelect: (ids: string[]) => void;
@@ -108,7 +173,7 @@ export function InlineCampaignField(props: EditorProps & { command: CampaignActi
   </details>;
 }
 
-function CampaignForm({ shop, campaign, onCreated, command, defaults, inline }: EditorProps & {
+function CampaignForm({ shop, campaign, onCreated, command, defaults, inline, historyCampaigns }: EditorProps & {
   command: CampaignAction | "create";
   defaults?: { amount?: string; from?: string; to?: string; placement?: string; product?: string };
   inline?: boolean;
@@ -120,6 +185,7 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline }: 
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Result>();
   const [error, setError] = useState("");
+  const [scheduleDraft, setScheduleDraft] = useState<{ hours: number[]; earlyMinutes: number }>();
   const [review, setReview] = useState<{ body: Record<string, unknown>; label: string; products: number; amount?: string }>();
   const actionLabel = command === "create" ? "Создать кампанию" : command === "budget" && wb ? "Пополнить бюджет" : actions[command];
   const products = command === "add" || command === "remove" || command === "bid" || (command === "create" && wb);
@@ -238,7 +304,11 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline }: 
       </section> : <button type="submit" className="btn btn-primary" disabled={busy || Boolean(result)}>
         {inline && !["start", "pause", "stop", "add", "remove"].includes(command) ? "Проверить изменения" : actionLabel}
       </button>}
-      {result?.accepted && result.campaignId && onCreated && <button type="button" className="btn btn-outline" onClick={() => onCreated(result.campaignId!)}>Открыть созданную кампанию</button>}
+      {command === "create" && !result && !!historyCampaigns?.length && <DraftScheduleHistory shop={shop} campaigns={historyCampaigns} onCopy={setScheduleDraft} />}
+      {result?.accepted && result.campaignId && onCreated && <button type="button" className="btn btn-outline" onClick={() => {
+        if (scheduleDraft) sessionStorage.setItem(`campaign-draft:${shop.id}:${result.campaignId}`, JSON.stringify(scheduleDraft));
+        onCreated(result.campaignId!);
+      }}>Открыть созданную кампанию</button>}
       {result && (campaign || result.campaignId === null) && <button type="button" className="btn btn-outline" onClick={() => setResult(undefined)}>Подготовить новое действие</button>}
     </form>;
 }

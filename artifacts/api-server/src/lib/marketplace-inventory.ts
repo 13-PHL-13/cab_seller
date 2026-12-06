@@ -1,9 +1,21 @@
-import { providerFetch, SyncDeferred } from './sync-context.ts';
+import { providerFetch, SyncDeferred, syncContext } from './sync-context.ts';
 
 type Json = Record<string, unknown>;
 type Keys = { apiKey: string; clientId?: string };
 type Row = Record<string, string | number | null>;
-type Page = { rows: Row[]; more?: boolean };
+type ReturnContinuation = { source: 'wb-pvz-returns' | 'ozon-pvz-returns'; cursor: number; seen?: number[]; startedAt: number; lastPage?: string };
+type Page = { rows: Row[]; more?: boolean; continuation?: ReturnContinuation };
+function returnProgress(source: ReturnContinuation['source']) {
+  const saved = syncContext.getStore()?.inventoryProgress as Page | undefined;
+  if (!saved?.continuation || saved.continuation.source !== source || !Array.isArray(saved.rows)) return undefined;
+  return saved;
+}
+function continueReturns(rows: Map<string, Row>, continuation: ReturnContinuation, deferred?: SyncDeferred): Page {
+  const sync = syncContext.getStore();
+  if (sync && !deferred) sync.deferredUntil.push(Date.now() + 5_000);
+  if (sync?.sourceTimes) sync.sourceTimes.push(continuation.startedAt);
+  return { rows: [...rows.values()], more: true, continuation };
+}
 export function platformStockAmounts(report: Page, platform: string) {
   const keys = new Map<string, number | null>();
   for (const row of report.rows) {
@@ -170,18 +182,45 @@ async function wbInventory(source: InventorySource, keys: Keys, day: string, fro
   }
   if (source === 'wb-pvz-returns') {
     const { from, to } = wbPickupReturnWindow(day);
-    const query = new URLSearchParams({ dateFrom: from, dateTo: to, status: 'active', limit: '1000', offset: '0' });
-    const response = await request('https://seller-analytics-api.wildberries.ru/api/analytics/v1/item-returns?' + query, keys);
-    if (response === null) return { rows: [] };
-    const page = record(response);
-    if (!Array.isArray(page.report)) throw new Error('ВБ: в ответе отсутствует отчёт о возвратах.');
-    const rows = list(page.report);
-    return { rows: rows.filter(item => str(item.returnStatus).trim().toLocaleLowerCase('ru-RU') === 'готов к выдаче' &&
-      !item.completedDt && (!item.expiredDt || str(item.expiredDt).slice(0, 10) >= to)).map(item => ({
-      id: str(item.srid), article: str(item.nmId), title: [str(item.subjectName), str(item.brand)].filter(Boolean).join(' · '),
-      destination: str(item.dstOfficeAddress), date: str(item.readyToReturnDt).slice(0, 10),
-      deadline: str(item.expiredDt).slice(0, 10), status: str(item.returnStatus),
-    })), more: rows.length === 1000 || Number(page.count) > rows.length };
+    const saved = returnProgress(source);
+    const rows = new Map(saved?.rows.map(row => [String(row.id), row]));
+    const startedAt = saved?.continuation?.startedAt ?? Date.now();
+    let offset = saved?.continuation?.cursor ?? 0;
+    let lastPage = saved?.continuation?.lastPage;
+    for (let pageNumber = 0; pageNumber < 5; pageNumber++) {
+      const query = new URLSearchParams({ dateFrom: from, dateTo: to, status: 'active', limit: '1000', offset: String(offset) });
+      let response: unknown;
+      try { response = await request('https://seller-analytics-api.wildberries.ru/api/analytics/v1/item-returns?' + query, keys); }
+      catch (error) {
+        if (!(error instanceof SyncDeferred) || !offset) throw error;
+        return continueReturns(rows, { source, cursor: offset, startedAt, lastPage }, error);
+      }
+      if (response === null) {
+        if (saved) syncContext.getStore()?.sourceTimes?.push(startedAt);
+        return { rows: [...rows.values()] };
+      }
+      const page = record(response);
+      if (!Array.isArray(page.report)) throw new Error('ВБ: в ответе отсутствует отчёт о возвратах.');
+      const items = list(page.report);
+      const marker = items.length + ":" + str(items[0]?.srid) + ":" + str(items.at(-1)?.srid);
+      if (items.length && marker === lastPage) return { rows: [...rows.values()], more: true };
+      lastPage = marker;
+      for (const item of items.filter(item => str(item.returnStatus).trim().toLocaleLowerCase('ru-RU') === 'готов к выдаче' &&
+        !item.completedDt && (!item.expiredDt || str(item.expiredDt).slice(0, 10) >= to))) {
+        const id = str(item.srid);
+        if (!id) throw new Error('ВБ: в строке отчёта о возвратах отсутствует идентификатор.');
+        rows.set(id, { id, article: str(item.nmId), title: [str(item.subjectName), str(item.brand)].filter(Boolean).join(' · '),
+          destination: str(item.dstOfficeAddress), date: str(item.readyToReturnDt).slice(0, 10),
+          deadline: str(item.expiredDt).slice(0, 10), status: str(item.returnStatus) });
+      }
+      offset += items.length;
+      if (Number(page.count) > offset && !items.length) return { rows: [...rows.values()], more: true };
+      if (items.length < 1000 && !(Number(page.count) > offset)) {
+        if (saved) syncContext.getStore()?.sourceTimes?.push(startedAt);
+        return { rows: [...rows.values()], more: false };
+      }
+    }
+    return continueReturns(rows, { source, cursor: offset, startedAt, lastPage });
   }
   if (source === 'wb-pickup' || source === 'wb-dbs' || source === 'wb-dbw') {
     const kind = source === 'wb-pickup' ? 'click-collect' : source === 'wb-dbs' ? 'dbs' : 'dbw';
@@ -231,13 +270,20 @@ async function wbInventory(source: InventorySource, keys: Keys, day: string, fro
 
 async function ozonInventory(source: InventorySource, keys: Keys, from: string, to: string): Promise<Page> {
   if (source === 'ozon-pvz-returns') {
-    const rows = new Map<string, Row>();
-    const cursors = new Set([0]);
-    let lastId = 0;
+    const saved = returnProgress(source);
+    const rows = new Map(saved?.rows.map(row => [String(row.id), row]));
+    const cursors = new Set(saved?.continuation?.seen ?? [0]);
+    const startedAt = saved?.continuation?.startedAt ?? Date.now();
+    let lastId = saved?.continuation?.cursor ?? 0;
     for (let pageNumber = 0; pageNumber < 5; pageNumber++) {
-      const page = record(await request(ozon + '/v1/returns/list', keys, {
+      let response: unknown;
+      try { response = await request(ozon + '/v1/returns/list', keys, {
         filter: { visual_status_name: 'ArrivedAtReturnPlace' }, limit: 100, last_id: lastId,
-      }));
+      }); } catch (error) {
+        if (!(error instanceof SyncDeferred) || !lastId) throw error;
+        return continueReturns(rows, { source, cursor: lastId, seen: [...cursors], startedAt }, error);
+      }
+      const page = record(response);
       const items = list(page.returns);
       for (const item of items) {
         const id = str(item.id);
@@ -252,13 +298,16 @@ async function ozonInventory(source: InventorySource, keys: Keys, from: string, 
           deadline: str(storage.utilization_forecast_date).slice(0, 10),
         });
       }
-      if (page.has_next !== true) return { rows: [...rows.values()] };
+      if (page.has_next !== true) {
+        if (saved) syncContext.getStore()?.sourceTimes?.push(startedAt);
+        return { rows: [...rows.values()] };
+      }
       const nextId = Number(items.at(-1)?.id);
-      if (!Number.isSafeInteger(nextId) || nextId <= 0 || cursors.has(nextId)) break;
+      if (!Number.isSafeInteger(nextId) || nextId <= 0 || cursors.has(nextId)) return { rows: [...rows.values()], more: true };
       cursors.add(nextId);
       lastId = nextId;
     }
-    return { rows: [...rows.values()], more: true };
+    return continueReturns(rows, { source, cursor: lastId, seen: [...cursors], startedAt });
   }
   if (source === 'ozon-campaign-stock' || source === 'ozon-sellable-stock') {
     const rows = new Map<string, Row>();

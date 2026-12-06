@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { aggregateWildberriesFinance, matchedFinanceAmounts, wbFinanceDays } from "./marketplace-finance.ts";
-import { financeOverviewDays, historicalProductCosts } from "./finance-overview.ts";
+import { financeOverviewDays, financeSnapshot, historicalProductCosts } from "./finance-overview.ts";
+
+test('the finance snapshot changes with the original operation rows', () => {
+  const range = { marketplace: 'wildberries', from: '2026-11-02', to: '2026-11-02' };
+  const day = { date: range.from, revenue: 10000, expenses: 3345, operationsTotal: 1,
+    operations: [{ id: 'original', label: 'Выплата', amount: 6655 }] };
+  assert.deepEqual(financeSnapshot(range, day), financeSnapshot(range, { ...day }));
+  assert.notEqual(financeSnapshot(range, day).id, financeSnapshot(range, {
+    ...day, operations: [{ ...day.operations[0]!, id: 'later' }],
+  }).id);
+});
 
 test("minimum-price inputs use matching days and account for losses on returns", () => {
   assert.deepEqual(matchedFinanceAmounts([
@@ -110,6 +120,26 @@ test('Ozon uses the posted SKU and quantity for an accrual-date cost estimate, w
   assert.equal(overview([posting(800, 2)]).cost, null);
   assert.equal(overview([posting(800)]).estimatedCost, undefined);
   assert.equal(overview([posting(800, 2), posting(-400, 1)]).estimatedCost, undefined);
+});
+
+test('product accruals retain returns and leave a multi-item Ozon charge unassigned', () => {
+  const date = '2026-12-01';
+  const rows = wbFinanceDays([{ rrdId: '1456', nmId: 42, vendorCode: '0007', rrDate: date,
+    orderDt: '2026-11-27', docTypeName: 'Возврат', retailAmount: 100, forPay: 70, deliveryService: 10,
+    quantity: 1 }], date, date);
+  const [refund] = rows?.[0]?.unitAccruals ?? [];
+  assert.ok(refund);
+  assert.equal(refund.orderDate, '2026-11-27');
+  assert.equal(refund.revenue, -100);
+  assert.equal(refund.bought, -1);
+  assert.equal(refund.returns, 1);
+  assert.equal(refund.logistics, 10);
+  const money = (amount: number) => ({ amount, currency: 'RUB' });
+  const product = { sku: 42, quantity: 2, commission: { sale_amount: money(210), commission: money(-47) } };
+  const ozon = ozonDailyDashboard([{ accrual_id: 'one', date, accrued_category: 'POSTING', total_amount: money(163),
+    posting: { products: [product] } }, { accrual_id: 'many', date, accrued_category: 'POSTING', total_amount: money(100),
+    posting: { products: [product, { ...product, sku: 43 }] } }], date, date);
+  assert.deepEqual(ozon?.[0]?.unitAccruals.map(row => [row.id, row.externalProductId, row.revenue]), [['one', '42', 210]]);
 });
 
 test("Ozon separates promotion and FBO, reconciles delivery services and retains ordinary charges", () => {

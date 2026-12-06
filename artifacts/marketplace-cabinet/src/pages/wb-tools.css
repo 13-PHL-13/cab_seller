@@ -70,6 +70,9 @@ button.wb-heat-cell { cursor: pointer; }
 .photo-picker-list { display: grid; padding: 0; list-style: none; }
 .photo-picker-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; padding: .65rem 0; border-bottom: 1px solid #dceae1; }
 .photo-picker-list small { display: block; }
+.photo-picker-card { display: flex; align-items: center; gap: .75rem; flex: 1 1 16rem; min-width: 0; }
+.photo-picker-card img { flex: none; object-fit: contain; border-radius: .35rem; background: #f2f7f4; }
+.photo-picker-card > div { min-width: 0; overflow-wrap: anywhere; }
 .wb-photo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; max-width: 34rem; }
 .wb-photo-grid label { min-width: 0; }
 .wb-photo-grid input { width: 100%; }
