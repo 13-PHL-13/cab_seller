@@ -335,8 +335,9 @@ function ShopImpressions({ shop, previous, dates, previousDates }: { shop: Shop;
 const searchNeedsRefresh = (report: Pick<SearchReport, "pending" | "sync">) =>
   Boolean(report.pending || (report.sync?.stale && report.sync.state !== "blocked"));
 
-function ShopSearchTerms({ shop, period }: { shop: Shop; period: "current" | "previous" }) {
-  const [sku, setSku] = useState("");
+function ShopSearchTerms({ shop, period, sku, onSelectSku }: {
+  shop: Shop; period: "current" | "previous"; sku: string; onSelectSku: (sku: string) => void;
+}) {
   const [products, setProducts] = useState<{ storeId: number; rows: SearchReport["products"] }>();
   const isOzon = shop.marketplace === "ozon";
   const path = "/api/marketplace/promotion/search-terms?" +
@@ -362,10 +363,13 @@ function ShopSearchTerms({ shop, period }: { shop: Shop; period: "current" | "pr
       ? "Запросы, которые Ozon связал с выбранным товаром. Показы рекламы по всем размещениям показаны отдельно."
       : "Кластеры из рекламного отчёта ВБ. Один кластер может объединять несколько поисковых фраз."}</p>
     {isOzon && choices.length > 0 && <select className="select" aria-label="Товар для поисковых запросов"
-      value={sku || report?.sku || choices[0]?.sku || ""} onChange={event => setSku(event.target.value)}>
+      value={sku || report?.sku || choices[0]?.sku || ""} onChange={event => onSelectSku(event.target.value)}>
       {choices.map(item => <option key={item.sku} value={item.sku}>{item.sellerSku} · {item.name}</option>)}
     </select>}
     <ReportRefreshError report={saved} />
+    {isOzon && sku && saved?.error && !choices.length && <button className="btn btn-outline" type="button" onClick={() => onSelectSku("")}>
+      Сбросить выбор товара
+    </button>}
     {report?.detail && <p className="card-sub" role={report.pending ? "status" : undefined}>{report.detail}</p>}
     {!saved && <p className="card-sub" role="status">Загружаем поисковые запросы…</p>}
     {report?.from && report.to && <p className="card-sub">{report.from} — {report.to}</p>}
@@ -859,25 +863,27 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
       window.removeEventListener("scroll", update);
     };
   }, []);
-  const [data, setData] = useState<Marketing>();
+  const [loaded, setLoaded] = useState<{ period: "current" | "previous"; data: Marketing }>();
   const [comparison, setComparison] = useState<Marketing>();
   const [error, setError] = useState("");
   const [openActions, setOpenActions] = useState<Set<string>>(() => new Set(storeId && actionId ? [storeId + ":" + actionId] : []));
   const [actionFilter, setActionFilter] = useState("all");
+  const [searchSkus, setSearchSkus] = useState<Record<number, string>>({});
   const [location, navigate] = useLocation();
   const searchParams = new URLSearchParams(useSearch());
   const period = searchParams.get("period") === "previous" ? "previous" : "current";
+  const data = loaded?.period === period ? loaded.data : undefined;
   const placement = view === "actions" && Boolean(storeId) && searchParams.get("placement") === "1";
   const compare = period === "current" && view !== "actions";
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    setData(undefined); setError(""); setComparison(undefined);
+    setLoaded(undefined); setError(""); setComparison(undefined);
     const query = new URLSearchParams({ period, ...(storeId ? { storeId } : {}), ...(campaignId ? { campaignId } : {}), ...(placement ? { placement: "1" } : view === "actions" && storeId ? { placement: "mark" } : {}) });
     const previousQuery = new URLSearchParams({ period: "previous", ...(storeId ? { storeId } : {}) });
     const refresh = () => {
       void workspaceRequest<Marketing>("/api/marketplace/promotion?" + query, { signal })
-        .then(result => { if (!signal.aborted) { setData(result); setError(""); } })
+        .then(result => { if (!signal.aborted) { setLoaded({ period, data: result }); setError(""); } })
         .catch(reason => { if (!signal.aborted) setError(reason instanceof Error ? reason.message : "Продвижение не загрузилось."); });
       if (compare) void workspaceRequest<Marketing>("/api/marketplace/promotion?" + previousQuery, { signal })
         .then(result => { if (!signal.aborted) setComparison(result); })
@@ -1007,7 +1013,8 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     {view === "search" && data && shops.map(shop => <article className="card" key={shop.id}>
       <h2>{shopLabel(shop)}</h2>
       {shop.marketplace === "ozon" && <AdPhrasesOzon shop={shop} period={period} />}
-      <ShopSearchTerms key={period + ":" + shop.id} shop={shop} period={period} />
+      <ShopSearchTerms shop={shop} period={period} sku={searchSkus[shop.id] ?? ""}
+        onSelectSku={sku => setSearchSkus(previous => ({ ...previous, [shop.id]: sku }))} />
       <details className="section-data-action"><summary>Статистика рекламных показов</summary>{impressions(shop)}</details>
     </article>)}
     {view === "campaigns" && showTop && <button type="button" className="btn btn-primary promotion-back-top" aria-label="Вернуться в начало"
