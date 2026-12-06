@@ -366,6 +366,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
               setActiveStoreId(id);
               if (storeInQuery) {
                 const filters = new URLSearchParams(search);
+                for (const key of ['order', 'posting', 'wbCard', 'article']) filters.delete(key);
                 filters.set('store', id);
                 if (id && filters.get('platform') && filters.get('platform') !== 'all') {
                   filters.set('platform', stores.find(store => String(store.id) === id)?.marketplace ?? 'all');

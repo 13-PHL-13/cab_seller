@@ -32,7 +32,7 @@ function TaskContents({task,close,saved,context}:{context:BlockContext|null;task
  const [comment,setComment]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false),[delegating,setDelegating]=useState(false),[target,setTarget]=useState('');
  const current=workspace?.currentUserId;
  const [withAnalytics, setWithAnalytics] = useState(Boolean(context));
- const source=task?.context??(withAnalytics?context:null);
+ const source=task ? task.context : withAnalytics ? context : null;
  const people=workspace?.members.filter(m=>m.userId!==current&&(['owner','admin'].includes(m.role)||m.sections.includes('tasks'))&&
    (!source||mayReceiveBlock(m,{...source,storeIds:source.storeIds??[]})))??[];
  const mine=task?.assigneeUserId===current,working=mine&&!!task&&['open','in_progress','revision'].includes(task.status),review=task?.createdBy===current&&task?.status==='review';

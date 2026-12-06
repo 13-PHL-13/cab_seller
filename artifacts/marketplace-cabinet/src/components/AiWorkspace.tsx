@@ -108,7 +108,8 @@ function Composer({ full = false }: { full?: boolean }) {
         {source.period && <li>Период · {source.period}</li>}
         {source.data != null && <li>Показатели выбранного блока</li>}
         {source.finances != null && <li>Финансовая сводка</li>}
-        {(source.partial || source.coverage?.some(item => item.excluded?.length)) && <li>Часть данных за выбранный период пока недоступна</li>}
+        {(source.partial === true || Array.isArray(source.coverage) && source.coverage.some(item => item?.excluded?.length)) &&
+          <li>Часть данных за выбранный период пока недоступна</li>}
         {Number.isFinite(attachmentTime) && <li>{source.sourceUpdatedAt ? 'Данные выгружены' : 'Снимок сформирован'} {' '}
           {new Date(attachmentTime).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' })} МСК</li>}
       </ul>
