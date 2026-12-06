@@ -1063,6 +1063,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         current={currentPoints}
         currentDay={today}
         metricNotes={dates.map(coverageForDate)}
+        priorToRange={previousPoints.at(-1)}
         priorDayComparable={(metric, index) => index > 0
           ? sameDailyMetricCohort(own, chosen, chosen, dates[index], dates[index - 1], metric)
           : Boolean(previousDates.at(-1) && Date.parse(dates[0]) - Date.parse(previousDates.at(-1)!) === 86_400_000 &&

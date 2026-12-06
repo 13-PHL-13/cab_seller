@@ -969,6 +969,7 @@ function SeasonExperiment({ filters }: { filters: Filters }) {
 
 function SalesChangeReport({ filters }: { filters: Filters }) {
   const [open, setOpen] = useState(false);
+  const [limit, setLimit] = useState(30);
   const today = moscowDate();
   const yesterday = new Date(Date.parse(today) - 86_400_000).toISOString().slice(0, 10);
   const closed = { ...filters, to: filters.to < today ? filters.to : yesterday };
@@ -980,7 +981,7 @@ function SalesChangeReport({ filters }: { filters: Filters }) {
   const comparison = comparable && explainOrderChange(resultRows(current).filter(row => row.category === "order"), comparable);
   const finance = current?.finance && previous?.finance;
   const signed = (value: number, format: (number: number) => string) => (value > 0 ? "+" : "") + format(value);
-  return <details className="card" onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details className="card sales-change-report" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary><strong>Что изменило число заказов</strong></summary>
     {open && (!valid ? <p>Выберите период хотя бы с одним завершённым днём по Москве.</p> : <>
       <p className="card-sub">{closed.from} — {closed.to} и {prior.from} — {prior.to} · {calendarDays(closed.from, closed.to).length} дн. · заказано без отмен</p>
@@ -990,8 +991,8 @@ function SalesChangeReport({ filters }: { filters: Filters }) {
           {finance && <> · {comparison.total.unknownAmounts ? "Сумма подтверждена частично" : signed(comparison.total.cents / 100, money)}</>}
         </p>
         {comparison.unlinked.lines > 0 && <p className="card-sub">Без идентификатора карточки · {comparison.unlinked.lines} строк · вклад {signed(comparison.unlinked.units, quantity)} шт.</p>}
-        {!comparison.rows.length ? <p>По сопоставимым товарам изменений нет.</p> :
-          <SortableTable label="Вклад товаров в изменение заказов" rows={comparison.rows} rowKey={row => row.key} columns={[
+        {!comparison.rows.length ? <p>По сопоставимым товарам изменений нет.</p> : <>
+          <SortableTable label="Вклад товаров в изменение заказов" rows={comparison.rows} rowKey={row => row.key} limit={limit} columns={[
             { key: "item", title: "Товар и магазин", value: row => row.product.name, render: ({ product }) =>
               <>{product.name || product.sellerSku || product.sku}<br /><small>{shopLabel(product.shop)} · {product.sellerSku || product.sku}</small></> },
             { key: "units", title: "Вклад, шт.", value: row => row.units, render: row => signed(row.units, quantity) },
@@ -1005,7 +1006,11 @@ function SalesChangeReport({ filters }: { filters: Filters }) {
               });
               return <><Link href={link(closed)}>Текущий</Link>{" · "}<Link href={link(prior)}>Предыдущий</Link></>;
             } },
-          ]} />}
+          ]} />
+          {comparison.rows.length > limit && <button className="btn btn-card-action" type="button" onClick={() => setLimit(count => count + 30)}>
+            Показать ещё товары · {limit} из {comparison.rows.length}
+          </button>}
+        </>}
       </> : <DataNotice state={(current && previous) || currentError || previousError ? "partial" : "loading"}
         text={(current && previous) || currentError || previousError ? "Сравнение появится, когда оба периода будут подтверждены по одним и тем же магазинам." : "Проверяем заказы за два периода…"} />}
     </>)}

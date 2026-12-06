@@ -138,10 +138,11 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       const linked = async () => ((await (await request(source,'agent-fixture')).json()) as { links: { id: string | null }[] }).links;
       assert.equal((await linked())[0]?.id,tasks[0].id);
       const reminder = JSON.stringify({ context: JSON.parse(body).context, dueDate: '2099-12-30' });
-      const savedReminders = async (token: string) => (await (await request('/event-reminders', token)).json()).reminders;
+      const savedReminders = async (token: string) =>
+        ((await (await request('/event-reminders', token)).json()) as { reminders: { dueDate: string }[] }).reminders;
       const saves = await Promise.all([1, 2].map(() => request('/event-reminders','agent-fixture',{ method: 'PUT', body: reminder })));
       assert.deepEqual(saves.map(response => response.status), [204, 204]);
-      assert.deepEqual((await savedReminders('agent-fixture')).map((row: { dueDate: string }) => row.dueDate), ['2099-12-30']);
+      assert.deepEqual((await savedReminders('agent-fixture')).map(row => row.dueDate), ['2099-12-30']);
       assert.deepEqual(await savedReminders('client-fixture'), []);
       await pool.query(`UPDATE company_memberships SET store_access='[]' WHERE user_id=$1 AND company_id=$2`,[agent,company]);
       assert.equal(await permitted('dashboard',store.id),false);

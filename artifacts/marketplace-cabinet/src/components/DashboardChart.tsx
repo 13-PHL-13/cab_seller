@@ -67,6 +67,7 @@ export default function DashboardChart({
   currentDay,
   dayReportHref,
   priorDayComparable,
+  priorToRange,
 }: {
   title: string;
   dates: string[];
@@ -82,6 +83,7 @@ export default function DashboardChart({
   currentDay?: string;
   dayReportHref?: (date: string) => string;
   priorDayComparable?: (metric: DashboardMetric, index: number) => boolean;
+  priorToRange?: DashboardPoint;
 }) {
   const container = useRef<HTMLDivElement>(null),
     [width, setWidth] = useState(800),
@@ -406,7 +408,7 @@ export default function DashboardChart({
                   value = current?.[active]?.[metric] ?? null,
                   prior = priorDayComparable && !priorDayComparable(metric, active) ? null : active
                     ? (current?.[active - 1]?.[metric] ?? null)
-                    : (previous?.at(-1)?.[metric] ?? null),
+                    : ((priorToRange ?? previous?.at(-1))?.[metric] ?? null),
                   comparison = previous?.[active]?.[metric] ?? null,
                   format = key.includes("Amount") || key === "margin" ? money : quantity;
                 return (
@@ -422,7 +424,7 @@ export default function DashboardChart({
                       {prior !== null && <Change value={value} previous={prior} />}
                     </span>
                     <span className="chart-tooltip-detail previous">
-                      Дата предыдущего периода: {format(comparison)}{' '}
+                      Сопоставимый день прошлого периода: {format(comparison)}{' '}
                       {comparison !== null && <Change value={value} previous={comparison} />}
                     </span>
                   </div>
