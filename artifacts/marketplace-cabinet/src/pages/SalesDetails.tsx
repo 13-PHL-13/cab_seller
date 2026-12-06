@@ -86,6 +86,12 @@ function hasOrderCoverage(data: Result | undefined, from: string) {
     shop.sources.every(source => ["Возвраты Ozon", "Лента ВБ"].includes(source.source) || !source.error)));
 }
 
+function hasReturnCoverage(data: Result | undefined, from: string) {
+  return hasOrderCoverage(data, from) && Boolean(data?.shops.every(shop =>
+    shop.sources.every(source => !source.error) &&
+    (shop.marketplace !== "ozon" || shop.sources.some(source => source.source === "Возвраты Ozon"))));
+}
+
 type OrderChartPeriod = { from: string; to: string; full: boolean; comparableRows?: Row[] };
 function orderChartPeriod(filters: Filters, current: Result | undefined, previous: Result | undefined): OrderChartPeriod {
   const full = hasOrderCoverage(current, filters.from);
@@ -107,6 +113,11 @@ function OrderChartSummary({ rows, period }: { rows: Row[]; period?: OrderChartP
     {period && <> · {period.from} — {period.to}{period.full ? ' · ' + dates.length + ' дн.' : ' · по загруженным заказам'}</>}
     {delta !== null && <> · {delta > 0 ? '+' : ''}{quantity(delta)}% к предыдущему периоду</>}
   </p>;
+}
+
+function EmptyOrdersChart({ full }: { full?: boolean }) {
+  return <DataNotice state={full ? "empty" : "unavailable"}
+    text={full ? "За выбранный период заказов без отмен нет." : "Заказы за выбранный период ещё не подтверждены."} />;
 }
 
 function Coverage({ data, error, from }: { data?: Result; error?: string; from: string }) {
@@ -189,7 +200,6 @@ function ShopOrdersBars({ groups, label, ranked = false }: {
     ...point, topStore: shops.findLast(({ shop }) => point.stores[shop.id] > 0)?.shop.id,
   }));
   const labels = useChartValueLabels(chartData, point => point.units, chartNumber, 44);
-  if (!points.length) return <p className="card-sub">Нет данных за выбранный период.</p>;
   const description = ranked ? label + ". " + points.map(point => point.name + " — " + quantity(point.units) + " шт.").join(", ") : label;
   return <>
     <ul className="product-chart-stores">{shops.map(({ shop, units }) => <li key={shop.id}>
@@ -230,6 +240,7 @@ function ShopOrdersBars({ groups, label, ranked = false }: {
 }
 
 function ProductDailyBars({ rows, label = "Заказано по дням с разбивкой по магазинам", period }: { rows: Row[]; label?: string; period?: OrderChartPeriod }) {
+  if (!rows.length) return <EmptyOrdersChart full={period?.full} />;
   const byDate = new Map<string, Row[]>();
   for (const row of rows) {
     const day = byDate.get(row.date);
@@ -759,6 +770,7 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
   const orders = useMemo(() => all.filter(row => row.category === "order"), [all]);
   const products = useMemo(() => summaries(orders), [orders]);
   const leaders = products.slice(0, 5);
+  const returnCoverage = hasReturnCoverage(value, filters.from);
   const posting = new URLSearchParams(useSearch()).get('posting');
   const qualityReport = detail === 'orders' && filters.platform === 'ozon' && posting && filters.store
     ? '/quality?' + new URLSearchParams({ source: 'postings', store: filters.store })
@@ -778,11 +790,11 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
       {leaders.length > 0 && <OrderChartSummary rows={leaders.flatMap(item => item.rows)} period={{
         ...chartPeriod, comparableRows: chartPeriod.comparableRows?.filter(row => leaders.some(item => item.key === productKey(row))),
       }} />}
-      {value && <ShopOrdersBars ranked label="Самые продаваемые товары" groups={leaders.map(item => ({
+      {leaders.length > 0 ? <ShopOrdersBars ranked label="Самые продаваемые товары" groups={leaders.map(item => ({
         name: item.sku || item.rows[0]?.sku || "Артикул не указан",
         rows: item.rows,
         title: item.name,
-      }))} />}
+      }))} /> : value && <EmptyOrdersChart full={chartPeriod.full} />}
       <Link className="btn btn-card-action" href={"/sales/products?" + new URLSearchParams({ ...filters, period })}>Открыть продажи по товарам →</Link>
     </section>
     <section className="card" id="sales-products">
@@ -798,9 +810,11 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
     </>}
     {(!detail || detail === "returns") && <section className="card" id="returns">{!detail && <h2>{salesReports.returns}</h2>}
       <p className="card-sub">{filters.from} — {filters.to} · {calendarDays(filters.from, filters.to).length} дн.</p>
-      {all.some(row => row.category !== "order") ? <Reasons items={all} preview={!detail} />
-        : <DataNotice state={chartPeriod.full ? "empty" : "unavailable"}
-          text={chartPeriod.full ? "В полученных отчётах записей за этот период нет." : "Сведения об отменах, невыкупах и возвратах ещё не подтверждены."} />}
+      {all.some(row => row.category !== "order") ? <>
+        {!returnCoverage && <DataNotice state="partial" text="Показаны полученные записи. Часть источников за этот период ещё недоступна." />}
+        <Reasons items={all} preview={!detail} />
+      </> : <DataNotice state={returnCoverage ? "empty" : "unavailable"}
+        text={returnCoverage ? "В полученных отчётах записей за этот период нет." : "Сведения об отменах, невыкупах и возвратах ещё не подтверждены."} />}
       {!detail && <Link className="btn btn-card-action" href={reportLink("returns")}>Открыть отчёт по возвратам и отменам →</Link>}
     </section>}
     {!detail && <AbcXyz filters={filters} salesPeriod={period} />}
