@@ -144,6 +144,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       await pool.query('DELETE FROM company_memberships WHERE user_id=$1',[agent]);
       await pool.query('DELETE FROM sessions WHERE user_id=$1',[agent]);
       await pool.query('DELETE FROM users WHERE id=$1',[agent]);
+      await pool.query('DELETE FROM marketplace_connections WHERE id=$1',[extra.id]);
     });
     await pool.query("INSERT INTO marketplace_sync_jobs VALUES($1,'orders','waiting','HTTP 429',now(),'saved-orders',now())", [store.id]);
     await pool.query("INSERT INTO marketplace_sync_health_days VALUES((now() AT TIME ZONE 'Europe/Moscow')::date,$1,'orders',3,1)", [store.id]);
