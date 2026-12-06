@@ -3,9 +3,11 @@ import type { SortColumn } from '@/components/SortableTable';
 import { useEffect, useState } from 'react';
 import { Link, useSearch } from 'wouter';
 import { useSavedReport } from '@/lib/use-saved-report';
-import { formatMoscowDateTime } from '@/lib/format';
+import { formatMoscowDateTime, formatNumber } from '@/lib/format';
 import ReportRefreshError from '@/components/ReportRefreshError';
+import { useCollaboration } from '@/components/CollaborationProvider';
 import { getMarketplaceStores, type MarketplaceStore } from '@/lib/marketplace-api';
+import type { WorkspaceStore } from '@/lib/workspace-api';
 
 type Notice = { id: string; title: string; body: string; date: string; orderNumber?: string; category?: string; action?: string };
 type Shop = { id: number; name: string; marketplace: string; error?: string; waiting?: boolean; notices?: Notice[];
@@ -195,8 +197,58 @@ export default function StoreEvents() {
 const pendingDatasets = ({ datasets }: { datasets: Dataset[] }) =>
   datasets.some(item => item.currentConfiguration !== false && ['queued', 'running', 'waiting'].includes(item.state));
 
+type SignalHistory = {
+  marketplace: string;
+  from: string;
+  before: string;
+  savedDaysBySource: Record<string, number>;
+  daysWithKnownStock: number;
+  daysWithKnownActiveCampaignProducts: number;
+  wbSameDayProductMatches: number | null;
+  wbSameDayZeroStockMatches: number | null;
+};
+
+function SignalHistoryCoverage({ stores, initialStore }: { stores: WorkspaceStore[]; initialStore?: string }) {
+  const [open, setOpen] = useState(false);
+  const [selected, setSelected] = useState(initialStore ?? '');
+  const storeId = stores.some(store => String(store.id) === selected) ? selected : '';
+  const path = open && storeId ? '/api/marketplace/integrations/audit-signal-history?' + new URLSearchParams({ storeId }) : '';
+  const report = useSavedReport<SignalHistory>(path);
+  const history = report?.data;
+  const stockSource = history?.marketplace === 'wildberries' ? 'wb-stock-summary' : 'platform-stock';
+  const sources = ['orders', stockSource, 'promotion', 'action-products', 'supplies', 'supply-detail'];
+  const end = history && new Date(Date.parse(history.before) - 86_400_000).toISOString().slice(0, 10);
+  return <section className="card">
+    <details onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary><strong>История источников для аудита</strong></summary>
+      <p className="card-sub">Сколько дней сохранилось по магазину за последние 14 завершённых суток по Москве.</p>
+      {stores.length === 0 ? <p>В этой компании нет доступных подключённых магазинов.</p> : <label>Магазин для проверки
+        <select className="input" value={storeId} onChange={event => setSelected(event.target.value)}>
+          <option value="">Выберите магазин</option>
+          {stores.map(store => <option value={store.id} key={store.id}>{nameOf(store.marketplace)} · {store.storeName}</option>)}
+        </select>
+      </label>}
+      {path && !report && <p role="status">Проверяем сохранённые данные…</p>}
+      <ReportRefreshError report={report} />
+      {history && <div role="status">
+        <p>{readDate(history.from)} — {readDate(end)}</p>
+        <ul>
+          {sources.map(source => <li key={source}>{sourceName[source] ?? datasetName[source]} · {history.savedDaysBySource[source] ?? 0} из 14 дн.</li>)}
+          <li>Остаток известен хотя бы для одного товара · {history.daysWithKnownStock} из 14 дн.</li>
+          <li>Есть товары активных кампаний · {history.daysWithKnownActiveCampaignProducts} из 14 дн.</li>
+        </ul>
+        {history.wbSameDayProductMatches !== null && <p>Товары ВБ с остатком и активной кампанией за один день · {
+          formatNumber(history.wbSameDayProductMatches)} совпадений, из них с нулевым остатком · {
+          formatNumber(history.wbSameDayZeroStockMatches ?? 0)}.</p>}
+        <p className="card-sub">Для оценки предупреждений нужны подтверждение складской схемы и фактический результат.</p>
+      </div>}
+    </details>
+  </section>;
+}
+
 export function IntegrationStatus() {
   const filter = new URLSearchParams(useSearch()).get('storeId') ?? undefined;
+  const { workspace } = useCollaboration();
   const result = useStoreReport<{ datasets: Dataset[] }>('/api/marketplace/integrations/status', pendingDatasets, filter);
   const datasets = result?.data?.datasets ?? [];
   const current = currentDatasets(datasets.filter(item => item.currentConfiguration !== false));
@@ -225,6 +277,9 @@ export function IntegrationStatus() {
         </details>
       </>}
     </section>
+    {(workspace?.role === 'owner' || workspace?.role === 'admin') &&
+      <SignalHistoryCoverage key={workspace.activeCompanyId} stores={workspace.stores ?? []}
+        initialStore={filter ?? localStorage.getItem('navigator-active-store-id') ?? undefined} />}
     <NoticeList path="/api/marketplace/integrations/notices" label="Изменения API ВБ и Ozon" />
   </>;
 }
