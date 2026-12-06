@@ -402,24 +402,27 @@ function SearchTermChart({ terms, field, title }: { terms: NonNullable<SearchRep
   </section>;
 }
 
-function AdPhrasesOzon({ shop, period }: { shop: Shop; period: "current" | "previous" }) {
+function AdPhrasesOzon({ shop, period, campaignId, onSelectCampaign }: {
+  shop: Shop; period: "current" | "previous"; campaignId: string; onSelectCampaign: (campaignId: string) => void;
+}) {
   const campaigns = shop.campaigns.filter(item => item.payment === "CPC" && item.searchPlacement);
-  const [campaignId, setCampaignId] = useState("");
-  const saved = useSavedReport<Omit<SearchReport, "products">>(campaignId ? "/api/marketplace/promotion/ad-phrases?" +
-    new URLSearchParams({ storeId: String(shop.id), campaignId, period }) : "", searchNeedsRefresh);
+  const availableCampaignId = campaigns.some(campaign => campaign.id === campaignId) ? campaignId : "";
+  const saved = useSavedReport<Omit<SearchReport, "products">>(availableCampaignId ? "/api/marketplace/promotion/ad-phrases?" +
+    new URLSearchParams({ storeId: String(shop.id), campaignId: availableCampaignId, period }) : "", searchNeedsRefresh);
   const report = saved?.data;
   return <section className="section-data-action">
     <h3>Поисковые фразы рекламы Ozon</h3>
     {campaigns.length ? <><p className="card-sub">Отчёт по рекламным запросам доступен через Performance API для CPC-кампаний с размещением в верхних позициях поиска.</p>
-    <label>Кампания в поиске <select className="select" value={campaignId} onChange={event => setCampaignId(event.target.value)}>
+    <label>Кампания в поиске <select className="select" value={availableCampaignId} onChange={event => onSelectCampaign(event.target.value)}>
       <option value="">Выбрать кампанию</option>
       {campaigns.map(campaign => <option key={campaign.id} value={campaign.id}>{campaign.name}</option>)}
     </select></label></> : <p className="card-sub">Для текста рекламных запросов нужна CPC-кампания с размещением в верхних позициях поиска.</p>}
+    {campaignId && !availableCampaignId && <p className="card-sub" role="status">Выбранная кампания недоступна за этот период.</p>}
     <ReportRefreshError report={saved} />
-    {campaignId && !saved && <p role="status">Готовим данные кампании…</p>}
-    {campaignId && report?.detail && <p role="status">{report.detail}</p>}
-    {campaignId && report?.terms?.length === 0 && <p>За выбранный период площадка не вернула поисковых фраз.</p>}
-    {campaignId && report?.terms && <>
+    {availableCampaignId && !saved && <p role="status">Готовим данные кампании…</p>}
+    {report?.detail && <p role="status">{report.detail}</p>}
+    {report?.terms?.length === 0 && !report.pending && !report.detail && <p>За выбранный период площадка не вернула поисковых фраз.</p>}
+    {report?.terms && <>
       <p className="card-sub">{report.from} — {report.to}</p>
       <SearchTermChart terms={report.terms} field="clicks" title="Рекламные фразы по кликам" />
       {report.terms.length > 0 && <SortableTable label="Поисковые фразы рекламы Ozon" rows={report.terms}
@@ -869,6 +872,7 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
   const [openActions, setOpenActions] = useState<Set<string>>(() => new Set(storeId && actionId ? [storeId + ":" + actionId] : []));
   const [actionFilter, setActionFilter] = useState("all");
   const [searchSkus, setSearchSkus] = useState<Record<number, string>>({});
+  const [searchCampaigns, setSearchCampaigns] = useState<Record<number, string>>({});
   const [location, navigate] = useLocation();
   const searchParams = new URLSearchParams(useSearch());
   const period = searchParams.get("period") === "previous" ? "previous" : "current";
@@ -1012,7 +1016,8 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     </article>)}
     {view === "search" && data && shops.map(shop => <article className="card" key={shop.id}>
       <h2>{shopLabel(shop)}</h2>
-      {shop.marketplace === "ozon" && <AdPhrasesOzon shop={shop} period={period} />}
+      {shop.marketplace === "ozon" && <AdPhrasesOzon shop={shop} period={period} campaignId={searchCampaigns[shop.id] ?? ""}
+        onSelectCampaign={campaignId => setSearchCampaigns(previous => ({ ...previous, [shop.id]: campaignId }))} />}
       <ShopSearchTerms shop={shop} period={period} sku={searchSkus[shop.id] ?? ""}
         onSelectSku={sku => setSearchSkus(previous => ({ ...previous, [shop.id]: sku }))} />
       <details className="section-data-action"><summary>Статистика рекламных показов</summary>{impressions(shop)}</details>
