@@ -1,11 +1,42 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import "./wb-tools.css";
 import { workspaceRequest } from "@/lib/collaboration-api";
+import { getStoreCatalog, type StoreCatalog } from "@/lib/cogs-api";
 
 type Rule = { storeId: number | null; article: string; text: string };
 type Settings = { editable: boolean; enabledAt: string | null; rules: Rule[] };
 const endpoint = "/api/marketplace/inbox/reply-rules";
 const blank = (): Rule => ({ storeId: null, article: "", text: "" });
+
+function CatalogRuleProduct({ rule, catalog, catalogError, onSelect }: {
+  rule: Rule; catalog?: StoreCatalog; catalogError: boolean; onSelect: (sku: string) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const normalize = (value: string) => value.trim().toLocaleLowerCase("ru");
+  const scoped = catalog?.cards.filter(card => !card.archived && (!rule.storeId || card.storeId === rule.storeId)) ?? [];
+  const matches = scoped.filter(card => normalize(card.sellerSku) === normalize(rule.article));
+  const query = normalize(search);
+  const suggestions = query ? scoped.filter(card => normalize(card.sellerSku).includes(query) ||
+    normalize(card.productName || card.cardName).includes(query)).slice(0, 8) : [];
+  const ready = catalog && (rule.storeId ? catalog.shops.some(shop => shop.id === rule.storeId && !!shop.sync?.updatedAt)
+    : catalog.shops.length > 0 && catalog.shops.every(shop => !!shop.sync?.updatedAt));
+  return <>
+    <label>Найти товар в каталоге <input type="search" value={search}
+      onChange={event => setSearch(event.target.value)} placeholder="Название или артикул" /></label>
+    {catalogError && <p className="card-sub">Каталог недоступен. Можно ввести артикул вручную.</p>}
+    {!catalog && !catalogError && <p className="card-sub" role="status">Получаем каталог ВБ…</p>}
+    {suggestions.length > 0 && <ul>{suggestions.map(card => <li key={card.storeId + ':' + card.sellerSku}>
+      <button type="button" className="btn btn-outline" onClick={() => { onSelect(card.sellerSku); setSearch(""); }}>
+        {card.productName || card.cardName} · {card.sellerSku} · {catalog?.shops.find(shop => shop.id === card.storeId)?.name}
+      </button>
+    </li>)}</ul>}
+    {query && catalog && !suggestions.length && <p className="card-sub" role="status">В доступном каталоге совпадений нет.</p>}
+    {rule.article.trim() && <p className="card-sub" role="status">{matches.length
+      ? "Артикул найден в каталоге · " + matches.map(card => catalog?.shops.find(shop => shop.id === card.storeId)?.name).join(", ")
+      : ready ? "Артикул не найден в выбранном каталоге. Проверьте его перед сохранением."
+        : "Пока не можем сверить артикул с каталогом."}</p>}
+  </>;
+}
 
 export default function WbReviewReplies({ stores }: { stores: { id: number; storeName: string }[] }) {
   const [settings, setSettings] = useState<Settings>();
@@ -14,6 +45,8 @@ export default function WbReviewReplies({ stores }: { stores: { id: number; stor
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [catalog, setCatalog] = useState<StoreCatalog>();
+  const [catalogError, setCatalogError] = useState(false);
   const form = useRef<HTMLFormElement>(null);
   function assign(data: Settings) {
     setSettings(data); setRules(data.rules); setEnabled(Boolean(data.enabledAt));
@@ -24,6 +57,14 @@ export default function WbReviewReplies({ stores }: { stores: { id: number; stor
       .catch(reason => { if (!controller.signal.aborted) setError(reason.message); });
     return () => controller.abort();
   }, []);
+  useEffect(() => {
+    if (!settings?.editable) return;
+    const controller = new AbortController();
+    void getStoreCatalog(controller.signal, false, false, true, "wildberries").then(data => {
+      if (!controller.signal.aborted) setCatalog(data);
+    }).catch(() => { if (!controller.signal.aborted) setCatalogError(true); });
+    return () => controller.abort();
+  }, [settings?.editable]);
   const update = (index: number, patch: Partial<Rule>) =>
     setRules(current => current.map((rule, position) => position === index ? { ...rule, ...patch } : rule));
   function addRule() {
@@ -74,6 +115,8 @@ export default function WbReviewReplies({ stores }: { stores: { id: number; stor
           <label>Артикул продавца <input value={rule.article} maxLength={160} placeholder="Пустое поле — для всех товаров"
             onChange={event => update(index, { article: event.target.value })} /></label>
         </div>
+        <CatalogRuleProduct key={rule.storeId ?? 'all'} rule={rule} catalog={catalog} catalogError={catalogError}
+          onSelect={article => update(index, { article })} />
         <label>Текст ответа <textarea name={"reply-" + index} rows={4} required maxLength={4000} value={rule.text}
           onChange={event => update(index, { text: event.target.value })} /></label>
         <div className="wb-review-tools">
@@ -83,6 +126,9 @@ export default function WbReviewReplies({ stores }: { stores: { id: number; stor
         {rule.text.trim() && <div className="wb-review-preview">
           <p className="card-sub">Предпросмотр {rule.article ? "ответа для товара " + rule.article : rule.storeId ? "ответа для магазина" : "общего ответа"}</p>
           <p>{rule.text.replaceAll("{имя}", "Алексей")}</p>
+          <p className="card-sub">{rule.article ? "Сработает при совпадении товара и выбранного магазина."
+            : rule.storeId ? "Сработает в выбранном магазине, если для товара нет своего шаблона."
+              : "Сработает, если у товара и магазина нет своего шаблона."}</p>
           {rule.text.includes("{имя}") && <p className="card-sub">При скрытом имени: {rule.text.replaceAll("{имя}", "Дорогой клиент")}</p>}
         </div>}
         <button className="btn btn-outline wb-review-remove" type="button"

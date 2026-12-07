@@ -405,8 +405,10 @@ function InboxList({ tab, store, storageKey }: { tab: Tab; store: string; storag
 }
 
 const ozonEntries = {
-  reviews: { title: 'Отзывы Ozon', label: 'Открыть отзывы в Ozon Seller', href: 'https://seller.ozon.ru/app/reviews' },
-  questions: { title: 'Вопросы Ozon', label: 'Открыть вопросы в Ozon Seller', href: 'https://seller.ozon.ru/app/reviews/questions' },
+  reviews: { title: 'Отзывы Ozon', label: 'Открыть отзывы в Ozon Seller', href: 'https://seller.ozon.ru/app/reviews',
+    read: 'Читать отзывы и отвечать на них можно в Ozon Seller. Ozon открывает API для работы с отзывами с Premium Pro или «Управлением отзывами».' },
+  questions: { title: 'Вопросы Ozon', label: 'Открыть вопросы в Ozon Seller', href: 'https://seller.ozon.ru/app/reviews/questions',
+    read: 'Читать вопросы и отвечать на них можно в Ozon Seller. Для API вопросов Ozon указывает подписку Premium Plus.' },
 } as const;
 
 function OzonSellerLink({ href, label }: { href: string; label: string }) {
@@ -427,7 +429,7 @@ function OzonCounterAccess({ shops, feature }: { shops?: OzonInboxShop[]; featur
   if (!shops.length) return <p className="card-sub">Для выбранных магазинов проверка Ozon недоступна.</p>;
   const states: Record<string, string> = {
     available: 'API подтвердил доступ к счётчику', stale: 'Счётчик по последней проверке',
-    waiting: 'Ожидаем проверку через API', subscription: 'Ozon требует подписку для этого метода',
+    waiting: 'Ожидаем проверку счётчика через API', subscription: 'Ozon требует подписку для этой проверки',
     denied: 'Ozon отклонил доступ. Проверьте права ключа и подписку',
     key: 'Ozon не принял ключ. Проверьте подключение', error: 'Не удалось подтвердить доступ',
   };
@@ -437,7 +439,8 @@ function OzonCounterAccess({ shops, feature }: { shops?: OzonInboxShop[]; featur
       {typeof result.count === 'number' && <> · всего {result.count}</>}
       {typeof result.newCount === 'number' && <> · новых {result.newCount}</>}
       {typeof result.unprocessedCount === 'number' && <> · необработанных {result.unprocessedCount}</>}
-      {result.checkedAt && <> · {date(result.checkedAt)} МСК</>}
+      {result.checkedAt && <> · проверено {date(result.checkedAt)} МСК</>}
+      {result.state === 'stale' && result.waiting && <> · обновление в очереди</>}
       {result.detail && <p className="card-sub">{result.detail}</p>}
     </li>;
   })}</ul>;
@@ -477,7 +480,7 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
             : tab ? url(tab, id) : '/inbox?' + new URLSearchParams({ store: id }));
         }}>
           <option value="">{ozon ? 'Все магазины Ozon' : 'Все магазины ВБ'}</option>
-          {store && !available.some(shop => String(shop.id) === store) && <option value={store}>Выбранный магазин ВБ</option>}
+          {store && !available.some(shop => String(shop.id) === store) && <option value={store}>Выбранный магазин {ozon ? 'Ozon' : 'ВБ'}</option>}
           {available.map(shop => <option key={shop.id} value={String(shop.id)}>{shop.storeName}</option>)}
         </select>
       </label>}
@@ -487,6 +490,7 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
       <h2>Доступ к счётчику по магазинам</h2>
       <ReportRefreshError report={ozonReport} />
       {(!ozonReport?.error || ozonShops) && <OzonCounterAccess shops={ozonShops} feature={ozon} />}
+      <p>{ozonEntries[ozon].read}</p>
       <OzonSellerLink {...ozonEntries[ozon]} />
     </section> : tab ? workspace
       ? <InboxList key={[storageKey, store, search.toString()].join(':')} tab={tab} store={store} storageKey={storageKey + ':' + store} />
@@ -499,6 +503,7 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
         {(Object.keys(ozonEntries) as OzonTab[]).map(key => <article className="card" key={key}>
           <h3>{ozonEntries[key].title}</h3>
           {(!ozonReport?.error || ozonShops) && <OzonCounterAccess shops={ozonShops} feature={key} />}
+          <p>{ozonEntries[key].read}</p>
           <Link className="btn btn-card-action" href={'/inbox/ozon-' + key}>Подробнее →</Link>
           <OzonSellerLink {...ozonEntries[key]} />
         </article>)}

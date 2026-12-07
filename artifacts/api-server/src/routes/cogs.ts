@@ -793,7 +793,7 @@ router.get("/cogs/store-catalog", async (req, res): Promise<void> => {
   const canSeeFinance = roles.includes(req.companyRole ?? "") || Boolean(req.companyPermissions?.canSeeFinance);
   const connections = Array.isArray(allowed) && !allowed.length ? [] : await db.select().from(marketplaceConnectionsTable).where(and(
     eq(marketplaceConnectionsTable.companyId, company),
-    inArray(marketplaceConnectionsTable.marketplace, ["ozon", "wildberries"]),
+    inArray(marketplaceConnectionsTable.marketplace, req.query.marketplace === "wildberries" ? ["wildberries"] : ["ozon", "wildberries"]),
     ...(Array.isArray(allowed) ? [inArray(marketplaceConnectionsTable.id, allowed.map(Number))] : []),
   ));
   const shops = await Promise.all(connections.map(async connection => {

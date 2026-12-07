@@ -953,7 +953,8 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
       await pool.query('DELETE FROM marketplace_sync_jobs WHERE id=$1 AND lease_token=$2', [job.id, token]);
       return true;
     }
-    connection = { id: raw.id, ownerId: raw.owner_id, companyId: raw.company_id, marketplace: raw.marketplace, storeName: raw.store_name, credentialsCiphertext: raw.credentials_ciphertext } as MarketplaceConnection;
+    connection = { id: raw.id, ownerId: raw.owner_id, companyId: raw.company_id, marketplace: raw.marketplace,
+      storeName: raw.store_name, credentialsCiphertext: raw.credentials_ciphertext, sellerRevision: raw.seller_revision } as MarketplaceConnection;
     if (job.kind === 'snapshot' && connection.marketplace === 'wildberries' && job.updated_at) {
       const saved = new Map<string, DayFunnel>();
       for (const source of [job.result, job.partial_result]) {

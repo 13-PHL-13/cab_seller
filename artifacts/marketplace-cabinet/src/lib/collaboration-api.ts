@@ -25,5 +25,21 @@ export async function workspaceRequest<T>(path:string,init?:RequestInit):Promise
 }
 export const taskStatuses:Record<TaskStatus,string>={open:'Назначено',in_progress:'В работе',review:'На проверке',revision:'На доработке',completed:'Выполнено',archived:'Выполнено'};
 export const finished=(t:Task)=>t.status==='completed'||t.status==='archived';
-export function deadline(t:Task){return t.dueDate?`${t.dueDate.split('-').reverse().join('.')}${t.dueTime?', '+t.dueTime:''}`:'Не указан';}
-export function overdue(t:Task){return !finished(t)&&!!t.dueDate&&new Date(`${t.dueDate}T${t.dueTime||'23:59:59'}+05:00`)<new Date();}
+function taskDeadline(t: Pick<Task, 'dueDate' | 'dueTime'>) {
+  return t.dueDate ? new Date(`${t.dueDate}T${t.dueTime || '23:59:59'}+05:00`) : null;
+}
+
+export function deadline(t: Task) {
+  const instant = taskDeadline(t);
+  if (!instant || !Number.isFinite(instant.valueOf())) return 'Не указан';
+  const moscowTime = instant.toLocaleString('ru-RU', {
+    timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+  const date = t.dueDate?.split('-').reverse().join('.');
+  return `${date}, ${t.dueTime ?? 'до конца дня'} по Екатеринбургу (${moscowTime} МСК)`;
+}
+
+export function overdue(t: Task) {
+  const instant = taskDeadline(t);
+  return !finished(t) && Boolean(instant && instant < new Date());
+}
