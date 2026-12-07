@@ -62,7 +62,10 @@ const FIELDS = [
 
 const rubles = (value: number) => Math.round(value * 100) / 100;
 
-export type LedgerOperation = { id: string | null; label: string; amount: number | null; posting?: string; payoutDate?: string };
+export type LedgerOperation = {
+  id: string | null; label: string; amount: number | null; posting?: string; payoutDate?: string;
+  category?: string; code?: string; details?: Array<{ label: string; code?: string; amount: number | null }>;
+};
 
 export type WbFinanceDay = {
   date: string;

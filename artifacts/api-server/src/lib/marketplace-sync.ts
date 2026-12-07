@@ -4,6 +4,7 @@ import { decryptCredentials } from './marketplace-credentials';
 import { applyOzonPostings, projectOzonPeriod,type MarketplaceSnapshot } from './marketplace-data';
 import type { OzonBuyouts } from './ozon-buyouts';
 import { describeOzonConnectivity } from './ozon-transport-diagnostics';
+import { ozonFinanceDashboardVersion } from './marketplace-finance-ozon';
 import {metricAccessReason,safeSellerInfo,type OzonSubscription} from './ozon-subscription';
 import { completedFinanceWindows, dashboardWindow, moscowDate } from './dashboard-layout';
 import { SyncDeferred, SyncRejected, syncContext, syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, providerTransportFailure, deferredRetryAt, savedSyncProblem, type SyncContext } from './sync-context';
@@ -654,7 +655,7 @@ export async function sharedDataset<T>(connection: MarketplaceConnection, kind: 
   // Validate the derived shape as well as params so those old results cannot
   // stay 'ready' until the next 12-hour finance refresh.
   const shape=result as Record<string,unknown>;
-  const outdated=connection.marketplace==='ozon'&&kind==='finance'&&shape.dashboardVersion!==10
+  const outdated=connection.marketplace==='ozon'&&kind==='finance'&&shape.dashboardVersion!==ozonFinanceDashboardVersion
     || connection.marketplace==='wildberries'&&kind==='finance'&&shape.dashboardVersion!==3
     || kind==='promotion'&&shape.campaignReportVersion!==3
     ||connection.marketplace==='wildberries'&&kind==='snapshot'&&shape.funnel&&!shape.wbDailyFunnel;

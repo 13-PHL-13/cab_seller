@@ -11,7 +11,8 @@ export type FinanceDay = {
   referenceCost?: boolean;
   articles: Article[]; missingCost: { sku: string; date: string; quantity: number }[];
   unclassified?: FinanceLine[];
-  operations?: { id: string | null; label: string; amount: number | null; posting?: string; payoutDate?: string }[];
+  operations?: { id: string | null; label: string; amount: number | null; posting?: string; payoutDate?: string;
+    category?: string; code?: string; details?: Array<{ label: string; code?: string; amount: number | null }> }[];
   operationsTotal?: number;
   snapshot?: { id: string; from: string; to: string };
 };

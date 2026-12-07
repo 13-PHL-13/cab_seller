@@ -166,6 +166,27 @@ test('product accruals retain returns and leave a multi-item Ozon charge unassig
   assert.deepEqual(ozon?.[0]?.unitAccruals.map(row => [row.id, row.externalProductId, row.revenue]), [['one', '42', 210]]);
 });
 
+test("Ozon breaks down nested fees without adding ledger rows or changing totals", () => {
+  const date = "2026-11-30";
+  const money = (amount: number) => ({ amount: String(amount), currency: "RUB" });
+  const fee = (type_id: number, value: number) => ({ type_id, accrued: money(value) });
+  const types = new Map([[7, { name: "Warehouse", description: "Хранение на складе" }]]);
+  const rows = [
+    { accrual_id: "single", date, accrued_category: "NON_ITEM", total_amount: money(-50.01), non_item_fee: fee(7, -50.01) },
+    { accrual_id: "compound", date, accrued_category: "ITEM", total_amount: money(-9.99),
+      item_fees: { fees: [{ fees: [fee(7, -11), fee(89, 1.01)] }] } },
+  ];
+  const operations = ozonDailyDashboard(rows, date, date, types)?.[0]?.operations;
+  assert.deepEqual(operations?.map(({ label, category, code, amount }) => [label, category, code, amount]), [
+    ["Хранение на складе", "NON_ITEM", "7", -50.01],
+    ["Услуга по товару", "ITEM", undefined, -9.99],
+  ]);
+  assert.deepEqual(operations?.[1]?.details, [
+    { label: "Хранение на складе", code: "7", amount: -11 },
+    { label: "Тип начисления № 89", code: "89", amount: 1.01 },
+  ]);
+});
+
 test("Ozon separates promotion and FBO, reconciles delivery services and retains ordinary charges", () => {
   const labels = ["Логистика", "Обратная логистика", "Доставка до места выдачи силами Ozon",
     "Продвижение и реклама", "Размещение товаров на складах Ozon", "Эквайринг",

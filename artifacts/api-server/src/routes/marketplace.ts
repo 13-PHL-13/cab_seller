@@ -3005,7 +3005,8 @@ router.get('/marketplace/finance/operations', requireCompanySection('finance'), 
     res.status(404).json({ error: 'Операции за этот день пока не сохранены.' }); return;
   }
   const total = day.operationsTotal ?? day.operations.length;
-  const matched = day.operations.filter(line => !query || [line.id, line.label, line.posting]
+  const matched = day.operations.filter(line => !query || [line.id, line.label, line.posting, line.code, line.category,
+    ...line.details?.flatMap(item => [item.label, item.code]) ?? []]
     .some(value => value?.toLocaleLowerCase('ru-RU').includes(query)));
   const pageSize = 50;
   const confirmed = total === day.operations.length && day.operations.every(line => line.amount != null);
