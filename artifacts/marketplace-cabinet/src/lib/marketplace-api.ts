@@ -11,7 +11,7 @@ export interface MarketplaceConnection {
   lastSyncAt: string | null;
   statusMessage: string | null;
 }
-export interface MarketplaceStore { id: number; marketplace: MarketplaceId; storeName: string; lastSyncAt: string | null; performanceConnected?: boolean }
+export interface MarketplaceStore { id: number; marketplace: MarketplaceId; storeName: string; lastSyncAt: string | null; performanceConnected?: boolean; pausedAt?: string | null }
 
 export interface AiAssistantConfig {
   configured: boolean;
@@ -136,6 +136,11 @@ export function getMarketplaceConnections(): Promise<MarketplaceConnection[]> {
 
 export function getMarketplaceStores(): Promise<{ stores: MarketplaceStore[] }> {
   return apiRequest("/api/marketplace/stores");
+}
+
+export function setMarketplaceStorePaused(storeId: number, paused: boolean) {
+  return apiRequest<{ pausedAt: string | null }>(`/api/marketplace/stores/${storeId}/pause`,
+    { method: "PUT", body: JSON.stringify({ paused }) });
 }
 
 export function deleteMarketplaceStore(id: number): Promise<void> {

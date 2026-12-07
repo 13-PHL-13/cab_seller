@@ -31,7 +31,7 @@ export interface OzonCredentialsInput {
   clientId: string;
   /** @minLength 1 */
   apiKey: string;
-  performance: OzonCredentialsInputPerformance;
+  performance?: OzonCredentialsInputPerformance;
 }
 
 export interface PerformanceCredentialsInput {

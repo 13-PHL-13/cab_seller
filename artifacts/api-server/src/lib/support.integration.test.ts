@@ -89,6 +89,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
         role text NOT NULL, content text NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE marketplace_connections (id serial PRIMARY KEY, company_id uuid NOT NULL, owner_id text NOT NULL DEFAULT 'fixture',
         marketplace text NOT NULL, store_name text NOT NULL, credentials_ciphertext text NOT NULL DEFAULT '',
+        seller_revision text, paused_at timestamptz,
         last_sync_at timestamptz, analytics_retry_at timestamptz, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());
       CREATE TABLE marketplace_sync_jobs (connection_id integer, kind text, state text, last_error text, next_attempt_at timestamptz,
         result text, updated_at timestamptz, completed_at timestamptz, params jsonb, last_problem text, result_count integer);

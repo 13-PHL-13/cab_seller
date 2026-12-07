@@ -1076,6 +1076,15 @@ function SalesChangeReport({ filters }: { filters: Filters }) {
 }
 
 export default function SalesDetails({ period = "current", detail, ...filters }: Filters & { period?: string; detail?: SalesReport }) {
+  const [deliveryStores, setDeliveryStores] = useState<MarketplaceStore[]>();
+  useEffect(() => {
+    if (detail !== "delivery") return;
+    let active = true;
+    void getMarketplaceStores().then(result => { if (active) setDeliveryStores(result.stores); })
+      .catch(() => { if (active) setDeliveryStores([]); });
+    return () => { active = false; };
+  }, [detail]);
+  const deliveryPlatform = filters.store ? deliveryStores?.find(shop => String(shop.id) === filters.store)?.marketplace : filters.platform;
   const { value, error } = useOrders(filters);
   const { value: previous } = useOrders(previousOrderRange(filters), Boolean(value));
   const chartPeriod = orderChartPeriod(filters, value, previous);
@@ -1142,8 +1151,14 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
       {!detail && <Link className="btn btn-card-action" href={reportLink("geography")}>Открыть географию продаж →</Link>}
     </section>}
     {(!detail || detail === "delivery") && <section className="card" id="sales-delivery">{!detail && <h2>{salesReports.delivery}</h2>}
-      {!detail ? <p className="card-sub">Доставка покупателям и самовывоз по данным магазинов</p> : filters.platform === "ozon" ? <p className="card-sub">Забор отправлений курьером Ozon доступен в разделе «Склады и фулфилмент».</p>
-        : <SellerDeliveryReports store={filters.store} />}
+      {!detail ? <p className="card-sub">Доставка покупателям и самовывоз по данным магазинов</p> : <>
+        {filters.store && !deliveryStores && <p role="status">Определяем площадку магазина…</p>}
+        {filters.store && deliveryStores && !deliveryPlatform && <p>Выбранный магазин недоступен.</p>}
+        {deliveryPlatform && deliveryPlatform !== "wildberries" && <Link className="btn btn-card-action" href={'/inventory?' + new URLSearchParams({
+          section: 'warehouses', store: filters.store, report: 'ozon-pickup-history',
+        })}>Открыть забор и историю выездов курьера Ozon →</Link>}
+        {deliveryPlatform && deliveryPlatform !== "ozon" && <SellerDeliveryReports store={filters.store} />}
+      </>}
       {!detail && <Link className="btn btn-card-action" href={reportLink("delivery")}>Открыть отчёт о доставке →</Link>}
     </section>}
     {!detail && <SeasonExperiment key={filters.platform + ":" + filters.store} filters={filters} />}

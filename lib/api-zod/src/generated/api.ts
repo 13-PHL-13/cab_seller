@@ -86,7 +86,7 @@ export const ConnectOzonBody = zod.object({
   "performance": zod.object({
   "clientId": zod.string().min(1).max(connectOzonBodyPerformanceClientIdMax),
   "clientSecret": zod.string().min(1).max(connectOzonBodyPerformanceClientSecretMax)
-})
+}).optional()
 })
 
 export const ConnectOzonResponse = zod.object({

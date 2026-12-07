@@ -601,7 +601,7 @@ function FboReplenishment({ store, region, article }: { store: string; region?: 
 
 function ExpandReport({ source, store }: { source: string; store: string }) {
   const query = new URLSearchParams(useSearch());
-  const [open, setOpen] = useState(source === 'supplies' && query.has('returnSupply'));
+  const [open, setOpen] = useState(source === 'supplies' && query.has('returnSupply') || query.get('report') === source);
   return <details className="section-data-action" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>{reports[source]!.title}</summary>
     {open && <InventoryReport key={store} source={source} store={store} />}
@@ -610,6 +610,7 @@ function ExpandReport({ source, store }: { source: string; store: string }) {
 
 export function SellerDeliveryReports({ store }: { store: string }) {
   return <>
+    <p className="card-sub">ВБ · новые задания на сборку. В каждом списке указано время последней загрузки по Москве.</p>
     <ExpandReport source="wb-pickup" store={store} />
     <ExpandReport source="wb-dbs" store={store} />
     <ExpandReport source="wb-dbw" store={store} />

@@ -31,6 +31,12 @@ type Handler = (connection: MarketplaceConnection, params: Params) => Promise<un
 type Handlers = Record<'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription', Handler> & Partial<Record<DatasetKind, Handler>>;
 export type SyncStatus = { state: string; updatedAt: string | null; nextAttemptAt: string; stale: boolean; issue?: string };
 const revisionOf = (ciphertext: string) => createHash('sha256').update(ciphertext).digest('hex');
+const performanceDatasets: DatasetKind[] = ['promotion', 'campaign-details', 'ozon-ad-phrases'];
+type SyncConnection = Pick<MarketplaceConnection, 'credentialsCiphertext' | 'sellerRevision'>;
+export const sellerDatasetRevision = (connection: SyncConnection) => connection.sellerRevision ?? revisionOf(connection.credentialsCiphertext);
+const datasetRevision = (connection: SyncConnection, kind: DatasetKind) => performanceDatasets.includes(kind)
+  ? revisionOf(connection.credentialsCiphertext) : sellerDatasetRevision(connection);
+const pausedMessage = 'Загрузка магазина на паузе. Доступны сохранённые отчёты.';
 const datasetTtl = (kind: DatasetKind, params: Params = {}) => {
   if (kind === 'product-publication') return params.taskId ? 5 * 60_000 : 2 * 3600_000;
   if (['finance-balance', 'wb-finance-documents', 'placement', 'buyer-price', 'documents', 'quality', 'ozon-ad-phrases'].includes(kind) ||
@@ -107,21 +113,22 @@ async function getWbDays(connection: MarketplaceConnection, dates: string[]) {
   return { days: rows, weekPending };
 }
 
-export async function datasetStatuses(connections: Pick<MarketplaceConnection, 'id' | 'credentialsCiphertext'>[]) {
+export async function datasetStatuses(connections: Pick<MarketplaceConnection, 'id' | 'credentialsCiphertext' | 'sellerRevision' | 'pausedAt'>[]) {
   if (!connections.length) return [];
-  const revisions = JSON.stringify(connections.map(({ id, credentialsCiphertext }) => ({ id, revision: revisionOf(credentialsCiphertext) })));
-  const {rows}=await pool.query(`SELECT connection_id AS "storeId",kind,params,state,
+  const revisions = JSON.stringify(connections.map(connection => ({ id: connection.id, revision: revisionOf(connection.credentialsCiphertext),
+    seller_revision: sellerDatasetRevision(connection), paused: Boolean(connection.pausedAt) })));
+  const {rows}=await pool.query(`SELECT connection_id AS "storeId",kind,params,CASE WHEN active.paused THEN 'paused' ELSE state END AS state,
     updated_at AS "sourceUpdatedAt",completed_at AS "completedAt",next_attempt_at AS "nextAttemptAt",last_error AS error,
     accessed_at AS "lastRequestedAt",
     CASE WHEN last_error IS NOT NULL THEN last_problem END AS problem,
-    marketplace_sync_jobs.revision = active.revision AS "currentConfiguration",
+    marketplace_sync_jobs.revision = CASE WHEN kind=ANY($2::text[]) THEN active.revision ELSE active.seller_revision END AS "currentConfiguration",
     result IS NOT NULL AS "hasSavedResult",partial_result IS NOT NULL AS "hasPartialProgress",result_count AS "resultCount"
-    FROM marketplace_sync_jobs JOIN jsonb_to_recordset($1::jsonb) AS active(id integer,revision text)
+    FROM marketplace_sync_jobs JOIN jsonb_to_recordset($1::jsonb) AS active(id integer,revision text,seller_revision text,paused boolean)
       ON active.id=connection_id
     WHERE accessed_at>now()-interval '1 day'
       AND (kind <> 'wb-order-feed' OR params->>'sourceVersion'='2')
       AND (COALESCE(params->>'inventorySource','') <> 'ozon-campaign-stock' OR params->>'sourceVersion'='2')
-    ORDER BY connection_id,kind,next_attempt_at`,[revisions]);
+    ORDER BY connection_id,kind,next_attempt_at`,[revisions,performanceDatasets]);
   return rows;
 }
 
@@ -151,7 +158,7 @@ async function overlappingSavedDatasets<T>(connection: MarketplaceConnection, ki
       AND (result IS NOT NULL OR partial_result IS NOT NULL)
     ORDER BY CASE WHEN $3='orders' AND params->>'calendar'='moscow' THEN 0 ELSE 1 END,
       updated_at DESC NULLS LAST,generation DESC LIMIT $6
-  `, [connection.id, revisionOf(connection.credentialsCiphertext), kind, from, to, limit]);
+  `, [connection.id, datasetRevision(connection, kind), kind, from, to, limit]);
   return rows.flatMap(row => (kind === 'orders' ? [row.partial_result, row.result] : [row.result, row.partial_result]).flatMap(stored => stored ? [{
     data: unpackSyncResult<T>(stored), updatedAt: row.updated_at?.toISOString() ?? null, params: row.params,
   }] : []));
@@ -556,6 +563,8 @@ async function sharedWildberriesSnapshot(connection: MarketplaceConnection, from
 
 export async function ensureMarketplaceSyncSchema(): Promise<void> {
   await pool.query(`
+    ALTER TABLE marketplace_connections ADD COLUMN IF NOT EXISTS seller_revision text;
+    ALTER TABLE marketplace_connections ADD COLUMN IF NOT EXISTS paused_at timestamptz;
     CREATE TABLE IF NOT EXISTS marketplace_sync_jobs (
       id text PRIMARY KEY, connection_id integer NOT NULL REFERENCES marketplace_connections(id) ON DELETE CASCADE,
       revision text NOT NULL, kind text NOT NULL, params jsonb NOT NULL,
@@ -653,17 +662,18 @@ async function repairLegacyWbFinanceCooldown() {
 // Callers MUST select the connection through their existing company/store ACL first.
 // Neither user roles nor mutable lastSyncAt are part of a provider dataset identity.
 export async function sharedDataset<T>(connection: MarketplaceConnection, kind: DatasetKind, params: Params): Promise<T & { sync: SyncStatus }> {
-  const revision = revisionOf(connection.credentialsCiphertext);
+  const revision = datasetRevision(connection, kind);
   const id = jobId(connection, revision, kind, params);
   const ttl = datasetTtl(kind, params);
   const { rows } = await pool.query(`
     INSERT INTO marketplace_sync_jobs(id,connection_id,revision,kind,params) VALUES($1,$2,$3,$4,$5)
     ON CONFLICT(id) DO UPDATE SET accessed_at=now(),
-      state=CASE WHEN marketplace_sync_jobs.state='ready' AND marketplace_sync_jobs.next_attempt_at<=now() THEN 'queued' ELSE marketplace_sync_jobs.state END,
-      generation=CASE WHEN marketplace_sync_jobs.state='ready' AND marketplace_sync_jobs.next_attempt_at<=now() THEN now() ELSE marketplace_sync_jobs.generation END
-    RETURNING state,result,partial_result,updated_at,next_attempt_at,last_error`, [id, connection.id, revision, kind, connection.marketplace==='ozon' && kind==='snapshot'?{...params,sourceVersion:3}:params]);
+      state=CASE WHEN NOT $6::boolean AND marketplace_sync_jobs.state='ready' AND marketplace_sync_jobs.next_attempt_at<=now() THEN 'queued' ELSE marketplace_sync_jobs.state END,
+      generation=CASE WHEN NOT $6::boolean AND marketplace_sync_jobs.state='ready' AND marketplace_sync_jobs.next_attempt_at<=now() THEN now() ELSE marketplace_sync_jobs.generation END
+    RETURNING state,result,partial_result,updated_at,next_attempt_at,last_error`, [id, connection.id, revision, kind, connection.marketplace==='ozon' && kind==='snapshot'?{...params,sourceVersion:3}:params, Boolean(connection.pausedAt)]);
   const row = rows[0];
   const value = row.result ?? row.partial_result;
+  if (connection.pausedAt && !value) throw new Error(pausedMessage);
   if (!value) {
     if(connection.marketplace==='wildberries'&&kind==='snapshot'&&row.state==='blocked'&&row.last_error==='ВБ: в воронке отсутствуют обязательные показатели.'){
       await pool.query("UPDATE marketplace_sync_jobs SET state='queued',next_attempt_at=now() WHERE id=$1 AND state='blocked'",[id]);
@@ -688,15 +698,15 @@ export async function sharedDataset<T>(connection: MarketplaceConnection, kind: 
     || connection.marketplace==='wildberries'&&kind==='finance'&&shape.dashboardVersion!==3
     || kind==='promotion'&&shape.campaignReportVersion!==3
     ||connection.marketplace==='wildberries'&&kind==='snapshot'&&shape.funnel&&!shape.wbDailyFunnel;
-  if(outdated&&row.state==='ready'){
+  if(outdated&&row.state==='ready'&&!connection.pausedAt){
     await pool.query("UPDATE marketplace_sync_jobs SET state='queued',next_attempt_at=now() WHERE id=$1 AND state='ready'",[id]);
     row.state='queued';row.next_attempt_at=new Date();
   }
   return Object.assign(result as object, { sync: {
-    state: row.state, updatedAt: row.updated_at?.toISOString() ?? null,
+    state: connection.pausedAt ? 'paused' : row.state, updatedAt: row.updated_at?.toISOString() ?? null,
     nextAttemptAt: new Date(row.next_attempt_at).toISOString(),
-    issue: row.last_error?.split('Данные загружаются в фоне.')[0].trim() || undefined,
-    stale: row.state !== 'ready' || !row.updated_at || Date.now() - row.updated_at.getTime() > ttl,
+    issue: connection.pausedAt ? pausedMessage : row.last_error?.split('Данные загружаются в фоне.')[0].trim() || undefined,
+    stale: Boolean(connection.pausedAt) || row.state !== 'ready' || !row.updated_at || Date.now() - row.updated_at.getTime() > ttl,
   } }) as T & { sync: SyncStatus };
 }
 
@@ -730,6 +740,8 @@ async function reserveBudget(id: string, interval: number, dailyLimit?:number): 
 }
 
 export async function reserveMarketplaceRequest(connection: MarketplaceConnection, url: string) {
+  const { rows: [availability] } = await pool.query<{ paused_at: Date | null }>("SELECT paused_at FROM marketplace_connections WHERE id=$1", [connection.id]);
+  if (availability?.paused_at) throw new SyncDeferred(Date.now() + 60_000, 'budget', pausedMessage);
   const { group, interval } = syncPolicy(url);
   const id = hash(`${budgetScope(connection)}:${group}`);
   await reserveBudget(id, interval);
@@ -746,14 +758,14 @@ export async function queueSellerStockRefresh(connection: MarketplaceConnection)
     SET state='queued',next_attempt_at=now(),generation=now(),last_error=NULL
     WHERE connection_id=$1 AND revision=$2 AND kind='inventory' AND params->>'inventorySource'='seller-stock'
       AND state IN ('ready','queued','waiting')
-  `, [connection.id, revisionOf(connection.credentialsCiphertext)]);
+  `, [connection.id, sellerDatasetRevision(connection)]);
 }
 
 export async function queueSellerActionsRefresh(connection: MarketplaceConnection) {
   await pool.query(`
     UPDATE marketplace_sync_jobs SET state='queued',next_attempt_at=now(),generation=now(),last_error=NULL
     WHERE connection_id=$1 AND revision=$2 AND kind='ozon-seller-actions' AND state IN ('ready','queued','waiting')
-  `, [connection.id, revisionOf(connection.credentialsCiphertext)]);
+  `, [connection.id, sellerDatasetRevision(connection)]);
 }
 
 export async function queueCampaignRefresh(connection: MarketplaceConnection) {
@@ -778,7 +790,7 @@ export async function queueActionProductsRefresh(connection: MarketplaceConnecti
     SET state='queued',next_attempt_at=now(),generation=now(),last_error=NULL
     WHERE connection_id=$1 AND revision=$2 AND kind='action-products' AND params->>'actionId'=$3
       AND state IN ('ready','queued','waiting')
-  `, [connection.id, revisionOf(connection.credentialsCiphertext), String(actionId)]);
+  `, [connection.id, sellerDatasetRevision(connection), String(actionId)]);
 }
 
 async function pageFetch(job: Job, connection: MarketplaceConnection, url: string, init: RequestInit): Promise<Response> {
@@ -815,6 +827,8 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
       headers: { ...responseHeaders, 'x-navigator-fetched-at': cached.rows[0].fetched_at.toISOString() },
     });
   }
+  const { rows: [availability] } = await pool.query<{ paused_at: Date | null }>("SELECT paused_at FROM marketplace_connections WHERE id=$1", [connection.id]);
+  if (availability?.paused_at) throw new SyncDeferred(Date.now() + 60_000, 'budget', pausedMessage);
   const scope = budgetScope(connection);
   const budget = hash(`${scope}:${policy.group}`);
   try {await reserveBudget(budget, policy.interval,policy.group==='ozon:analytics'?50:undefined);}
@@ -905,6 +919,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
   const token = randomUUID();
   const { rows } = await pool.query(`UPDATE marketplace_sync_jobs SET state='running',lease_until=now()+interval '2 minutes',lease_token=$1
     WHERE id=(SELECT id FROM marketplace_sync_jobs WHERE kind=ANY($2::text[]) AND
+      EXISTS (SELECT 1 FROM marketplace_connections c WHERE c.id=marketplace_sync_jobs.connection_id AND c.paused_at IS NULL) AND
       ((state IN ('queued','waiting') AND next_attempt_at<=now()) OR (state='running' AND lease_until<now()))
       ORDER BY (state='running') DESC,
         CASE WHEN kind='orders' AND params->>'sourceVersion'='4' THEN 0
@@ -930,7 +945,11 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
   try {
     const result = await pool.query('SELECT * FROM marketplace_connections WHERE id=$1', [job.connection_id]);
     const raw = result.rows[0];
-    if (!raw || revisionOf(raw.credentials_ciphertext) !== job.revision) {
+    if (raw?.paused_at) {
+      await pool.query("UPDATE marketplace_sync_jobs SET state='queued',lease_until=NULL,lease_token=NULL WHERE id=$1 AND lease_token=$2", [job.id, token]);
+      return true;
+    }
+    if (!raw || datasetRevision({ credentialsCiphertext: raw.credentials_ciphertext, sellerRevision: raw.seller_revision }, job.kind) !== job.revision) {
       await pool.query('DELETE FROM marketplace_sync_jobs WHERE id=$1 AND lease_token=$2', [job.id, token]);
       return true;
     }
@@ -951,7 +970,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
     const handler = handlers[job.kind];
     if (!handler) throw new Error('Нет обработчика для этого набора данных.');
     if (job.kind === 'inventory' && job.partial_result &&
-      ['ozon-pvz-returns', 'wb-pvz-returns', 'platform-stock', 'seller-stock'].includes(job.params.inventorySource ?? '')) {
+      ['ozon-pvz-returns', 'wb-pvz-returns', 'platform-stock', 'seller-stock', 'ozon-pickup-history'].includes(job.params.inventorySource ?? '')) {
       context.inventoryProgress = unpackSyncResult(job.partial_result);
     }
     const value = await syncContext.run(context, () => handler(connection!, job.params));
@@ -1056,7 +1075,8 @@ export function startMarketplaceSync(handlers: Handlers, keepAlive = false): () 
       await seedCommonDatasets(handlers);
       // Refresh historic ranges only while they have recent consumers.
       await pool.query(`UPDATE marketplace_sync_jobs SET state='queued',generation=now()
-        WHERE state='ready' AND kind<>'wb-funnel-day' AND next_attempt_at<=now() AND accessed_at>now()-interval '10 minutes'`);
+        WHERE state='ready' AND kind<>'wb-funnel-day' AND next_attempt_at<=now() AND accessed_at>now()-interval '10 minutes'
+          AND EXISTS (SELECT 1 FROM marketplace_connections c WHERE c.id=marketplace_sync_jobs.connection_id AND c.paused_at IS NULL)`);
     } catch {
       console.warn('Marketplace dataset scheduling failed; existing jobs can still run.');
     } finally {
@@ -1085,18 +1105,20 @@ export function startMarketplaceSync(handlers: Handlers, keepAlive = false): () 
 }
 
 async function seedCommonDatasets(handlers: Handlers): Promise<void> {
-  const { rows } = await pool.query("SELECT * FROM marketplace_connections WHERE marketplace IN ('ozon','wildberries')");
+  const { rows } = await pool.query("SELECT * FROM marketplace_connections WHERE marketplace IN ('ozon','wildberries') AND paused_at IS NULL");
   const current = dashboardWindow('current');
   const previous = dashboardWindow('previous');
   const finance = completedFinanceWindows();
   const queued: { id: string; connection: number; revision: string; kind: DatasetKind; params: Params }[] = [];
   for (const raw of rows) {
-    const connection = { id: raw.id, companyId: raw.company_id, marketplace: raw.marketplace, storeName: raw.store_name, credentialsCiphertext: raw.credentials_ciphertext } as MarketplaceConnection;
+    const connection = { id: raw.id, companyId: raw.company_id, marketplace: raw.marketplace, storeName: raw.store_name,
+      credentialsCiphertext: raw.credentials_ciphertext, sellerRevision: raw.seller_revision } as MarketplaceConnection;
     const to = raw.marketplace === 'ozon' ? [current.to,new Date().toISOString().slice(0,10)].sort()[0] : current.to;
     const wb = connection.marketplace === 'wildberries';
     const revision = revisionOf(connection.credentialsCiphertext);
     const add = (kind: DatasetKind, params: Params = {}) => {
-      if (handlers[kind]) queued.push({ id: jobId(connection, revision, kind, params), connection: connection.id, revision, kind, params });
+      const scope = datasetRevision(connection, kind);
+      if (handlers[kind]) queued.push({ id: jobId(connection, scope, kind, params), connection: connection.id, revision: scope, kind, params });
     };
     add('attention', { sourceVersion: 2 });
     add('notices', { from: finance.current.from });

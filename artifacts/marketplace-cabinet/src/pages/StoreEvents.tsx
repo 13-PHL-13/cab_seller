@@ -45,7 +45,7 @@ const readDate = (value?: string | null) => value
   ? /^\d{4}-\d{2}-\d{2}$/.test(value) ? value.split('-').reverse().join('.') : new Date(value).toLocaleString('ru-RU')
   : '—';
 const nameOf = (platform: string) => platform === 'ozon' ? 'Ozon' : 'ВБ';
-const stage: Record<string, string> = { ready: 'Загружено', running: 'Загружается', queued: 'В очереди', waiting: 'Ожидает повтора', blocked: 'Требуется проверка' };
+const stage: Record<string, string> = { ready: 'Загружено', running: 'Загружается', queued: 'В очереди', waiting: 'Ожидает повтора', blocked: 'Требуется проверка', paused: 'На паузе' };
 const diagnose = (item: Dataset) => {
   const detail = item.error?.split('Данные загружаются в фоне.')[0].trim();
   if (item.marketplace === 'wildberries' && item.source === 'platform-stock' && detail?.includes('403')) {
@@ -64,7 +64,7 @@ const datasetNameFor = (item: Dataset) => item.source && item.marketplace === 'w
   : (item.source && sourceName[item.source]) || datasetName[item.kind] || item.kind;
 const isSubscription = (item: Dataset) => item.problem === 'subscription' ||
   (!item.problem && item.marketplace === 'ozon' && /ограничения подписки/i.test(item.error ?? ''));
-const statusText = (item: Dataset) => isSubscription(item) ? 'Ограничение тарифа'
+const statusText = (item: Dataset) => item.state === 'paused' ? 'На паузе' : isSubscription(item) ? 'Ограничение тарифа'
   : item.problem === 'response-shape' ? integrationProblemLabel(item.problem)!
   : item.problem === 'credential' ? 'Площадка отклонила ключ'
   : item.problem === 'permission' ? 'Не хватает доступа к источнику'
@@ -73,7 +73,7 @@ const statusText = (item: Dataset) => isSubscription(item) ? 'Ограничен
   : item.state === 'ready' && item.error ? 'Часть данных недоступна'
   : item.state === 'ready' && item.resultCount === 0 ? 'Загружено · записей нет'
   : stage[item.state] ?? 'Состояние неизвестно';
-const retryTime = (item: Dataset) => ['ready', 'blocked'].includes(item.state) && !isSubscription(item) ? null : item.nextAttemptAt;
+const retryTime = (item: Dataset) => item.state === 'paused' || ['ready', 'blocked'].includes(item.state) && !isSubscription(item) ? null : item.nextAttemptAt;
 function diagnosticLink(item: Dataset) {
   if (!item.error && !item.problem || item.state === 'ready' || item.currentConfiguration === false) return null;
   return <Link className="integration-detail" href={"/support?" + new URLSearchParams({

@@ -11,7 +11,7 @@ type Plan = { from?: string; to?: string; schedule?: number[] | null; hours?: nu
   skip?: CampaignScheduleSkip | null;
   enabled?: boolean; earlyMinutes?: number; earlyStart?: boolean; canEnable?: boolean; history?: MarketplaceActivityEvent[]; scheduleDetail?: string | null; lastCheckedAt?: string; nextCheckAt?: string;
   stale?: boolean; pending?: boolean; detail?: string; missingHours?: number; editable?: boolean; products?: number | null;
-  nextOrdersAttemptAt?: string; savedWindow?: { from: string; to: string } };
+  nextOrdersAttemptAt?: string; savedWindow?: { from: string; to: string }; daysWithOrders?: number[]; coveredDays?: number[] | null };
 const days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const hours = Array.from({ length: 24 }, (_, index) => index);
 const everyHour = Array.from({ length: 168 }, (_, index) => index);
@@ -105,6 +105,11 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [path, check]);
   const counts = plan?.hours;
+  const hourEvidence = (slot: number) => {
+    const coverage = plan?.coveredDays?.[slot];
+    const ordered = plan?.daysWithOrders?.[slot];
+    return coverage == null ? 'Покрытие не подтверждено' : `История ${coverage} дн. · с заказами ${ordered ?? 0}${coverage < 3 ? ' · мало наблюдений' : ''}`;
+  };
   const max = Math.max(1, ...counts ?? []);
   const selected = draft ?? plan?.schedule ?? [];
   const enabled = autoDraft ?? plan?.enabled ?? false;
@@ -199,7 +204,8 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
   return <section className="wb-planning">
     <h3>Когда заказывают</h3>
     <p className="card-sub">Все заказы товаров кампании, включая органические · Московское время</p>
-    {ozon && <p className="card-sub">FBO — время создания отправления. FBS — время перехода в обработку.</p>}
+    <p className="card-sub">{ozon ? "FBO — время создания отправления. FBS — время перехода в обработку."
+      : "ВБ — время заказа из статистики магазина. Заказы учитываются без отмен."}</p>
     {plan?.from && <p className="card-sub">{plan.from} — {plan.to}
       {plan.products == null ? " · Состав кампании не подтверждён" : ` · Товаров в кампании ${plan.products}`}
     </p>}
@@ -213,10 +219,17 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
     {counts && <HeatGrid label="Все заказы товаров кампании по часам" counts={counts}>
       {(cell, day, hour) => {
         const count = counts[cell] ?? 0;
-        return <span key={cell} className="wb-heat-cell" data-has-orders={count > 0 || undefined} title={`${day} ${timeLabel(hour)} · ${count} шт.`}
+        return <span key={cell} className="wb-heat-cell" data-has-orders={count > 0 || undefined} title={`${day} ${timeLabel(hour)} · ${count} шт. · ${hourEvidence(cell)}`}
           style={{ backgroundColor: count ? `rgba(25, 161, 105, ${0.40 + 0.48 * count / max})` : "#f1f6f3" }}>{count || null}</span>;
       }}
     </HeatGrid>}
+    {counts && <details className="section-data-action">
+      <summary>Сколько дней учтено для каждого часа</summary>
+      <label>День недели <select value={selectedDay} onChange={event => setSelectedDay(Number(event.target.value))}>
+        {days.map((day, index) => <option value={index} key={day}>{day}</option>)}
+      </select></label>
+      <ul>{dayHours.map((slot, hour) => <li key={slot}>{timeLabel(hour)} · {hourEvidence(slot)}</li>)}</ul>
+    </details>}
     {!!plan?.missingHours && <p className="card-sub">Без указанного часа заказа · {plan.missingHours} шт.</p>}
     {plan && Object.hasOwn(plan, "schedule") && <>
       <h3>Расписание показов</h3>
@@ -271,7 +284,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
         </div>
         <div className="campaign-day-hours" role="group" aria-label={days[selectedDay] + " · часы по Москве"}>
           {dayHours.map((slot, hour) => <button type="button" key={slot} className="btn btn-outline"
-            aria-label={timeLabel(hour) + (counts ? ` · заказано ${counts[slot] ?? 0} шт.` : "")}
+            aria-label={timeLabel(hour) + (counts ? ` · заказано ${counts[slot] ?? 0} шт. · ${hourEvidence(slot)}` : "")}
             aria-pressed={selectedSet.has(slot)} disabled={busy || !plan.editable} onClick={() => toggleSlots([slot])}>
             {timeLabel(hour)}{(counts?.[slot] ?? 0) > 0 && <small>{counts![slot]} шт.</small>}
           </button>)}
@@ -288,7 +301,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
         {(cell, day, hour) => {
           const count = counts?.[cell] ?? 0;
           const isSelected = selectedSet.has(cell);
-          const label = day + " " + timeLabel(hour) + (counts ? ", заказано " + count + " шт." : "");
+          const label = day + " " + timeLabel(hour) + (counts ? ", заказано " + count + " шт. · " + hourEvidence(cell) : "");
           return <button type="button" className="wb-heat-cell" key={cell} data-has-orders={count > 0 || undefined}
             aria-label={label} aria-pressed={isSelected} disabled={busy || !plan.editable} title={label}
             style={!isSelected && count ? { backgroundColor: `rgba(25, 161, 105, ${0.25 + 0.27 * count / max})` } : undefined}

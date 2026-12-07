@@ -213,7 +213,7 @@ components:
               minLength: 1
               maxLength: 4000
           required: [clientId, clientSecret]
-      required: [clientId, apiKey, performance]
+      required: [clientId, apiKey]
     PerformanceCredentialsInput:
       type: object
       properties:

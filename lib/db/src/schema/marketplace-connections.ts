@@ -18,6 +18,8 @@ export const marketplaceConnectionsTable = pgTable(
     marketplace: text("marketplace").notNull(),
     storeName: text("store_name").notNull(),
     credentialsCiphertext: text("credentials_ciphertext").notNull(),
+    sellerRevision: text("seller_revision"),
+    pausedAt: timestamp("paused_at", { withTimezone: true }),
     lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
     analyticsRetryAt: timestamp("analytics_retry_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -39,5 +41,6 @@ export const marketplaceConnectionsTable = pgTable(
   ],
 );
 
-export type MarketplaceConnection =
-  typeof marketplaceConnectionsTable.$inferSelect;
+type ConnectionRow = typeof marketplaceConnectionsTable.$inferSelect;
+export type MarketplaceConnection = Omit<ConnectionRow, "sellerRevision" | "pausedAt"> &
+  Partial<Pick<ConnectionRow, "sellerRevision" | "pausedAt">>;

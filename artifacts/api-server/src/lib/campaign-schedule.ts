@@ -144,7 +144,7 @@ async function checkSchedule(platform: SchedulePlatform, connectionId: number, c
       await recordExpiredCampaignWindow(connectionId, campaignId, expired, row.detail ?? '');
     }
     const [store] = await db.select().from(marketplaceConnectionsTable).where(eq(marketplaceConnectionsTable.id, connectionId));
-    if (!store || store.marketplace !== platform) return;
+    if (!store || store.marketplace !== platform || store.pausedAt) return;
     const credentials = decryptCredentials<OzonStoreCredentials>(store.credentialsCiphertext);
     const campaign = await (platform === 'ozon' ? loadOzonStatus : loadWbStatus)(store, credentials, campaignId);
     const state = campaign && campaignActivityState(platform, campaign.status);
@@ -201,7 +201,9 @@ async function checkSchedule(platform: SchedulePlatform, connectionId: number, c
 
 export async function runDueCampaignSchedules(platform: SchedulePlatform) {
   const { rows } = await pool.query<{ connection_id: number; campaign_id: string }>(
-    `SELECT connection_id,campaign_id FROM ${campaignScheduleTable(platform)} WHERE enabled AND next_at<=now() ORDER BY next_at LIMIT 8`);
+    `SELECT s.connection_id,s.campaign_id FROM ${campaignScheduleTable(platform)} s
+      JOIN marketplace_connections c ON c.id=s.connection_id
+      WHERE s.enabled AND c.paused_at IS NULL AND s.next_at<=now() ORDER BY s.next_at LIMIT 8`);
   for (const { connection_id: id, campaign_id: campaign } of rows) {
     await withCampaignScheduleLock(platform, id, campaign, () => checkSchedule(platform, id, campaign)).catch(error => {
       if (!(error instanceof SyncDeferred)) logger.warn({ platform }, 'Campaign schedule check failed');

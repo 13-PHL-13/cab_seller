@@ -108,11 +108,11 @@ export function startWbReviewReplies() {
     try {
       const { rows } = await pool.query<{ id: number }>(`
         SELECT c.id FROM marketplace_connections c JOIN wb_review_reply_settings s ON s.company_id=c.company_id
-        WHERE c.marketplace='wildberries' AND s.enabled_at IS NOT NULL
+        WHERE c.marketplace='wildberries' AND c.paused_at IS NULL AND s.enabled_at IS NOT NULL
       `);
       for (const { id } of rows) {
         const [connection] = await db.select().from(marketplaceConnectionsTable).where(eq(marketplaceConnectionsTable.id, id));
-        if (connection) await maybeReply(connection).catch(error => {
+        if (connection && !connection.pausedAt) await maybeReply(connection).catch(error => {
           if (!(error instanceof SyncDeferred)) logger.warn({ connectionId: id }, "WB review reply requires a check");
         });
       }

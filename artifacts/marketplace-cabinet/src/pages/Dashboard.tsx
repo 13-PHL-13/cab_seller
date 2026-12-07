@@ -1779,13 +1779,13 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                               </span>}
                             </Line>
                           );
-                          return isAdvertising ? <details className="expense-item ozon-expense-article" key={key}>
-                            {line}<ExpenseSource storeId={s.id} kind="campaigns" />
-                          </details> : <div className="expense-item" key={key}>{line}</div>;
+                          return isAdvertising ? <DeferredExpenseDetail key={key} disclosureKey={'ads:' + s.id} summary={line}>
+                            <ExpenseSource storeId={s.id} kind="campaigns" ledger={{ amount: value, ...financeCurrent }} />
+                          </DeferredExpenseDetail> : <div className="expense-item" key={key}>{line}</div>;
                         })}
                         </>}
                         {(isOzon ? ozonBreakdown?.ads == null : !comparison.rows.some(row => row.key === "ads")) &&
-                          <DeferredExpenseDetail title="Реклама · расходы по кампаниям"><ExpenseSource storeId={s.id} kind="campaigns" /></DeferredExpenseDetail>}
+                          <DeferredExpenseDetail disclosureKey={'ads:' + s.id} title="Реклама · расходы по кампаниям"><ExpenseSource storeId={s.id} kind="campaigns" /></DeferredExpenseDetail>}
                       </Block>
                     </div>
                   </article>
@@ -1833,17 +1833,24 @@ function CostCoverage({ result }: { result: ReturnType<typeof financeMarginForRa
 type ExpenseDetailsResult = { from?: string; to?: string; rows?: { id?: string; name?: string; sku?: string; sellerSku?: string; amount: number }[];
   status?: string; partial?: boolean; sync?: { stale: boolean } };
 
-function DeferredExpenseDetail({ title, children }: { title: string; children: React.ReactNode }) {
-  const [open, setOpen] = useState(false);
-  return <details className="section-data-action" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>{title}</summary>
+function DeferredExpenseDetail({ title, summary, disclosureKey, children }: {
+  title?: string; summary?: React.ReactNode; disclosureKey?: string; children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(() => disclosureKey ? sessionStorage.getItem('navigator-expense:' + disclosureKey) === '1' : false);
+  return <details className="section-data-action expense-item" open={open} onToggle={event => {
+    const next = event.currentTarget.open;
+    setOpen(next);
+    if (disclosureKey) sessionStorage.setItem('navigator-expense:' + disclosureKey, next ? '1' : '0');
+  }}>
+    {summary ?? <summary>{title}</summary>}
     {open && children}
   </details>;
 }
 
-function ExpenseSource({ storeId, kind }: { storeId: number; kind: "campaigns" | "placement" }) {
+function ExpenseSource({ storeId, kind, ledger }: { storeId: number; kind: "campaigns" | "placement"; ledger?: Range & { amount: number } }) {
   const [data, setData] = useState<ExpenseDetailsResult>();
-  const [showAll, setShowAll] = useState(false);
+  const showAllKey = 'navigator-expense-rows:' + storeId + ':' + kind;
+  const [showAll, setShowAll] = useState(() => sessionStorage.getItem(showAllKey) === '1');
   useEffect(() => {
     const controller = new AbortController();
     let timer: number | undefined;
@@ -1860,18 +1867,27 @@ function ExpenseSource({ storeId, kind }: { storeId: number; kind: "campaigns" |
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [storeId, kind]);
   const rows = data?.rows?.slice().sort((a, b) => b.amount - a.amount);
+  const statsTotal = rows ? sumAmounts(rows.map(row => row.amount)) : null;
+  const comparison = ledger && statsTotal !== null && data?.from === ledger.from && data?.to === ledger.to && !data.partial && !data.sync?.stale
+    ? sumAmounts([ledger.amount, -statsTotal]) : null;
   return <>
     <p role="status" className="store-finance-note">{!data ? "Загружаем расшифровку…" : data.status ??
       [data.from && data.to ? dateLabel(data.from) + " — " + dateLabel(data.to) : "",
         data.partial || data.sync?.stale ? "Показаны доступные данные" : "",
         kind === "campaigns" ? "По статистике рекламного кабинета. Сумма может отличаться от начислений." : "По отчёту Ozon о размещении товаров."].filter(Boolean).join(" · ")}</p>
+    {kind === "campaigns" && ledger && <p className="store-finance-note">Начислено по финансовому отчёту · {formatExactMoney(ledger.amount)} · {dateLabel(ledger.from)} — {dateLabel(ledger.to)}</p>}
+    {kind === "campaigns" && statsTotal !== null && <p className="store-finance-note">Сумма строк рекламного отчёта · {formatExactMoney(statsTotal)} · {rows?.length ?? 0} кампаний.
+      {comparison !== null && <> Разница между начислениями и рекламным отчётом · {formatExactMoney(comparison)}.</>}
+    </p>}
     {rows?.length === 0 && <p className="store-finance-note">В доступной выгрузке нет строк с расходами.</p>}
     {Boolean(rows?.length) && <ul className="ozon-expense-items">{(showAll ? rows : rows?.slice(0, 10))?.map((row, index) => <li key={row.id ?? row.sku ?? index}>
       <span>{kind === "campaigns" && row.id ? <Link href={`/promotion/campaigns/${storeId}/${row.id}`}>{row.name} →</Link>
         : [row.name, row.sellerSku].filter(Boolean).join(" · ") || row.sku || "Товар"}</span>
       <FinanceValue value={row.amount} />
     </li>)}</ul>}
-    {(rows?.length ?? 0) > 10 && <button type="button" className="btn btn-outline" aria-expanded={showAll} onClick={() => setShowAll(value => !value)}>
+    {(rows?.length ?? 0) > 10 && <button type="button" className="btn btn-outline" aria-expanded={showAll} onClick={() => {
+      sessionStorage.setItem(showAllKey, showAll ? '0' : '1'); setShowAll(!showAll);
+    }}>
       {showAll ? "Показать 10 крупнейших расходов" : `Показать все расходы · ${rows?.length}`}
     </button>}
     <Link className="btn btn-card-action" href={kind === "campaigns" ? `/promotion/campaigns/${storeId}` : `/inventory/ozon-placement/${storeId}`}>
@@ -1927,8 +1943,8 @@ function OzonExpenseDetails({ breakdown, current, previous, from, to, comparison
         </span></div>
         {share !== null && share > 0 && <div className="expense-progress"><span style={{ width: Math.min(100, share) + "%", background: platformColor("ozon") }} /></div>}
       </div>;
-      return <details className="expense-item ozon-expense-article" key={article.key}>
-        <summary className="ozon-expense-summary">
+      return <DeferredExpenseDetail key={article.key} disclosureKey={article.key === "ads" ? 'ads:' + storeId : undefined}
+        summary={<summary className="ozon-expense-summary">
           <span className="expense-line">
           <span className="ozon-expense-label"><ChevronDown size={14} aria-hidden="true" />{article.label}</span>
           <span className="expense-amount">
@@ -1941,13 +1957,13 @@ function OzonExpenseDetails({ breakdown, current, previous, from, to, comparison
           {share !== null && share > 0 && <span className="expense-progress">
             <span style={{ width: Math.min(100, share) + "%", background: platformColor("ozon") }} />
           </span>}
-        </summary>
+        </summary>}>
         {!!article.details.length && <ul className="ozon-expense-items">
           {[...article.details].sort((a, b) => b.amount - a.amount).map(item => <li key={item.label}><span>{item.label}</span><FinanceValue value={item.amount} /></li>)}
         </ul>}
-        {article.key === "ads" && <ExpenseSource storeId={storeId} kind="campaigns" />}
+        {article.key === "ads" && <ExpenseSource storeId={storeId} kind="campaigns" ledger={current && { amount: article.amount, from: current.from, to: current.to }} />}
         {article.key === "fbo" && <DeferredExpenseDetail title="Из них размещение по товарам"><ExpenseSource storeId={storeId} kind="placement" /></DeferredExpenseDetail>}
-      </details>;
+      </DeferredExpenseDetail>;
     })}
     {!breakdown.complete && <p className="store-finance-note">Для полного итога нужна сверка начислений Ozon.</p>}
     {breakdown.complete && amount === 0 && !breakdown.articles.length && <p className="store-finance-note">За этот период расходов нет.</p>}

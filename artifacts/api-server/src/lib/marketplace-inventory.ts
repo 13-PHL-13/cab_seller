@@ -5,7 +5,8 @@ type Keys = { apiKey: string; clientId?: string };
 type Row = Record<string, string | number | null>;
 type ReturnContinuation = { source: 'wb-pvz-returns' | 'ozon-pvz-returns'; cursor: number; seen?: number[]; startedAt: number; lastPage?: string };
 type StockContinuation = { source: 'platform-stock' | 'seller-stock'; cursor: string; seen: string[]; startedAt: number; products: number };
-type Page = { rows: Row[]; more?: boolean; continuation?: ReturnContinuation; stockContinuation?: StockContinuation };
+type PickupContinuation = { cursor: string; seen: string[]; startedAt: number };
+type Page = { rows: Row[]; more?: boolean; continuation?: ReturnContinuation; stockContinuation?: StockContinuation; pickupContinuation?: PickupContinuation };
 function returnProgress(source: ReturnContinuation['source']) {
   const saved = syncContext.getStore()?.inventoryProgress as Page | undefined;
   if (!saved?.continuation || saved.continuation.source !== source || !Array.isArray(saved.rows)) return undefined;
@@ -358,14 +359,40 @@ async function ozonInventory(source: InventorySource, keys: Keys, from: string, 
     })) };
   }
   if (source === 'ozon-pickup-history') {
-    const payload = record(await request(ozon + '/v1/warehouse/fbs/pickup/history/list', keys, { limit: 100 }));
-    const result = record(payload.result);
     const statuses: Record<string, string> = { courier_called: 'Вызван продавцом', courier_cancelled: 'Вызов отменён',
       courier_assigned: 'Назначен Ozon', courier_not_assigned: 'Не назначен' };
-    return { rows: list(result.history).map(row => ({
-      id: str(row.warehouse_id), warehouse: str(row.warehouse_name), date: str(row.planned_date),
-      status: statuses[str(row.status)] ?? str(row.status), updated: str(row.updated_at),
-    })), more: Boolean(result.cursor) };
+    const context = syncContext.getStore();
+    const saved = context?.inventoryProgress as Page | undefined;
+    const progress = saved?.pickupContinuation;
+    const key = (row: Row) => [row.id, row.date, row.status, row.updated].join(':');
+    const rows = new Map((progress ? saved!.rows : []).map(row => [key(row), row]));
+    const seen = new Set(progress?.seen);
+    const startedAt = progress?.startedAt ?? Date.now();
+    let cursor = progress?.cursor ?? '';
+    const pending = (): Page => ({ rows: [...rows.values()], more: true, pickupContinuation: { cursor, seen: [...seen], startedAt } });
+    for (let index = 0; index < 5; index++) {
+      try {
+        const payload = record(await request(ozon + '/v1/warehouse/fbs/pickup/history/list', keys, { limit: 100, ...(cursor && { cursor }) }));
+        const result = record(payload.result);
+        for (const row of list(result.history)) {
+          const entry = { id: str(row.warehouse_id), warehouse: str(row.warehouse_name), date: str(row.planned_date),
+            status: statuses[str(row.status)] ?? str(row.status), updated: str(row.updated_at) };
+          rows.set(key(entry), entry);
+        }
+        cursor = str(result.cursor);
+        if (!cursor) {
+          context?.sourceTimes?.push(startedAt);
+          return { rows: [...rows.values()] };
+        }
+        if (seen.has(cursor)) return { rows: [...rows.values()], more: true };
+        seen.add(cursor);
+      } catch (error) {
+        if (!(error instanceof SyncDeferred)) throw error;
+        return pending();
+      }
+    }
+    context?.deferredUntil.push(Date.now() + 5000);
+    return pending();
   }
   if (source === 'platform-stock' || source === 'seller-stock') return ozonWarehouseStock(keys, source);
   if (source === 'warehouses') {

@@ -63,7 +63,9 @@ function actionReadiness(item: ActionProduct, fresh: boolean, showPrice: boolean
   if (showPrice && item.limit! < Number(item.minimum ?? 0)) return "Цена ниже внутреннего минимума";
   return item.stock == null ? "Остаток не подтверждён" : "Готов к добавлению";
 }
+type OrderComparisonSource = { label: string; updatedAt: string | null };
 type Shop = { id: number; name: string; marketplace: string; campaigns: Campaign[]; days: Day[]; actions: Action[]; errors: string[]; sync?: { state: string }; placementNote?: string | null;
+  orderComparisonSources?: { attributed: OrderComparisonSource; base: OrderComparisonSource };
   storeOrders?: { date: string; orders: number | null }[] };
 type Marketing = { from: string; to: string; canSeeFinance: boolean; canManageCampaigns?: boolean; shops: Shop[] };
 type View = "overview" | "campaigns" | "actions" | "search";
@@ -146,6 +148,20 @@ function orderBase(shop: Shop, dates: string[]) {
   return dates.map(date => orders.get(date) ?? null);
 }
 
+function OrderComparisonDetails({ shops }: { shops: Shop[] }) {
+  return <details className="section-data-action">
+    <summary>Как сравниваются заказы</summary>
+    <p className="card-sub">Даты по Москве. Рекламные и общие показатели берём из отчётов площадки за совпадающие дни.
+      Если общая цифра за день ещё не пришла, рекламный показатель остаётся на графике. Такой день исключается из расчёта.</p>
+    {shops.map(shop => <div key={shop.id}>
+      <strong>{shopLabel(shop)}</strong>
+      {shop.orderComparisonSources ? Object.entries(shop.orderComparisonSources).map(([key, source]) =>
+        <p className="card-sub" key={key}>{source.label} · {source.updatedAt ? formatMoscowDateTime(source.updatedAt) : 'Время загрузки уточняется'}</p>
+      ) : <p className="card-sub">Источники ожидают загрузки.</p>}
+    </div>)}
+  </details>;
+}
+
 const shortDate = (value: string) => value.slice(8) + "." + value.slice(5, 7);
 
 function MetricDelta({ value, suffix = "%", inverse = false }: { value: number; suffix?: string; inverse?: boolean }) {
@@ -177,7 +193,7 @@ function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, rat
   const base = storeOrders ? completeSum(pairs.map(index => storeOrders[index])) : null;
   const attributed = completeSum(pairs.map(index => data[index]));
   const ratioText = (orders: number | null, all: number | null) => orders !== null && all !== null && all > 0 && orders <= all
-    ? quantity(orders) + " из " + quantity(all) + " заказов " + orderScope + " · " + quantity(orders / all * 100) + "%"
+    ? quantity(orders) + " по рекламе, " + quantity(all) + " по " + (orderScope === "магазина" ? "магазину" : "выбранным магазинам") + " · " + quantity(orders / all * 100) + "%"
     : null;
   const share = ratioText(attributed, base);
   const expenseDays = expenseShare ? known.filter(index => expenseShare.total[index] != null) : [];
@@ -201,7 +217,7 @@ function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, rat
       <strong>{format(total)}</strong>{delta !== null && <> <MetricDelta value={delta} suffix={unit === "percent" ? " п. п." : "%"} inverse={inverse} /></>}
     </p>}
     {visible && storeOrders && <p className="card-sub">{share
-      ? <>{share} от общего числа · {pairs.length} из {dates.length} дн.</>
+      ? <>{share} от общего показателя заказов по отчётам площадки · {pairs.length} из {dates.length} дн. МСК</>
       : base === 0 ? "Доля не рассчитывается. За сопоставимые дни всего 0 заказов."
         : attributed !== null && base !== null && attributed > base ? "Площадка отнесла к рекламе больше заказов, чем учтено в общей сводке за эти дни."
           : "Для доли нужны заказы из рекламы и все заказы " + orderScope + " за одни и те же дни."}</p>}
@@ -523,9 +539,10 @@ function CampaignDetails({ shop, previous, campaign, full, finance, canManage, d
       const previousRatio = currentRatio ? ratio(previousDays, previousDates) : undefined;
       const toggle = { open: visible, change: () => setHidden(current => visible ? [...current, metric.id] : current.filter(id => id !== metric.id)) };
       return <div className="section-data-graph" key={metric.id}>
-        {metric.id === "orders" ? <AdOrdersChart finance={finance} toggle={toggle} storeOrders={orderBase(shop, dates)}
+        {metric.id === "orders" ? <><AdOrdersChart finance={finance} toggle={toggle} storeOrders={orderBase(shop, dates)}
           counts={{ dates, current: series(days, "orders", dates), comparison: series(previousDays, "orders", previousDates) }}
           amounts={{ dates, current: series(days, "orderAmount", dates), comparison: series(previousDays, "orderAmount", previousDates) }} />
+          {visible && <OrderComparisonDetails shops={[shop]} />}</>
           : <Chart title={metric.title} dates={dates} data={series(days, metric.id, dates)}
           previous={series(previousDays, metric.id, previousDates)} unit={metric.unit}
           inverse expenseShare={metric.id === "expense" ? {
@@ -1096,6 +1113,7 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
             {overviewOrders.partial && <p className="card-sub">Данные по доступным магазинам и датам.</p>}
             <AdOrdersChart counts={overviewOrders} amounts={overviewAdAmounts} finance={Boolean(data?.canSeeFinance)}
               storeOrders={overviewOrders.base} orderScope={shops.length > 1 ? "выбранных магазинов" : "магазина"} />
+            <OrderComparisonDetails shops={shops} />
             {overviewExpenses && <>
               {overviewExpenses.partial && <p className="card-sub">Расходы по доступным магазинам и датам.</p>}
               <Chart title="Расходы на рекламу" unit="money" inverse dates={overviewExpenses.dates}
