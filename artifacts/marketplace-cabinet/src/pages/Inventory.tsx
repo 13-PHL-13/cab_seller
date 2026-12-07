@@ -640,7 +640,13 @@ export default function Inventory() {
     <div className="page-header">
       <h1>Запасы и поставки</h1>
       <label className="form-field"><span>Магазин</span>
-        <select value={store} onChange={event => navigate('/inventory?' + new URLSearchParams({ ...(section ? { section } : {}), ...(event.target.value ? { store: event.target.value } : {}) }))}>
+        <select value={store} onChange={event => {
+          const filters = new URLSearchParams(query);
+          if (section) filters.set('section', section);
+          filters.set('store', event.target.value);
+          for (const key of ['returnSupply', 'region', 'article']) filters.delete(key);
+          navigate('/inventory?' + filters);
+        }}>
           <option value="">Все магазины</option>
           {store && !stores.some(item => String(item.id) === store) && <option value={store}>Выбранный магазин</option>}
           {stores.map(item => <option key={item.id} value={item.id}>{item.marketplace === 'ozon' ? 'Ozon' : 'ВБ'} · {item.storeName}</option>)}
@@ -663,7 +669,7 @@ export default function Inventory() {
         'inventory-pickup-returns': 'Товары, которые можно забрать в пункте выдачи',
         'inventory-removal': 'Заявки и товары к вывозу',
       }[id]}</p>
-      <Link className="btn btn-card-action" href={'/inventory?' + new URLSearchParams({ section: id.slice(10), ...(store ? { store } : {}) })}>Открыть «{title}» →</Link>
+      <Link className="btn btn-card-action" href={'/inventory?' + new URLSearchParams({ section: id.slice(10), store })}>Открыть «{title}» →</Link>
     </section>)}
     {selectedSection === "inventory-stock" && <section className="card" id="inventory-stock">
       <h2>Остатки</h2>

@@ -245,8 +245,11 @@ function FilePreview({ file, title }: { file?: File; title: string }) {
   return src ? <img src={src} alt={title} /> : null;
 }
 
+type PhotoDimensions = { width: number; height: number };
+type CheckedPhoto = { file: File; dimensions: PhotoDimensions };
 function PhotoInput({ title, formats, file, onChoose, children, requireWbSize = false }: {
-  title: string; formats: string; file?: File; onChoose: (file: File | undefined) => void; children?: ReactNode; requireWbSize?: boolean;
+  title: string; formats: string; file?: File; onChoose: (file: File | undefined, dimensions?: PhotoDimensions) => void;
+  children?: ReactNode; requireWbSize?: boolean;
 }) {
   const id = useId();
   const revision = useRef(0);
@@ -266,8 +269,8 @@ function PhotoInput({ title, formats, file, onChoose, children, requireWbSize = 
         throw new Error("Выберите изображение размером до 10 МБ.");
       }
       const url = URL.createObjectURL(candidate);
+      const image = new Image();
       try {
-        const image = new Image();
         image.src = url;
         await image.decode().catch(() => { throw new Error("Файл не открылся как изображение. Выберите другое фото."); });
         if (image.naturalWidth * image.naturalHeight > 64_000_000) {
@@ -277,7 +280,7 @@ function PhotoInput({ title, formats, file, onChoose, children, requireWbSize = 
           throw new Error("Для ВБ нужно фото размером от 700 × 900 пикселей.");
         }
       } finally { URL.revokeObjectURL(url); }
-      if (attempt === revision.current) onChoose(candidate);
+      if (attempt === revision.current) onChoose(candidate, { width: image.naturalWidth, height: image.naturalHeight });
     } catch (reason) {
       if (attempt === revision.current) setError(reason instanceof Error ? reason.message : "Проверьте выбранное фото.");
     } finally {
@@ -314,16 +317,30 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
   const keyOf = ({ card }: LinkedPhotoCard) => card.storeId + ":" + card.externalId;
   const paramsOf = ({ card }: LinkedPhotoCard) => new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId });
   const [checked, setChecked] = useState<string[]>(() => products.map(keyOf));
-  const [photoA, setPhotoA] = useState<File>();
-  const [photoB, setPhotoB] = useState<File>();
+  const [photoA, setPhotoA] = useState<CheckedPhoto>();
+  const [photoB, setPhotoB] = useState<CheckedPhoto>();
   const [received, setReceived] = useState<Record<string, { file: File; hash: string }>>();
   const [outcomes, setOutcomes] = useState<Record<string, string>>({});
   const [allowed, setAllowed] = useState(false);
   const [busy, setBusy] = useState(false);
   const selected = products.filter(item => checked.includes(keyOf(item)));
   const formats = "image/jpeg,image/png";
-  const requireWbSize = products.some(item => item.marketplace === "wildberries");
-  const ready = Boolean(photoB && selected.length && selected.every(item => photoA || received?.[keyOf(item)]));
+  const requireWbSize = selected.some(item => item.marketplace === "wildberries");
+  const photoRestrictions = [photoA, photoB].flatMap((photo, index) => {
+    if (!photo) return [];
+    const { width, height } = photo.dimensions;
+    const variant = index === 0 ? "Фото А" : "Фото Б";
+    return selected.flatMap(item => {
+      if (item.marketplace === "wildberries" && (width < 700 || height < 900)) {
+        return [variant + " · " + item.stockLabel + " · требуется минимум 700 × 900 пикселей."];
+      }
+      if (item.marketplace === "ozon" && (width < 200 || height < 200 || width > 4320 || height > 7680)) {
+        return [variant + " · " + item.stockLabel + " · допустим размер от 200 × 200 до 4320 × 7680 пикселей."];
+      }
+      return [];
+    });
+  });
+  const ready = Boolean(photoB && selected.length && !photoRestrictions.length && selected.every(item => photoA || received?.[keyOf(item)]));
   useEffect(() => { beginGroup.observe("opened"); }, []);
   useEffect(() => { if (ready) beginGroup.observe("preview"); }, [ready]);
 
@@ -350,12 +367,12 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
     try {
       for (const item of selected) {
         const primary = received?.[keyOf(item)];
-        const file = photoA ?? primary?.file;
+        const file = photoA?.file ?? primary?.file;
         if (!file) continue;
         const body = new FormData();
         body.append("nmId", item.card.externalId);
         body.append("a", file);
-        body.append("b", photoB);
+        body.append("b", photoB.file);
         if (!photoA && primary) body.append("originalHash", primary.hash);
         let message: string;
         try {
@@ -393,14 +410,15 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
     <fieldset disabled={busy || sent}><legend>Фотографии · {formats.includes("image/webp") ? "JPG, PNG или WebP" : "JPG или PNG"}
       {requireWbSize ? " · от 700 × 900 пикселей" : ""}</legend>
       <div className="wb-photo-grid">
-        <PhotoInput title="Заменить фото А во всех тестах" formats={formats} file={photoA}
-          requireWbSize={requireWbSize} onChoose={file => { setPhotoA(file); setAllowed(false); }}>
+        <PhotoInput title="Заменить фото А во всех тестах" formats={formats} file={photoA?.file}
+          onChoose={(file, dimensions) => { setPhotoA(file && dimensions ? { file, dimensions } : undefined); setAllowed(false); }}>
           {!photoA ? <p className="card-sub">По умолчанию используется текущее фото каждого магазина.</p>
             : <button type="button" className="btn btn-outline" onClick={() => { setPhotoA(undefined); setAllowed(false); }}>Вернуть текущие фото</button>}
         </PhotoInput>
-        <PhotoInput title="Фото Б для всех тестов" formats={formats} file={photoB}
-          requireWbSize={requireWbSize} onChoose={file => { setPhotoB(file); setAllowed(false); }} />
+        <PhotoInput title="Фото Б для всех тестов" formats={formats} file={photoB?.file}
+          onChoose={(file, dimensions) => { setPhotoB(file && dimensions ? { file, dimensions } : undefined); setAllowed(false); }} />
       </div>
+      {photoRestrictions.length > 0 && <ul role="status">{photoRestrictions.map((message, index) => <li key={index}>{message}</li>)}</ul>}
       <label className="wb-photo-check"><input type="checkbox" checked={allowed} onChange={event => setAllowed(event.target.checked)} />
         Разрешаю менять первое фото в выбранных карточках</label>
     </fieldset>
@@ -655,6 +673,10 @@ function PhotoTestsScreen({ search }: { search: string }) {
       </div>
       {confirm?.id === test.id && <div className="wb-photo-confirm" role="group" aria-label="Подтверждение действия">
         <strong>{actionLabels[confirm.action]}?</strong>
+        {confirm.action === "apply" && test.report && <p>
+          Сопоставлено {Math.min(test.report.a.dates.length, test.report.b.dates.length)} из 7 пар дней.
+          {Math.min(test.report.a.dates.length, test.report.b.dates.length) < 7 && " Результат предварительный. Можно подождать и собрать больше наблюдений в следующем тесте."}
+        </p>}
         {confirm.action === "close" && <p>Если нужно, загрузите исходное фото в кабинет продавца перед завершением теста.</p>}
         <div className="header-actions">
           <button className="btn btn-primary" type="button" disabled={busy} onClick={() => void act()}>Подтвердить</button>

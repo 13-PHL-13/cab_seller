@@ -417,7 +417,14 @@ router.get('/marketplace/sales', async (req, res): Promise<void> => {
         ? applyWbOrderFeed(orderSources, feed.value.statuses, new Map(catalogLinks.filter(link => link.storeId === connection.id)
             .map(link => [link.externalId, link.marketplaceSku])), from, to)
         : feed.status === 'rejected' ? [...orderSources, { source: 'Лента ВБ', lines: [], error: errorMessage(feed.reason) }] : orderSources;
-      return { ...store, sourceFrom, sync: report.status === 'fulfilled' ? report.value.sync : undefined,
+      const saved = report.status === 'fulfilled' ? report.value : undefined;
+      const orderRanges = saved?.sources.filter(source => source.source !== 'Возвраты Ozon') ?? [];
+      const snapshotDay = saved?.sync.updatedAt ? dashboardWindow('current', new Date(saved.sync.updatedAt)).to : undefined;
+      const confirmedTo = saved?.sync.complete && snapshotDay && orderRanges.length && orderRanges.every(source => !source.error)
+        ? (snapshotDay < to ? snapshotDay : to) : undefined;
+      return { ...store, sourceFrom,
+        orderCoverage: confirmedTo && confirmedTo >= sourceFrom ? { from: sourceFrom, to: confirmedTo } : null,
+        sync: saved?.sync,
         error: report.status === 'rejected' ? errorMessage(report.reason) : undefined, sources: sources.map(source => ({
         ...source,
         sync: source.source === 'Лента ВБ' && feed.status === 'fulfilled' && feed.value ? feed.value.sync

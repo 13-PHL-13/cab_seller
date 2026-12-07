@@ -27,6 +27,7 @@ type Line = {
 };
 type Shop = {
   id: number; name: string; marketplace: string; sourceFrom?: string; error?: string;
+  orderCoverage?: { from: string; to: string } | null;
   sync?: { stale: boolean; nextAttemptAt: string };
   sources: Array<{ source: string; lines: Line[]; error?: string;
     sync?: { stale: boolean; state: string; updatedAt: string | null; nextAttemptAt: string } }>;
@@ -493,6 +494,11 @@ function coveredForAbc(shop: Shop) {
   return Boolean(shop.sourceFrom && !shop.error && !shop.sync?.stale && sources.length && sources.every(source => !source.error));
 }
 
+function abcOrderCoverage(shop: Shop, to: string) {
+  if (shop.orderCoverage !== undefined) return shop.orderCoverage;
+  return coveredForAbc(shop) ? { from: shop.sourceFrom!, to } : null;
+}
+
 function rankAbcOrders(rows: Row[], from: string, to: string, covered: boolean) {
   const items = summaries(rows.filter(row => row.date >= from && row.date <= to));
   const total = items.reduce((sum, item) => sum + item.units, 0);
@@ -534,7 +540,10 @@ function CatalogWithoutOrders({ filters, orders, sales }: { filters: Filters; or
   const shops = result.shops.filter(shop => (!filters.store || String(shop.id) === filters.store)
     && (filters.platform === "all" || shop.marketplace === filters.platform));
   const shopById = new Map(shops.map(shop => [shop.id, shop]));
-  const completed = new Set(sales.shops.filter(shop => coveredForAbc(shop) && shop.sourceFrom! <= filters.from).map(shop => shop.id));
+  const completed = new Set(sales.shops.filter(shop => {
+    const range = abcOrderCoverage(shop, filters.to);
+    return range && range.from <= filters.from && range.to >= filters.to;
+  }).map(shop => shop.id));
   const identities = new Set(orders.filter(row => row.date >= filters.from && row.date <= filters.to)
     .flatMap(row => [row.sku, row.sellerSku].filter(Boolean).map(id => row.shop.id + ":" + id)));
   const rows = result.cards.filter(card => shopById.has(card.storeId) && !card.archived
@@ -568,16 +577,17 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
   const [classFilter, setClassFilter] = useState(() => new URLSearchParams(window.location.search).get("class") ?? "");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [withoutOrders, setWithoutOrders] = useState(false);
+  const [fullOnMobile, setFullOnMobile] = useState(false);
   const from = new Date(Date.parse(filters.to) - (period - 1) * 86400_000).toISOString().slice(0, 10);
   const { value, error } = useOrders({ ...filters, from });
-  const available = value?.shops.filter(coveredForAbc) ?? [];
-  const commonFrom = available.reduce((day, shop) => shop.sourceFrom && shop.sourceFrom > day ? shop.sourceFrom : day, from);
-  const canCompare = available.length > 0;
+  const shops = value?.shops ?? [];
+  const coverage = shops.map(shop => ({ shop, range: abcOrderCoverage(shop, filters.to) }));
+  const commonFrom = coverage.reduce((day, item) => item.range && item.range.from > day ? item.range.from : day, from);
+  const commonTo = coverage.reduce((day, item) => item.range && item.range.to < day ? item.range.to : day, filters.to);
+  const canCompare = coverage.length > 0 && coverage.every(item => item.range) && commonFrom <= commonTo;
   const orders = resultRows(value).filter(row => row.category === "order");
-  const activeStores = new Set(available.map(shop => shop.id));
-  const rows = canCompare ? orders.filter(row => activeStores.has(row.shop.id)) : orders;
-  const ranked = rankAbcOrders(rows, canCompare ? commonFrom : from, filters.to, canCompare);
-  const days = calendarDays(canCompare ? commonFrom : from, filters.to);
+  const ranked = rankAbcOrders(orders, canCompare ? commonFrom : from, canCompare ? commonTo : filters.to, canCompare);
+  const days = calendarDays(canCompare ? commonFrom : from, canCompare ? commonTo : filters.to);
   const showAbc = mode !== "XYZ" && canCompare;
   const showMean = mode !== "ABC" && ranked.some(item => item.mean !== null);
   const showXyz = showMean && ranked.some(item => item.variation !== null);
@@ -590,8 +600,9 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
   const positions = new Map<string, Array<{ shop: Shop; ranking: (typeof ranked)[number] }>>();
   for (const [id, shopRows] of groups) {
     const shop = shopRows[0].shop;
-    const covered = activeStores.has(id);
-    for (const ranking of rankAbcOrders(shopRows, covered ? commonFrom : from, filters.to, covered)) {
+    const range = abcOrderCoverage(shop, filters.to);
+    for (const ranking of rankAbcOrders(shopRows, canCompare ? commonFrom : range?.from ?? from,
+      canCompare ? commonTo : range?.to ?? filters.to, Boolean(range))) {
       const list = positions.get(ranking.key) ?? [];
       list.push({ shop, ranking });
       positions.set(ranking.key, list);
@@ -676,9 +687,14 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
         <label><input type="checkbox" checked={hide} onChange={event => setHide(event.target.checked)} /> Больше не спрашивать</label>
       </div>}
       <Coverage data={value} error={error} from={from} />
-      {canCompare && <p className="card-sub">Учтено {days.length} дн. · {commonFrom} — {filters.to}</p>}
-      {canCompare && available.length !== value?.shops.length && <p className="card-sub" role="status">Общий рейтинг включает {available.map(shopLabel).join(", ")}. По остальным магазинам данные уточняются.</p>}
-      {!canCompare && ranked.length > 0 && <p className="card-sub" role="status">Показан рейтинг по загруженным заказам. Классы появятся после подтверждения периода.</p>}
+      {canCompare && <p className="card-sub">Учтено {days.length} дн. · {commonFrom} — {commonTo} · {shops.map(shopLabel).join(", ")}</p>}
+      {canCompare && commonTo < filters.to && <p className="card-sub">Последние дни вне общего подтверждённого периода.</p>}
+      {coverage.length > 0 && <details className="section-data-action">
+        <summary>Какие даты подтверждены по магазинам</summary>
+        <ul>{coverage.map(({shop, range}) => <li key={shop.id}>{shopLabel(shop)} · {range
+          ? `${range.from} — ${range.to}` : "Период ещё не подтверждён"}</li>)}</ul>
+      </details>}
+      {!canCompare && ranked.length > 0 && <p className="card-sub" role="status">Показан рейтинг по загруженным заказам. Для общих классов нужен подтверждённый период всех выбранных магазинов.</p>}
       {canCompare && mode !== "ABC" && days.length < 14 && <p className="card-sub">Для XYZ нужны две полные недели.</p>}
       {value && !ranked.length && <p className="card-sub">{canCompare ? "Заказов без отмен за учтённый период нет." : "Данные для рейтинга пока недоступны."}</p>}
       {canCompare && ranked.length > 0 && (showAbc || showXyz) && <section aria-label="Распределение товаров по группам ABC и XYZ">
@@ -703,8 +719,18 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
       {full && !withoutOrders && ranked.length > 0 && <>
         <p className="card-sub">ABC показывает вклад товара в заказанное количество. XYZ оценивает стабильность заказов по полным неделям.</p>
         <label>Найти товар <input className="select" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название или артикул" /></label>
-        {filtered.length ? <SortableTable label="Таблица ABC/XYZ" rows={filtered} columns={columns} rowKey={item => item.key} sticky="product"
-          initialSort={{ key: "position", ascending: true }} expanded={item => expanded.has(item.key) && breakdown(item.key)} />
+        {filtered.length ? <><button className="btn btn-outline abc-mobile-toggle" type="button"
+          onClick={() => setFullOnMobile(value => !value)}>{fullOnMobile ? "Показать компактный список" : "Показать полную таблицу"}</button>
+          <div className={"abc-full-table" + (fullOnMobile ? " abc-full-table--mobile" : "")}><SortableTable label="Таблица ABC/XYZ" rows={filtered} columns={columns} rowKey={item => item.key} sticky="product"
+          initialSort={{ key: "position", ascending: true }} expanded={item => expanded.has(item.key) && breakdown(item.key)} /></div>
+          <ul className={"abc-mobile-list" + (fullOnMobile ? " abc-mobile-list--closed" : "")}>{filtered.map(item => <li key={item.key}>
+            <details><summary><span>{item.name}</span><strong>{quantity(item.units)} шт.
+              {item.abc || item.xyz ? ` · ${item.abc ?? ""}${item.xyz ?? ""}` : ""}</strong></summary>
+              <dl>{columns.filter(column => !["product", "units", "abc", "xyz"].includes(column.key))
+                .map(column => <div key={column.key}><dt>{column.title}</dt><dd>{column.render ? column.render(item) : column.value(item) ?? "—"}</dd></div>)}</dl>
+              {breakdown(item.key)}
+            </details>
+          </li>)}</ul></>
           : <p>Товары по этому запросу не найдены.</p>}
       </>}
       {!full && ranked.length > 0 && <>

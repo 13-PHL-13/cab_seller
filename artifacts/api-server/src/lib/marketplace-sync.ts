@@ -29,7 +29,7 @@ type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: n
 type Job = { id: string; connection_id: number; revision: string; kind: DatasetKind; params: Params; generation: Date; lease_token: string; failures: number; result: string | null; partial_result: string | null; updated_at: Date | null };
 type Handler = (connection: MarketplaceConnection, params: Params) => Promise<unknown>;
 type Handlers = Record<'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription', Handler> & Partial<Record<DatasetKind, Handler>>;
-export type SyncStatus = { state: string; updatedAt: string | null; nextAttemptAt: string; stale: boolean; issue?: string };
+export type SyncStatus = { state: string; updatedAt: string | null; nextAttemptAt: string; stale: boolean; issue?: string; complete?: boolean };
 const revisionOf = (ciphertext: string) => createHash('sha256').update(ciphertext).digest('hex');
 const performanceDatasets: DatasetKind[] = ['promotion', 'campaign-details', 'ozon-ad-phrases'];
 type SyncConnection = Pick<MarketplaceConnection, 'credentialsCiphertext' | 'sellerRevision'>;
@@ -254,7 +254,7 @@ async function savedWbSalesWindow(connection: MarketplaceConnection, from: strin
   for (const row of rows) {
     const source = unpackSyncResult<{ sources: OrderSource[] }>(row.result).sources.find(item => item.source === 'ВБ' && !item.error);
     if (!source) continue;
-    const sync = { state: row.state, updatedAt: row.updated_at.toISOString(), nextAttemptAt: row.next_attempt_at.toISOString(),
+    const sync = { state: row.state, updatedAt: row.updated_at.toISOString(), nextAttemptAt: row.next_attempt_at.toISOString(), complete: true,
       stale: row.state !== 'ready' || Date.now() - row.updated_at.getTime() >= datasetTtl('orders') };
     return { sources: [{ ...source, lines: source.lines.filter(line => line.date >= from && line.date <= to) }], sync };
   }
@@ -704,6 +704,7 @@ export async function sharedDataset<T>(connection: MarketplaceConnection, kind: 
   }
   return Object.assign(result as object, { sync: {
     state: connection.pausedAt ? 'paused' : row.state, updatedAt: row.updated_at?.toISOString() ?? null,
+    ...(kind === 'orders' ? { complete: row.result !== null } : {}),
     nextAttemptAt: new Date(row.next_attempt_at).toISOString(),
     issue: connection.pausedAt ? pausedMessage : row.last_error?.split('Данные загружаются в фоне.')[0].trim() || undefined,
     stale: Boolean(connection.pausedAt) || row.state !== 'ready' || !row.updated_at || Date.now() - row.updated_at.getTime() > ttl,
