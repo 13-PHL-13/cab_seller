@@ -793,7 +793,7 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   const wbDelivery = job.kind === 'inventory' && wbDeliverySources.some(source => source === job.params.inventorySource);
   const refreshByGeneration = job.kind === 'ozon-seller-actions' || job.kind === 'campaign-details' || job.kind === 'wb-cluster-settings'
     || (job.kind === 'promotion' && (path === '/api/client/campaign' || path === '/api/advert/v3/adverts'))
-    || wbDelivery
+    || wbDelivery || job.kind === 'quality'
     || (job.kind === 'inventory' && job.params.inventorySource === 'seller-stock'
     && (path.endsWith('/seller-warehouses') || path === '/v2/product/info/stocks-by-warehouse/fbs'));
   const cached = await pool.query(`

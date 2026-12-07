@@ -59,7 +59,7 @@ import DashboardChart, {
   type ChartSeries,
 } from "@/components/DashboardChart";
 import { storeFinanceBars } from "@/lib/store-finance-model";
-import { trackSupportAction, useReportSpeed } from "@/lib/support-engagement";
+import { trackFirstReportCoverage, trackSupportAction, useReportSpeed } from "@/lib/support-engagement";
 import "./dashboard-prototype.css";
 const platformName = (platform: string) =>
   platform === "ozon" ? "Ozon" : "ВБ";
@@ -588,6 +588,18 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
   });
   const coverageDates = coverage.map((entry) => entry.through).filter(Boolean).sort();
   const fullThrough = coverageDates.length === coverage.length ? coverageDates[0] : undefined;
+  const trackedCoverage = useRef(new Set<string>());
+  useEffect(() => {
+    if (view !== "dashboard" || embedded || !firstReportPending || !selected.length || loading) return;
+    const orders = marketplaceCardMetric(selected, currentWindow, "orders");
+    const complete = coverage.every(item => item.missing.length === 0) && orders.value !== null;
+    const state = complete ? orders.value === 0 ? "empty" : "complete" : hasOrderHistory ? "partial" : "waiting";
+    const market = selected.every(item => item.marketplace === selected[0].marketplace) ? selected[0].marketplace : "all";
+    const key = market + ":" + state;
+    if (trackedCoverage.current.has(key)) return;
+    trackedCoverage.current.add(key);
+    trackFirstReportCoverage(market, state);
+  }, [view, embedded, firstReportPending, selected, loading, currentWindow, coverage, hasOrderHistory]);
   const nextRetry = Math.min(...coverage.map(entry => entry.retry).filter(time => time > Date.now()));
   const storeName = selected[0]?.storeName;
   const storeHref = (item: MarketplaceStore, block: string) => "/dashboard/" + item.id + "?" + new URLSearchParams({

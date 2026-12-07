@@ -17,12 +17,16 @@ const reports = [
   { id: 'postings', label: 'Отправления с ошибками', platform: 'ozon', period: true },
   { id: 'measurements', label: 'Замеры ВБ', platform: 'wildberries', period: true },
   { id: 'penalties', label: 'Надбавки за габариты ВБ', platform: 'wildberries', period: true },
+  { id: 'deductions', label: 'Подмены и неверные вложения ВБ', platform: 'wildberries', period: true },
+  { id: 'antifraud', label: 'Самовыкупы ВБ', platform: 'wildberries', period: true },
+  { id: 'labeling', label: 'Нарушения маркировки ВБ', platform: 'wildberries', period: true },
   { id: 'blocked', label: 'Заблокированные товары ВБ', platform: 'wildberries' },
 ] as const;
 
 type Row = {
   id: string; title: string; date?: string; detail?: string; value?: number;
   previous?: number; unit?: string; charge?: number; reversal?: number; currency?: string; photos?: string[]; sellerSku?: string;
+  productId?: string; rowId?: string; reason?: string; orderAmount?: number;
   dimensions?: { length: number; width: number; height: number };
 };
 type Result = { from: string; to: string; shops: {
@@ -35,9 +39,10 @@ const qualityWaiting = (report: Result) =>
 function repeatedReasons(rows: Row[]) {
   const groups = new Map<string, Row[]>();
   for (const row of rows) {
-    const reason = row.detail?.trim() || row.title.trim();
-    const key = JSON.stringify([reason, row.sellerSku ?? "", row.currency ?? ""]);
+    const reason = row.reason?.trim() || row.detail?.trim() || row.title.trim();
+    const key = JSON.stringify([reason, row.productId || row.id || row.sellerSku || "", row.currency ?? ""]);
     const group = groups.get(key) ?? [];
+    if (row.rowId && group.some(item => item.rowId === row.rowId)) continue;
     group.push(row);
     groups.set(key, group);
   }
@@ -97,13 +102,19 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
   const canOpenProduct = elevated || member?.sections.includes('products');
   const canOpenOrders = elevated || member?.sections.includes('analytics');
   const displayMoney = (value: number, currency?: string) => number.format(value) + (currency === 'RUB' || currency === 'RUR' ? ' ₽' : currency ? ' ' + currency : '');
-  const violations = source.id === 'postings' || source.id === 'penalties' || source.id === 'blocked';
+  const violations = ['postings', 'penalties', 'blocked', 'deductions', 'antifraud', 'labeling'].includes(source.id);
   const selectedRecord = new URLSearchParams(useSearch()).get('record');
   const keyOf = (shop: number, row: Row) => taskSourceKey('quality', shop, [source.id, row.id, row.date].join(':'));
   const taskLinks = useSourceTaskLinks(preview ? [] : (result?.shops ?? []).flatMap(shop =>
     (shop.rows ?? []).filter(row => row.id).slice(0, limit).map(row => keyOf(shop.id, row))));
   return <section className="card" aria-label={source.label}>
     <h2>{source.label}</h2>
+    {source.id === 'index' && <p className="card-sub">Ozon рассчитывает индекс в процентах за 14 завершённых дней.
+      {' '}<a href="https://docs.ozon.ru/global/rating/error-index-fbs-rfbs/" target="_blank" rel="noreferrer">Правила расчёта Ozon →</a></p>}
+    {source.id === 'antifraud' && <p className="card-sub">Отчёт содержит неделю, в которую попала последняя дата запроса. В строках указаны её фактические границы.</p>}
+    {source.platform === 'wildberries' && violations && source.id !== 'blocked' && <p className="card-sub">
+      Строки объясняют удержания ВБ. В финансовом результате сумма учитывается по отчёту реализации.
+    </p>}
     {result && 'period' in source && <p className="card-sub">{formatDate(result.from)} — {formatDate(result.to)}</p>}
     {!report && <DataNotice state="loading" />}
     <ReportRefreshError report={report} />
@@ -126,7 +137,7 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
           const charges = rows.flatMap(item => item.charge == null ? [] : [item.charge]);
           const reversals = rows.flatMap(item => item.reversal == null ? [] : [item.reversal]);
           return <details key={key} className="section-data-action">
-            <summary>{first.detail?.trim() || first.title} · {first.sellerSku || 'Артикул не указан'} · {rows.length} записей</summary>
+            <summary>{first.reason?.trim() || first.detail?.trim() || first.title} · {first.sellerSku || 'Артикул ВБ ' + (first.productId || first.id)} · {rows.length} записей</summary>
             {Boolean(charges.length || reversals.length) && <p>
               {charges.length > 0 && "Начислено " + displayMoney(sumAmounts(charges), first.currency)}
               {reversals.length > 0 && " · Сторно " + displayMoney(sumAmounts(reversals), first.currency)}
@@ -134,8 +145,8 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
             <ul>{rows.map((row, index) => <li key={row.id + ':' + index}>
               {row.title}{row.date && ' · ' + formatDate(row.date)}
               {row.photos?.map((url, photo) => <div key={photo}><a href={url} target="_blank" rel="noreferrer">Фото замера {photo + 1}</a></div>)}
-              {source.platform === 'wildberries' && canOpenProduct && row.sellerSku && <Link className="btn btn-outline btn-sm"
-                href={'/products/catalog?' + new URLSearchParams({ store: String(shop.id), article: row.sellerSku })}>Открыть товар</Link>}
+              {source.platform === 'wildberries' && canOpenProduct && (row.productId || row.sellerSku) && <Link className="btn btn-outline btn-sm"
+                href={'/products/catalog?' + new URLSearchParams({ store: String(shop.id), ...(row.productId ? { wbCard: row.productId } : { article: row.sellerSku! }) })}>Открыть товар</Link>}
               {source.id === 'postings' && canOpenOrders && result && row.id && <Link className="btn btn-outline btn-sm"
                 href={'/sales/report/orders?' + new URLSearchParams({ store: String(shop.id), platform: 'ozon', from: result.from, to: result.to, posting: row.id })}>Открыть отправление</Link>}
             </li>)}</ul>
@@ -151,12 +162,14 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
         <li key={row.id + ':' + index}>{row.title}{row.value !== undefined && ' · ' + number.format(row.value) + (row.unit ? ' ' + row.unit : '')}</li>)}</ul>
         : <SortableTable label={source.label + ' · ' + shop.name} rows={selectedRecord
           ? [...shop.rows].sort((a, b) => Number(b.id === selectedRecord) - Number(a.id === selectedRecord)) : shop.rows} limit={limit} sticky
-          rowKey={row => row.id + ':' + shop.rows!.indexOf(row)} columns={([
+          rowKey={row => (row.rowId || row.id) + ':' + shop.rows!.indexOf(row)} columns={([
             { key: 'title', title: 'Показатель или запись', value: row => row.title },
             { key: 'date', title: 'Дата', value: row => row.date, render: row => row.date ? formatDate(row.date) : '—' },
-            { key: 'value', title: 'Значение', value: row => row.value, numeric: true, render: row => row.value === undefined ? '—' : number.format(row.value) + (row.unit ? ' ' + row.unit : '') },
+            { key: 'value', title: 'Значение', value: row => row.value, numeric: true, render: row => row.value === undefined ? '—' : number.format(row.value) + (row.unit ? ' ' + row.unit :
+              source.platform === 'ozon' && source.id !== 'postings' ? ' · исходное значение API, шкала не указана' : '') },
             { key: 'previous', title: 'Предыдущее значение', value: row => row.previous, numeric: true, render: row => row.previous === undefined ? '—' : number.format(row.previous) + (row.unit ? ' ' + row.unit : '') },
             { key: 'charge', title: 'Начислено', value: row => row.charge, numeric: true, render: row => row.charge === undefined ? '—' : displayMoney(row.charge, row.currency) },
+            { key: 'order-amount', title: 'Сумма заказа', value: row => row.orderAmount, numeric: true, render: row => row.orderAmount === undefined ? '—' : displayMoney(row.orderAmount, row.currency) },
             { key: 'reversal', title: 'Сторно', value: row => row.reversal, numeric: true, render: row => row.reversal === undefined ? '—' : displayMoney(row.reversal, row.currency) },
             { key: 'sku', title: 'Артикул', value: row => row.sellerSku },
             { key: 'detail', title: 'Подробности', value: row => row.detail, render: row => <>{row.detail}

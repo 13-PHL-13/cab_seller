@@ -6,6 +6,7 @@ import { isSupportId, isSupportOperator, readSupportScreenshot, SUPPORT_SCREENSH
 import { engagementSections, listSignupSubmissions, loadSupportActivation, loadSupportActivity, loadSupportEngagement, loadSupportVisits, recordPageSpeed, recordSupportActivity,
   loadSupportOperations, loadSupportOperationVisits, loadSupportOperationWeeks, recordSupportEngagement, recordSupportEvent, recordSupportOperation, supportActivityTimezone, supportEventSections } from '../lib/support-store';
 import { requireSameOrigin } from './auth';
+import { loadFirstReportCoverage, recordFirstReportCoverage } from '../lib/support-store';
 
 const router: IRouter = Router();
 const operator = (req: Request) => isSupportOperator(req.userId, process.env.SUPPORT_OPERATOR_USER_IDS);
@@ -70,6 +71,15 @@ router.post('/support/events', requireSameOrigin, json({ limit: '1kb' }), async 
   const { event } = req.body ?? {};
   if (typeof event !== 'string' || !Object.hasOwn(supportEventSections, event)) { res.sendStatus(400); return; }
   await recordSupportEvent(req.userId!, event as keyof typeof supportEventSections);
+  res.sendStatus(204);
+});
+
+router.post('/support/first-report-coverage', requireSameOrigin, json({ limit: '1kb' }), async (req, res) => {
+  const { marketplace, state } = req.body ?? {};
+  if (!['ozon', 'wildberries', 'all'].includes(marketplace) || !['waiting', 'partial', 'empty', 'complete'].includes(state)) {
+    res.sendStatus(400); return;
+  }
+  await recordFirstReportCoverage(req.userId!, req.companyRole ?? 'employee', marketplace, state);
   res.sendStatus(204);
 });
 
@@ -158,11 +168,12 @@ router.get('/support/users/activation', async (req, res) => {
   if (user !== undefined && !isSupportId(user)) { res.sendStatus(404); return; }
   const period = registryPeriod(req.query.period);
   if (typeof user === 'string') {
-    res.json(await loadSupportActivation(period, user));
+    const [activation, coverage] = await Promise.all([loadSupportActivation(period, user), loadFirstReportCoverage(period, user)]);
+    res.json({ ...activation, coverage });
     return;
   }
-  const [activation, submissions] = await Promise.all([loadSupportActivation(period), listSignupSubmissions(period)]);
-  res.json({ ...activation, submissions });
+  const [activation, submissions, coverage] = await Promise.all([loadSupportActivation(period), listSignupSubmissions(period), loadFirstReportCoverage(period)]);
+  res.json({ ...activation, submissions, coverage });
 });
 
 router.get('/support/users/:userId/visits', async (req, res) => {

@@ -1453,7 +1453,7 @@ router.get('/marketplace/quality', async (req, res): Promise<void> => {
     const shop = { id: connection.id, name: connection.storeName };
     try {
       const dataset = await sharedDataset<Awaited<ReturnType<typeof loadQuality>>>(connection, 'quality', params);
-      const rows = canSeeFinance ? dataset.rows : dataset.rows.map(({ charge: _charge, reversal: _reversal, currency: _currency, ...row }) => row);
+      const rows = canSeeFinance ? dataset.rows : dataset.rows.map(({ charge: _charge, reversal: _reversal, orderAmount: _amount, currency: _currency, ...row }) => row);
       return { ...shop, ...dataset, rows };
     } catch (error) {
       return { ...shop, error: errorMessage(error), waiting: error instanceof SyncDeferred };

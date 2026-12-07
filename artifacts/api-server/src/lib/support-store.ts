@@ -72,6 +72,15 @@ export async function ensureSupportSchema(): Promise<void> {
       CREATE INDEX IF NOT EXISTS support_visit_activity_expiry_idx ON support_visit_activity(bucket);
       CREATE UNIQUE INDEX IF NOT EXISTS support_visit_first_report_idx
         ON support_visit_activity(user_id) WHERE kind='first-report';
+      CREATE TABLE IF NOT EXISTS support_first_report_coverage (
+        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        marketplace text NOT NULL,
+        state text NOT NULL,
+        role text NOT NULL,
+        first_store text,
+        observed_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (user_id, marketplace, state)
+      );
       CREATE TABLE IF NOT EXISTS support_page_speed (
         day date NOT NULL, section text NOT NULL,
         samples integer NOT NULL DEFAULT 0, total_ms bigint NOT NULL DEFAULT 0, over_two_seconds integer NOT NULL DEFAULT 0,
@@ -229,6 +238,23 @@ export async function recordSupportEvent(userId: string, event: keyof typeof sup
     ON CONFLICT DO NOTHING`, [userId, supportEventSections[event], event]);
 }
 
+export async function recordFirstReportCoverage(userId: string, role: string, marketplace: string, state: string) {
+  await pool.query(`
+    INSERT INTO support_first_report_coverage(user_id,role,marketplace,state,first_store)
+    VALUES ($1::uuid,$2,$3,$4,(SELECT marketplace FROM marketplace_connections
+      WHERE owner_id=$1::uuid::text AND marketplace IN ('ozon','wildberries') ORDER BY created_at,id LIMIT 1))
+    ON CONFLICT DO NOTHING`, [userId, role, marketplace, state]);
+}
+
+export async function loadFirstReportCoverage(period: number, userId?: string) {
+  const { rows } = await pool.query(`
+    SELECT r.marketplace,r.state,r.role,r.first_store AS "firstStore",count(*)::int AS users,min(r.observed_at) AS "firstAt"
+    FROM support_first_report_coverage r JOIN users u ON u.id=r.user_id
+    WHERE ($2::uuid IS NULL AND u.created_at>=now()-$1::int*interval '1 day') OR r.user_id=$2
+    GROUP BY r.marketplace,r.state,r.role,r.first_store
+    ORDER BY r.marketplace,r.role,r.state,r.first_store`, [period, userId ?? null]);
+  return rows;
+}
 export async function recordSupportOperation(userId: string, companyId: string, operationId: string, kind: string,
   attempt: number, outcome: string, step?: { visitId: string; phase: string; issue?: string }) {
   await pool.query(`

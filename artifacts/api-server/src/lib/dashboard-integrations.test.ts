@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { parseQuality } from './marketplace-quality.ts';
 import test from 'node:test';
 import { crc32 } from 'node:zlib';
 import sharp from 'sharp';
@@ -785,4 +786,20 @@ test('placement reads XLSX rows with implicit cell addresses and blank cells', (
 
   assert.deepEqual(parseOzonTableAmounts(workbook, 'placement'),
     [{ sku: '100', sellerSku: 'DEMO', name: '', amount: 16.75 }]);
+});
+test('quality detects malformed reports and keeps a confirmed zero distinct', () => {
+  for (const source of ['blocked', 'postings', 'measurements', 'labeling', 'antifraud', 'deductions'] as const) {
+    assert.throws(() => parseQuality(source, {}), /неизвестном формате/);
+  }
+  assert.deepEqual(parseQuality('blocked', { report: [] }).rows, []);
+  assert.deepEqual(parseQuality('measurements', { data: { reports: [], total: 0 } }).rows, []);
+  assert.equal(parseQuality('postings', { has_next: true, errors: [] }).truncated, true);
+  const index = parseQuality('index', { index: 0 }).rows[0];
+  assert.equal(index?.value, 0);
+  assert.equal(index?.unit, '%');
+  assert.throws(() => parseQuality('index', { index: '0' }), /неизвестном формате/);
+  const charge = parseQuality('labeling', { report: [{ nmID: 23, amount: 1500, shkID: 45, incomeId: 67, date: '2026-11-05' }] }).rows[0];
+  assert.equal(charge?.productId, '23');
+  assert.equal(charge?.charge, 1500);
+  assert.equal(charge?.rowId, '23:2026-11-05:67:45');
 });
