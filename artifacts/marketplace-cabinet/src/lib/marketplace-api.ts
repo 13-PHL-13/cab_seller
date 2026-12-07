@@ -263,7 +263,7 @@ export function getSellerExpenses(from: string, to: string): Promise<SellerExpen
   return apiRequest(`/api/marketplace/finance/expenses?${query.toString()}`);
 }
 
-export function createSellerExpense(input: { expenseDate: string; category: string; description?: string; amount: string }): Promise<SellerExpense> {
+export function createSellerExpense(input: { expenseDate: string; category: string; description?: string; amount: string; requestKey?: string }): Promise<SellerExpense> {
   return apiRequest("/api/marketplace/finance/expenses", { method: "POST", body: JSON.stringify(input) });
 }
 

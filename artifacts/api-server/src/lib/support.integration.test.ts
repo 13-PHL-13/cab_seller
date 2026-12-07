@@ -94,6 +94,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
         result text, updated_at timestamptz, params jsonb, last_problem text, result_count integer);
       CREATE TABLE marketplace_sync_health_days (day date, connection_id integer, kind text, completed integer, incomplete integer);
       CREATE TABLE marketplace_sync_budgets (id text PRIMARY KEY, next_allowed_at timestamptz NOT NULL DEFAULT now());
+      CREATE TABLE seller_expenses (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), company_id uuid NOT NULL, owner_id uuid NOT NULL);
     `);
     await ensureSupportSchema();
     await ensureSupportSchema();

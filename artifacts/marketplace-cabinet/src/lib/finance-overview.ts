@@ -59,8 +59,53 @@ export function alignedFinanceResult(data: FinanceOverview, own: number | null =
     matched.some(day => day.partialCost != null || day.estimatedCost != null)) ? sumAmounts(available) : null;
   const margin = revenue === null || expenses === null ? null : sumAmounts([revenue, -expenses, -(knownCost ?? 0), -(ownIncluded ?? 0)]);
   const missingCosts = new Set(matched.flatMap(day => day.missingCost?.map(item => item.sku) ?? []).filter(Boolean)).size;
-  return { revenue, expenses, cost, knownCost, missingCosts, complete, ownIncluded, margin, days: new Set(matched.map(day => day.date)).size,
+  const confirmedCostDays = data.shops.length ? [...dates].filter(date => data.shops.every(shop =>
+    shop.current.days.some(day => day.date === date && day.revenue != null && day.expenses != null && day.cost != null))).length : 0;
+  return { revenue, expenses, cost, knownCost, missingCosts, complete, ownIncluded, margin, confirmedCostDays, totalDays: dates.size,
+    days: new Set(matched.map(day => day.date)).size,
     profitability: margin !== null && revenue !== null && revenue > 0 ? margin / revenue * 100 : null };
+}
+
+export function financeMarginComparison(data: FinanceOverview, includeOwn = false) {
+  const current = alignedFinanceResult(data, includeOwn ? companyExpensePeriod(data, 'current')?.total : null);
+  const previous = alignedFinanceResult({ ...data, current: data.previous,
+    shops: data.shops.map(shop => ({ ...shop, current: shop.previous })) },
+    includeOwn ? companyExpensePeriod(data, 'previous')?.total : null);
+  const reason = !current.complete || !previous.complete || current.totalDays !== previous.totalDays
+    ? 'Для сравнения нужны начисления за одинаковое число дней по всем выбранным магазинам.'
+    : current.cost === null || previous.cost === null
+      ? 'Для сравнения нужна подтверждённая себестоимость в обоих периодах.'
+      : includeOwn && (current.ownIncluded === null || previous.ownIncluded === null)
+        ? 'Нужны собственные расходы за оба периода.' : null;
+  return {
+    previousMargin: reason ? null : previous.margin,
+    previousProfitability: reason ? null : previous.profitability,
+    margin: !reason && current.margin !== null && previous.margin !== null ? sumAmounts([current.margin, -previous.margin]) : null,
+    points: !reason && current.profitability !== null && previous.profitability !== null ? current.profitability - previous.profitability : null,
+    reason,
+  };
+}
+
+export function revenueContribution(data: FinanceOverview) {
+  const shops = data.shops.map(shop => {
+    const selection = { ...data, shops: [shop] };
+    const metric = financeMetric(selection, 'revenue');
+    // Use the same set of dates for sales, returns and net revenue.
+    const covered = new Set(metric.currentDates);
+    const offsets = calendarDays(data.current.from, data.current.to)
+      .flatMap((date, index) => covered.has(date) ? [index] : []);
+    const past = calendarDays(data.previous.from, data.previous.to);
+    const current = { ...shop.current, days: shop.current.days.filter(day => covered.has(day.date)) };
+    const previous = { ...shop.previous, days: shop.previous.days.filter(day => offsets.some(index => past[index] === day.date)) };
+    const paired = { ...data, shops: [{ ...shop, current, previous }] };
+    const component = (key: 'sales' | 'returns') => {
+      const amount = financeMetric(paired, key);
+      return metric.comparison !== null && amount.matchedDays === offsets.length ? amount.comparison : null;
+    };
+    return { shop, amount: metric.comparison, days: metric.matchedDays, sales: component('sales'), returns: component('returns') };
+  });
+  const amounts = shops.flatMap(row => row.amount === null ? [] : [row.amount]);
+  return { shops, total: amounts.length ? sumAmounts(amounts) : null, complete: shops.length === amounts.length };
 }
 
 export function financeMarginForRange(data: FinanceOverview | undefined, storeIds: number[], range: Range, period: Period) {

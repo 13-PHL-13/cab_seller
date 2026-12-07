@@ -3,9 +3,33 @@ import assert from 'node:assert/strict';
 import { completeSum,change,calendarDays,metricCoverage,metricSum,sameMetricCohort,chartCoverage,dailyMetricSum,sameDailyMetricCohort } from '../src/lib/dashboard-model.ts';
 import {completedFinanceWindows,financePeriodAmounts,financeComparisonBaseline} from '../src/lib/finance-comparison.ts';
 import { coveredChartDates, dashboardDatePrefix, limitDashboardWindow, moscowDate, platformPeriodMetric } from '../src/lib/dashboard-model.ts';
-import { alignedFinanceResult, bankStatement, companyExpensePeriod, financeMarginForRange, financeMetric, shopExpenseComparison, shopRevenueAndSpend } from '../src/lib/finance-overview.ts';
+import { alignedFinanceResult, bankStatement, companyExpensePeriod, financeMarginComparison, financeMarginForRange, financeMetric, revenueContribution, shopExpenseComparison, shopRevenueAndSpend } from '../src/lib/finance-overview.ts';
 import { currencyPurchase, promotionThreshold } from '../src/lib/seller-scenarios.ts';
 import { readLocalCsv } from '../src/lib/local-csv.ts';
+
+test('margin and profitability use the same covered period and company costs separately', () => {
+  const current = { from: '2026-12-01', to: '2026-12-01' };
+  const previous = { from: '2026-11-30', to: '2026-11-30' };
+  const day = (date, revenue, expenses, cost, returns) => ({ date, revenue, expenses, cost, returns, sales: revenue + returns, articles: [], missingCost: [] });
+  const shop = (id, marketplace, now, past) => ({ id, marketplace, current: { days: [now] }, previous: { days: [past] } });
+  const shops = [
+    shop(1, 'ozon', day(current.from, 720, 400, 62, 80), day(previous.from, 600, 350, 148, 50)),
+    shop(2, 'wildberries', day(current.from, 480, 200, 108, 0), day(previous.from, 400, 240, 92, 0)),
+  ];
+  const data = { current, previous, shops, includeOwn: true, expenses: [{ date: current.from, amount: '90', category: 'Аренда' }] };
+  const comparison = financeMarginComparison(data);
+  assert.equal(comparison.previousMargin, 170);
+  assert.equal(comparison.margin, 260);
+  assert.equal(comparison.points.toFixed(1), '18.8');
+  assert.equal(alignedFinanceResult(data, companyExpensePeriod(data, 'current').total).margin, 340);
+  assert.deepEqual(revenueContribution(data).shops.map(({ amount, sales, returns, days }) => [amount, sales, returns, days]),
+    [[120, 150, 30, 1], [80, 80, 0, 1]]);
+  shops[1].previous.days[0].cost = null;
+  assert.equal(financeMarginComparison(data).margin, null);
+  assert.match(financeMarginComparison(data).reason, /себестоимость/);
+  shops[1].current.days[0].cost = null;
+  assert.equal(alignedFinanceResult(data).confirmedCostDays, 0);
+});
 
 test('company expense rows reconcile to the same period total and never allocate by marketplace', () => {
   const data = { includeOwn: true, shops: [], current: { from: '2026-11-06', to: '2026-12-05' },

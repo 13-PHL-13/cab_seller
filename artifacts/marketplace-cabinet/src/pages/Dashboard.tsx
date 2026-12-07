@@ -18,7 +18,7 @@ import {
   type OzonExpenseBreakdown,
 } from "@/lib/marketplace-api";
 import { workspaceRequest as request } from "@/lib/collaboration-api";
-import { formatMoscowDateTime } from "@/lib/format";
+import { formatExactMoney, formatMoscowDateTime } from "@/lib/format";
 import { getDashboardWindow } from "@/lib/dashboard-api";
 import { reportReference, type ReportPath } from "@/lib/report-reference";
 import SourceCoverage from "@/components/SourceCoverage";
@@ -26,7 +26,7 @@ import { useInvitationCount } from "@/components/InvitationInbox";
 import SalesDetails from "./SalesDetails";
 import SalesAttention from "./SalesAttention";
 import {completedFinanceWindows,financeComparisonBaseline} from '@/lib/finance-comparison';
-import {alignedFinanceResult,companyExpensePeriod,financeMarginForRange,financeMetric,shopExpenseComparison,shopRevenueAndSpend,sumAmounts,type FinanceOverview} from '@/lib/finance-overview';
+import {alignedFinanceResult,companyExpensePeriod,financeMarginComparison,financeMarginForRange,financeMetric,shopExpenseComparison,shopRevenueAndSpend,sumAmounts,type FinanceOverview,type Range} from '@/lib/finance-overview';
 import {
   completeSum,
   change,
@@ -715,6 +715,12 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     ? alignedFinanceResult({ ...financeOverview, shops: financeOverview.shops.filter(shop => own.some(store => store.id === shop.id)) })
     : null;
   const totalMargin = marginFor(selected);
+  const compareMargin = (own: MarketplaceStore[]) => financeOverview
+    ? financeMarginComparison({ ...financeOverview, shops: financeOverview.shops.filter(shop => own.some(store => store.id === shop.id)) })
+    : null;
+  const marginChange = compareMargin(selected);
+  const financeLink = (section: string, marketplace: string, storeId: string) => "/finance?" +
+    new URLSearchParams({ section, platform: marketplace, store: storeId, ...financeCurrent });
   const finances = useMemo(
     () =>
       Object.fromEntries(
@@ -1540,11 +1546,13 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                 >
                   {" "}
                   <div className="finance-value">
-                    <FinanceValue
+                    {key === "extra" && financeOverview && !financeOverview.includeOwn ? <strong>Учитываются по компании</strong> : <FinanceValue
                       value={totals[key]}
                       percent={key === "profitability"}
-                    />
-                    {(key !== "cost" || totalMargin?.cost != null) && <Change
+                    />}
+                    {(key === "margin" || key === "profitability") && <MarginChange comparison={marginChange} metric={key} />}
+                    {key !== "margin" && key !== "profitability" && (key !== "cost" || totalMargin?.cost != null)
+                      && (key !== "extra" || financeOverview?.includeOwn) && <Change
                       value={totals[key]}
                       previous={key === "extra" ? previousExtra?.total ?? null : financeBaseline(selected,key)}
                       title={financeComparisonTitle}
@@ -1556,6 +1564,12 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                     : <p className="cost-warning"><CostCoverage result={totalMargin} /></p>)}
                   {(key === "margin" || key === "profitability") && totalMargin?.margin != null && totalMargin.cost === null &&
                     <p className="cost-warning"><CostCoverage result={totalMargin} /></p>}
+                  {(key === "margin" || key === "profitability") && <p className="card-sub">
+                    {key === "margin" && <>Маржа магазинов до собственных расходов компании. <Link href={financeLink("overview", platform, store)}>Открыть финансовый результат →</Link><br /></>}
+                    {financeComparisonTitle}{marginChange?.reason && " " + marginChange.reason}
+                    {marginChange?.reason && <>{' '}<Link href={financeLink("cost", platform, store)}>Проверить покрытие данных →</Link></>}
+                  </p>}
+                  {key !== "margin" && key !== "profitability" && <p className="card-sub">{financeComparisonTitle}</p>}
                   {key === "extra" && <p className="card-sub">
                     {financeOverview && !financeOverview.includeOwn
                       ? "Собственные расходы ведутся по компании целиком. В отчёте по отдельному магазину они не распределены."
@@ -1566,7 +1580,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                       <div className="finance-row" key={row.category}><dt>{row.category}</dt><dd><FinanceValue value={row.amount} /></dd></div>)}</dl>
                       : <p className="card-sub">За этот период нет записей о собственных расходах.</p>}
                     {previousExtra && <p className="card-sub">Прошлый период · {money(previousExtra.total)}</p>}
-                    {canOpenFinance && <Link className="btn btn-card-action" href="/finance?section=cost&platform=all&store=#company-expenses">Открыть записи расходов →</Link>}
+                    {canOpenFinance && <Link className="btn btn-card-action" href={financeLink("cost", "all", "") + "#company-expenses"}>Открыть записи расходов →</Link>}
                   </div>}
                   {key !== "extra" && financeOpen.has(key) && (
                     <div className="finance-breakdown">
@@ -1580,7 +1594,8 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                           <Market platform={p} />
                           <div className="finance-market-values">
                             <FinanceValue value={value} percent={key === "profitability"} />
-                            {(key !== "cost" || balance?.cost != null) && <Change value={value} previous={financeBaseline(own,key)}
+                            {(key === "margin" || key === "profitability") && <MarginChange comparison={compareMargin(own)} metric={key} />}
+                            {key !== "margin" && key !== "profitability" && (key !== "cost" || balance?.cost != null) && <Change value={value} previous={financeBaseline(own,key)}
                               inverse={['expenses','cost','ads','extra'].includes(key)} title={financeComparisonTitle} />}
                             {balance?.margin != null && balance.cost === null && (key !== "cost" || value !== null) &&
                               <p className="cost-warning"><CostCoverage result={balance} /></p>}
@@ -1639,7 +1654,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                         small
                       >
                         <p className="card-sub finance-period-label">{financePeriodTitle}</p>
-                        <StoreRevenueAndSpend result={spend} storeId={s.id} platform={s.marketplace} />
+                        <StoreRevenueAndSpend result={spend} costHref={financeLink("cost", s.marketplace, String(s.id))} period={financeCurrent} />
                         <details className="store-finance-details">
                           <summary>Расшифровка выручки и расходов</summary>
                           {spend && <FinanceWaterfall revenue={spend.revenue} expenses={spend.platformSpend}
@@ -1925,8 +1940,18 @@ function ExpenseVariance({ value, previous, share, previousTotal }: { value: num
   </small>;
 }
 
-function StoreRevenueAndSpend({ result, storeId, platform }: {
-  result: ReturnType<typeof shopRevenueAndSpend>; storeId: number; platform: string;
+function MarginChange({ comparison, metric }: {
+  comparison: ReturnType<typeof financeMarginComparison> | null; metric: "margin" | "profitability";
+}) {
+  const delta = metric === "margin" ? comparison?.margin : comparison?.points;
+  if (delta == null) return null;
+  const value = metric === "margin" ? formatExactMoney(delta)
+    : new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(delta) + " п. п.";
+  return <span className="card-sub">{delta > 0 && "+"}{value} к предыдущему периоду</span>;
+}
+
+function StoreRevenueAndSpend({ result, costHref, period }: {
+  result: ReturnType<typeof shopRevenueAndSpend>; costHref: string; period: Range;
 }) {
   if (!result) return <p className="store-finance-note">Для сравнения нужны выручка и расходы за одни и те же дни.</p>;
   const values = [
@@ -1938,15 +1963,14 @@ function StoreRevenueAndSpend({ result, storeId, platform }: {
   const lower = Math.min(0, ...values.map(value => value.amount));
   const range = upper - lower || 1;
   const zero = upper / range * 100;
-  const balanceLabel = result.result < 0 ? "Расходы выше выручки на " + money(-result.result)
+  const balanceLabel = !result.completeCost || result.days < result.totalDays ? "Предварительный результат " + money(result.result)
+    : result.result < 0 ? "Расходы выше выручки на " + money(-result.result)
     : result.result > 0 ? "Осталось после учтённых расходов " + money(result.result)
     : "Учтённые расходы равны выручке";
   return <figure className="store-spend-chart" aria-label="Сравнение выручки и расходов">
     <figcaption>
       <strong className={result.result < 0 ? "store-balance-deficit" : undefined}>{balanceLabel}</strong>
-      <small>{result.days} из {result.totalDays} дн. · {result.cost === null ? "Себестоимость пока недоступна"
-        : result.completeCost ? "Себестоимость учтена · " + money(result.cost)
-        : "Оценка · себестоимость по доступным данным за " + result.costDays + " дн."}</small>
+      <small>Начисления {result.days} из {result.totalDays} дн. · Себестоимость подтверждена за {result.confirmedCostDays} из {calendarDays(period.from, period.to).length} дн.</small>
     </figcaption>
     <div className="store-spend-plot" aria-hidden="true">
       <div className="store-spend-zero" style={{ top: zero + "%" }} />
@@ -1970,8 +1994,7 @@ function StoreRevenueAndSpend({ result, storeId, platform }: {
       {result.cost !== null ? " + себестоимость " + money(result.cost) : " · себестоимость пока не учтена"}.
     </p>
     {!result.completeCost && <p className="card-sub">
-      Себестоимость подтверждена за {result.confirmedCostDays} из {result.days} учтённых дней.{" "}
-      <Link href={"/finance?" + new URLSearchParams({ section: "cost", store: String(storeId), platform })}>
+      <Link href={costHref}>
         {result.missingCostSkus ? "Открыть пропуски · " + result.missingCostSkus + " арт." : "Проверить себестоимость магазина"} →
       </Link>
     </p>}
@@ -2077,7 +2100,7 @@ function Waterfall({ finance, name, isOzon, breakdown, pairedExpenses, completeC
       <details className="store-finance-exact">
         <summary>Точные суммы</summary>
         <dl>{rows.map(({ label, value, tone }) => <div key={tone + label.join(" ")}>
-          <dt>{tone === "cost" ? "Себестоимость" : label.join(" ")}</dt><dd>{money(value)}</dd>
+          <dt>{tone === "cost" ? "Себестоимость" : label.join(" ")}</dt><dd>{formatExactMoney(value)}</dd>
         </div>)}</dl>
       </details>
     </div>

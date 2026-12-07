@@ -3042,8 +3042,10 @@ router.get('/marketplace/finance/balance', requireCompanySection('finance'), asy
   }
 });
 
+const isExpenseId = (value: unknown): value is string => typeof value === "string" &&
+  /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(value);
+
 router.get("/marketplace/finance/expenses", async (req, res): Promise<void> => {
-  const ownerId = userIdFromRequest(req);
   const from = typeof req.query.from === "string" ? req.query.from : "";
   const to = typeof req.query.to === "string" ? req.query.to : "";
   const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00.000Z`));
@@ -3057,6 +3059,16 @@ router.get("/marketplace/finance/expenses", async (req, res): Promise<void> => {
   res.json({ expenses, total: Math.round(total * 100) / 100, from, to });
 });
 
+router.get("/marketplace/finance/expenses/:id", async (req, res): Promise<void> => {
+  const id = req.params.id;
+  if (!isExpenseId(id)) { res.status(400).json({ error: "Неверный номер расхода." }); return; }
+  const [expense] = await db.select().from(sellerExpensesTable).where(and(
+    eq(sellerExpensesTable.companyId, companyIdFromRequest(req)), eq(sellerExpensesTable.id, id),
+  ));
+  if (!expense) { res.status(404).json({ error: "Запись расхода не найдена." }); return; }
+  res.json(expense);
+});
+
 router.post("/marketplace/finance/expenses", async (req, res): Promise<void> => {
   const ownerId = userIdFromRequest(req);
   const body = req.body && typeof req.body === "object" ? req.body as Record<string, unknown> : {};
@@ -3064,6 +3076,10 @@ router.post("/marketplace/finance/expenses", async (req, res): Promise<void> => 
   const category = typeof body.category === "string" ? body.category.trim().slice(0, 80) : "";
   const description = typeof body.description === "string" ? body.description.trim().slice(0, 300) : "";
   const amount = typeof body.amount === "number" ? String(body.amount) : typeof body.amount === "string" ? body.amount.trim().replace(",", ".") : "";
+  const requestKey = body.requestKey;
+  if (requestKey !== undefined && !isExpenseId(requestKey)) {
+    res.status(400).json({ error: "Обновите форму расхода и повторите отправку." }); return;
+  }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(expenseDate) || Number.isNaN(Date.parse(`${expenseDate}T00:00:00.000Z`))) {
     res.status(400).json({ error: "Укажите корректную дату расхода." }); return;
   }
@@ -3071,10 +3087,18 @@ router.post("/marketplace/finance/expenses", async (req, res): Promise<void> => 
   if (!/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/.test(amount) || Number(amount) <= 0) {
     res.status(400).json({ error: "Сумма расхода должна быть больше нуля." }); return;
   }
+  const companyId = companyIdFromRequest(req);
   const [expense] = await db.insert(sellerExpensesTable).values({
-    ownerId, companyId: companyIdFromRequest(req), expenseDate, category, description, amount,
-  }).returning();
-  res.status(201).json(expense);
+    ownerId, companyId, expenseDate, category, description, amount, requestKey,
+  }).onConflictDoNothing({ target: [sellerExpensesTable.companyId, sellerExpensesTable.ownerId, sellerExpensesTable.requestKey] }).returning();
+  if (expense) { res.status(201).json(expense); return; }
+  const [saved] = await db.select().from(sellerExpensesTable).where(and(
+    eq(sellerExpensesTable.companyId, companyId), eq(sellerExpensesTable.ownerId, ownerId), eq(sellerExpensesTable.requestKey, requestKey!),
+  ));
+  if (!saved || saved.expenseDate !== expenseDate || saved.category !== category || saved.description !== description || Number(saved.amount) !== Number(amount)) {
+    res.status(409).json({ error: "Данные уже отправлялись. Проверьте сохранённую запись перед повтором." }); return;
+  }
+  res.json(saved);
 });
 
 router.delete("/marketplace/finance/expenses/:id", async (req, res): Promise<void> => {
