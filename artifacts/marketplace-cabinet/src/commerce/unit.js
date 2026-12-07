@@ -27,7 +27,7 @@ export function initUnitEconomics(root,runtime){
   if(requestedUnit===key)return;
   requestedUnit=key;unitRequest?.abort();
   const controller=new AbortController();unitRequest=controller;
-  runtime.loadUnitSnapshot(from,to,controller.signal,basis).then(value=>{
+  runtime.loadUnitSnapshot(from,to,controller.signal,basis,saved.accrualLinks).then(value=>{
    if(!controller.signal.aborted&&!abort.signal.aborted){loadedUnit={key,value};refresh();}
   }).catch(error=>{
    if(!controller.signal.aborted&&!abort.signal.aborted){requestedUnit='';status(error.message||'Не удалось прочитать операции.',true);}
@@ -60,7 +60,8 @@ const d=unit?(t.bought||null):1,value=k=>k==='cost'&&t.missingCost||t[k]===null|
     num(row.matchedOperations)+' сопоставленных операций</p><ul>'+reasons.map(([key,label])=>'<li>'+label+' · '+money(row.unassigned[key])+'</li>').join('')+
     '</ul>'+((row.unmatchedArticles??[]).length?'<details><summary>Артикулы, которые стоит сверить</summary><ul>'+
       row.unmatchedArticles.slice(0,30).map(item=>'<li>'+esc(item.article)+' · '+money(item.amount)+
-        (item.possible?' · возможное совпадение <a href="'+esc(catalog+'&'+new URLSearchParams({article:item.possible}))+'">'+esc(item.possible)+'</a>':'')+'</li>').join('')+'</ul></details>':'')+
+        (item.possible?' · возможное совпадение <a href="'+esc(catalog+'&'+new URLSearchParams({article:item.possible.sku}))+'">'+esc(item.possible.sku)+'</a>'+
+          (editable()?' <button type="button" class="ue-btn" data-ue-accrual="'+esc(item.key)+'">Проверить связь</button>':''):'')+'</li>').join('')+'</ul></details>':'')+
     '<a class="ue-btn" href="'+esc(catalog)+'">Связи карточек магазина</a></div>';
   }).join('')+'</details>';
  }
@@ -100,13 +101,64 @@ const d=unit?(t.bought||null):1,value=k=>k==='cost'&&t.missingCost||t[k]===null|
  }
  function showDay(el){const day=days[Number(el.dataset.ueDay)];if(!day)return;const t=day.total;$('#ue-day').innerHTML=`<strong>${new Date(day.date+'T12:00:00Z').toLocaleDateString('ru-RU',{day:'numeric',month:'long'})}</strong><div>${[['Заказы',t.orders===null?'—':num(t.orders)+' шт.'],['Выкупы',t.bought===null?'—':num(t.bought)+' шт.'],['Возвраты',t.returns===null?'—':num(t.returns)+' шт.'],['Выручка',money(t.revenue)],['Расходы',money(t.expenses)],['Прибыль',money(t.profit)]].map(([n,v])=>`<span>${n}<b>${v}</b></span>`).join('')}</div>`;const state=unitRowStatus(t,{availability,unit});if(state.reason)$('#ue-day').insertAdjacentHTML('beforeend','<p>'+esc(state.reason)+'</p>');if(t.missingCost&&metric==='margin')$('#ue-day').insertAdjacentHTML('beforeend','<p class="ue-error">Без учета себестоимости товаров</p>');$('#ue-day').hidden=false;}
  function dialog(title,body){const d=$('#ue-dialog');d.innerHTML=`<div class="ue-dialog-head"><h2 id="ue-dialog-title">${title}</h2><button class="ue-btn" data-ue-close aria-label="Закрыть окно">×</button></div>${body}<p id="ue-dialog-error" role="alert"></p>`;d.showModal();}
+ function accrualMatch(key){
+  for(const row of selectedCoverage()){
+   const item=row.unmatchedArticles?.find(entry=>entry.key===key&&entry.possible);
+   if(item)return {row,item,shop:selectedStores.find(store=>store.id===row.storeId)};
+  }
+  return null;
+ }
+ function accrualDialog(match){
+  const {shop,item}=match;
+  dialog('Связать начисления с карточкой',`<p>${esc(shopLabel(shop))}</p><dl>
+   <dt>Артикул в финансовом отчёте</dt><dd>${esc(item.article)} · ${money(item.amount)} за выбранный период</dd>
+   <dt>Карточка в каталоге</dt><dd>${esc(item.possible.name)} · ${esc(item.possible.sku)}</dd></dl>
+   <p>Связь применяется только к этому магазину. После сохранения таблица и Excel пересчитаются за выбранные даты.</p>
+   <button type="button" class="ue-primary" data-ue-confirm-accrual="${esc(item.key)}">Подтвердить связь</button>`);
+ }
+ async function saveAccrualLink(key,id,button){
+  if(!editable()||button.disabled)return;
+  const links={...saved.accrualLinks};
+  if(id)links[key]=id;else delete links[key];
+  const next={...saved,accrualLinks:links};
+  button.disabled=true;
+  try {
+   await runtime.persistConfirmed('unit',next);
+   saved=next;
+   $('#ue-dialog').close();
+   requestedUnit='';loadedUnit=null;
+   refresh();
+  }catch(error){
+   $('#ue-dialog-error').textContent=error.message||'Не удалось сохранить связь.';
+  }finally{button.disabled=false;}
+ }
  function matchDialog(){const ls=dataset.listings.filter(l=>stores().some(s=>s.id===l.storeId)),opts=new Map();for(const l of ls)opts.set(groupKey(l,saved.links),l);
-  dialog('Связи товаров',`<p>Совпадающие артикулы объединяются автоматически. Можно связать разные артикулы или отделить ошибочное совпадение. Связь не меняет себестоимость предложений.</p><div class="ue-match-list">${ls.map(l=>`<div><strong>${esc(l.sku)}<small>${esc(stores().find(s=>s.id===l.storeId)?.name)} · ${esc(l.name)}</small></strong><label>Общий товар<select data-ue-match="${esc(listingKey(l))}"${editable()?'':' disabled'}>${[...opts].map(([key,item])=>option(key,key.startsWith('sku:')?key.slice(4):item.sku+' · отдельный товар',groupKey(l,saved.links))).join('')}</select></label><button class="ue-btn" data-ue-detach="${esc(listingKey(l))}"${editable()?'':' disabled'}>Отделить</button><button class="ue-link" data-ue-auto="${esc(listingKey(l))}"${editable()?'':' disabled'}>По артикулу</button></div>`).join('')}</div><p class="ue-note">Изменение связей доступно сотрудникам с правом изменять себестоимость. Сохраняется отдельно для этой компании.</p>`);
+  const accrualLinks=Object.entries(saved.accrualLinks??{}).flatMap(([key,id])=>{
+   let value;try{value=JSON.parse(key);}catch{return [];}
+   if(!Array.isArray(value)||value.length!==3)return [];
+   const [storeId,sku,externalId]=value,shop=stores().find(s=>s.id===storeId);
+   if(!shop)return [];
+   const card=ls.find(l=>l.storeId===storeId&&l.id===id);
+   return [`<li>${esc(shopLabel(shop))} · ${esc(sku||externalId)} → ${esc(card?.sku??'Карточка недоступна')}
+     ${editable()?'<button type="button" class="ue-btn" data-ue-remove-accrual="'+esc(key)+'">Снять связь начислений</button>':''}</li>`];
+  });
+  dialog('Связи товаров',`<p>Совпадающие артикулы объединяются автоматически. Можно связать разные артикулы или отделить ошибочное совпадение. Связь не меняет себестоимость предложений.</p><div class="ue-match-list">${ls.map(l=>`<div><strong>${esc(l.sku)}<small>${esc(shopLabel(stores().find(s=>s.id===l.storeId)))} · ${esc(l.name)}</small></strong><label>Общий товар<select data-ue-match="${esc(listingKey(l))}"${editable()?'':' disabled'}>${[...opts].map(([key,item])=>option(key,key.startsWith('sku:')?key.slice(4):item.sku+' · отдельный товар',groupKey(l,saved.links))).join('')}</select></label><button class="ue-btn" data-ue-detach="${esc(listingKey(l))}"${editable()?'':' disabled'}>Отделить</button><button class="ue-link" data-ue-auto="${esc(listingKey(l))}"${editable()?'':' disabled'}>По артикулу</button></div>`).join('')}</div>
+   ${accrualLinks.length?'<h3>Подтверждённые связи начислений</h3><ul>'+accrualLinks.join('')+'</ul>':''}
+   <p class="ue-note">Изменение связей доступно сотрудникам с правом изменять себестоимость. Сохраняется отдельно для этой компании.</p>`);
  }
  function settingsDialog(){dialog('Расходы и налоги',`<p>Дополнительные расходы за ${filters.from.slice(0,7)} распределяются по выручке полного месяца магазина. Расходы на поставку повторно не вводите.</p><form id="ue-settings-form" autocomplete="off"><div class="ue-settings-list">${stores().map(s=>`<div><strong>${PLATFORMS[s.platform]} · ${esc(s.name)}</strong><label>Налог от выручки, %<input type="number" min="0" max="100" step="0.01" data-ue-tax="${esc(s.id)}" value="${esc(saved.settings[s.id]?.taxRate??'')}" required${editable()?'':' disabled'}></label><label>Доп. расходы за месяц, ₽<input type="number" min="0" step="0.01" data-ue-extra="${esc(s.id)}" value="${esc(saved.settings[s.id]?.monthly?.[filters.from.slice(0,7)]??0)}" required${editable()?'':' disabled'}></label></div>`).join('')}</div><p class="ue-note">Укажите ставку налога от выручки для каждого магазина. Если ставка не задана, прибыль после налогов не рассчитывается.</p><button class="ue-primary" type="submit"${editable()?'':' disabled'}>Сохранить</button></form>`);}
  function listing(key){return dataset.listings.find(l=>listingKey(l)===key&&stores().some(s=>s.id===l.storeId));}
  listen(root,'click',e=>{const b=e.target.closest('button');if(!b)return;
   if(b.hasAttribute('data-ue-close')){$('#ue-dialog').close();return;}
+  if(b.dataset.ueAccrual||b.dataset.ueConfirmAccrual){
+   const match=accrualMatch(b.dataset.ueAccrual||b.dataset.ueConfirmAccrual);
+   if(match&&editable()){
+    if(b.dataset.ueAccrual)accrualDialog(match);
+    else void saveAccrualLink(match.item.key,match.item.possible.id,b);
+   }
+   return;
+  }
+  if(b.dataset.ueRemoveAccrual){void saveAccrualLink(b.dataset.ueRemoveAccrual,null,b);return;}
   for(const [attr,set] of [['ueGroup',opened],['ueMarket',marketOpened],['ueDetail',details]])if(b.dataset[attr]){set.has(b.dataset[attr])?set.delete(b.dataset[attr]):set.add(b.dataset[attr]);refresh();return;}
   if(b.dataset.ueSort){ascending=sort===b.dataset.ueSort?!ascending:false;sort=b.dataset.ueSort;refresh();return;}
   if(b.dataset.ueUnit){unit=b.dataset.ueUnit==='unit';refresh();return;}

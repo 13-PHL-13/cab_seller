@@ -26,7 +26,8 @@ export interface CommerceRuntime {
   refreshCostState: () => Promise<State>;
   getPreviousDashboardFinance: (market: string) => State;
   getUnitSnapshot: () => State;
-  loadUnitSnapshot?: (from: string, to: string, signal: AbortSignal, basis: "sales" | "orders") => Promise<State>;
+  loadUnitSnapshot?: (from: string, to: string, signal: AbortSignal, basis: "sales" | "orders",
+    accrualLinks?: Record<string, string>) => Promise<State>;
   dispose: () => void;
   loadFinance: (period?: { from: string; to: string }) => Promise<void>;
 }
@@ -159,7 +160,7 @@ export function makeRuntime(
       operationNotice: boot.operationNotice,
       notice: boot.notice,
     }),
-    loadUnitSnapshot: async (from, to, signal, basis) => {
+    loadUnitSnapshot: async (from, to, signal, basis, accrualLinks = {}) => {
       type Accrual = { id: string; date: string; orderDate?: string; sellerSku?: string; externalProductId?: string;
         revenue: number; bought: number; returns: number; commission: number; logistics: number; ads: number; other: number };
       const result = await request<{ end: string; stores: Array<{ storeId: string; accrualThrough?: string | null;
@@ -173,7 +174,7 @@ export function makeRuntime(
       for (const shop of result.stores) {
         const cards = listings.filter(item => item.storeId === shop.storeId);
         const unassigned = { noArticle: 0, ambiguous: 0, missingCard: 0 };
-        const articles = new Map<string, { article: string; possible: string | null; amount: number }>();
+        const articles = new Map<string, { key: string; article: string; possible: { sku: string; id: string; name: string } | null; amount: number }>();
         let matchedOperations = 0;
         let knownExpenseDays = 0;
         let completeProductDays = 0;
@@ -187,7 +188,11 @@ export function makeRuntime(
             if (seen.has(id)) continue;
             seen.add(id);
             const candidates = operation.externalProductId ? cards.filter(card => card.externalProductId === operation.externalProductId) : [];
-            const matching = candidates.length ? candidates : cards.filter(card => operation.sellerSku && card.sku === operation.sellerSku);
+            const exact = candidates.length ? candidates : cards.filter(card => operation.sellerSku && card.sku === operation.sellerSku);
+            const key = JSON.stringify([shop.storeId, operation.sellerSku ?? "", operation.externalProductId ?? ""]);
+            const linked = exact.length === 0 && Object.hasOwn(accrualLinks, key)
+              ? cards.filter(card => card.id === accrualLinks[key]) : [];
+            const matching = exact.length ? exact : linked;
             const amount = Math.round((operation.commission + operation.logistics + operation.ads + operation.other) * 100);
             if (matching.length !== 1) {
               if (day.totalExpenses !== null) {
@@ -198,8 +203,10 @@ export function makeRuntime(
                 if (article && reason === "missingCard") {
                   const sku = operation.sellerSku?.trim().toLocaleLowerCase("ru");
                   const similar = sku ? cards.filter(card => String(card.sku).trim().toLocaleLowerCase("ru") === sku) : [];
-                  const possible = similar.length === 1 ? String(similar[0].sku) : null;
-                  articles.set(article, { article, possible, amount: (articles.get(article)?.amount ?? 0) + amount });
+                  const [candidate] = similar;
+                  const possible = similar.length === 1 && candidate
+                    ? { id: String(candidate.id), sku: String(candidate.sku), name: String(candidate.name) } : null;
+                  articles.set(key, { key, article, possible, amount: (articles.get(key)?.amount ?? 0) + amount });
                 }
               }
               continue;

@@ -164,6 +164,11 @@ export function validateCommerceState(kind: string, value: unknown): Obj {
     for (const [k, v] of Object.entries(value.links))
       if (!text(k, 500) || !text(v, 500))
         throw Error("Некорректная связь товаров.");
+    const accrualLinks = value.accrualLinks ?? {};
+    if (!object(accrualLinks) || Object.keys(accrualLinks).length > 10000 ||
+      Object.entries(accrualLinks).some(([key, listing]) => !text(key, 600) || !text(listing, 500) || !listing.trim())) {
+      throw Error("Некорректная связь начисления с карточкой.");
+    }
     for (const [id, s] of Object.entries(value.settings))
       if (
         !/^\d+$/.test(id) ||
@@ -199,6 +204,7 @@ export function validateCommerceState(kind: string, value: unknown): Obj {
     return {
       version: 1,
       links: value.links,
+      ...(Object.keys(accrualLinks).length ? { accrualLinks } : {}),
       settings: value.settings,
       columns: [...new Set(value.columns)],
     };
