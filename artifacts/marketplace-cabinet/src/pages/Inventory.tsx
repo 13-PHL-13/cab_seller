@@ -295,7 +295,9 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
       return <div className="section-data-action" key={shop.id}>
         <h4>{shop.marketplace === 'ozon' ? 'Ozon' : 'ВБ'} · {shop.name}</h4>
         {shop.error && <p className="card-sub" role="status">{shop.error}</p>}
-        {shop.aggregate && <p className="card-sub">Сводный остаток по всем складам ВБ. Детализация по складам сейчас недоступна.</p>}
+        {shop.aggregate && <p className="card-sub">{source === 'seller-stock'
+          ? 'Сводный остаток по складам продавца. Разбивка по отдельным складам сейчас недоступна.'
+          : 'Сводный остаток по всем складам ВБ. Детализация по складам сейчас недоступна.'}</p>}
         {!shop.sync?.stale && shop.sync?.updatedAt && <p className="card-sub">Последняя загрузка · {inventoryDate(shop.sync.updatedAt)}</p>}
         {shop.sync?.stale && <p className="card-sub" role="status">Последняя успешная выгрузка · {inventoryDate(shop.sync.updatedAt)}. {shop.sync.issue ?? (shop.sync.state === 'blocked' ? 'Обновление недоступно.' : 'Отчёт обновляется.')}</p>}
         {returns && shop.sync?.stale && shop.sync.state !== 'blocked' && shop.sync.nextAttemptAt &&

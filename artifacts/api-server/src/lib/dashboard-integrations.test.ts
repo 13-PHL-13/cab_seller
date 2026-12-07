@@ -410,6 +410,57 @@ test('WB cluster reads filter by the selected pair and writes use the documented
     { bids: [{ advertId: 123, nmId: 543, normQuery: 'чехол', bidMinorUnits: 1250 }] });
 });
 
+test('WB seller warehouse summary keeps the seller and platform scopes separate', async () => {
+  const keys = { apiKey: 'fixture' };
+  const from = '2026-11-07', to = '2026-12-04';
+  const values = await syncContext.run({ deferredUntil: [], fetch: async (_url, init) => {
+    const stockType = JSON.parse(String(init.body)).stockType;
+    assert.ok(stockType === 'mp' || stockType === 'wb');
+    return Response.json({ data: { items: [{ nmID: 123, metrics: { stockCount: stockType === 'mp' ? 7 : 12 } }] } });
+  } }, () => Promise.all([
+    loadInventory('wildberries', keys, 'wb-stock-summary', from, to),
+    loadInventory('wildberries', keys, 'wb-seller-stock-summary', from, to),
+  ]));
+  assert.deepEqual(values.map(result => [result.rows[0]?.region, result.rows[0]?.available]), [
+    ['Все склады ВБ', 12], ['Все склады продавца', 7],
+  ]);
+});
+
+test('Ozon warehouse reports read the second catalogue page and resume from saved progress', async () => {
+  const keys = { clientId: 'fixture', apiKey: 'fixture' };
+  for (const source of ['platform-stock', 'seller-stock'] as const) {
+    const cursors: string[] = [];
+    let stop = true;
+    const context = { deferredUntil: [], inventoryProgress: undefined as unknown, fetch: async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      const path = new URL(url).pathname;
+      if (path === '/v4/product/info/stocks') {
+        cursors.push(body.cursor ?? '');
+        if (body.cursor && stop) throw new SyncDeferred(Date.now() + 1_000);
+        const type = source === 'platform-stock' ? 'fbo' : 'fbs';
+        return Response.json(body.cursor ? { total_items: 2, items: [{ offer_id: 'b', stocks: [{ type, sku: 42 }] }] }
+          : { total_items: 2, cursor: 'second', items: [{ offer_id: 'a', stocks: [{ type, sku: 41 }] }] });
+      }
+      if (path === '/v1/analytics/stocks') return Response.json({ items: body.skus.map((sku: string) => ({
+        offer_id: sku === '41' ? 'a' : 'b', sku: Number(sku), available_stock_count: 2, warehouse_id: 101,
+      })) });
+      assert.equal(path, '/v2/product/info/stocks-by-warehouse/fbs');
+      return Response.json({ has_next: false, products: body.offer_id.map((offer_id: string) => ({
+        offer_id, free_stock: 2, reserved: 0, present: 2, warehouse_id: 102,
+      })) });
+    } };
+    const first = await syncContext.run(context, () => loadInventory('ozon', keys, source, '', ''));
+    assert.deepEqual(first.rows.map(row => row.article), ['a']);
+    assert.equal(first.stockContinuation?.cursor, 'second');
+    stop = false;
+    context.inventoryProgress = first;
+    const complete = await syncContext.run(context, () => loadInventory('ozon', keys, source, '', ''));
+    assert.deepEqual(complete.rows.map(row => row.article), ['a', 'b']);
+    assert.deepEqual(cursors, ['', 'second', 'second']);
+    assert.equal(complete.more, undefined);
+  }
+});
+
 test('campaign stock uses available Ozon FBO units and keeps unknown stock distinct from zero', async () => {
   const cursors: unknown[] = [];
   const result = await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {

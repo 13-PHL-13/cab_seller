@@ -41,6 +41,7 @@ import {
   sameMetricCohort,
   calendarDays,
   moscowDate,
+  marketplaceCardMetric,
   money,
   quantity,
   type BlockContext,
@@ -1083,6 +1084,10 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         unit={kind === "funnel" ? "count" : unit}
         bar={kind === "bought" || (aggregate && kind === "orders")}
         height={view === "funnel" ? 126 : undefined}
+        emptyMessage={kind !== "orders" ? undefined
+          : storesLoaded && stores.length === 0 ? "Магазины ещё не подключены"
+            : errors.length && !hasOrderHistory ? "Не удалось загрузить заказы"
+              : "Ждём данные по заказам"}
       />
       </>
     );
@@ -1304,8 +1309,18 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
           <p role="status">Загружаем данные подключённых магазинов…</p>
         )}
         {!loading && selected.length > 0 && <div className="dashboard-source-status">
-          <p>{fullThrough ? "Данные по заказам до " + dateLabel(fullThrough) : "Заказы загружены частично"}
+          <p>{fullThrough ? "Данные по заказам до " + dateLabel(fullThrough) : hasOrderHistory ? "Заказы загружены частично"
+            : errors.length > 0 ? "Не удалось загрузить заказы" : "Ждём первую загрузку заказов"}
             {Number.isFinite(nextRetry) && " · Следующая попытка " + formatMoscowDateTime(nextRetry)}</p>
+          {!fullThrough && <Link className="btn btn-card-action" href={"/settings/integrations?" + new URLSearchParams({
+            kind: "orders", from: chosen.from, to: chosen.to, ...(store ? { storeId: store } : {}),
+          })}>Проверить загрузку заказов →</Link>}
+          {!fullThrough && hasOrderHistory && selected.some(item => !currentWindow?.stores.some(row => row.id === item.id && row.data.daily.some(day => day.orders != null))) &&
+            platforms.map(market => {
+              const metric = marketplaceCardMetric(selected.filter(item => item.marketplace === market), currentWindow, "orders");
+              return <p className="card-sub" key={market}>{platformName(market)} · {metric.value === null ? "Ждём загрузку" :
+                "Подтверждено " + quantity(metric.value) + " шт. · " + metric.days + " из " + metric.expectedDays + " дн."}</p>;
+            })}
           <details>
           <summary className="btn btn-card-action">
             <span className="card-details-closed">Подробнее о загрузке данных</span>

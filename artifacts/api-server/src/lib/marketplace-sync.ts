@@ -39,7 +39,7 @@ const datasetTtl = (kind: DatasetKind, params: Params = {}) => {
   if (kind === 'orders' && params.sourceVersion === 4) return 5 * 60_000;
   if (kind === 'inventory' && params.inventorySource === 'ozon-pvz-returns') return 20 * 60_000;
   if (kind === 'inventory' && ['ozon-campaign-stock', 'ozon-sellable-stock'].includes(params.inventorySource ?? '')) return 30 * 60_000;
-  if (kind === 'inventory' && ['wb-stock-summary', 'wb-warehouse-remains'].includes(params.inventorySource ?? '')) return 2 * 3600_000;
+  if (kind === 'inventory' && ['wb-stock-summary', 'wb-seller-stock-summary', 'wb-warehouse-remains'].includes(params.inventorySource ?? '')) return 2 * 3600_000;
   if (kind === 'campaign-details' && params.campaignMode === 'bid-recommendation') return 3600_000;
   if (kind === 'subscription' || kind === 'wb-inbox' || kind === 'wb-chat-events' || kind === 'inventory' || kind === 'supply-detail' || kind === 'attention' || kind === 'notices') return 3600_000;
   if (kind === 'ozon-inbox-access') return 6 * 3600_000;
@@ -111,7 +111,7 @@ export async function datasetStatuses(connections: Pick<MarketplaceConnection, '
   if (!connections.length) return [];
   const revisions = JSON.stringify(connections.map(({ id, credentialsCiphertext }) => ({ id, revision: revisionOf(credentialsCiphertext) })));
   const {rows}=await pool.query(`SELECT connection_id AS "storeId",kind,params,state,
-    updated_at AS "sourceUpdatedAt",next_attempt_at AS "nextAttemptAt",last_error AS error,
+    updated_at AS "sourceUpdatedAt",completed_at AS "completedAt",next_attempt_at AS "nextAttemptAt",last_error AS error,
     accessed_at AS "lastRequestedAt",
     CASE WHEN last_error IS NOT NULL THEN last_problem END AS problem,
     marketplace_sync_jobs.revision = active.revision AS "currentConfiguration",
@@ -236,8 +236,36 @@ export async function ozonOrdersToday(connection: MarketplaceConnection, day = d
   return sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from: day, to: day, sourceVersion: 4, ...ozonSalesCalendar });
 }
 
+async function savedWbSalesWindow(connection: MarketplaceConnection, from: string, to: string) {
+  const { rows } = await pool.query<{ result: string; updated_at: Date; next_attempt_at: Date; state: string }>(`
+    SELECT result,updated_at,next_attempt_at,state FROM marketplace_sync_jobs
+    WHERE connection_id=$1 AND revision=$2 AND kind='orders' AND result IS NOT NULL AND updated_at IS NOT NULL
+      AND COALESCE(params->>'sourceVersion','') IN ('','2') AND params->>'from' <= $3 AND params->>'to' >= $4
+      AND to_char(updated_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD') >= $4
+    ORDER BY updated_at DESC LIMIT 15
+  `, [connection.id, revisionOf(connection.credentialsCiphertext), from, to]);
+  for (const row of rows) {
+    const source = unpackSyncResult<{ sources: OrderSource[] }>(row.result).sources.find(item => item.source === 'ВБ' && !item.error);
+    if (!source) continue;
+    const sync = { state: row.state, updatedAt: row.updated_at.toISOString(), nextAttemptAt: row.next_attempt_at.toISOString(),
+      stale: row.state !== 'ready' || Date.now() - row.updated_at.getTime() >= datasetTtl('orders') };
+    return { sources: [{ ...source, lines: source.lines.filter(line => line.date >= from && line.date <= to) }], sync };
+  }
+  return undefined;
+}
+
 export async function sharedSalesOrders(connection: MarketplaceConnection, from: string, to: string) {
-  if (connection.marketplace !== 'ozon') return sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from, to });
+  if (connection.marketplace !== 'ozon') {
+    const saved = await savedWbSalesWindow(connection, from, to);
+    if (saved && !saved.sync.stale) return saved;
+    try {
+      const exact = await sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from, to });
+      return saved && exact.sources.every(source => source.error) ? { ...saved, sync: { ...exact.sync, updatedAt: saved.sync.updatedAt, stale: true } } : exact;
+    } catch (error) {
+      if (!saved) throw error;
+      return { ...saved, sync: pendingDatasetStatus(error, saved.sync.updatedAt) };
+    }
+  }
   try {
     return await sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from, to, ...ozonSalesCalendar });
   } catch (error) {
@@ -553,6 +581,7 @@ export async function ensureMarketplaceSyncSchema(): Promise<void> {
   `);
   await pool.query('ALTER TABLE marketplace_sync_jobs ADD COLUMN IF NOT EXISTS last_problem text');
   await pool.query('ALTER TABLE marketplace_sync_jobs ADD COLUMN IF NOT EXISTS result_count integer');
+  await pool.query('ALTER TABLE marketplace_sync_jobs ADD COLUMN IF NOT EXISTS completed_at timestamptz');
   await pool.query("DELETE FROM marketplace_sync_health_days WHERE day < (now() AT TIME ZONE 'Europe/Moscow')::date - 30");
   await pool.query('ALTER TABLE marketplace_sync_budgets ADD COLUMN IF NOT EXISTS request_day text; ALTER TABLE marketplace_sync_budgets ADD COLUMN IF NOT EXISTS request_count integer NOT NULL DEFAULT 0');
   // Upgrade old generic Ozon parser failures once; safe HTTP errors below get
@@ -880,7 +909,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
       ORDER BY (state='running') DESC,
         CASE WHEN kind='orders' AND params->>'sourceVersion'='4' THEN 0
         WHEN kind='orders' AND params->>'to'=$4 THEN 1
-        WHEN kind='inventory' AND params->>'inventorySource' IN ('platform-stock','seller-stock','wb-pvz-returns','wb-warehouse-remains','ozon-pvz-returns','wb-stock-summary','ozon-sellable-stock') THEN 1
+        WHEN kind='inventory' AND params->>'inventorySource' IN ('platform-stock','seller-stock','wb-pvz-returns','wb-warehouse-remains','ozon-pvz-returns','wb-stock-summary','wb-seller-stock-summary','ozon-sellable-stock') THEN 1
         WHEN kind='wb-funnel-week' THEN 2
         WHEN kind='finance' AND params @> $3::jsonb THEN 2 ELSE 3 END,
         next_attempt_at,accessed_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`, [token, Object.keys(handlers), completedFinanceWindows().current, moscowDate()]);
@@ -922,7 +951,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
     const handler = handlers[job.kind];
     if (!handler) throw new Error('Нет обработчика для этого набора данных.');
     if (job.kind === 'inventory' && job.partial_result &&
-      ['ozon-pvz-returns', 'wb-pvz-returns'].includes(job.params.inventorySource ?? '')) {
+      ['ozon-pvz-returns', 'wb-pvz-returns', 'platform-stock', 'seller-stock'].includes(job.params.inventorySource ?? '')) {
       context.inventoryProgress = unpackSyncResult(job.partial_result);
     }
     const value = await syncContext.run(context, () => handler(connection!, job.params));
@@ -964,7 +993,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
           ? (value as { rows: unknown[] }).rows.length : null;
       await pool.query(`
         WITH written AS (
-          UPDATE marketplace_sync_jobs SET result=$3,partial_result=NULL,state='ready',updated_at=$5,next_attempt_at=$4,
+          UPDATE marketplace_sync_jobs SET result=$3,partial_result=NULL,state='ready',updated_at=$5,next_attempt_at=$4,completed_at=now(),
             lease_until=NULL,lease_token=NULL,failures=0,last_error=$6,last_problem=NULL,result_count=$7
           WHERE id=$1 AND lease_token=$2 RETURNING connection_id,kind
         )
@@ -1079,7 +1108,9 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
     add('promotion', current);
     add('promotion', previous);
     for (const inventorySource of ['platform-stock', 'seller-stock', 'supplies', 'warehouses'] as const) {
-      add('inventory', { inventorySource, ...(inventorySource !== 'warehouses' ? { sourceVersion: inventorySource === 'platform-stock' ? 4 : 2 } : {}) });
+      add('inventory', { inventorySource, ...(inventorySource !== 'warehouses' ? {
+        sourceVersion: inventorySource === 'platform-stock' ? wb ? 4 : 5 : inventorySource === 'seller-stock' && !wb ? 3 : 2,
+      } : {}) });
     }
     for (const qualitySource of Object.keys(qualitySources) as QualitySource[]) {
       if (qualitySources[qualitySource].marketplace === connection.marketplace) {
@@ -1092,6 +1123,11 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       add('finance', { ...finance.previous, sourceVersion: 2 });
       add('wb-order-feed', { ...wbOrderFeedWindow(), sourceVersion: 2 });
       add('inventory', { inventorySource: 'wb-stock-summary', ...wbStockSummaryWindow(), sourceVersion: 2 });
+      const sellerStockBlocked = await pool.query(`
+        SELECT 1 FROM marketplace_sync_jobs WHERE connection_id=$1 AND revision=$2 AND kind='inventory'
+          AND params->>'inventorySource'='seller-stock' AND state='blocked' LIMIT 1
+      `, [connection.id, revision]);
+      if (sellerStockBlocked.rowCount) add('inventory', { inventorySource: 'wb-seller-stock-summary', ...wbStockSummaryWindow(), sourceVersion: 2 });
       const warehouseBlocked = await pool.query(`
         SELECT 1 FROM marketplace_sync_jobs WHERE connection_id=$1 AND revision=$2 AND kind='inventory'
           AND params->>'inventorySource' IN ('platform-stock','wb-stock-summary') AND state='blocked' LIMIT 1

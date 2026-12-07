@@ -4,7 +4,8 @@ type Json = Record<string, unknown>;
 type Keys = { apiKey: string; clientId?: string };
 type Row = Record<string, string | number | null>;
 type ReturnContinuation = { source: 'wb-pvz-returns' | 'ozon-pvz-returns'; cursor: number; seen?: number[]; startedAt: number; lastPage?: string };
-type Page = { rows: Row[]; more?: boolean; continuation?: ReturnContinuation };
+type StockContinuation = { source: 'platform-stock' | 'seller-stock'; cursor: string; seen: string[]; startedAt: number; products: number };
+type Page = { rows: Row[]; more?: boolean; continuation?: ReturnContinuation; stockContinuation?: StockContinuation };
 function returnProgress(source: ReturnContinuation['source']) {
   const saved = syncContext.getStore()?.inventoryProgress as Page | undefined;
   if (!saved?.continuation || saved.continuation.source !== source || !Array.isArray(saved.rows)) return undefined;
@@ -48,7 +49,7 @@ const wbRates = 'https://common-api.wildberries.ru/api/v1/tariffs/';
 const wbWarehouses = 'https://marketplace-api.wildberries.ru/api/v3/warehouses';
 export const ozonDeliverySources = ['ozon-logistics', 'ozon-pickup-planning', 'ozon-pickup-history'] as const;
 export const wbDeliverySources = ['wb-pickup', 'wb-dbs', 'wb-dbw'] as const;
-export const inventorySources = ['platform-stock', 'seller-stock', 'supplies', 'warehouses', 'box', 'pallet', 'return', 'removal-stock', 'removal-supply', 'ozon-pvz-returns', 'wb-pvz-returns', 'wb-stock-summary', 'wb-warehouse-remains', 'ozon-campaign-stock', 'ozon-sellable-stock', ...ozonDeliverySources, ...wbDeliverySources] as const;
+export const inventorySources = ['platform-stock', 'seller-stock', 'supplies', 'warehouses', 'box', 'pallet', 'return', 'removal-stock', 'removal-supply', 'ozon-pvz-returns', 'wb-pvz-returns', 'wb-stock-summary', 'wb-seller-stock-summary', 'wb-warehouse-remains', 'ozon-campaign-stock', 'ozon-sellable-stock', ...ozonDeliverySources, ...wbDeliverySources] as const;
 export type InventorySource = typeof inventorySources[number];
 export const supplyDetailSources = ['summary', 'items', 'packages', 'discrepancies'] as const;
 export type SupplyDetailSource = typeof supplyDetailSources[number];
@@ -157,12 +158,13 @@ async function wbInventory(source: InventorySource, keys: Keys, day: string, fro
     }
     return { rows: [...totals].map(([article, available]) => ({ article, available, region: 'Все склады ВБ' })) };
   }
-  if (source === 'wb-stock-summary') {
+  if (source === 'wb-stock-summary' || source === 'wb-seller-stock-summary') {
+    const seller = source === 'wb-seller-stock-summary';
     const rows = new Map<string, Row>();
     const limit = 1000;
     for (let offset = 0; offset < limit * 10; offset += limit) {
       const response = record(await request(wbStockSummaryUrl, keys, {
-        currentPeriod: { start: from, end: day }, stockType: 'wb', skipDeletedNm: true,
+        currentPeriod: { start: from, end: day }, stockType: seller ? 'mp' : 'wb', skipDeletedNm: true,
         orderBy: { field: 'avgOrders', mode: 'desc' },
         availabilityFilters: ['deficient', 'actual', 'balanced', 'nonActual', 'nonLiquid', 'invalidData'],
         limit, offset,
@@ -173,7 +175,7 @@ async function wbInventory(source: InventorySource, keys: Keys, day: string, fro
         const item = entry;
         const metrics = record(entry.metrics);
         if (!isId(item.nmID)) throw new Error('ВБ: в сводке остатков отсутствует артикул.');
-        rows.set(str(item.nmID), { article: str(item.nmID), title: str(item.name), region: 'Все склады ВБ',
+        rows.set(str(item.nmID), { article: str(item.nmID), title: str(item.name), region: seller ? 'Все склады продавца' : 'Все склады ВБ',
           available: num(metrics.stockCount), sold: num(metrics.buyoutCount) });
       }
       if (data.length < limit) return { rows: [...rows.values()] };
@@ -365,33 +367,7 @@ async function ozonInventory(source: InventorySource, keys: Keys, from: string, 
       status: statuses[str(row.status)] ?? str(row.status), updated: str(row.updated_at),
     })), more: Boolean(result.cursor) };
   }
-  if (source === 'platform-stock' || source === 'seller-stock') {
-    const overview = record(await request(ozon + '/v4/product/info/stocks', keys, { limit: 1000, filter: { visibility: 'ALL' } }));
-    const items = list(overview.items);
-    if (source === 'platform-stock') {
-      const skus = [...new Set(items.flatMap(item => list(item.stocks)).filter(stock => str(stock.type).toLowerCase() === 'fbo' && isId(stock.sku)).map(stock => str(stock.sku)))];
-      const rows: Row[] = [];
-      for (let offset = 0; offset < skus.length; offset += 100) {
-        const page = record(await request(ozon + '/v1/analytics/stocks', keys, { skus: skus.slice(offset, offset + 100) }));
-        rows.push(...list(page.items).map(item => ({
-          article: str(item.offer_id), title: str(item.name), sku: str(item.sku), warehouse: str(item.warehouse_name), region: str(item.cluster_name),
-          warehouseId: str(item.warehouse_id), clusterId: str(item.cluster_id),
-          available: num(item.available_stock_count), inTransit: num(item.inbound_replenishment),
-          confirmedTransit: num(item.transit_stock_count), pendingSupply: num(item.requested_stock_count),
-          forRemoval: num(item.outbound_returns_ready_to_ship), inactive: num(item.stock_not_being_sold),
-          days: num(item.idc_cluster), demand: num(item.ads_cluster), turnover: str(item.turnover_grade_cluster),
-        })));
-      }
-      return { rows, more: items.length === 1000 };
-    }
-    const offers = [...new Set(items.filter(item => list(item.stocks).some(stock => ['fbs', 'rfbs'].includes(str(stock.type).toLowerCase()))).map(item => str(item.offer_id)).filter(Boolean))];
-    if (!offers.length) return { rows: [], more: items.length === 1000 };
-    const page = record(await request(ozon + '/v2/product/info/stocks-by-warehouse/fbs', keys, { offer_id: offers, limit: 1000 }));
-    return { rows: list(page.products).map(item => ({
-      article: str(item.offer_id), warehouse: str(item.warehouse_name) || str(item.warehouse_id), warehouseId: str(item.warehouse_id),
-      available: num(item.free_stock), reserved: num(item.reserved), present: num(item.present),
-    })), more: items.length === 1000 || page.has_next === true };
-  }
+  if (source === 'platform-stock' || source === 'seller-stock') return ozonWarehouseStock(keys, source);
   if (source === 'warehouses') {
     const page = record(await request(ozon + '/v2/warehouse/list', keys, { limit: 100 }));
     return { rows: list(page.warehouses).map(item => ({
@@ -424,6 +400,82 @@ async function ozonInventory(source: InventorySource, keys: Keys, from: string, 
     quantity: num(item.quantity_for_return), date: str(item.return_created_at), warehouse: str(item.clearing_warehouse_name),
     destination: str(item.destination_warehouse_name), price: num(item.preliminary_delivery_price) ?? str(item.preliminary_delivery_price),
   })), more: items.length === 100 };
+}
+
+async function ozonStockDetails(keys: Keys, source: StockContinuation['source'], items: Json[]): Promise<Row[]> {
+  const rows: Row[] = [];
+  if (source === 'platform-stock') {
+    const skus = [...new Set(items.flatMap(item => list(item.stocks)).filter(stock => str(stock.type).toLowerCase() === 'fbo' && isId(stock.sku)).map(stock => str(stock.sku)))];
+    for (let offset = 0; offset < skus.length; offset += 100) {
+      const page = record(await request(ozon + '/v1/analytics/stocks', keys, { skus: skus.slice(offset, offset + 100) }));
+      rows.push(...list(page.items).map(item => ({
+        article: str(item.offer_id), title: str(item.name), sku: str(item.sku), warehouse: str(item.warehouse_name), region: str(item.cluster_name),
+        warehouseId: str(item.warehouse_id), clusterId: str(item.cluster_id), available: num(item.available_stock_count),
+        inTransit: num(item.inbound_replenishment), confirmedTransit: num(item.transit_stock_count), pendingSupply: num(item.requested_stock_count),
+        forRemoval: num(item.outbound_returns_ready_to_ship), inactive: num(item.stock_not_being_sold),
+        days: num(item.idc_cluster), demand: num(item.ads_cluster), turnover: str(item.turnover_grade_cluster),
+      })));
+    }
+    return rows;
+  }
+  const offers = [...new Set(items.filter(item => list(item.stocks).some(stock => ['fbs', 'rfbs'].includes(str(stock.type).toLowerCase())))
+    .map(item => str(item.offer_id)).filter(Boolean))];
+  for (let offset = 0; offset < offers.length; offset += 100) {
+    let cursor = '';
+    const seen = new Set<string>();
+    do {
+      const page = record(await request(ozon + '/v2/product/info/stocks-by-warehouse/fbs', keys,
+        { offer_id: offers.slice(offset, offset + 100), limit: 1000, ...(cursor && { cursor }) }));
+      rows.push(...list(page.products).map(item => ({
+        article: str(item.offer_id), warehouse: str(item.warehouse_name) || str(item.warehouse_id), warehouseId: str(item.warehouse_id),
+        available: num(item.free_stock), reserved: num(item.reserved), present: num(item.present),
+      })));
+      if (page.has_next !== true) break;
+      cursor = str(page.cursor);
+      if (!cursor || seen.has(cursor) || seen.size >= 100) throw new Error('Ozon не передал следующую страницу остатков продавца.');
+      seen.add(cursor);
+    } while (cursor);
+  }
+  return rows;
+}
+
+async function ozonWarehouseStock(keys: Keys, source: StockContinuation['source']): Promise<Page> {
+  const context = syncContext.getStore();
+  const saved = context?.inventoryProgress as Page | undefined;
+  const progress = saved?.stockContinuation?.source === source ? saved.stockContinuation : undefined;
+  const keyOf = (row: Row) => JSON.stringify([row.article, row.sku, row.warehouseId || row.warehouse, row.clusterId]);
+  const rows = new Map((progress ? saved!.rows : []).map(row => [keyOf(row), row]));
+  const startedAt = progress?.startedAt ?? Date.now();
+  let products = progress?.products ?? 0;
+  let cursor = progress?.cursor ?? '';
+  const seen = new Set(progress?.seen);
+  const pending = (retry = false): Page => {
+    context?.sourceTimes?.push(startedAt);
+    if (retry) context?.deferredUntil.push(Date.now() + 5000);
+    return { rows: [...rows.values()], more: true,
+      stockContinuation: { source, cursor, seen: [...seen], startedAt, products } };
+  };
+  for (let batch = 0; batch < 5; batch++) {
+    try {
+      const page = record(await request(ozon + '/v4/product/info/stocks', keys,
+        { limit: 1000, filter: { visibility: 'ALL' }, ...(cursor && { cursor }) }));
+      const items = list(page.items);
+      for (const row of await ozonStockDetails(keys, source, items)) rows.set(keyOf(row), row);
+      products += items.length;
+      const next = str(page.cursor);
+      if (typeof page.total_items === 'number' && products >= page.total_items || (!next && typeof page.total_items !== 'number')) {
+        context?.sourceTimes?.push(startedAt);
+        return { rows: [...rows.values()] };
+      }
+      if (!next || !items.length || seen.has(next)) return { rows: [...rows.values()], more: true };
+      cursor = next;
+      seen.add(cursor);
+    } catch (error) {
+      if (!(error instanceof SyncDeferred)) throw error;
+      return pending();
+    }
+  }
+  return pending(true);
 }
 
 export function loadInventory(platform: 'ozon' | 'wildberries', keys: Keys, source: InventorySource, from: string, to: string) {

@@ -15,6 +15,7 @@ import SalesAttention from "./SalesAttention";
 import DataNotice from "@/components/DataNotice";
 import { SellerDeliveryReports } from "./Inventory";
 import { getStoreCatalog, type StoreCatalog } from "@/lib/cogs-api";
+import { formatMoscowDateTime } from "@/lib/format";
 import { localCsvDate, readLocalCsv } from "@/lib/local-csv";
 import "./section-data.css";
 
@@ -27,7 +28,8 @@ type Line = {
 type Shop = {
   id: number; name: string; marketplace: string; sourceFrom?: string; error?: string;
   sync?: { stale: boolean; nextAttemptAt: string };
-  sources: Array<{ source: string; lines: Line[]; error?: string }>;
+  sources: Array<{ source: string; lines: Line[]; error?: string;
+    sync?: { stale: boolean; state: string; updatedAt: string | null; nextAttemptAt: string } }>;
 };
 type Row = Line & { shop: Shop };
 type Result = { finance: boolean; shops: Shop[] };
@@ -133,7 +135,16 @@ function Coverage({ data, error, from }: { data?: Result; error?: string; from: 
     shop.sourceFrom && shop.sourceFrom > from ? "Доступные заказы с " + shop.sourceFrom + "." : undefined,
     shop.sync?.stale ? "Показаны сохранённые данные. Идёт обновление." : undefined,
   ].filter(Boolean).map(note => shopLabel(shop) + " — " + note));
-  return <>{error && <p role="status">{error}</p>}{notices.length > 0 && <div className="info-banner" role="status">{notices.map(note => <p key={note}>{note}</p>)}</div>}</>;
+  return <>{error && <p role="status">{error}</p>}{notices.length > 0 && <div className="info-banner" role="status">{notices.map(note => <p key={note}>{note}</p>)}</div>}
+    {data.shops.some(shop => shop.sources.some(source => source.sync)) && <details className="section-data-action">
+      <summary>Свежесть строк по источникам</summary>
+      {data.shops.flatMap(shop => shop.sources.map(source => <p className="card-sub" key={shop.id + ':' + source.source}>
+        {shopLabel(shop)} · {source.source} · {source.lines.length} строк
+        {source.sync?.updatedAt && ' · данные на ' + formatMoscowDateTime(source.sync.updatedAt)}
+        {source.sync?.stale && source.sync.state !== "blocked" && ' · следующая попытка ' + formatMoscowDateTime(source.sync.nextAttemptAt)}
+      </p>))}
+    </details>}
+  </>;
 }
 
 function summaries(rows: Row[]) {
@@ -1025,6 +1036,14 @@ function SalesChangeReport({ filters }: { filters: Filters }) {
     {open && (!valid ? <p>Выберите период хотя бы с одним завершённым днём по Москве.</p> : <>
       <p className="card-sub">{closed.from} — {closed.to} и {prior.from} — {prior.to} · {calendarDays(closed.from, closed.to).length} дн. · заказано без отмен</p>
       {(currentError || previousError) && <p role="status">{currentError ?? previousError}</p>}
+      {!comparison && ([[closed, current, "Текущий"], [prior, previous, "Предыдущий"]] as const).map(([range, result, label]) =>
+        <div className="section-data-action" key={label}>
+          <p>{label} период · {range.from} — {range.to}</p>
+          {result?.shops.map(shop => <p className="card-sub" key={shop.id}>{shopLabel(shop)} · {hasOrderCoverage({ ...result, shops: [shop] }, range.from)
+            ? "Заказы подтверждены" : "Есть пропуски"}{' '}
+            <Link href={"/settings/integrations?" + new URLSearchParams({ storeId: String(shop.id), kind: "orders", from: range.from, to: range.to })}>Проверить источник →</Link>
+          </p>)}
+        </div>)}
       {comparison ? <>
         <p><strong>{signed(comparison.total.units, quantity)} шт.</strong>
           {finance && <> · {comparison.total.unknownAmounts ? "Сумма подтверждена частично" : signed(comparison.total.cents / 100, money)}</>}

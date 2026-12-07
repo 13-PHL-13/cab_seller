@@ -21,6 +21,7 @@ type Dataset = { storeId: number; storeName: string; marketplace: string; kind: 
   from?: string | null; to?: string | null; lastRequestedAt?: string;
   currentConfiguration?: boolean;
   sourceUpdatedAt: string | null; nextAttemptAt: string; hasSavedResult: boolean; hasPartialProgress?: boolean; error?: string | null;
+  completedAt?: string | null; actionId?: string | number | null; sourceVersion?: string | number | null;
   resultCount?: number | null };
 const readDate = (value?: string | null) => value
   ? /^\d{4}-\d{2}-\d{2}$/.test(value) ? value.split('-').reverse().join('.') : new Date(value).toLocaleString('ru-RU')
@@ -40,6 +41,9 @@ const diagnose = (item: Dataset) => {
 const apiDate = (value?: string | null) => value && !/^\d{4}-\d{2}-\d{2}$/.test(value)
   ? formatMoscowDateTime(value) : readDate(value);
 const sourceKey = (item: Dataset) => [item.storeId, item.kind, item.source ?? ''].join(':');
+const datasetNameFor = (item: Dataset) => item.source && item.marketplace === 'wildberries' && ['reviews', 'questions'].includes(item.source)
+  ? item.source === 'questions' ? 'Доступ к вопросам ВБ' : 'Доступ к отзывам ВБ'
+  : (item.source && sourceName[item.source]) || datasetName[item.kind] || item.kind;
 const isSubscription = (item: Dataset) => item.problem === 'subscription' ||
   (!item.problem && item.marketplace === 'ozon' && /ограничения подписки/i.test(item.error ?? ''));
 const statusText = (item: Dataset) => isSubscription(item) ? 'Ограничение тарифа'
@@ -93,7 +97,11 @@ function currentDatasets(datasets: Dataset[]) {
 
 const integrationColumns: SortColumn<Dataset>[] = [
   { key: 'shop', title: 'Магазин', value: item => nameOf(item.marketplace) + ' · ' + item.storeName },
-  { key: 'data', title: 'Источник', value: item => (item.source && sourceName[item.source]) || datasetName[item.kind] || item.kind },
+  { key: 'data', title: 'Источник', value: datasetNameFor, render: item => <>
+    {item.actionId != null ? <Link href={`/promotion/actions/${item.storeId}/${encodeURIComponent(String(item.actionId))}`}>
+      {datasetNameFor(item)} · акция № {item.actionId}</Link> : datasetNameFor(item)}
+    {item.sourceVersion != null && <small className="integration-detail">Версия источника {item.sourceVersion}</small>}
+  </> },
   { key: 'period', title: 'Период запроса', value: item => item.to ?? item.from,
     render: item => item.from && item.to && item.from !== item.to ? readDate(item.from) + ' — ' + readDate(item.to) : readDate(item.to ?? item.from) },
   { key: 'state', title: 'Состояние', value: statusText, render: item => <>
@@ -105,7 +113,8 @@ const integrationColumns: SortColumn<Dataset>[] = [
       ? <small className="integration-detail">Предыдущие настройки подключения</small> : integrationAction(item)}
     {diagnosticLink(item)}
   </> },
-  { key: 'loaded', title: 'Последняя загрузка', value: item => item.sourceUpdatedAt, render: item => apiDate(item.sourceUpdatedAt) },
+  { key: 'loaded', title: 'Последняя сборка', value: item => item.completedAt, render: item => apiDate(item.completedAt) },
+  { key: 'source-at', title: 'Данные источника на', value: item => item.sourceUpdatedAt, render: item => apiDate(item.sourceUpdatedAt) },
   { key: 'retry', title: 'Следующая попытка', value: retryTime, render: item => <>
     {apiDate(retryTime(item))}
     {isSubscription(item) && <small className="integration-detail">Повторная проверка доступа</small>}
@@ -262,6 +271,7 @@ export function IntegrationStatus() {
   const filter = params.get('storeId') ?? undefined;
   const requestedKind = params.get('kind');
   const requestedSource = params.get('source');
+  const from = params.get('from'), to = params.get('to');
   const { workspace } = useCollaboration();
   const [revision, setRevision] = useState(0);
   const appliedStore = filter ?? localStorage.getItem('navigator-active-store-id');
@@ -270,7 +280,16 @@ export function IntegrationStatus() {
     pendingDatasets, revision,
   );
   const full = result?.data?.datasets ?? [];
-  const datasets = full.filter(item => (!requestedKind || item.kind === requestedKind) && (!requestedSource || item.source === requestedSource));
+  const datasets = full.filter(item => (!requestedKind || item.kind === requestedKind) && (!requestedSource || item.source === requestedSource)
+    && (!from || item.to == null || item.to >= from) && (!to || item.from == null || item.from <= to));
+  const actions = new Map<number, { loaded: number; pending: number }>();
+  for (const item of currentDatasets(datasets.filter(item => item.kind === 'action-products' && item.currentConfiguration !== false)
+      .map(item => ({ ...item, source: String(item.actionId ?? '') })))) {
+    const counts = actions.get(item.storeId) ?? { loaded: 0, pending: 0 };
+    if (item.state === 'ready' && !item.error) counts.loaded++;
+    else counts.pending++;
+    actions.set(item.storeId, counts);
+  }
   const current = currentDatasets(datasets.filter(item => item.currentConfiguration !== false));
   const overdueThreshold = Date.now() - 10 * 60_000;
   const delayed = current.filter(item => ['queued', 'waiting'].includes(item.state)
@@ -319,6 +338,9 @@ export function IntegrationStatus() {
         })}
       </section>}
       {result?.data?.datasets.length === 0 && <p>За последние сутки загрузок не было.</p>}
+      {[...actions].map(([id, counts]) => <p key={id} className="card-sub">
+        Товары акций · {full.find(item => item.storeId === id)?.storeName} · Загружено {counts.loaded} · Требуют внимания {counts.pending}
+      </p>)}
       {datasets.length > 0 && <>
         {delayed.length > 0 && <p role="status" className="card-sub">Запланированное время повтора прошло более 10 минут назад. Заданий в ожидании: {delayed.length}.</p>}
         {current.length ? <SortableTable label="Текущее состояние источников" rows={current} rowKey={sourceKey} columns={integrationColumns} />

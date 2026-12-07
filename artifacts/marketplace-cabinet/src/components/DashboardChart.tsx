@@ -68,6 +68,7 @@ export default function DashboardChart({
   dayReportHref,
   priorDayComparable,
   priorToRange,
+  emptyMessage,
 }: {
   title: string;
   dates: string[];
@@ -84,6 +85,7 @@ export default function DashboardChart({
   dayReportHref?: (date: string) => string;
   priorDayComparable?: (metric: DashboardMetric, index: number) => boolean;
   priorToRange?: DashboardPoint;
+  emptyMessage?: string;
 }) {
   const container = useRef<HTMLDivElement>(null),
     [width, setWidth] = useState(800),
@@ -332,7 +334,7 @@ export default function DashboardChart({
               textAnchor="middle"
               className="no-chart-data"
             >
-              Показатели пока недоступны
+              {emptyMessage ?? "Показатели пока недоступны"}
             </text>
           )}
           {dates.map((date, i) => (

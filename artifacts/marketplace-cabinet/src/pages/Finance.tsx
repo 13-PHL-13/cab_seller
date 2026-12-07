@@ -89,7 +89,8 @@ function FinanceOperations({ day, store, range }: { day: FinanceDay; store: numb
         <dd>{formatExactMoney(line.amount)}</dd>
       </div>)}</dl>
       <div className="section-data-action" aria-label="Страницы операций">
-        <p role="status">{rows.length ? `Показаны ${(page - 1) * pageSize + 1}–${(page - 1) * pageSize + rows.length} из ${matches}` : `Найдено ${matches}`}</p>
+        <p role="status">{rows.length ? `Показаны ${(page - 1) * pageSize + 1}–${(page - 1) * pageSize + rows.length} из ${matches}`
+          : allAmountsKnown && (response || day.operations) ? `Найдено ${matches}` : 'Строки за этот день ещё загружаются'}</p>
         {page > 1 && <button className="btn btn-outline btn-sm" type="button" onClick={() => setPage(page - 1)}>Предыдущая страница</button>}{' '}
         {(page * pageSize < matches || (!response && !search && page * pageSize < total && page * pageSize === available)) &&
           <button className="btn btn-outline btn-sm" type="button" onClick={() => setPage(page + 1)}>Следующая страница</button>}

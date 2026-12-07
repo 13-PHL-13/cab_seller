@@ -419,7 +419,11 @@ router.get('/marketplace/sales', async (req, res): Promise<void> => {
         : feed.status === 'rejected' ? [...orderSources, { source: 'Лента ВБ', lines: [], error: errorMessage(feed.reason) }] : orderSources;
       return { ...store, sourceFrom, sync: report.status === 'fulfilled' ? report.value.sync : undefined,
         error: report.status === 'rejected' ? errorMessage(report.reason) : undefined, sources: sources.map(source => ({
-        ...source, lines: source.lines.map(line => {
+        ...source,
+        sync: source.source === 'Лента ВБ' && feed.status === 'fulfilled' && feed.value ? feed.value.sync
+          : liveSources.some(item => item.source === source.source) && from === today && live.status === 'fulfilled' && live.value ? live.value.sync
+            : report.status === 'fulfilled' ? report.value.sync : undefined,
+        lines: source.lines.map(line => {
           const link = catalogByStore.get(connection.id + ':' + line.sku) ?? linked.get(connection.marketplace + ':' + line.sku);
           return {
             ...line, amount: finance ? line.amount : null, productId: link?.id ?? null,
@@ -958,7 +962,7 @@ router.get('/marketplace/dashboard/placement', requireCompanyFinance, async (req
   res.setHeader('Cache-Control', 'private, no-store');
   try {
     const [report, catalog, stock] = await Promise.all([placementForStore(connection), placementCatalog(connection),
-      sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory', { inventorySource: 'platform-stock', sourceVersion: 4 }).catch(() => undefined)]);
+      sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory', { inventorySource: 'platform-stock', sourceVersion: 5 }).catch(() => undefined)]);
     const bySku = new Map(catalog.map(row => [row.sku, row]));
     const perSku = new Map<string, { available: number | null; inTransit: number | null }>();
     for (const item of stock?.rows ?? []) {
@@ -1125,16 +1129,19 @@ router.get(['/marketplace/inventory', '/marketplace/sales/delivery'], async (req
   if (tariff && !canSeeFinance) { res.status(403).json({ error: 'У вашей роли нет доступа к тарифам.' }); return; }
   const kinds: Marketplace[] = ozonOnly ? ['ozon'] : tariff || source.startsWith('wb-') ? ['wildberries'] : ['ozon', 'wildberries'];
   const stores = (await Promise.all(kinds.map(kind => findConnections(companyIdFromRequest(req), kind, storeId, allowedStoreIds(req))))).flatMap(group => group ?? []);
-  const dates = source === 'wb-stock-summary' ? wbStockSummaryWindow() : removal ? completedFinanceWindows().current : tariff || wbReturns ? { to: dashboardWindow('current').to } : {};
+  const dates = source === 'wb-stock-summary' || source === 'wb-seller-stock-summary' ? wbStockSummaryWindow()
+    : removal ? completedFinanceWindows().current : tariff || wbReturns ? { to: dashboardWindow('current').to } : {};
   const sourceVersion = source === 'platform-stock' ? { sourceVersion: 4 }
-    : source === 'wb-stock-summary' ? { sourceVersion: 2 }
+    : source === 'wb-stock-summary' || source === 'wb-seller-stock-summary' ? { sourceVersion: 2 }
     : source === 'wb-dbw' ? { sourceVersion: 3 }
     : ['seller-stock', 'supplies', ...wbDeliverySources].includes(source) ? { sourceVersion: 2 } : {};
   const shops = await Promise.all(stores.map(async connection => {
     const shop = { id: connection.id, name: connection.storeName, marketplace: connection.marketplace };
     try {
+      const version = connection.marketplace === 'ozon' && source === 'platform-stock' ? { sourceVersion: 5 }
+        : connection.marketplace === 'ozon' && source === 'seller-stock' ? { sourceVersion: 3 } : sourceVersion;
       const result = source === 'platform-stock' && connection.marketplace === 'wildberries' ? await sharedPlatformStock(connection)
-        : await sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory', { inventorySource: source, ...dates, ...sourceVersion });
+        : await sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory', { inventorySource: source, ...dates, ...version });
       if (!canSeeFinance && removal) result.rows = result.rows.map(({ price: _price, ...row }) => row);
       if (source === 'wb-stock-summary') {
         const incoming = await wbStockInAcceptance(connection);
@@ -1142,6 +1149,15 @@ router.get(['/marketplace/inventory', '/marketplace/sales/delivery'], async (req
       }
       return { ...shop, ...result };
     } catch (error) {
+      if (source === 'seller-stock' && connection.marketplace === 'wildberries' && error instanceof SyncRejected && [401, 402, 403].includes(error.status)) {
+        try {
+          const summary = await sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory',
+            { inventorySource: 'wb-seller-stock-summary', ...wbStockSummaryWindow(), sourceVersion: 2 });
+          return { ...shop, ...summary, aggregate: true };
+        } catch (failure) {
+          return { ...shop, error: 'Детализация складов продавца недоступна. ' + errorMessage(failure), waiting: failure instanceof SyncDeferred };
+        }
+      }
       return { ...shop, error: errorMessage(error), waiting: error instanceof SyncDeferred };
     }
   }));
@@ -1306,7 +1322,7 @@ router.get('/marketplace/notices/orders', async (req, res): Promise<void> => {
   const shops = await Promise.all(stores.map(async connection => {
     const shop = { id: connection.id, name: connection.storeName, marketplace: connection.marketplace };
     try {
-      const result = await sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from, to });
+      const result = await sharedSalesOrders(connection, from, to);
       const errors = result.sources.flatMap(source => source.error ? [source.source + ' · ' + source.error] : []);
       let sources = result.sources;
       if (connection.marketplace === 'wildberries') {
@@ -1356,7 +1372,8 @@ router.get('/marketplace/integrations/status', async (req, res): Promise<void> =
     const store = stores.find(item => item.id === row.storeId);
     return store ? [{ ...row, source, storeName: store.storeName, marketplace: store.marketplace,
       problem: row.problem ?? savedSyncProblem(row.error),
-      from: params.from ?? null, to: params.to ?? null }] : [];
+      from: params.from ?? null, to: params.to ?? null, actionId: params.actionId ?? null,
+      sourceVersion: params.sourceVersion ?? null }] : [];
   });
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ datasets, worker: marketplaceWorkerStatus() });
