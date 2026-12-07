@@ -49,3 +49,5 @@ jobs:
           PORT: 4173
           BASE_PATH: /
         run: pnpm run build
+      - name: Verify compressed browser assets
+        run: node artifacts/marketplace-cabinet/scripts/verify-compressed-assets.mjs
