@@ -1,5 +1,5 @@
 import { SyncDeferred, SyncRejected } from '../lib/sync-context';
-import { sharedDataset } from '../lib/marketplace-sync';
+import { queueCatalogRefresh, reserveMarketplaceRequest, sharedDataset } from '../lib/marketplace-sync';
 import { loadOzonPublication, loadWbPublicationErrors, wbPublicationIssue } from '../lib/product-publication-status';
 
 import { and, desc, eq, inArray, or } from "drizzle-orm";
@@ -17,11 +17,11 @@ import { canApproveCompanyPrices, requireCompanySection, requireCogsEditor, requ
 import { decryptCredentials } from "../lib/marketplace-credentials";
 import { applyCatalogSnapshot } from "../lib/store-catalog";
 import { decimalPrice, wbPriceSetup, refreshWbPriceReceipt, sendMarketplacePrice, type PriceReceipt } from "../lib/marketplace-price-edit";
-import type { loadOzonCatalogPrices, loadWbCatalogPrices } from "../lib/marketplace-catalog";
+import type { ImportedMarketplaceProduct as CachedMarketplaceProduct, loadOzonCatalogPrices, loadWbCatalogPrices } from "../lib/marketplace-catalog";
 import type { MarketingData } from "../lib/marketplace-promotion";
 import type { loadOzonProductDocuments } from "../lib/marketplace-documents";
 import { loadOzonGeneratedReport, ozonReportWindow } from "../lib/ozon-generated-reports";
-import { prepareCardChanges, sendCardChanges } from "../lib/marketplace-card-update";
+import { prepareCardChanges, prepareWbDocumentChange, sendCardChanges, sendWbDocumentChange } from "../lib/marketplace-card-update";
 import { parseWholesaleTiers, sendWbWholesale, wholesalePayload, wholesalePrice } from '../lib/wb-wholesale';
 import { completedFinanceWindows, dashboardWindow } from "../lib/dashboard-layout";
 import {
@@ -684,21 +684,70 @@ router.get("/cogs/wildberries/subjects/:subjectId/characteristics", async (req, 
 
 router.get("/cogs/documents", async (req, res): Promise<void> => {
   const allowed = req.companyPermissions?.storeAccess;
+  const storeId = typeof req.query.storeId === "string" ? Number(req.query.storeId) : null;
+  if (req.query.storeId !== undefined && (!storeId || !Number.isInteger(storeId) || storeId < 1 || storeId > 2147483647)) {
+    res.status(400).json({ error: "Выберите магазин." }); return;
+  }
   const connections = Array.isArray(allowed) && !allowed.length ? [] : await db.select().from(marketplaceConnectionsTable).where(and(
     eq(marketplaceConnectionsTable.companyId, companyId(req)),
-    eq(marketplaceConnectionsTable.marketplace, "ozon"),
+    inArray(marketplaceConnectionsTable.marketplace, req.query.brands === "1" ? ["ozon"] : ["ozon", "wildberries"]),
+    storeId ? eq(marketplaceConnectionsTable.id, storeId) : undefined,
     ...(Array.isArray(allowed) ? [inArray(marketplaceConnectionsTable.id, allowed.map(Number))] : []),
   ));
   const shops = await Promise.all(connections.map(async connection => {
-    const shop = { id: connection.id, name: connection.storeName };
+    const shop = { id: connection.id, name: connection.storeName, marketplace: connection.marketplace };
     try {
+      if (connection.marketplace === "wildberries") {
+        const catalog = await sharedDataset<CachedMarketplaceProduct[]>(connection, "catalog", {});
+        const cards = catalog.filter(item => !item.archived && item.marketplaceSku && /^[1-9]\d*$/.test(item.externalProductId)).map(item => {
+          const source = record(JSON.parse(item.marketplaceData));
+          return { article: item.marketplaceSku, name: item.productName, documents: source.wbDocuments };
+        });
+        return { ...shop, cards, checkedAt: catalog.sync.updatedAt, stale: catalog.sync.stale };
+      }
       return { ...shop, ...await sharedDataset<Awaited<ReturnType<typeof loadOzonProductDocuments>>>(connection, "documents", {}) };
     } catch (error) {
-      return { ...shop, error: error instanceof SyncDeferred ? error.message : "Не удалось получить документы Ozon. Проверьте доступ API." };
+      return { ...shop, error: error instanceof SyncDeferred ? error.message : "Не удалось получить документы магазина. Проверьте доступ API." };
     }
   }));
   res.setHeader("Cache-Control", "private, no-store");
   res.json({ shops, canEdit: ["owner", "admin"].includes(req.companyRole ?? "") || Boolean(req.companyPermissions?.canEditCogs) });
+});
+
+router.post("/cogs/documents/wb", requireSameOrigin, async (req, res): Promise<void> => {
+  const connection = typeof req.query.storeId === "string" ? await findMarketplaceConnection(req, "wildberries") : undefined;
+  if (!connection) { res.status(404).json({ error: "Магазин ВБ недоступен." }); return; }
+  if (connection.pausedAt) { res.status(409).json({ error: "Подключение магазина на паузе." }); return; }
+  const input = record(req.body);
+  const article = typeof input.article === "string" ? input.article.trim() : "";
+  const number = typeof input.number === "string" ? input.number.trim() : "";
+  const index = input.index;
+  const exempt = input.exempt === true;
+  const fingerprint = input.fingerprint;
+  if (!article || article.length > 160 || (!exempt && (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0 || index > 100 || !number || number.length > 160)) ||
+      (fingerprint !== undefined && (typeof fingerprint !== "string" || !/^[a-f\d]{64}$/.test(fingerprint)))) {
+    res.status(400).json({ error: "Проверьте артикул и номер документа." }); return;
+  }
+  const { rows: [card] } = await pool.query<{ externalId: string }>(`
+    SELECT external_id AS "externalId" FROM marketplace_product_links
+    WHERE connection_id=$1 AND seller_sku=$2 AND NOT COALESCE((item->>'archived')::boolean, false)
+  `, [connection.id, article]);
+  if (!card || !/^[1-9]\d*$/.test(card.externalId)) { res.status(404).json({ error: "Карточка товара недоступна." }); return; }
+  try {
+    await reserveMarketplaceRequest(connection, "https://content-api.wildberries.ru/content/v2/get/cards/list");
+    const keys = decryptCredentials<{ apiKey: string }>(connection.credentialsCiphertext);
+    const plan = await prepareWbDocumentChange(keys, article, card.externalId, exempt ? { exempt } : { index: index as number, number });
+    if (fingerprint === undefined) {
+      res.json({ fingerprint: plan.fingerprint, before: plan.before, after: plan.after }); return;
+    }
+    if (fingerprint !== plan.fingerprint) { res.status(409).json({ error: "Документы изменились. Постройте предпросмотр заново." }); return; }
+    await reserveMarketplaceRequest(connection, "https://content-api.wildberries.ru/content/v2/cards/update");
+    await sendWbDocumentChange(keys, plan);
+    await queueCatalogRefresh(connection).catch(() => undefined);
+    res.json({ submitted: true, message: "ВБ принял данные на проверку. Статус обновится после следующей загрузки каталога." });
+  } catch (error) {
+    res.status(error instanceof SyncDeferred ? 429 : 502).json({ error: error instanceof Error ? error.message : "Не удалось сверить документы ВБ." });
+  }
 });
 
 router.post("/cogs/documents/ozon", (req, res, next) => {
@@ -807,7 +856,8 @@ router.get("/cogs/store-catalog", async (req, res): Promise<void> => {
     }
   }));
   const ozonPrices = new Map<number, Map<string, Awaited<ReturnType<typeof loadOzonCatalogPrices>>[number]>>();
-  const buyerPrices = new Map<number, { bySku: Map<string, number>; bySeller: Map<string, number>; updatedAt: string | null }>();
+  const buyerPrices = new Map<number, { bySku: Map<string, number>; bySeller: Map<string, number>; updatedAt: string | null; stale: boolean }>();
+  const wbPrices = new Map<number, { rows: Map<string, Awaited<ReturnType<typeof loadWbCatalogPrices>>[number]>; updatedAt: string | null }>();
   const buyerStatus: { storeId: number; detail: string }[] = [];
   const withBuyerPrices = canSeeFinance && req.query.prices === "1";
   const promotions = new Map<number, MarketingData["actions"]>();
@@ -824,11 +874,18 @@ router.get("/cogs/store-catalog", async (req, res): Promise<void> => {
         bySku: new Map(buyerResult.value.rows.filter(row => row.sku).map(row => [row.sku, row.amount])),
         bySeller: new Map(buyerResult.value.rows.filter(row => row.sellerSku && !row.sku).map(row => [row.sellerSku, row.amount])),
         updatedAt: buyerResult.value.sync.updatedAt,
+        stale: buyerResult.value.sync.stale,
       });
     } else if (buyerResult.status === "rejected") {
       buyerStatus.push({ storeId: connection.id, detail: buyerResult.reason instanceof SyncDeferred
         ? buyerResult.reason.message : "Цена на сайте недоступна в отчёте Ozon." });
     }
+  }));
+  if (withBuyerPrices) await Promise.all(connections.filter(connection => connection.marketplace === "wildberries").map(async connection => {
+    try {
+      const value = await sharedDataset<{ rows: Awaited<ReturnType<typeof loadWbCatalogPrices>> }>(connection, "catalog-prices", {});
+      wbPrices.set(connection.id, { rows: new Map(value.rows.map(row => [row.externalId, row])), updatedAt: value.sync.updatedAt });
+    } catch { /* The catalog remains available while the price source is loading. */ }
   }));
   const { rows: cards } = await pool.query(`
     SELECT l.connection_id AS "storeId",l.seller_sku AS "sellerSku",l.external_id AS "externalId",
@@ -879,10 +936,13 @@ router.get("/cogs/store-catalog", async (req, res): Promise<void> => {
     if (typeof card.marketplaceData === "string") card.marketplaceData = publicMarketplaceData(card.marketplaceData);
     const prices = ozonPrices.get(card.storeId)?.get(card.sellerSku);
     const buyer = buyerPrices.get(card.storeId);
+    const wbReport = wbPrices.get(card.storeId);
+    const wb = wbReport?.rows.get(card.externalId);
     const stock = stocks.get(card.storeId);
     const stockKey = stock?.marketplace === "ozon" ? card.sellerSku : card.externalId;
     const out = { ...card, buyerPrice: buyer?.bySku.get(card.ozonSku) ?? buyer?.bySeller.get(card.sellerSku) ?? null,
-      buyerPriceAt: buyer?.updatedAt ?? null,
+      buyerPriceAt: buyer?.updatedAt ?? null, buyerPriceStale: buyer?.stale ?? false,
+      ...(wb?.setup.currency === "RUB" && wb.sizePrices?.length ? { wbSizePrices: wb.sizePrices, wbPriceAt: wbReport?.updatedAt } : {}),
       ...(stock ? { availableStock: stock.byArticle.get(stockKey) ?? (stock.partial || !stockKey ? null : 0), stockPartial: stock.partial } : {}) };
     if (!prices) return out;
     const normalize = (title: string) => title.trim().toLocaleLowerCase("ru");
@@ -1083,8 +1143,8 @@ async function handleStorePrice(req: Request, res: Response): Promise<void> {
       INSERT INTO marketplace_price_changes(connection_id,seller_sku,size_id,request_id,requested_price,status)
       VALUES($1,$2,$3,$4,$5,'sending')
       ON CONFLICT(connection_id,seller_sku,size_id) DO UPDATE
-      SET request_id=$4,requested_price=$5,submitted_at=now(),next_check_at=now(),status='sending',task_id=NULL,message=NULL
-      WHERE marketplace_price_changes.request_id<>$4 AND (marketplace_price_changes.status IN ('applied','rejected')
+      SET request_id=$4,requested_price=$5,submitted_at=now(),next_check_at=now(),status='sending',task_id=NULL,message=NULL,history_confirmed=false
+      WHERE marketplace_price_changes.request_id<>$4 AND (marketplace_price_changes.status IN ('applied','rejected','quarantined')
         OR ($6 AND (marketplace_price_changes.status='unknown' OR
           (marketplace_price_changes.status='sending' AND marketplace_price_changes.submitted_at<now()-interval '2 minutes'))))
     `, [...params, price, input?.verifiedInCabinet === true]);

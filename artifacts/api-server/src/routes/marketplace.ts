@@ -1438,9 +1438,10 @@ router.get('/marketplace/integrations/status', async (req, res): Promise<void> =
   res.json({ datasets, worker: marketplaceWorkerStatus() });
 });
 
-router.get('/marketplace/inventory/replenishment-signals', requireCompanySection('funnel'), async (req, res): Promise<void> => {
+router.get(['/marketplace/inventory/replenishment-signals', '/marketplace/promotion/product-signals'], requireCompanySection('funnel'), async (req, res): Promise<void> => {
   const storeId = storeIdFromRequest(req);
-  const articles = typeof req.query.articles === 'string' ? req.query.articles.split('~') : [];
+  const article = typeof req.query.article === 'string' ? req.query.article : undefined;
+  const articles = article ? [article] : typeof req.query.articles === 'string' ? req.query.articles.split('~') : [];
   if (!storeId || !articles.length || articles.length > 10 || articles.some(article => !article || article.length > 100)) {
     res.status(400).json({ error: 'Выберите до десяти товаров одного магазина.' }); return;
   }
@@ -1448,7 +1449,15 @@ router.get('/marketplace/inventory/replenishment-signals', requireCompanySection
     findConnections(companyIdFromRequest(req), platform, storeId, allowedStoreIds(req))))).flatMap(group => group ?? []);
   if (!connection) { res.status(404).json({ error: 'Магазин недоступен.' }); return; }
   res.setHeader('Cache-Control', 'private, no-store');
-  res.json({ matches: await savedReplenishmentSignals(connection, articles) });
+  const matches = await savedReplenishmentSignals(connection, articles, Boolean(article));
+  if (!article) { res.json({ matches }); return; }
+  const stock = await sharedPlatformStock(connection, connection.marketplace === 'ozon').catch(() => undefined);
+  const amounts = stock ? platformStockAmounts(stock, connection.marketplace) : undefined;
+  const key = (connection.marketplace === 'ozon' ? 'offer:' : 'sku:') + article;
+  res.json({ matches, stock: amounts?.get(key) ?? null, checkedAt: stock?.sync.updatedAt ?? null,
+    stockConfirmed: Boolean(stock && !stock.more && !stock.sync.stale && amounts?.has(key)),
+    stockSource: connection.marketplace === 'ozon' ? 'Ozon · остаток товара в продаже'
+      : stock?.aggregate ? 'ВБ · сводный складской отчёт' : 'ВБ · склады площадки' });
 });
 
 router.get('/marketplace/integrations/audit-signal-history', async (req, res): Promise<void> => {
@@ -2182,6 +2191,9 @@ router.get('/marketplace/promotion/actions/:actionId', async (req, res): Promise
       WHERE c.id=$1 AND c.company_id=$2
     `, [connection.id, company, canSeeFinance]);
     const catalog = new Map(rows.map(row => [row.id, row]));
+    const availableStock = await sharedPlatformStock(connection, connection.marketplace === 'ozon').catch(() => undefined);
+    const amounts = availableStock ? platformStockAmounts(availableStock, connection.marketplace) : undefined;
+    const stockFresh = Boolean(availableStock && !availableStock.more && !availableStock.sync.stale);
     const paid = connection.marketplace === 'ozon' && canSeeFinance
       ? await placementActionAmounts(connection).catch(() => new Map<string, number>()) : new Map<string, number>();
     const manages = ['owner', 'admin'].includes(req.companyRole ?? '') && actionProductListReady(result);
@@ -2203,14 +2215,18 @@ router.get('/marketplace/promotion/actions/:actionId', async (req, res): Promise
     const otherActionsComplete = otherReports.every(({ value }) =>
       value && !value.sync.stale && !value.errors.some(error => error.inAction !== false));
     const otherActionsWaiting = otherReports.some(report => report.waiting);
-    res.json({ ...result, voucher, otherActionsComplete, otherActionsWaiting, products: result.products.map(product => {
+    res.json({ ...result, voucher, otherActionsComplete, otherActionsWaiting,
+      saleStockAt: availableStock?.sync.updatedAt, saleStockSource: platform === 'ozon' ? 'В продаже на Ozon'
+        : availableStock?.aggregate ? 'Складская сводка ВБ' : 'Склады площадки ВБ', products: result.products.map(product => {
       const card = catalog.get(product.id);
+      const saleStock = amounts?.get(platform === 'ozon' ? 'offer:' + (card?.sku ?? '') : 'sku:' + product.id) ?? null;
       return { ...product, price: canSeeFinance ? product.price : null, limit: canSeeFinance ? product.limit : null,
         currentPrice: canSeeFinance ? product.currentPrice : null,
         minElastic: canSeeFinance ? product.minElastic : null, maxElastic: canSeeFinance ? product.maxElastic : null,
         name: card?.name ?? null, sku: card?.sku ?? null, minimum: card?.minimum ?? null, placementAmount: paid.get(product.id) ?? null,
-        otherActions: otherByProduct.get(product.id) ?? [],
-        commands: manages ? actionProductCommands(platform, action, product) : [] };
+        otherActions: otherByProduct.get(product.id) ?? [], saleStock, saleStockConfirmed: stockFresh && saleStock !== null,
+        commands: manages ? actionProductCommands(platform, action, product)
+          .filter(command => command !== 'add' || !stockFresh || saleStock !== 0) : [] };
     }) });
   } catch (error) {
     if (error instanceof SyncDeferred) { res.status(202).json({ products: [], errors: [], nextAttemptAt: new Date(error.retryAt).toISOString() }); return; }
@@ -2303,6 +2319,10 @@ router.post('/marketplace/promotion/actions/:actionId/command', requireCompanyFi
     const product = result.products.find(candidate => candidate.id === body.productId);
     if (!product || !actionProductListReady(result)) { res.status(409).json({ error: 'Для изменения нужна полная выгрузка товаров акции.' }); return; }
     const platform = store.marketplace as 'ozon' | 'wildberries';
+    if (body.command === 'add' && (product.quarantined || product.stock === 0 ||
+        (product.stock != null && product.minStock != null && product.stock < product.minStock))) {
+      res.status(409).json({ error: 'Площадка указала ограничение по остатку или карантин. Сверьте готовность товара.' }); return;
+    }
     const operation = actionProductCommand(platform, action, product, body);
     if (!operation) { res.status(400).json({ error: 'Проверьте цену, количество и доступность действия для этой акции.' }); return; }
     const receipt = await submitActionProductCommand(platform, decryptCredentials(store.credentialsCiphertext), operation,

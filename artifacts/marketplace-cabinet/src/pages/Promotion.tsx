@@ -40,7 +40,8 @@ type ActionDetail = {
   otherActionsWaiting?: boolean;
   errors: { inAction?: boolean; detail: string }[];
   nextAttemptAt?: string;
-  sync?: { stale: boolean; state?: string; issue?: string };
+  sync?: { stale: boolean; state?: string; issue?: string; updatedAt?: string };
+  saleStockAt?: string; saleStockSource?: string;
 };
 const actionNeedsRefresh = (report: ActionDetail) => Boolean(report.nextAttemptAt || report.otherActionsWaiting ||
   (report.sync?.stale && report.sync.state !== "blocked"));
@@ -49,6 +50,7 @@ type ActionProduct = {
   currentPrice?: number | null; recommendedStock?: number | null; quarantined?: boolean;
   placementAmount?: number | null; boost?: number | null; minBoost?: number | null; maxBoost?: number | null;
   stock?: number | null; minStock?: number | null; commands?: Array<"price" | "add" | "remove">;
+  saleStock?: number | null; saleStockConfirmed?: boolean;
   addMode?: string; minElastic?: number | null; maxElastic?: number | null;
   otherActions?: Array<{ id: string; name: string }>;
 };
@@ -72,7 +74,7 @@ type View = "overview" | "campaigns" | "actions" | "search";
 type SearchReport = {
   sku?: string;
   products: { sku: string; sellerSku: string; name: string }[];
-  terms?: { text: string; views: number | null; clicks: number | null; buyers: number | null; orders: number | null }[];
+  terms?: { text: string; views: number | null; clicks: number | null; buyers: number | null; orders: number | null; campaignIds?: string[] }[];
   partial?: boolean;
   from?: string;
   to?: string;
@@ -388,8 +390,8 @@ function searchComparison(report: Pick<SearchReport, "terms" | "from" | "to" | "
   };
 }
 
-function ShopSearchTerms({ shop, period, sku, onSelectSku }: {
-  shop: Shop; period: "current" | "previous"; sku: string; onSelectSku: (sku: string) => void;
+function ShopSearchTerms({ shop, period, sku, term, onSelectSku, clearTerm }: {
+  shop: Shop; period: "current" | "previous"; sku: string; term?: string; onSelectSku: (sku: string) => void; clearTerm?: () => void;
 }) {
   const [products, setProducts] = useState<{ storeId: number; rows: SearchReport["products"] }>();
   const isOzon = shop.marketplace === "ozon";
@@ -406,7 +408,9 @@ function ShopSearchTerms({ shop, period, sku, onSelectSku }: {
   useEffect(() => {
     if (report?.products.length) setProducts({ storeId: shop.id, rows: report.products });
   }, [shop.id, report]);
-  const terms = report?.terms ?? [];
+  const terms = report?.terms?.filter(row => !term || row.text === term) ?? [];
+  const selectedProduct = choices.find(item => item.sku === (report?.sku ?? sku));
+  const searchOrigin = new URLSearchParams({ period, store: String(shop.id), ...(report?.sku ? { sku: report.sku } : {}) });
   const columns: SortColumn<NonNullable<SearchReport["terms"]>[number]>[] = [
     { key: "text", title: isOzon ? "Запрос" : "Кластер", value: row => row.text },
   ];
@@ -417,6 +421,13 @@ function ShopSearchTerms({ shop, period, sku, onSelectSku }: {
   }
   if (period === "current") columns.push({ key: "compare", title: isOzon ? "Искали раньше · изменение" : "Клики раньше · изменение",
     value: row => comparison.prior(row.text), render: comparison.render, numeric: true });
+  if (!isOzon) columns.push({ key: "campaigns", title: "Кампании", sortable: false, value: () => null, render: row => {
+    const known = (row.campaignIds ?? []).filter(id => /^\d{1,20}$/.test(id));
+    return known.length ? <ul>{known.map(id => <li key={id}>
+      <Link href={`/promotion/campaigns/${shop.id}/${id}?` + new URLSearchParams({ period, return: "search", term: row.text })}>
+        {shop.campaigns.find(campaign => campaign.id === id)?.name ?? "Кампания №" + id}
+      </Link></li>)}</ul> : <small>В выгрузке нет связи с кампанией</small>;
+  } });
   return <section>
     <h3>{isOzon ? "Поисковые запросы по товару" : "Поисковые кластеры рекламы ВБ"}</h3>
     <p className="card-sub">{isOzon
@@ -426,6 +437,9 @@ function ShopSearchTerms({ shop, period, sku, onSelectSku }: {
       value={sku || report?.sku || choices[0]?.sku || ""} onChange={event => onSelectSku(event.target.value)}>
       {choices.map(item => <option key={item.sku} value={item.sku}>{item.sellerSku} · {item.name}</option>)}
     </select>}
+    {isOzon && selectedProduct && <Link className="btn btn-card-action" href={"/products/catalog?" + new URLSearchParams({
+      store: String(shop.id), article: selectedProduct.sellerSku, ozonSku: selectedProduct.sku, returnSearch: searchOrigin.toString(),
+    })}>Открыть карточку товара →</Link>}
     <ReportRefreshError report={saved} />
     {isOzon && sku && saved?.error && !choices.length && <button className="btn btn-outline" type="button" onClick={() => onSelectSku("")}>
       Сбросить выбор товара
@@ -433,6 +447,8 @@ function ShopSearchTerms({ shop, period, sku, onSelectSku }: {
     {report?.detail && <p className="card-sub" role={report.pending ? "status" : undefined}>{report.detail}</p>}
     {!saved && <p className="card-sub" role="status">Загружаем поисковые запросы…</p>}
     {report?.from && report.to && <p className="card-sub">{report.from} — {report.to}</p>}
+    {term && <p className="card-sub">Кластер «{term}». {report?.terms && !terms.length && "В текущей выгрузке отсутствует. "}
+      <button type="button" className="btn btn-outline" onClick={clearTerm}>Все кластеры</button></p>}
     {comparison.comparable && <p className="card-sub">Сравнение · {previous?.data?.from} — {previous?.data?.to}</p>}
     {(report?.partial || report?.sync?.stale) && <p className="card-sub">
       {report.sync?.state === "blocked" ? "Показаны последние доступные данные. Обновление приостановлено."
@@ -718,6 +734,7 @@ function ActionProductEditor({ product, voucher, wb, url, onSaved, initialComman
   const [command, setCommand] = useState(initialCommand);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ message: string; error: boolean }>();
+  const [review, setReview] = useState<{ price: string; stock: string }>();
   if (!command) return <div className="row-actions">
     {product.commands?.filter(key => initialCommand ? key === initialCommand : key !== "add")
       .map(key => <button type="button" className="btn btn-sm btn-outline" key={key} onClick={() => setCommand(key)}>{actionProductLabels[key]}</button>)}
@@ -728,15 +745,16 @@ function ActionProductEditor({ product, voucher, wb, url, onSaved, initialComman
     event.preventDefault();
     if (busy) return;
     const fields = new FormData(event.currentTarget);
-    if (!window.confirm([actionProductLabels[command!], product.name ?? product.id,
-      needsPrice && "Предельная цена Ozon " + fields.get("price") + " ₽",
-      needsStock && "Количество " + fields.get("stock"), wb && product.limit != null && "Цена по условиям ВБ " + money(product.limit)].filter(Boolean).join("\n"))) return;
+    if (!review) {
+      setReview({ price: String(fields.get("price") ?? ""), stock: String(fields.get("stock") ?? "") });
+      return;
+    }
     setBusy(true);
     setStatus(undefined);
     try {
       const receipt = await workspaceRequest<{ accepted: boolean; message: string }>(url, {
         method: "POST",
-        body: JSON.stringify({ command, productId: product.id, price: fields.get("price"), stock: fields.get("stock"), confirmed: true }),
+        body: JSON.stringify({ command, productId: product.id, price: review.price, stock: review.stock, confirmed: true }),
       });
       setStatus({ message: receipt.message, error: !receipt.accepted });
       if (receipt.accepted) onSaved();
@@ -744,8 +762,14 @@ function ActionProductEditor({ product, voucher, wb, url, onSaved, initialComman
       setStatus({ message: error instanceof Error ? error.message : "Площадка не ответила.", error: true });
     } finally { setBusy(false); }
   }
-  return <form onSubmit={submit} className="action-product-form">
+  const actionPrice = needsPrice ? Number(review?.price) : product.limit;
+  return <form onSubmit={submit} onChange={() => setReview(undefined)} className="action-product-form">
     <strong>{actionProductLabels[command]}</strong>
+    <small>{product.name ?? product.sku ?? product.id} · {wb ? "ВБ" : "Ozon"}</small>
+    <small>На складах площадки · {product.saleStock == null ? "остаток пока не подтверждён"
+      : quantity(product.saleStock) + " шт." + (product.saleStockConfirmed ? "" : " по сохранённой выгрузке")}</small>
+    {product.stock != null && <small>Для участия в акции · {quantity(product.stock)} шт.</small>}
+    {Number(product.minimum) > 0 && <small>Наш минимум · {money(Number(product.minimum))}</small>}
     {needsPrice && <label>Предельная цена Ozon, ₽
       <input className="input" name="price" type="number" inputMode="decimal" step="0.01"
         min={command === "remove" ? (Math.round((product.limit ?? 0) * 100) + 1) / 100 : 0.01}
@@ -759,20 +783,28 @@ function ActionProductEditor({ product, voucher, wb, url, onSaved, initialComman
         defaultValue={product.stock ?? product.minStock ?? undefined} required />
     </label>}
     {wb && product.limit !== null && <span>Цена по условиям ВБ {money(product.limit)}</span>}
+    {review && <div className="section-data-action">
+      <strong>Проверьте перед отправкой</strong>
+      {needsPrice && <p>Предельная цена Ozon · {money(Number(review.price))}</p>}
+      {needsStock && <p>Количество для промокода · {review.stock} шт.</p>}
+      {Number(product.minimum) > 0 && actionPrice != null && actionPrice > 0 && actionPrice < Number(product.minimum) &&
+        <p role="status">Цена по акции ниже вашего минимума.</p>}
+      <button type="button" className="btn btn-outline btn-sm" disabled={busy} onClick={() => setReview(undefined)}>Вернуться к условиям</button>
+    </div>}
     {status && <p role={status.error ? "alert" : "status"}>{status.message}</p>}
     <div className="row-actions">
-      <button type="submit" className="btn btn-sm btn-primary" disabled={busy || Boolean(status && !status.error)}>Подтвердить</button>
-      <button type="button" className="btn btn-sm btn-outline" disabled={busy} onClick={() => { setCommand(undefined); setStatus(undefined); }}>Закрыть</button>
+      <button type="submit" className="btn btn-sm btn-primary" disabled={busy || Boolean(status && !status.error)}>{review ? "Подтвердить" : "Предпросмотр"}</button>
+      <button type="button" className="btn btn-sm btn-outline" disabled={busy} onClick={() => { setCommand(undefined); setStatus(undefined); setReview(undefined); }}>Закрыть</button>
     </div>
   </form>;
 }
 
-function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actionId: string; period: string; finance: boolean }) {
+function ActionProducts({ shop, actionId, period, finance, article }: { shop: Shop; actionId: string; period: string; finance: boolean; article?: string }) {
   const [refreshKey, setRefreshKey] = useState(0);
   const picker = useRef<HTMLDialogElement>(null);
   const batchPicker = useRef<HTMLDialogElement>(null);
   const [candidate, setCandidate] = useState("");
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(article ?? "");
   const shopId = shop.id;
   const wb = shop.marketplace === "wildberries";
   const basePath = `/api/marketplace/promotion/actions/${actionId}`;
@@ -793,8 +825,10 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
   const showBoost = !wb && products.some(product => product.boost != null || product.minBoost != null || product.maxBoost != null);
   return <>
     <ReportRefreshError report={report} />
-    <p className="card-sub">Участвуют · {quantity(products.filter(product => product.inAction).length)} из загруженных.
-      {" "}Кандидаты · {quantity(products.filter(product => !product.inAction).length)} из загруженных.</p>
+    {products.length > 0 && <p className="card-sub">Участвуют · {quantity(products.filter(product => product.inAction).length)} из загруженных.
+      {" "}Кандидаты · {quantity(products.filter(product => !product.inAction).length)} из загруженных.
+      {details.sync?.updatedAt && " Список от " + formatMoscowDateTime(details.sync.updatedAt) + "."}</p>}
+    {details.saleStockAt && <p className="card-sub">{details.saleStockSource} · {formatMoscowDateTime(details.saleStockAt)}.</p>}
     {(details.sync?.stale || details.nextAttemptAt) && !details.errors.length && <p role="status" className="card-sub">
       Показан сохранённый список. Действия появятся после обновления.{details.sync?.issue && " " + details.sync.issue}
     </p>}
@@ -804,7 +838,7 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
     {wb && products.length > 0 && <p className="card-sub">Календарь ВБ принимает добавление товаров по условиям акции. Цену продавца можно менять в разделе «Цены».</p>}
     {details.errors.map(item => <p className="card-sub" key={String(item.inAction)}>{item.inAction === undefined ? "" : item.inAction ? "Участвуют · " : "Можно добавить · "}{item.detail}</p>)}
     {candidates.length > 0 && <button className="btn btn-card-action" type="button" onClick={() => {
-      setQuery(""); setCandidate(""); picker.current?.showModal();
+      setQuery(article ?? ""); setCandidate(candidates.find(product => product.sku === article)?.id ?? ""); picker.current?.showModal();
     }}>Добавить товары</button>}
     {canBatch && <button className="btn btn-outline" type="button" onClick={() => batchPicker.current?.showModal()}>
       Добавить сразу несколько товаров
@@ -822,6 +856,8 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
         <li key={product.id}><label><input type="radio" name="actionCandidate" checked={candidate === product.id} onChange={() => setCandidate(product.id)} />
           {product.name ?? "Товар " + product.id}{product.sku && " · " + product.sku}
           {product.placementAmount != null && " · Платное размещение FBO"}
+          {product.saleStock != null ? " · на складах " + quantity(product.saleStock) + " шт."
+            + (product.saleStockConfirmed ? "" : " по сохранённой выгрузке") : " · остаток пока не подтверждён"}
         </label></li>)}</ul>
       {currentCandidate && <ActionProductEditor key={currentCandidate.id} product={currentCandidate} wb={wb} voucher={details.voucher}
         initialCommand="add" url={commandUrl} onSaved={() => { picker.current?.close(); setRefreshKey(key => key + 1); }} />}
@@ -848,6 +884,9 @@ function ActionProducts({ shop, actionId, period, finance }: { shop: Shop; actio
           render: product => <>{product.name ?? "Товар " + product.id}
             {product.placementAmount != null && <p className="dashboard-coverage">Платное размещение FBO · {money(product.placementAmount)}</p>}</> },
         { key: "sku", title: "Артикул", value: product => product.sku },
+        { key: "saleStock", title: "Остаток на складах площадки", value: product => product.saleStock, numeric: true,
+          render: product => product.saleStock == null ? "Пока не подтверждён" : quantity(product.saleStock) + " шт."
+            + (product.saleStockConfirmed ? "" : " по сохранённой выгрузке") },
         { key: "participation", title: "Участие", value: product => product.inAction ? "Участвует" : "Можно добавить",
           render: product => <>{product.inAction ? "Участвует" : "Можно добавить"}
             {product.quarantined && <p className="card-sub">Ozon указал карантин товара</p>}
@@ -1044,6 +1083,8 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
   const [location, navigate] = useLocation();
   const searchParams = new URLSearchParams(useSearch());
   const period = searchParams.get("period") === "previous" ? "previous" : "current";
+  const searchStore = view === "search" ? searchParams.get("store") ?? localStorage.getItem("navigator-active-store-id") ?? "" : "";
+  const activeStore = storeId || searchStore;
   const data = loaded?.period === period ? loaded.data : undefined;
   const placement = view === "actions" && Boolean(storeId) && searchParams.get("placement") === "1";
   const compare = period === "current" && view !== "actions";
@@ -1051,8 +1092,8 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     const controller = new AbortController();
     const { signal } = controller;
     setLoaded(undefined); setError(""); setComparison(undefined);
-    const query = new URLSearchParams({ period, ...(storeId ? { storeId } : {}), ...(campaignId ? { campaignId } : {}), ...(placement ? { placement: "1" } : view === "actions" && storeId ? { placement: "mark" } : {}) });
-    const previousQuery = new URLSearchParams({ period: "previous", ...(storeId ? { storeId } : {}) });
+    const query = new URLSearchParams({ period, ...(activeStore ? { storeId: activeStore } : {}), ...(campaignId ? { campaignId } : {}), ...(placement ? { placement: "1" } : view === "actions" && storeId ? { placement: "mark" } : {}) });
+    const previousQuery = new URLSearchParams({ period: "previous", ...(activeStore ? { storeId: activeStore } : {}) });
     const refresh = () => {
       void workspaceRequest<Marketing>("/api/marketplace/promotion?" + query, { signal })
         .then(result => { if (!signal.aborted) { setLoaded({ period, data: result }); setError(""); } })
@@ -1064,7 +1105,7 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     refresh();
     const timer = window.setInterval(refresh, 30_000);
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [storeId, campaignId, period, placement, compare, view]);
+  }, [activeStore, storeId, campaignId, period, placement, compare, view]);
   const title = view === "overview" ? "Продвижение и акции" : SECTIONS.find(item => item[0] === view)?.[1];
   const shops = data?.shops ?? [];
   const dates = data ? calendarDays(data.from, data.to) : [];
@@ -1093,6 +1134,18 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     </header>
     {view === "actions" && (actionId || searchParams.get("return") === "overview") &&
       <Link className="btn btn-outline" href={promotionLink("/promotion", period) + "#promotion-actions"}>К акциям в обзоре</Link>}
+    {view === "campaigns" && storeId && searchParams.get("return") === "search" &&
+      <Link className="btn btn-outline" href={"/promotion/search?" + new URLSearchParams({
+        store: storeId, period, term: searchParams.get("term") ?? "",
+      })}>К поисковым кластерам →</Link>}
+    {storeId && searchParams.get("return") === "catalog" &&
+      <Link className="btn btn-outline" href={"/products/catalog?" + new URLSearchParams({
+        store: storeId, article: searchParams.get("article") ?? "",
+      })}>К товару магазина →</Link>}
+    {storeId && searchParams.get("return") === "stock" &&
+      <Link className="btn btn-outline" href={"/inventory?" + new URLSearchParams({
+        section: "supplies", store: storeId, article: searchParams.get("article") ?? "", region: searchParams.get("region") ?? "",
+      })}>К расчёту пополнения →</Link>}
     {error && <p className="info-banner" role="alert">{error}</p>}
     {!data && !error && <p role="status">Загружаем данные продвижения…</p>}
     {data && shops.length === 0 && <p className="info-banner">Нет доступных магазинов.</p>}
@@ -1188,18 +1241,26 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
         {action.placementParticipating && <p className="dashboard-coverage">Участвуют товары с платным размещением</p>}
         {action.placementEligible && <p className="dashboard-coverage">Можно добавить товар с платным размещением</p>}
         <p>{action.from.slice(0, 10)} — {action.to.slice(0, 10)}</p>
-        {action.participating !== null && <p>В акции · {quantity(action.participating)} товаров</p>}
-        {action.eligible !== null && <p>Можно добавить · {quantity(action.eligible)} товаров</p>}
+        {shop.marketplace === "wildberries" && action.type === "auto" ? <p className="card-sub">
+          ВБ не передаёт состав автоакции через API. Проверьте товары в календаре ВБ.
+        </p> : <>
+          {action.participating !== null && <p>В акции · {quantity(action.participating)} товаров</p>}
+          {action.eligible !== null && <p>Можно добавить · {quantity(action.eligible)} товаров</p>}
+        </>}
         {Boolean(action.autoAddDates?.length) && <p>Даты автодобавления · {action.autoAddDates?.map(date => date.slice(0, 10)).join(", ")}</p>}
         <p className="card-sub">Дневные заказы и расходы по этой акции пока недоступны.</p>
-        {openActions.has(shop.id + ":" + action.id) && <ActionProducts key={period} shop={shop} actionId={action.id} period={period} finance={Boolean(data?.canSeeFinance)} />}
+        {openActions.has(shop.id + ":" + action.id) && <ActionProducts key={period} shop={shop} actionId={action.id} period={period}
+          finance={Boolean(data?.canSeeFinance)} article={searchParams.get("article") ?? undefined} />}
       </details>)}
     </article>)}
     {view === "search" && data && shops.map(shop => <article className="card" key={shop.id}>
       <h2>{shopLabel(shop)}</h2>
       {shop.marketplace === "ozon" && <AdPhrasesOzon shop={shop} period={period} campaignId={searchCampaigns[shop.id] ?? ""}
         onSelectCampaign={campaignId => setSearchCampaigns(previous => ({ ...previous, [shop.id]: campaignId }))} />}
-      <ShopSearchTerms shop={shop} period={period} sku={searchSkus[shop.id] ?? ""}
+      <ShopSearchTerms shop={shop} period={period} sku={searchSkus[shop.id]
+        ?? (searchParams.get("store") === String(shop.id) ? searchParams.get("sku") ?? "" : "")}
+        term={searchParams.get("store") === String(shop.id) ? searchParams.get("term") ?? "" : ""}
+        clearTerm={() => { searchParams.delete("term"); navigate(location + "?" + searchParams, { replace: true }); }}
         onSelectSku={sku => setSearchSkus(previous => ({ ...previous, [shop.id]: sku }))} />
       <details className="section-data-action"><summary>Статистика рекламных показов</summary>{impressions(shop)}</details>
     </article>)}

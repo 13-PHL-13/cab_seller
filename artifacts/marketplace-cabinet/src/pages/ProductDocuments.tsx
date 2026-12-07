@@ -7,11 +7,87 @@ import { bindOzonCertificate, getStoreCatalog, uploadOzonCertificate } from "@/l
 import "./section-data.css";
 
 type Certificate = { id: string; name: string; number: string; type: string; status: string; issued: string; expires: string; count: number | null; reason: string };
+type WbVerdict = { status?: number; verified?: boolean; isFullyChecked?: boolean; reason?: string };
+type WbDocument = { type?: number; number?: string; tradeName?: string; verdict?: WbVerdict };
+type WbDocuments = { items?: WbDocument[]; excludeDocuments?: boolean; overallVerdict?: WbVerdict };
+type WbCard = { article: string; name: string; documents?: WbDocuments | null };
+type WbDocumentPreview = { fingerprint: string; before?: WbDocuments; after?: WbDocuments };
 type Shop = {
-  id: number; name: string; error?: string;
+  id: number; name: string; marketplace?: string; error?: string; cards?: WbCard[]; checkedAt?: string; stale?: boolean;
   certificates?: Certificate[] | null; certificateError?: string | null;
   brands?: { name: string; required: boolean | null }[] | null; brandError?: string | null;
 };
+
+const documentVerdict = (value?: WbVerdict) => value?.reason || (value?.verified === true || value?.status === 1
+  ? "Проверка пройдена" : value?.verified === false || value?.status === 2 ? "ВБ сообщил о замечаниях" : "Результат ещё не получен");
+
+function WbDocumentEditor({ article, oldNumber, index, storeId, onSaved }: {
+  article: string; oldNumber?: string; index?: number; storeId: number; onSaved: () => void;
+}) {
+  const [number, setNumber] = useState(oldNumber ?? "");
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [preview, setPreview] = useState<WbDocumentPreview>();
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const exempt = index === undefined;
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || (exempt && !acknowledged)) return;
+    setStatus(""); setBusy(true);
+    const uri = "/api/cogs/documents/wb?" + new URLSearchParams({ storeId: String(storeId) });
+    const change = { article, ...(exempt ? { exempt: true } : { index, number }) };
+    try {
+      if (preview) {
+        const result = await workspaceRequest<{ message: string }>(uri, { method: "POST",
+          body: JSON.stringify({ ...change, fingerprint: preview.fingerprint }) });
+        setStatus(result.message); setPreview(undefined); setAcknowledged(false); onSaved();
+      } else {
+        setPreview(await workspaceRequest<WbDocumentPreview>(uri, { method: "POST", body: JSON.stringify(change) }));
+      }
+    } catch (error) { setStatus(error instanceof Error ? error.message : "Проверьте данные документа."); }
+    finally { setBusy(false); }
+  }
+  return <details className="section-data-action"><summary>{exempt ? "Подтвердить отсутствие обязательных документов" : "Изменить номер документа"}</summary>
+    <form className="form-grid" onSubmit={submit}>
+      {exempt ? <label><input type="checkbox" required checked={acknowledged} disabled={busy} onChange={event => {
+        setAcknowledged(event.target.checked); setPreview(undefined);
+      }} /> Подтверждаю, что для этой карточки документы не требуются</label> :
+        <label>Номер документа<input required maxLength={160} value={number} disabled={busy} onChange={event => {
+          setNumber(event.target.value); setPreview(undefined);
+        }} /></label>}
+      {preview && <div className="section-data-action">
+        <strong>Перед отправкой в ВБ</strong><p>{exempt ? "Передадим подтверждение для артикула " + article
+          : (preview.before?.items?.[index]?.number || "Номер отсутствует") + " → " + (preview.after?.items?.[index]?.number ?? number)}</p>
+        <button type="button" className="btn btn-outline" onClick={() => setPreview(undefined)} disabled={busy}>Отменить предпросмотр</button>
+      </div>}
+      <button className="btn btn-primary" disabled={busy || (!exempt && !number.trim()) || (exempt && !acknowledged)}>
+        {busy ? "Ждём ответ ВБ…" : preview ? "Отправить в ВБ" : "Проверить изменения"}
+      </button>
+      {status && <p role="status">{status}</p>}
+    </form>
+  </details>;
+}
+
+function WildberriesDocuments({ shop, article, canEdit, reload }: { shop: Shop; article: string; canEdit: boolean; reload: () => void }) {
+  const cards = (shop.cards ?? []).filter(card => !article || card.article === article);
+  return <>
+    {shop.error && <p role="status">{shop.error}</p>}
+    {shop.checkedAt && <p className="card-sub">Проверено {new Date(shop.checkedAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} МСК
+      {shop.stale && " · каталог обновляется"}</p>}
+    {cards.map(card => <details className="section-data-action" key={card.article} open={article ? true : undefined}>
+      <summary>{card.name} · {card.article}</summary>
+      <p>{card.documents?.excludeDocuments ? "В карточке подтверждено отсутствие требований к документам." : documentVerdict(card.documents?.overallVerdict)}</p>
+      {card.documents?.items?.map((document, index) => <div className="section-data-action" key={index}>
+        <strong>{document.tradeName || "Документ ВБ"} · {document.number || "номер не передан"}</strong>
+        <p className="card-sub">{documentVerdict(document.verdict)}</p>
+        {canEdit && <WbDocumentEditor article={card.article} storeId={shop.id} index={index} oldNumber={document.number} onSaved={reload} />}
+      </div>)}
+      {canEdit && card.documents !== undefined && !card.documents?.items?.length && !card.documents?.excludeDocuments &&
+        <WbDocumentEditor article={card.article} storeId={shop.id} onSaved={reload} />}
+    </details>)}
+    {shop.cards && !cards.length && <p>В сохранённом каталоге нет карточек для этого отбора.</p>}
+  </>;
+}
 const types: Record<string, string> = {
   declaration: "Декларация соответствия", DECLARATION: "Декларация соответствия",
   certificate_of_conformity: "Сертификат соответствия", CERTIFICATE_OF_CONFORMITY: "Сертификат соответствия",
@@ -130,29 +206,33 @@ function CertificateProducts({ storeId, document, article, close }: { storeId: n
 
 export default function ProductDocuments({ brands = false }: { brands?: boolean }) {
   const query = new URLSearchParams(useSearch());
-  const store = query.get("store");
+  const store = query.get("store") ?? localStorage.getItem("navigator-active-store-id") ?? "";
   const article = query.get("article") ?? "";
   const [shops, setShops] = useState<Shop[] | null>(null);
   const [canEdit, setCanEdit] = useState(false);
   const [binding, setBinding] = useState<{ storeId: number; id: string } | null>(null);
   const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
   useEffect(() => {
     let active = true;
-    const load = () => void workspaceRequest<{ shops: Shop[]; canEdit: boolean }>("/api/cogs/documents")
+    const filters = new URLSearchParams({ ...(store ? { storeId: store } : {}), ...(brands ? { brands: "1" } : {}) });
+    const load = () => void workspaceRequest<{ shops: Shop[]; canEdit: boolean }>("/api/cogs/documents" + (filters.size ? "?" + filters : ""))
       .then(result => { if (active) { setShops(result.shops); setCanEdit(result.canEdit); setError(""); } })
       .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "Не удалось загрузить документы."); });
     load();
     const timer = window.setInterval(load, 45_000);
     return () => { active = false; window.clearInterval(timer); };
-  }, []);
+  }, [store, brands, revision]);
   const visible = shops?.filter(shop => !store || String(shop.id) === store);
   return <div className="section-data-page">
     <div className="page-header"><h1>{brands ? "Права на бренд" : "Документы"}</h1><Link href="/products/catalog">← К каталогу</Link></div>
     {error && <p role="alert">{error}</p>}
     {!shops && !error && <p role="status">Проверяем документы магазинов…</p>}
-    {visible?.length === 0 && <p>{store ? 'Документы выбранного магазина недоступны.' : 'Доступных магазинов Ozon нет.'}</p>}
+    {visible?.length === 0 && <p>{store ? 'Документы выбранного магазина недоступны.' : 'Доступных магазинов нет.'}</p>}
     {visible?.map(shop => <section key={shop.id} className="card">
-      <h2>Ozon · {shop.name}</h2>
+      <h2>{shop.marketplace === "wildberries" ? "ВБ" : "Ozon"} · {shop.name}</h2>
+      {shop.marketplace === "wildberries" ? <WildberriesDocuments shop={shop} article={article} canEdit={canEdit}
+        reload={() => setRevision(value => value + 1)} /> : <>
       {article && <p className="card-sub">Переход из карточки · {article}. Показаны документы магазина.</p>}
       {!brands && canEdit && <CertificateForm storeId={shop.id} onReceipt={id => setBinding({ storeId: shop.id, id })} />}
       {(shop.error || (brands ? shop.brandError : shop.certificateError)) && <p role="status">{shop.error ?? (brands ? shop.brandError : shop.certificateError)}</p>}
@@ -174,7 +254,7 @@ export default function ProductDocuments({ brands = false }: { brands?: boolean 
         ]} /> : <p>Ozon вернул пустой список документов.</p>)}
       {!brands && canEdit && binding?.storeId === shop.id && <CertificateProducts key={binding.id + ":" + article} storeId={shop.id} document={binding.id}
         article={article} close={() => setBinding(null)} />}
-      <a href="https://seller.ozon.ru/" target="_blank" rel="noopener noreferrer">Открыть кабинет Ozon ↗</a>
+      <a href="https://seller.ozon.ru/" target="_blank" rel="noopener noreferrer">Открыть кабинет Ozon ↗</a></>}
     </section>)}
   </div>;
 }

@@ -1,4 +1,5 @@
 import { pool } from '@workspace/db';
+import { sellerNotificationEventSchema } from './seller-notification-events.ts';
 // Additive upgrade for existing installations, independent of Render's start command.
 export async function ensureCollaborationSchema():Promise<void>{
  const client=await pool.connect();
@@ -15,6 +16,23 @@ export async function ensureCollaborationSchema():Promise<void>{
      user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
      profile jsonb NOT NULL,
      updated_at timestamptz NOT NULL DEFAULT now()
+   );
+   CREATE TABLE IF NOT EXISTS seller_notification_rules (
+     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     connection_id integer NOT NULL REFERENCES marketplace_connections(id) ON DELETE CASCADE,
+     kinds text[] NOT NULL,
+     enabled_at timestamptz NOT NULL DEFAULT now(),
+     email_since timestamptz,
+     PRIMARY KEY(user_id,connection_id)
+   );
+   ${sellerNotificationEventSchema}
+   CREATE TABLE IF NOT EXISTS seller_notification_deliveries (
+     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     event_id bigint NOT NULL REFERENCES seller_notification_events(id) ON DELETE CASCADE,
+     read_at timestamptz,
+     email_state text,
+     updated_at timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY(user_id,event_id)
    );
    CREATE INDEX IF NOT EXISTS company_tasks_active_source_idx ON company_tasks(company_id,(context->>'sourceKey'))
      WHERE status NOT IN ('completed','archived') AND context ? 'sourceKey';

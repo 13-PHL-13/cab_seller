@@ -144,7 +144,7 @@ function ReplenishmentPriority({ store, market }: { store: string; market?: stri
   return <details className="section-data-action" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>Что пополнить первым</summary>
     {open && <>
-      <p className="card-sub">До десяти позиций с наименьшим запасом. Дни запаса — доступное количество, делённое на продажи в день за 28 дней. Поставки в пути указаны отдельно.</p>
+      <p className="card-sub">До десяти позиций с наименьшим запасом. ВБ · все склады магазина и выкупы за 28 дней. Ozon · остаток и среднесуточный спрос в кластере. Поставки в пути показаны отдельно.</p>
       <ReportRefreshError report={ozon} /><ReportRefreshError report={wb} />
       {!first.length && <p role="status">Расчёт появится, когда площадка подтвердит доступный остаток и положительный спрос. При нулевом спросе срок запаса не рассчитывается.</p>}
       <ol>{first.map(item => {
@@ -158,7 +158,9 @@ function ReplenishmentPriority({ store, market }: { store: string; market?: stri
             {item.shop.sync?.updatedAt && ' · остаток от ' + inventoryDate(item.shop.sync.updatedAt)}</p>
           {canReadPromotion && chosen === item.shop.id ? <>
             <ReportRefreshError report={signals} />
-            {linked.length > 0 ? <ul>{linked.map(match => <li key={match.href}><Link href={match.href}>{match.name}</Link>
+            {linked.length > 0 ? <ul>{linked.map(match => <li key={match.href}><Link href={match.href + '?' + new URLSearchParams({
+              return: 'stock', article: item.article, ...(item.region ? { region: item.region } : {}),
+            })}>{match.name}</Link>
               {' · ' + inventoryDate(match.updatedAt)}</li>)}</ul>
               : <p className="card-sub">{signals?.data ? "В доступных выгрузках участие не подтверждено." : "Сверяем сохранённые кампании и акции…"}</p>}
           </> : canReadPromotion && <button type="button" className="btn btn-outline btn-sm" onClick={() => setChosen(item.shop.id)}>Проверить продвижение и акции</button>}

@@ -1,4 +1,5 @@
 import path from "path";
+import { brotliCompressSync, constants } from "node:zlib";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
@@ -8,7 +9,20 @@ const basePath = process.env.BASE_PATH || "/";
 
 export default defineConfig({
   base: basePath,
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), {
+    name: "compressed-public-assets",
+    apply: "build",
+    generateBundle(_options, bundle) {
+      for (const output of Object.values(bundle)) {
+        if (!/^assets\/.+\.(?:js|css)$/.test(output.fileName)) continue;
+        const source = output.type === "chunk" ? output.code : output.source;
+        if (Buffer.byteLength(source) < 4096) continue;
+        this.emitFile({ type: "asset", fileName: output.fileName + ".br", source: brotliCompressSync(source, {
+          params: { [constants.BROTLI_PARAM_QUALITY]: 6 },
+        }) });
+      }
+    },
+  }],
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "src"),

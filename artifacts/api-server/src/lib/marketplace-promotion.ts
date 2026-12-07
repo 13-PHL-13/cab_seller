@@ -19,7 +19,7 @@ export type Campaign = {
   observedAt?: string;
 };
 export type CampaignDay = { id: string; date: string; orders: number | null; expense: number | null; orderAmount: number | null; placement?: string; views?: number | null; clicks?: number | null; carts?: number | null };
-export type SearchTerm = { text: string; views: number | null; clicks: number | null; buyers: number | null; orders: number | null };
+export type SearchTerm = { text: string; views: number | null; clicks: number | null; buyers: number | null; orders: number | null; campaignIds?: string[] };
 export type Action = { id: string; name: string; type: string; from: string; to: string; eligible: number | null; participating: number | null; voucher?: boolean; autoAddDates?: string[] };
 export type MarketingData = { campaigns: Campaign[]; days: CampaignDay[]; actions: Action[]; errors: string[]; campaignReportVersion?: number };
 
@@ -400,13 +400,15 @@ export async function loadWbSearchTerms(apiKey: string, from: string, to: string
     .sort((a, b) => a.advertId - b.advertId || a.nmId - b.nmId);
   const terms = new Map<string, SearchTerm>();
   const productTerms = new Map<string, Map<string, SearchTerm>>();
-  const addTerm = (target: Map<string, SearchTerm>, stat: Record<string, unknown>, phrase: string) => {
+  const addTerm = (target: Map<string, SearchTerm>, stat: Record<string, unknown>, phrase: string, campaignId: string) => {
     const prior = target.get(phrase);
     const sum = (field: 'views' | 'clicks' | 'orders') => {
       const value = number(stat[field]);
       return value === null || prior?.[field] === null ? null : (prior?.[field] ?? 0) + value;
     };
-    target.set(phrase, { text: phrase, views: sum('views'), clicks: sum('clicks'), orders: sum('orders'), buyers: null });
+    const ids = [...new Set([...(prior?.campaignIds ?? []), ...(/^[1-9]\d*$/.test(campaignId) ? [campaignId] : [])])];
+    target.set(phrase, { text: phrase, views: sum('views'), clicks: sum('clicks'), orders: sum('orders'), buyers: null,
+      ...(ids.length ? { campaignIds: ids } : {}) });
   };
   const top = (values: Map<string, SearchTerm>) => [...values.values()].sort((a, b) => (b.views ?? -1) - (a.views ?? -1)).slice(0, 15);
   let partial = false;
@@ -427,11 +429,12 @@ export async function loadWbSearchTerms(apiKey: string, from: string, to: string
       const stat = record(day.stat);
       const phrase = text(stat.normQuery).trim();
       if (!phrase) continue;
-      addTerm(terms, stat, phrase);
+      const campaignId = text(item.advertId ?? item.advert_id);
+      addTerm(terms, stat, phrase, campaignId);
       const nmId = text(item.nmId ?? item.nm_id ?? item.nmID);
       if (/^[1-9]\d*$/.test(nmId)) {
         const product = productTerms.get(nmId) ?? new Map<string, SearchTerm>();
-        addTerm(product, stat, phrase);
+        addTerm(product, stat, phrase, campaignId);
         productTerms.set(nmId, product);
       }
     }

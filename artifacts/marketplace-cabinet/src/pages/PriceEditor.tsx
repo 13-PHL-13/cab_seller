@@ -79,7 +79,10 @@ export default function PriceEditor({ card, storeName, onClose }: { card: StoreC
           Подтверждаю цену ниже нашего минимума {rubles.format(quote.ourMinimum!)}</label>}
       </>}
       {receipt && <p role="status">{receipt.message ?? "Заявка обрабатывается."} Запрошено {rubles.format(Number(receipt.requestedPrice))}.
-        {receipt.taskId && <> Заявка ВБ №{receipt.taskId}.</>}</p>}
+        {receipt.taskId && <> Заявка ВБ №{receipt.taskId}.</>}
+        {awaiting && receipt.nextCheckAt && <> Следующая сверка доступна с {new Date(receipt.nextCheckAt).toLocaleString("ru-RU", {
+          timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit",
+        })} МСК.</>}</p>}
       {uncertain && <label><input type="checkbox" checked={verified} onChange={event => setVerified(event.target.checked)} />
         Я сверил цену в кабинете площадки перед повтором</label>}
       {error && <p role="alert">{error}</p>}

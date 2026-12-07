@@ -1,4 +1,5 @@
 import { createContext, Fragment, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import './index.css';
 import { Link, Redirect, Route, Switch, useLocation, useSearch } from 'wouter';
 import CollaborationProvider, { useCollaboration } from '@/components/CollaborationProvider';
 import { InvitationLink, InvitationProvider, ReceivedInvitations } from "@/components/InvitationInbox";
@@ -152,7 +153,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   const workspace = collaboration.workspace;
   const [stores, setStores] = useState<Array<{ id: number; marketplace: string; storeName: string }>>([]);
   const [activeStoreId, setActiveStoreId] = useState(() => localStorage.getItem('navigator-active-store-id') ?? '');
-  const storeInQuery = /^\/(?:finance|inventory|sales\/(?:products|abc-xyz|report\/[^/]+)|products(?:\/(?:catalog|prices|archive|minimum))?)$/.test(location);
+  const storeInQuery = /^\/(?:finance|inventory|promotion\/search|sales\/(?:products|abc-xyz|report\/[^/]+)|products(?:\/(?:catalog|prices|archive|minimum|documents(?:\/brands)?))?)$/.test(location);
   const displayedStoreId = storeInQuery ? pageParams.get('store') ?? activeStoreId : activeStoreId;
   const pinnedRoute = /^\/(dashboard|promotion\/(?:campaigns|actions)|inventory\/ozon-placement|products\/(?:prices|minimum))\/(\d+)(?:\/|$)/.exec(location);
   const pinnedStore = pinnedRoute ? stores.find(store => String(store.id) === pinnedRoute[2]) : undefined;
@@ -366,7 +367,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
               setActiveStoreId(id);
               if (storeInQuery) {
                 const filters = new URLSearchParams(search);
-                for (const key of ['order', 'posting', 'wbCard', 'article']) filters.delete(key);
+                for (const key of ['order', 'posting', 'wbCard', 'ozonSku', 'article', 'sku', 'term']) filters.delete(key);
                 filters.set('store', id);
                 if (id && filters.get('platform') && filters.get('platform') !== 'all') {
                   filters.set('platform', stores.find(store => String(store.id) === id)?.marketplace ?? 'all');

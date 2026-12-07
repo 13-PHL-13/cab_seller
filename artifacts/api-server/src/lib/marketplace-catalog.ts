@@ -1,4 +1,5 @@
 import { providerFetch } from './sync-context.ts';
+import { wbCardDocuments } from './marketplace-card-update.ts';
 export type ImportedMarketplaceProduct = {
   catalogSku: string;
   marketplaceSku: string;
@@ -77,6 +78,7 @@ export async function loadOzonCatalogPrices(credentials: Record<string, string>)
 
 export async function loadWbCatalogPrices(credentials: Record<string, string>, includeWholesale = false) {
   const prices = [];
+  const positivePrice = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
   for (let offset = 0; ; offset += 1_000) {
     const response = await marketplaceJson(
       `https://discounts-prices-api.wildberries.ru/api/v2/list/goods/filter?limit=1000&offset=${offset}`,
@@ -93,6 +95,11 @@ export async function loadWbCatalogPrices(credentials: Record<string, string>, i
         externalId: String(good.nmID ?? ""),
         sku: String(good.vendorCode ?? "").trim(),
         shown: Math.min(...discounted).toFixed(2),
+        sizePrices: sizes.map(size => ({
+          id: String(size.sizeID ?? ""), label: String(size.techSizeName ?? size.sizeID ?? "Без размера"),
+          price: positivePrice(size.price), discounted: positivePrice(size.discountedPrice),
+          club: positivePrice(size.clubDiscountedPrice),
+        })),
         ...(includeWholesale ? {
           wholesale: Array.isArray(good.wholesaleDiscountThreshold) ? good.wholesaleDiscountThreshold.map(record) : undefined,
           discountedRange: { min: Math.min(...discounted), max: Math.max(...discounted) },
@@ -168,7 +175,8 @@ export async function loadProductsForImport(marketplace: "ozon" | "wildberries",
         size: String(size["techSize"] ?? ""),
         codes: array(size["skus"]).filter((value) => typeof value === "string" && value.trim()),
       }));
-      result.push({ catalogSku, marketplaceSku: sku, externalProductId: String(card["nmID"] ?? ""), productName: String(card["title"] ?? sku), brand: String(card["brand"] ?? ""), description: String(card["description"] ?? ""), images: photos, price: "0.00", archived, marketplaceData: JSON.stringify({ nmId: card["nmID"] ?? "", subjectId: card["subjectID"] ?? "", barcode: catalogSku !== sku ? catalogSku : "", barcodes: barcodeSizes.flatMap(size => size.codes), barcodeSizes, characteristics: card["characteristics"] ?? [] }) });
+      result.push({ catalogSku, marketplaceSku: sku, externalProductId: String(card["nmID"] ?? ""), productName: String(card["title"] ?? sku), brand: String(card["brand"] ?? ""), description: String(card["description"] ?? ""), images: photos, price: "0.00", archived, marketplaceData: JSON.stringify({ nmId: card["nmID"] ?? "", subjectId: card["subjectID"] ?? "", barcode: catalogSku !== sku ? catalogSku : "", barcodes: barcodeSizes.flatMap(size => size.codes), barcodeSizes, characteristics: card["characteristics"] ?? [],
+        wbDocuments: wbCardDocuments(card.documents, true) ?? null }) });
     }
     const nextCursor = record(response["cursor"]);
     if (cards.length >= 100 && cursor[cursorDate] === nextCursor[cursorDate] && cursor.nmID === nextCursor.nmID) throw new Error("ВБ: повторный курсор каталога.");

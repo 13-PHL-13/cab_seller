@@ -17,6 +17,7 @@ import { safeAttentionPage } from './marketplace-attention';
 import { safeInboxPage } from './marketplace-inbox';
 import { safeInventoryPage, wbDeliverySources, wbStockSummaryWindow, type InventorySource, type SupplyDetailSource, type loadInventory } from './marketplace-inventory';
 import { savedPromotionDays, type loadActionProducts, type MarketingData } from './marketplace-promotion';
+import { sellerNotificationEventSchema, sellerSignals } from './seller-notification-events';
 import { qualitySources, safeQualityPage, type QualitySource } from './marketplace-quality';
 import { safeNoticePage } from './marketplace-notices';
 import { safeSellerActionsPage } from './ozon-seller-actions';
@@ -572,6 +573,7 @@ async function sharedWildberriesSnapshot(connection: MarketplaceConnection, from
 
 export async function ensureMarketplaceSyncSchema(): Promise<void> {
   await pool.query(`
+    ${sellerNotificationEventSchema}
     ALTER TABLE marketplace_connections ADD COLUMN IF NOT EXISTS seller_revision text;
     ALTER TABLE marketplace_connections ADD COLUMN IF NOT EXISTS paused_at timestamptz;
     CREATE TABLE IF NOT EXISTS marketplace_sync_jobs (
@@ -768,6 +770,13 @@ export async function queueSellerStockRefresh(connection: MarketplaceConnection)
     SET state='queued',next_attempt_at=now(),generation=now(),last_error=NULL
     WHERE connection_id=$1 AND revision=$2 AND kind='inventory' AND params->>'inventorySource'='seller-stock'
       AND state IN ('ready','queued','waiting')
+  `, [connection.id, sellerDatasetRevision(connection)]);
+}
+
+export async function queueCatalogRefresh(connection: MarketplaceConnection) {
+  await pool.query(`
+    UPDATE marketplace_sync_jobs SET state='queued',next_attempt_at=now(),generation=now()
+    WHERE connection_id=$1 AND revision=$2 AND kind='catalog' AND state IN ('ready','queued','waiting')
   `, [connection.id, sellerDatasetRevision(connection)]);
 }
 
@@ -1021,18 +1030,26 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
             ['ozon-pvz-returns','wb-pvz-returns'].includes(job.params.inventorySource ?? '') &&
             Array.isArray((value as { rows?: unknown[] }).rows) && !(value as { more?: boolean }).more
           ? (value as { rows: unknown[] }).rows.length : null;
+      const notices = sellerSignals(connection.id, job.kind, job.params, value,
+        job.result && ['catalog-prices', 'finance-balance', 'ozon-inbox-access'].includes(job.kind) ? unpackSyncResult(job.result) : null);
       await pool.query(`
         WITH written AS (
           UPDATE marketplace_sync_jobs SET result=$3,partial_result=NULL,state='ready',updated_at=$5,next_attempt_at=$4,completed_at=now(),
             lease_until=NULL,lease_token=NULL,failures=0,last_error=$6,last_problem=NULL,result_count=$7
           WHERE id=$1 AND lease_token=$2 RETURNING connection_id,kind
+        ), notices AS (
+          INSERT INTO seller_notification_events(connection_id,source_key,kind,section,title,href)
+          SELECT written.connection_id,event.key,event.kind,event.section,event.title,event.href
+          FROM written CROSS JOIN jsonb_to_recordset($9::jsonb) AS event(key text,kind text,section text,title text,href text)
+          ON CONFLICT(connection_id,source_key) DO NOTHING
         )
         INSERT INTO marketplace_sync_health_days AS health(day,connection_id,kind,completed,incomplete)
         SELECT (now() AT TIME ZONE 'Europe/Moscow')::date,connection_id,kind,
           (NOT $8::boolean)::int,($8::boolean)::int FROM written
         ON CONFLICT (day,connection_id,kind) DO UPDATE SET
           completed=health.completed+excluded.completed, incomplete=health.incomplete+excluded.incomplete`,
-      [job.id, token, serialized, new Date(Math.max(Date.now()+5000, sourceAt.getTime()+ttl)), sourceAt, warning, resultCount, incomplete]);
+      [job.id, token, serialized, new Date(Math.max(Date.now()+5000, sourceAt.getTime()+ttl)), sourceAt, warning, resultCount, incomplete,
+        JSON.stringify(notices)]);
       await pool.query('UPDATE marketplace_connections SET last_sync_at=GREATEST(last_sync_at,$2) WHERE id=$1', [connection.id,sourceAt]);
     }
   } catch (error) {
@@ -1052,6 +1069,12 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
       WITH written AS (
         UPDATE marketplace_sync_jobs SET state=$3,next_attempt_at=$4,lease_until=NULL,lease_token=NULL,failures=$5,last_error=$6,last_problem=$8
         WHERE id=$1 AND lease_token=$2 RETURNING connection_id,kind
+      ), notices AS (
+        INSERT INTO seller_notification_events(connection_id,source_key,kind,section,title,href)
+        SELECT connection_id,'integration:'||kind||':'||$8||':'||(now() AT TIME ZONE 'Europe/Moscow')::date::text,
+          'integrationErrors','settings','Не удалось обновить данные магазина','/settings/integrations?storeId='||connection_id
+        FROM written WHERE $7::boolean
+        ON CONFLICT(connection_id,source_key) DO NOTHING
       )
       INSERT INTO marketplace_sync_health_days AS health(day,connection_id,kind,incomplete)
       SELECT (now() AT TIME ZONE 'Europe/Moscow')::date,connection_id,kind,1 FROM written WHERE $7::boolean

@@ -115,6 +115,13 @@ async function sendMail(email: string, subjectText: string, paragraphs: string[]
   }
 }
 
+export async function sendSellerNotification(email: string) {
+  await sendMail(email, "Новое уведомление в Навигаторе продаж", [
+    "В рабочем кабинете появилось новое уведомление магазина.",
+    appOrigin() + "/settings?section=notifications",
+  ]);
+}
+
 export async function sendVerificationEmail(email: string, token: string): Promise<void> {
   const origin = appOrigin();
   const link = `${origin}/verify-email?token=${encodeURIComponent(token)}`;

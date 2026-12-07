@@ -33,6 +33,7 @@ export async function ensureStoreCatalogSchema() {
       submitted_at timestamptz NOT NULL DEFAULT now(), next_check_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY (connection_id,seller_sku,size_id)
     );
+    ALTER TABLE marketplace_price_changes ADD COLUMN IF NOT EXISTS history_confirmed boolean NOT NULL DEFAULT false;
     CREATE TABLE IF NOT EXISTS marketplace_price_history (
       connection_id integer NOT NULL,
       seller_sku text NOT NULL,

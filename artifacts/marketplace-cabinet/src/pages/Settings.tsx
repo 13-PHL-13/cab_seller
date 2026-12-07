@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearch } from 'wouter';
 import { Eye, EyeOff, Info, X, Search, Download } from 'lucide-react';
-import { loadSettings, saveSettings } from '@/data/settings';
-import type { AppSettings, Profile } from '@/data/settings';
+import SellerNotifications from '@/components/SellerNotifications';
+import type { Profile } from '@/data/settings';
 import ApiConnections from '@/components/ApiConnections';
 import { useCollaboration } from '@/components/CollaborationProvider';
 import { workspaceRequest } from '@/lib/collaboration-api';
@@ -91,7 +91,6 @@ export default function SettingsPage() {
   const connect = query.get('connect');
   const tab = sections.find(item => item.id === queryTab)?.id;
   const { workspace } = useCollaboration();
-  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [aiConfig, setAiConfig] = useState({ baseUrl: '', apiKey: '', model: '', configured: false, apiKeyConfigured: false });
   const [aiProvider, setAiProvider] = useState('custom');
   const [aiModels, setAiModels] = useState<string[]>([]);
@@ -140,18 +139,6 @@ export default function SettingsPage() {
   };
 
   const filteredAiModels = aiModels.filter((model) => model.toLowerCase().includes(aiSearch.trim().toLowerCase()));
-
-  const update = (next: AppSettings) => {
-    setSettings(next);
-    saveSettings(next);
-  };
-
-  const toggleNotification = (key: keyof AppSettings['notifications']) => {
-    update({
-      ...settings,
-      notifications: { ...settings.notifications, [key]: !settings.notifications[key] },
-    });
-  };
 
   return (
     <>
@@ -217,66 +204,7 @@ export default function SettingsPage() {
 
       {tab === 'profile' && <SellerProfile key={workspace?.currentUserId} />}
 
-      {tab === 'notifications' && (
-        <div className="card" style={{ maxWidth: 560 }}>
-          <div className="card-head">
-            <div>
-              <h2 className="card-title">Уведомления</h2>
-              <div className="card-sub">Что присылать в кабинет и на почту</div>
-            </div>
-          </div>
-          <div className="notif-row">
-            <div>
-              <div className="t">Ежедневный отчёт о продажах</div>
-              <div className="d">Сводка по выручке и заказам за вчера</div>
-            </div>
-            <label className="switch">
-              <input type="checkbox" checked={settings.notifications.dailyReport} onChange={() => toggleNotification('dailyReport')} />
-              <span className="track" />
-            </label>
-          </div>
-          <div className="notif-row">
-            <div>
-              <div className="t">Низкие остатки</div>
-              <div className="d">Предупреждение, когда осталось меньше 10 шт</div>
-            </div>
-            <label className="switch">
-              <input type="checkbox" checked={settings.notifications.lowStock} onChange={() => toggleNotification('lowStock')} />
-              <span className="track" />
-            </label>
-          </div>
-          <div className="notif-row">
-            <div>
-              <div className="t">Новые отзывы</div>
-              <div className="d">Уведомлять об отзывах и вопросах покупателей</div>
-            </div>
-            <label className="switch">
-              <input type="checkbox" checked={settings.notifications.newReviews} onChange={() => toggleNotification('newReviews')} />
-              <span className="track" />
-            </label>
-          </div>
-          <div className="notif-row">
-            <div>
-              <div className="t">Выплаты</div>
-              <div className="d">Статусы выплат и изменение баланса</div>
-            </div>
-            <label className="switch">
-              <input type="checkbox" checked={settings.notifications.payouts} onChange={() => toggleNotification('payouts')} />
-              <span className="track" />
-            </label>
-          </div>
-          <div className="notif-row">
-            <div>
-              <div className="t">Изменение цен конкурентов</div>
-              <div className="d">Когда цена на ваш товар меняется на площадке</div>
-            </div>
-            <label className="switch">
-              <input type="checkbox" checked={settings.notifications.priceChanges} onChange={() => toggleNotification('priceChanges')} />
-              <span className="track" />
-            </label>
-          </div>
-        </div>
-      )}
+      {tab === 'notifications' && <SellerNotifications key={workspace?.activeCompanyId} />}
     </>
   );
 }

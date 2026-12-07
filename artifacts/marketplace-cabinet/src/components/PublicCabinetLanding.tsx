@@ -112,6 +112,7 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
                 <div><dt>Выручка</dt><dd>{formatMoney(example.revenue)}</dd></div>
                 <div><dt>Расходы с себестоимостью</dt><dd>{formatMoney(expenses + example.cost)}</dd></div>
               </dl>
+              <p>По примеру видно, сколько остаётся от выручки после комиссий, доставки, рекламы и себестоимости.</p>
               <details>
                 <summary>Открыть расходы</summary>
                 <dl className="landing-schedule-summary">
