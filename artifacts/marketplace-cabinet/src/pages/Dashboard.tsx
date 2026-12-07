@@ -588,18 +588,19 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
   });
   const coverageDates = coverage.map((entry) => entry.through).filter(Boolean).sort();
   const fullThrough = coverageDates.length === coverage.length ? coverageDates[0] : undefined;
+  const firstReportStore = coverage.find(({ missing }) => missing.length < dates.length)?.item ?? selected[0] ?? stores[0];
+  const firstReportOrders = firstReportPending ? marketplaceCardMetric(selected, currentWindow, "orders").value : null;
+  const firstReportComplete = coverage.length > 0 && coverage.every(({ missing }) => missing.length === 0) && firstReportOrders !== null;
+  const firstReportState = firstReportComplete ? firstReportOrders === 0 ? "empty" : "complete" : hasOrderHistory ? "partial" : "waiting";
   const trackedCoverage = useRef(new Set<string>());
   useEffect(() => {
     if (view !== "dashboard" || embedded || !firstReportPending || !selected.length || loading) return;
-    const orders = marketplaceCardMetric(selected, currentWindow, "orders");
-    const complete = coverage.every(item => item.missing.length === 0) && orders.value !== null;
-    const state = complete ? orders.value === 0 ? "empty" : "complete" : hasOrderHistory ? "partial" : "waiting";
     const market = selected.every(item => item.marketplace === selected[0].marketplace) ? selected[0].marketplace : "all";
-    const key = market + ":" + state;
+    const key = market + ":" + firstReportState;
     if (trackedCoverage.current.has(key)) return;
     trackedCoverage.current.add(key);
-    trackFirstReportCoverage(market, state);
-  }, [view, embedded, firstReportPending, selected, loading, currentWindow, coverage, hasOrderHistory]);
+    trackFirstReportCoverage(market, firstReportState);
+  }, [view, embedded, firstReportPending, selected, loading, firstReportState]);
   const nextRetry = Math.min(...coverage.map(entry => entry.retry).filter(time => time > Date.now()));
   const storeName = selected[0]?.storeName;
   const storeHref = (item: MarketplaceStore, block: string) => "/dashboard/" + item.id + "?" + new URLSearchParams({
@@ -1211,15 +1212,18 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
           <h2>Первый отчёт</h2>
           <ol>
             <li>Вход в кабинет подтверждён</li>
-            <li>{stores.length ? "Подключён магазин · " + stores[0]!.storeName : "Подключите магазин"}</li>
-            <li>{hasOrderHistory ? "Отчёт с заказами готов" : stores.length ? "Заказы ещё загружаются" : "После подключения появится отчёт с заказами"}</li>
+            <li>{firstReportStore ? "Подключён магазин · " + firstReportStore.storeName : "Подключите магазин"}</li>
+            <li>{firstReportState === "complete" ? "Отчёт с заказами готов" :
+              firstReportState === "empty" ? "Заказы за весь период загружены · 0 заказов" :
+              firstReportState === "partial" ? "Отчёт с заказами доступен частично" :
+              stores.length ? "Заказы ещё загружаются" : "После подключения появится отчёт с заказами"}</li>
           </ol>
           <div className="header-actions">
             {invitations > 0 ? <Link className="btn btn-primary" href="/invitations">Открыть приглашения</Link>
               : !stores.length && (workspace?.role === "owner" || workspace?.role === "admin")
                 ? <Link className="btn btn-primary" href={"/settings?section=api&connect=" + firstMarketplace}>Подключить {firstMarketplace === "wb" ? "ВБ" : "Ozon"}</Link>
                 : hasOrderHistory ? <Link className="btn btn-primary" href={linkToBlock("orders-chart")}>Открыть отчёт с заказами</Link>
-                  : stores.length > 0 ? <Link className="btn btn-outline" href={"/settings/integrations?storeId=" + stores[0]!.id}>Проверить загрузку</Link>
+                  : firstReportStore ? <Link className="btn btn-outline" href={"/settings/integrations?storeId=" + firstReportStore.id}>Проверить загрузку</Link>
                     : <Link className="btn btn-outline" href="/team?section=access">Проверить доступ</Link>}
             {(hasOrderHistory || invitations === 0) && <button className="btn btn-outline" type="button" onClick={() => {
               localStorage.removeItem("navigator-first-report-pending");
