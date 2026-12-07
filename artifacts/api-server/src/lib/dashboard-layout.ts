@@ -31,6 +31,7 @@ export function completedFinanceWindows(now = new Date()) {
 export function dashboardStoreData(
   snapshot: MarketplaceSnapshot,
   platform: "ozon" | "wildberries",
+  canSeeFinance = true,
 ) {
   const ozon = platform === "ozon";
   const points=[...snapshot.daily.values()];
@@ -44,8 +45,8 @@ export function dashboardStoreData(
       carts: snapshot.unavailable?.funnel || snapshot.unavailable?.carts ? null : snapshot.funnel.cartAdds as number | null,
       orders: ozon ? snapshot.unavailable?.orders ? null : snapshot.funnel.orders : snapshot.unavailable?.funnel ? null : snapshot.funnel.orders,
       bought: ozon ? buyoutTotal('boughtUnits') : snapshot.unavailable?.sales ? null : points.reduce((n,p)=>n+p.units,0),
-      orderAmount: ozon ? snapshot.unavailable?.revenue ? null : points.reduce((n,p)=>n+p.revenue,0) : snapshot.unavailable?.funnel ? null : snapshot.orderAmount??null,
-      boughtAmount: ozon ? buyoutTotal('boughtAmount') : snapshot.unavailable?.sales
+      orderAmount: !canSeeFinance ? null : ozon ? snapshot.unavailable?.revenue ? null : points.reduce((n,p)=>n+p.revenue,0) : snapshot.unavailable?.funnel ? null : snapshot.orderAmount??null,
+      boughtAmount: !canSeeFinance ? null : ozon ? buyoutTotal('boughtAmount') : snapshot.unavailable?.sales
         ? null
         : [...snapshot.daily.values()].reduce((n, p) => n + p.revenue, 0),
     },
@@ -55,8 +56,28 @@ export function dashboardStoreData(
       carts: (ozon||snapshot.wbDailyFunnel) && !missing(p,'carts') ? p.cartAdds : null,
       orders: (ozon||snapshot.wbDailyFunnel) && !missing(p,'orders') ? p.orders : null,
       bought: ozon ? p.boughtUnits??null : snapshot.unavailable?.sales ? null : p.units,
-      orderAmount: ozon ? !missing(p,'revenue') ? p.revenue : null : p.orderAmount??null,
-      boughtAmount: ozon ? p.boughtAmount??null : snapshot.unavailable?.sales ? null : p.revenue,
+      orderAmount: !canSeeFinance ? null : ozon ? !missing(p,'revenue') ? p.revenue : null : p.orderAmount??null,
+      boughtAmount: !canSeeFinance ? null : ozon ? p.boughtAmount??null : snapshot.unavailable?.sales ? null : p.revenue,
     })),
   };
+}
+
+export function dashboardRevenueReport(
+  dates: string[],
+  snapshots: ReadonlyMap<"ozon" | "wildberries", MarketplaceSnapshot>,
+  marketplace: "all" | "ozon" | "wildberries",
+  orders: number,
+  canSeeFinance: boolean,
+) {
+  const salesSeries = dates.map(date => {
+    if (!canSeeFinance) return { date, ozonRevenue: null, wildberriesRevenue: null, totalRevenue: null };
+    const ozonRevenue = marketplace === "wildberries" ? 0 : snapshots.get("ozon")?.daily.get(date)?.revenue ?? 0;
+    const wildberriesRevenue = marketplace === "ozon" ? 0 : snapshots.get("wildberries")?.daily.get(date)?.revenue ?? 0;
+    return { date, ozonRevenue, wildberriesRevenue, totalRevenue: ozonRevenue + wildberriesRevenue };
+  });
+  const revenue = canSeeFinance ? salesSeries.reduce((sum, day) => sum + (day.totalRevenue ?? 0), 0) : null;
+  const averageOrderValue = revenue === null
+    ? null
+    : orders > 0 && !(marketplace === "all" && snapshots.has("ozon")) ? revenue / orders : 0;
+  return { revenue, revenueChangePercent: null, averageOrderValue, salesSeries };
 }

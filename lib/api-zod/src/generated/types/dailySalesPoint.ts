@@ -8,7 +8,10 @@
 
 export interface DailySalesPoint {
   date: string;
-  ozonRevenue: number;
-  wildberriesRevenue: number;
-  totalRevenue: number;
+  /** @nullable */
+  ozonRevenue: number | null;
+  /** @nullable */
+  wildberriesRevenue: number | null;
+  /** @nullable */
+  totalRevenue: number | null;
 }

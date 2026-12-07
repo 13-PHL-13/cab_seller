@@ -84,7 +84,9 @@ export default function MarketplacesPage() {
         {(["ozon", "wildberries"] as const).map((id) => {
           const connection = connections.find((item) => item.marketplace === id);
           const funnel = dashboard?.funnels.find((item) => item.marketplace === id);
-          const revenue = dashboard?.salesSeries.reduce((sum, day) => sum + (id === "ozon" ? day.ozonRevenue : day.wildberriesRevenue), 0) ?? 0;
+          const revenue = dashboard?.revenue == null ? null : dashboard.salesSeries.reduce(
+            (sum, day) => sum + ((id === "ozon" ? day.ozonRevenue : day.wildberriesRevenue) ?? 0), 0,
+          );
           const connected = connection?.connected ?? false;
           return <div className="card mp-card" key={id}>
             <div className="mp-head">
@@ -94,7 +96,7 @@ export default function MarketplacesPage() {
               {connection?.lastSyncAt ? <span className="badge badge-blue">Обновлено {new Date(connection.lastSyncAt).toLocaleString("ru-RU")}</span> : null}
             </div>
             <div className="mp-stats">
-              <div className="mp-stat"><div className="l">Выручка</div><div className="v">{dashboard && connected ? formatMoney(revenue) : '—'}</div></div>
+              <div className="mp-stat"><div className="l">Выручка</div><div className="v">{connected && revenue !== null ? formatMoney(revenue) : '—'}</div></div>
               <div className="mp-stat"><div className="l">Заказы</div><div className="v">{funnel?.orders != null ? formatNumber(funnel.orders) : '—'}</div></div>
               <div className="mp-stat"><div className="l">Выкуплено, шт.</div><div className="v">{funnel?.purchases != null ? formatNumber(funnel.purchases) : '—'}</div></div>
             </div>

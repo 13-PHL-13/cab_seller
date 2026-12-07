@@ -16,7 +16,7 @@ import {
 import { db, pool, cogsCostHistoryTable, cogsProductsTable, marketplaceConnectionsTable, sellerExpensesTable } from "@workspace/db";
 import { financeOverviewDays, financeSnapshot, type FinanceBalance } from '../lib/finance-overview';
 import { routerBalance } from '../lib/ai-balance';
-import { completedFinanceWindows, dashboardWindow, dashboardStoreData } from '../lib/dashboard-layout';
+import { completedFinanceWindows, dashboardRevenueReport, dashboardWindow, dashboardStoreData } from '../lib/dashboard-layout';
 import { applyWbOrderFeed, wbOrderFeedWindow, type loadWbOrderFeed, type OrderSource } from '../lib/marketplace-orders';
 import { campaignEarlyMinutes, campaignOrderHours, campaignOrderSources, campaignScheduleHours, latestCampaignStatus, ozonPlanningWindow, type CampaignEarlyMinutes } from '../lib/wb-campaign-planning';
 import { campaignEarlyMinutesSql, campaignScheduleTable, canScheduleCampaign, disableCampaignSchedule, saveCampaignSchedule, withCampaignScheduleLock, type SchedulePlatform } from '../lib/campaign-schedule';
@@ -51,7 +51,7 @@ import { randomUUID } from 'node:crypto';
 import { requireSameOrigin } from './auth';
 import { AI_CONNECTION_ID, createAiChatRouter, type AiAssistantCredentials } from './ai-chat';
 import { requireUser } from "../middlewares/requireUser";
-import { requireCompanyFinance, requireCompanySection, requireMarketplaceAccess } from "../middlewares/requireCompanyAccess";
+import { canReadCompanyFinance, requireCompanyFinance, requireCompanySection, requireMarketplaceAccess } from "../middlewares/requireCompanyAccess";
 import {
   decryptCredentials,
   encryptCredentials,
@@ -2483,6 +2483,7 @@ router.get(["/marketplace/dashboard", "/marketplace/sales/dashboard", "/marketpl
 
   const ownerId = userIdFromRequest(req);
   const { period, marketplace } = query.data;
+  const canSeeFinance = canReadCompanyFinance(req.companyPermissions, req.companyRole);
   const detailLayout = req.query.layout === 'prototype' || req.query.layout === 'platform';
   const previous = req.query.view === 'previous';
   let { from, to } = req.query.layout === 'prototype' ? dashboardWindow(previous ? 'previous' : 'current') : periodDates(period);
@@ -2549,7 +2550,7 @@ router.get(["/marketplace/dashboard", "/marketplace/sales/dashboard", "/marketpl
             const update = snapshot.sync.state==='blocked' ? 'Обновление остановлено. Проверьте ответ площадки и права ключа.' : `Следующая проверка — ${marketplaceSyncTime(snapshot.sync.nextAttemptAt)}.`;
             partialErrors.push(`${target === "ozon" ? "Ozon" : "ВБ"} · ${connection.storeName}: показаны данные ${asOf}. ${update}`);
           }
-          const detail = dashboardStoreData(snapshot,target);
+          const detail = dashboardStoreData(snapshot,target,canSeeFinance);
           for(const warning of Object.values(snapshot.unavailable??{}))if(warning)partialErrors.push(`${target === "ozon" ? "Ozon" : "ВБ"} · ${connection.storeName}: ${warning}`);
           if (snapshot.operationalOrdersDays?.length) {
             const dates = snapshot.operationalOrdersDays.map(date => date.slice(5).split('-').reverse().join('.')).join(', ');
@@ -2557,10 +2558,6 @@ router.get(["/marketplace/dashboard", "/marketplace/sales/dashboard", "/marketpl
           }
           if (requestTo !== to && !snapshot.operationalOrdersDays?.includes(to)) {
             for (const key of Object.keys(detail.totals) as Array<keyof typeof detail.totals>) detail.totals[key] = null;
-          }
-          if (!['owner','admin'].includes(req.companyRole??'') && !req.companyPermissions?.canSeeFinance) {
-            detail.totals.orderAmount=null;detail.totals.boughtAmount=null;
-            for(const point of detail.daily){point.orderAmount=null;point.boughtAmount=null;}
           }
           storeDetails.push({id:connection.id,storeName:connection.storeName,marketplace:target,data:detail});
           for (const [date, point] of snapshot.daily) {
@@ -2589,23 +2586,6 @@ router.get(["/marketplace/dashboard", "/marketplace/sales/dashboard", "/marketpl
   if (detailLayout) {
     res.json({from,to,stores:storeDetails,partialErrors,syncByStore}); return;
   }
-  const salesSeries = datesInRange(from, to).map((date) => {
-    const ozonRevenue =
-      marketplace === "wildberries"
-        ? 0
-        : (snapshots.get("ozon")?.daily.get(date)?.revenue ?? 0);
-    const wildberriesRevenue =
-      marketplace === "ozon"
-        ? 0
-        : (snapshots.get("wildberries")?.daily.get(date)?.revenue ?? 0);
-    return {
-      date,
-      ozonRevenue,
-      wildberriesRevenue,
-      totalRevenue: ozonRevenue + wildberriesRevenue,
-    };
-  });
-
   const funnels = targets
     .map((target) => {
       const snapshot = snapshots.get(target);
@@ -2624,7 +2604,6 @@ router.get(["/marketplace/dashboard", "/marketplace/sales/dashboard", "/marketpl
     })
     .filter((funnel) => funnel !== null);
 
-  const revenue = salesSeries.reduce((sum, day) => sum + day.totalRevenue, 0);
   const orders = funnels.reduce((sum, funnel) => sum + (funnel.marketplace === "wildberries" ? funnel.orders : 0), 0);
   const units = funnels.reduce((sum, funnel) => sum + (funnel.marketplace === "wildberries" ? funnel.purchases : 0), 0);
   if (snapshots.has("ozon")) {
@@ -2636,15 +2615,9 @@ router.get(["/marketplace/dashboard", "/marketplace/sales/dashboard", "/marketpl
     GetMarketplaceDashboardResponse.parse({
       period,
       marketplace,
-      revenue,
-      revenueChangePercent: null,
+      ...dashboardRevenueReport(datesInRange(from, to), snapshots, marketplace, orders, canSeeFinance),
       orders,
       units,
-      averageOrderValue:
-        orders > 0 && !(marketplace === "all" && snapshots.has("ozon"))
-          ? revenue / orders
-          : 0,
-      salesSeries,
       funnels,
       partialErrors,
     }),

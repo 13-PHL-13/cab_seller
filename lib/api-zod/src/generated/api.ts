@@ -31,16 +31,16 @@ export const GetMarketplaceDashboardQueryParams = zod.object({
 export const GetMarketplaceDashboardResponse = zod.object({
   "period": zod.enum(['7d', '30d', '90d']),
   "marketplace": zod.enum(['all', 'ozon', 'wildberries']),
-  "revenue": zod.number(),
+  "revenue": zod.number().nullable(),
   "revenueChangePercent": zod.number().nullable(),
   "orders": zod.number().int(),
   "units": zod.number().int(),
-  "averageOrderValue": zod.number(),
+  "averageOrderValue": zod.number().nullable(),
   "salesSeries": zod.array(zod.object({
   "date": zod.string(),
-  "ozonRevenue": zod.number(),
-  "wildberriesRevenue": zod.number(),
-  "totalRevenue": zod.number()
+  "ozonRevenue": zod.number().nullable(),
+  "wildberriesRevenue": zod.number().nullable(),
+  "totalRevenue": zod.number().nullable()
 })),
   "funnels": zod.array(zod.object({
   "marketplace": zod.enum(['ozon', 'wildberries']),

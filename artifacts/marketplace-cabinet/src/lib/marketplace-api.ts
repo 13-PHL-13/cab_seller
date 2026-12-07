@@ -64,16 +64,16 @@ export function startAiAssistantChat(context: string): Promise<{ conversationId:
 export interface MarketplaceDashboard {
   period: MarketplacePeriod;
   marketplace: MarketplaceFilter;
-  revenue: number;
+  revenue: number | null;
   revenueChangePercent: number | null;
   orders: number;
   units: number;
-  averageOrderValue: number;
+  averageOrderValue: number | null;
   salesSeries: Array<{
     date: string;
-    ozonRevenue: number;
-    wildberriesRevenue: number;
-    totalRevenue: number;
+    ozonRevenue: number | null;
+    wildberriesRevenue: number | null;
+    totalRevenue: number | null;
   }>;
   funnels: Array<{
     marketplace: MarketplaceId;
