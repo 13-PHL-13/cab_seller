@@ -256,39 +256,45 @@ export async function ozonOrdersToday(connection: MarketplaceConnection, day = d
   return sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from: day, to: day, sourceVersion: 4, ...ozonSalesCalendar });
 }
 
-async function savedWbSalesWindow(connection: MarketplaceConnection, from: string, to: string) {
+async function savedSalesWindow(connection: MarketplaceConnection, from: string, to: string) {
+  const ozon = connection.marketplace === 'ozon';
   const { rows } = await pool.query<{ result: string; updated_at: Date; next_attempt_at: Date; state: string }>(`
     SELECT result,updated_at,next_attempt_at,state FROM marketplace_sync_jobs
     WHERE connection_id=$1 AND revision=$2 AND kind='orders' AND result IS NOT NULL AND updated_at IS NOT NULL
-      AND COALESCE(params->>'sourceVersion','') IN ('','2') AND params->>'from' <= $3 AND params->>'to' >= $4
+      AND CASE WHEN $5 THEN params->>'calendar'='moscow' AND params->>'sourceVersion' IS NULL
+        ELSE COALESCE(params->>'sourceVersion','') IN ('','2') END
+      AND params->>'from' <= $3 AND params->>'to' >= $4
       AND to_char(updated_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD') >= $4
     ORDER BY updated_at DESC LIMIT 15
-  `, [connection.id, revisionOf(connection.credentialsCiphertext), from, to]);
+  `, [connection.id, sellerDatasetRevision(connection), from, to, ozon]);
+  const required = ozon ? ['Ozon FBO', 'Ozon FBS', 'Возвраты Ozon'] : ['ВБ'];
   for (const row of rows) {
-    const source = unpackSyncResult<{ sources: OrderSource[] }>(row.result).sources.find(item => item.source === 'ВБ' && !item.error);
-    if (!source) continue;
-    const sync = { state: row.state, updatedAt: row.updated_at.toISOString(), nextAttemptAt: row.next_attempt_at.toISOString(), complete: true,
-      stale: row.state !== 'ready' || Date.now() - row.updated_at.getTime() >= datasetTtl('orders') };
-    return { sources: [{ ...source, lines: source.lines.filter(line => line.date >= from && line.date <= to) }], sync };
+    const sources = unpackSyncResult<{ sources: OrderSource[] }>(row.result).sources;
+    if (!required.every(type => sources.some(source => source.source === type && !source.error))) continue;
+    const sync = { state: connection.pausedAt ? 'paused' : row.state, updatedAt: row.updated_at.toISOString(),
+      nextAttemptAt: row.next_attempt_at.toISOString(), complete: true,
+      stale: Boolean(connection.pausedAt) || row.state !== 'ready' || Date.now() - row.updated_at.getTime() >= datasetTtl('orders') };
+    return { sources: sources.map(source => ({ ...source, lines: source.lines.filter(line => line.date >= from && line.date <= to) })), sync };
   }
   return undefined;
 }
 
 export async function sharedSalesOrders(connection: MarketplaceConnection, from: string, to: string) {
+  const confirmed = await savedSalesWindow(connection, from, to);
+  if (confirmed && !confirmed.sync.stale) return confirmed;
   if (connection.marketplace !== 'ozon') {
-    const saved = await savedWbSalesWindow(connection, from, to);
-    if (saved && !saved.sync.stale) return saved;
     try {
       const exact = await sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from, to });
-      return saved && exact.sources.every(source => source.error) ? { ...saved, sync: { ...exact.sync, updatedAt: saved.sync.updatedAt, stale: true } } : exact;
+      return confirmed && exact.sources.every(source => source.error) ? { ...confirmed, sync: { ...exact.sync, updatedAt: confirmed.sync.updatedAt, stale: true } } : exact;
     } catch (error) {
-      if (!saved) throw error;
-      return { ...saved, sync: pendingDatasetStatus(error, saved.sync.updatedAt) };
+      if (!confirmed) throw error;
+      return { ...confirmed, sync: pendingDatasetStatus(error, confirmed.sync.updatedAt) };
     }
   }
   try {
     return await sharedDataset<{ sources: OrderSource[] }>(connection, 'orders', { from, to, ...ozonSalesCalendar });
   } catch (error) {
+    if (confirmed) return { ...confirmed, sync: pendingDatasetStatus(error, confirmed.sync.updatedAt) };
     const records = await overlappingSavedDatasets<{ sources: OrderSource[] }>(connection, 'orders', from, to);
     const saved = records.find(record => !record.params.calendar && record.params.sourceVersion === undefined &&
       record.params.from === from && record.params.to !== undefined && record.params.to >= to);

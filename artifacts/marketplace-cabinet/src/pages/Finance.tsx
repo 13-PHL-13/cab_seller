@@ -487,8 +487,11 @@ export default function Finance() {
   const operationDate = query.get('date');
   const operationId = query.get('operation') ?? '';
   const expenseId = query.get('expense');
+  const expenseDay = query.get('expenseDay') ?? '';
   const openedExpense = useSavedReport<SellerExpense>(section === 'finance-cost' && expenseId
     ? '/api/marketplace/finance/expenses/' + encodeURIComponent(expenseId) : '');
+  const dailyExpenses = useSavedReport<{ expenses: SellerExpense[]; total: number }>(section === 'finance-cost' && /^\d{4}-\d{2}-\d{2}$/.test(expenseDay)
+    ? '/api/marketplace/finance/expenses?' + new URLSearchParams({ from: expenseDay, to: expenseDay }) : '');
   const details = (id: string, selected = store) => {
     const filters = new URLSearchParams(query);
     filters.set('platform', platform);
@@ -496,6 +499,7 @@ export default function Finance() {
     filters.set('section', id.slice(8));
     filters.delete('date');
     filters.delete('operation');
+    filters.delete('expenseDay');
     if (data && ['finance-accruals', 'finance-balance'].includes(id)) {
       filters.set('from', data.current.from);
       filters.set('to', data.current.to);
@@ -796,10 +800,20 @@ export default function Finance() {
             {openedExpense?.data ? <p>Запись расхода · {dateLabel(openedExpense.data.expenseDate)} · {openedExpense.data.category} · {formatExactMoney(Number(openedExpense.data.amount))}
               {openedExpense.data.description && ' · ' + openedExpense.data.description}</p>
               : <p>{openedExpense?.error || 'Загружаем запись расхода…'}</p>}
-            {openedExpense?.data && openedExpense.data.expenseDate < data.current.from &&
+            {openedExpense?.data && (openedExpense.data.expenseDate < data.current.from || openedExpense.data.expenseDate > data.current.to) &&
               <Link className="btn btn-card-action" href={'/finance?' + new URLSearchParams({ section: 'cost', platform: 'all', store: '',
-                from: openedExpense.data.expenseDate, to: openedExpense.data.expenseDate }) + '#company-expenses'}>Открыть отчёт за день расхода →</Link>}
+                expenseDay: openedExpense.data.expenseDate }) + '#company-expense-day'}>Открыть расходы за этот день →</Link>}
           </div>}
+          {expenseDay && <section id="company-expense-day" className="section-data-action">
+            <h4>Собственные расходы за {dateLabel(expenseDay)}</h4>
+            <p className="card-sub">Начисления площадок в сводке доступны за завершённые дни.</p>
+            <ReportRefreshError report={dailyExpenses} />
+            {!dailyExpenses && <p role="status">Загружаем расходы этого дня…</p>}
+            {dailyExpenses?.data && <>
+              <p>Всего · {formatExactMoney(dailyExpenses.data.total)}</p>
+              {dailyExpenses.data.expenses.map(expense => <p key={expense.id}>{expense.category} · {formatExactMoney(Number(expense.amount))}</p>)}
+            </>}
+          </section>}
           <ExpenseForm range={data.current} onSave={() => setRefresh(value => value + 1)} />
         </div> : <p className="card-sub">Собственные расходы ведутся по компании целиком. В отдельных магазинах эта сумма не распределена.</p>}
       </>}

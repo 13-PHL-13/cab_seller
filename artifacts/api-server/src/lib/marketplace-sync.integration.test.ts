@@ -152,6 +152,39 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
       assert.equal(rows[0].count, 1);
       await pool.query("DELETE FROM marketplace_sync_jobs WHERE connection_id=$1 AND kind='orders'", [connection.id]);
     });
+    await t.test('Ozon reuses both delivery schemes and returns from a complete Moscow coverage window', async () => {
+      const seller = encryptCredentials({ apiKey: 'fixture-ozon-sales', clientId: '123' });
+      const { rows: [row] } = await pool.query(`
+        INSERT INTO marketplace_connections(company_id,marketplace,store_name,credentials_ciphertext)
+        VALUES($1,'ozon','Ozon orders range fixture',$2) RETURNING id
+      `, [companyId, seller]);
+      const ozon = { ...connection, id: row.id, marketplace: 'ozon', credentialsCiphertext: seller };
+      const range = { from: '2026-11-01', to: '2026-11-30', calendar: 'moscow' as const };
+      const date = '2026-11-08';
+      const save = (incomplete: boolean) => pool.query(`
+        UPDATE marketplace_sync_jobs SET result=$2,state='ready',updated_at=now()
+        WHERE connection_id=$1 AND kind='orders' AND params->>'from'=$3
+      `, [ozon.id, packSyncResult({ sources: [
+        { source: 'Ozon FBO', lines: [{ id: 'older', date: '2026-11-07' }, { id: 'fbo', date }] },
+        { source: 'Ozon FBS', lines: [{ id: 'fbs', date }] },
+        { source: 'Возвраты Ozon', lines: [], ...(incomplete && { error: 'Выгрузка неполная' }) },
+      ] }), range.from]);
+      try {
+        await assert.rejects(sharedDataset(ozon, 'orders', range), SyncDeferred);
+        await save(true);
+        await assert.rejects(sharedSalesOrders(ozon, date, date), SyncDeferred);
+        await pool.query("DELETE FROM marketplace_sync_jobs WHERE connection_id=$1 AND params->>'from'=$2", [ozon.id, date]);
+        await save(false);
+        const report = await sharedSalesOrders(ozon, date, date);
+        assert.equal(report.sync.stale, false);
+        assert.deepEqual(report.sources.map(source => source.lines.map(line => line.id)), [['fbo'], ['fbs'], []]);
+        const count = await pool.query("SELECT count(*)::int AS count FROM marketplace_sync_jobs WHERE connection_id=$1", [ozon.id]);
+        assert.equal(count.rows[0].count, 1);
+      } finally {
+        await pool.query("DELETE FROM marketplace_sync_jobs WHERE connection_id=$1", [ozon.id]);
+        await pool.query("DELETE FROM marketplace_connections WHERE id=$1", [ozon.id]);
+      }
+    });
     await assert.rejects(sharedDataset(connection, 'snapshot', { from: 'a', to: 'b' }), SyncDeferred);
     await Promise.all([sharedDataset(connection,'snapshot',{from:'a',to:'b'}).catch(()=>{}),sharedDataset(connection,'snapshot',{from:'a',to:'b'}).catch(()=>{})]);
     assert.equal(Number((await pool.query('SELECT count(*) FROM marketplace_sync_jobs')).rows[0].count),1);
