@@ -1,6 +1,6 @@
 import { SyncDeferred, SyncRejected, marketplaceSyncTime, mergeSyncStatuses, savedSyncProblem } from '../lib/sync-context';
 import { auditSignalHistory, savedReplenishmentSignals } from '../lib/audit-signal-history';
-import { ozonOrdersToday, sharedSalesOrders, sharedPlatformStock, sharedDataset, sharedPromotion, sharedSnapshot, sharedWbCampaignOrders, savedFinanceWindows, savedFinanceWindowSnapshots, savedWbCampaignBidRecommendations, datasetStatuses, marketplaceWorkerStatus, reserveMarketplaceRequest, sellerDatasetRevision, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, queueWbClusterRefresh, type CampaignOrders, type SyncStatus } from '../lib/marketplace-sync';
+import { ozonOrdersToday, sharedSalesOrders, sharedPlatformStock, sharedDataset, sharedPromotion, sharedSnapshot, sharedWbCampaignOrders, savedFinanceWindows, savedFinanceWindowSnapshots, savedWbCampaignBidRecommendations, savedMarketplaceActions, datasetStatuses, marketplaceWorkerStatus, reserveMarketplaceRequest, sellerDatasetRevision, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, queueWbClusterRefresh, type CampaignOrders, type SyncStatus } from '../lib/marketplace-sync';
 import { getOzonFinanceReport, getOzonMarketplaceBuyoutCsv, ozonBuyoutReportUrl } from "../lib/marketplace-finance-ozon";
 import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
 import {
@@ -16,12 +16,12 @@ import {
 import { db, pool, cogsCostHistoryTable, cogsProductsTable, marketplaceConnectionsTable, sellerExpensesTable } from "@workspace/db";
 import { financeOverviewDays, financeSnapshot, type FinanceBalance } from '../lib/finance-overview';
 import { routerBalance } from '../lib/ai-balance';
-import { completedFinanceWindows, dashboardRevenueReport, dashboardWindow, dashboardStoreData } from '../lib/dashboard-layout';
+import { completedFinanceWindows, dashboardRevenueReport, dashboardWindow, dashboardStoreData, moscowDate } from '../lib/dashboard-layout';
 import { applyWbOrderFeed, wbOrderFeedWindow, type loadWbOrderFeed, type OrderSource } from '../lib/marketplace-orders';
 import { campaignEarlyMinutes, campaignOrderCoverage, campaignOrderHours, campaignOrderSources, campaignScheduleHours, latestCampaignStatus, ozonPlanningWindow, type CampaignEarlyMinutes } from '../lib/wb-campaign-planning';
 import { campaignEarlyMinutesSql, campaignScheduleTable, canScheduleCampaign, disableCampaignSchedule, saveCampaignSchedule, withCampaignScheduleLock, type SchedulePlatform } from '../lib/campaign-schedule';
 import { nextCampaignInterval } from '../lib/campaign-schedule-timing';
-import { campaignActivity, isCampaignTimeCommand, latestCampaignStates, observeCampaignActivity, recordCampaignCommand } from '../lib/campaign-activity';
+import { campaignActivity, isCampaignTimeCommand, latestCampaignStates, observeCampaignActivity, observedCampaignChanges, recordCampaignCommand } from '../lib/campaign-activity';
 import { PHOTO_BYTES, photoCatalogCard, photoHash, photoSize, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
 import { loadPhotoTestPrimary, ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
 import type { loadAttention } from '../lib/marketplace-attention';
@@ -348,6 +348,56 @@ router.get('/marketplace/sync-status', requireCompanySection('dashboard'), async
   ))).flatMap(connections=>connections??[]);
   res.setHeader('Cache-Control','private, no-store');
   res.json({datasets:await datasetStatuses(visible)});
+});
+
+router.get(['/marketplace/dashboard/order-events', '/marketplace/sales/order-events'], async (req, res): Promise<void> => {
+  const asDay = (value: unknown) => {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return '';
+    const stamp = new Date(value);
+    return Number.isFinite(stamp.valueOf()) && stamp.toISOString().slice(0, 10) === value ? value : '';
+  };
+  const from = asDay(req.query.from);
+  const to = asDay(req.query.to);
+  const storeId = storeIdFromRequest(req);
+  const platform = req.query.marketplace ?? 'all';
+  const allowed = allowedStoreIds(req);
+  if (!from || !to || from > to || Date.parse(to) - Date.parse(from) > 90 * 86400_000 ||
+      (req.query.storeId !== undefined && !storeId) || !['all', 'ozon', 'wildberries'].includes(String(platform))) {
+    res.status(400).json({ error: 'Выберите даты и магазин для событий заказов.' }); return;
+  }
+  if (storeId && Array.isArray(allowed) && !allowed.includes(String(storeId))) {
+    res.status(403).json({ error: 'У вашей роли нет доступа к этому магазину.' }); return;
+  }
+  res.setHeader('Cache-Control', 'private, no-store');
+  const canReadPromotion = ['owner', 'admin'].includes(req.companyRole ?? '') || req.companyPermissions?.sections.includes('funnel');
+  if (!canReadPromotion) { res.json({ events: [], state: 'restricted' }); return; }
+  const stores = (await Promise.all((['ozon', 'wildberries'] as const).filter(value => platform === 'all' || value === platform)
+    .map(value => findConnections(companyIdFromRequest(req), value, storeId, allowed)))).flatMap(value => value ?? []);
+  const shops = new Map(stores.map(store => [store.id, store]));
+  const saved = await Promise.allSettled(stores.map(store => savedMarketplaceActions(store, from, to)));
+  const asSourceDay = (value: string) => asDay(value) || (Number.isFinite(Date.parse(value)) ? moscowDate(Date.parse(value)) : '');
+  const sourceName = (id: number) => {
+    const store = shops.get(id)!;
+    return (store.marketplace === 'ozon' ? 'Ozon' : 'ВБ') + ' · ' + store.storeName;
+  };
+  const actions = saved.flatMap((entry, index) => {
+    if (entry.status === 'rejected') return [];
+    const id = stores[index]!.id;
+    return entry.value.actions.flatMap(action => {
+      const href = '/promotion/actions/' + id + '/' + encodeURIComponent(action.id);
+      const base = { source: sourceName(id), href };
+      return [{ date: asSourceDay(action.from), title: 'Начало акции «' + action.name + '»', ...base },
+        { date: asSourceDay(action.to), title: 'Окончание акции «' + action.name + '»', ...base }];
+    });
+  });
+  const statuses: Record<string, string> = { running: 'активна', paused: 'на паузе', ended: 'завершена' };
+  const observations = await observedCampaignChanges(stores.map(store => store.id), from, to);
+  const campaignEvents = observations.flatMap(item => statuses[item.value] ? [{
+    date: item.date, title: 'Кампания №' + item.campaignId + ' · площадка подтвердила статус «' + statuses[item.value] + '»',
+    source: sourceName(item.storeId), href: '/promotion/campaigns/' + item.storeId + '/' + encodeURIComponent(item.campaignId),
+  }] : []);
+  res.json({ events: [...actions, ...campaignEvents].filter(event => event.date >= from && event.date <= to),
+    state: saved.some(entry => entry.status === 'rejected' || !entry.value.saved) ? 'partial' : 'available' });
 });
 
 router.get('/marketplace/sales', async (req, res): Promise<void> => {

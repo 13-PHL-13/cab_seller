@@ -1083,6 +1083,11 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         current={currentPoints}
         currentDay={today}
         metricNotes={dates.map(coverageForDate)}
+        orderEventScope={kind === "orders" && view !== "funnel" ? {
+          source: view === "sales" ? "sales" : "dashboard", from: chosen.from, to: chosen.to,
+          platform: own.length > 0 && own.every(shop => shop.marketplace === own[0].marketplace) ? own[0].marketplace : "all",
+          store: own.length === 1 ? String(own[0].id) : "",
+        } : undefined}
         priorToRange={previousPoints.at(-1)}
         priorDayComparable={(metric, index) => index > 0
           ? sameDailyMetricCohort(own, chosen, chosen, dates[index], dates[index - 1], metric)

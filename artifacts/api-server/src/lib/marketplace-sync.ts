@@ -172,6 +172,15 @@ export function savedFinanceWindowSnapshots<T>(connection: MarketplaceConnection
   return overlappingSavedDatasets<T>(connection, 'finance', from, to);
 }
 
+export async function savedMarketplaceActions(connection: MarketplaceConnection, from: string, to: string) {
+  const snapshots = await overlappingSavedDatasets<MarketingData>(connection, 'promotion', from, to);
+  const actions = new Map<string, MarketingData['actions'][number]>();
+  for (const { data } of snapshots) for (const action of data.actions ?? []) {
+    if (!actions.has(action.id)) actions.set(action.id, action);
+  }
+  return { actions: [...actions.values()], saved: snapshots.length > 0 };
+}
+
 function pendingDatasetStatus(error: unknown, updatedAt: string | null = null): SyncStatus {
   return {
     state: error instanceof SyncDeferred ? 'waiting' : 'blocked',

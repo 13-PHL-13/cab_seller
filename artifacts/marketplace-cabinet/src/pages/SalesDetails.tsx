@@ -5,6 +5,7 @@ import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, 
 import { chartNumber, useChartValueLabels } from "@/components/chart-value-labels";
 import SortableTable, { type SortColumn } from "@/components/SortableTable";
 import DashboardChart from "@/components/DashboardChart";
+import { MonthOrderEvents } from "@/components/OrderEvents";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { useSavedReport } from "@/lib/use-saved-report";
 import { getMarketplaceStores, type MarketplaceStore } from "@/lib/marketplace-api";
@@ -879,7 +880,8 @@ function SeasonMonth({ filters, month, interest, keyword, card, onTotal }: {
   return <tr><th scope="row">{month}</th><td>{quantity(interest)}</td>
     <td>{total !== null ? quantity(total)
       : error ? "Не удалось получить заказы" : value ? "Период подтверждён частично" : "Загружаем…"}</td>
-    <td><Link href={"/sales/report/orders?" + orderLink}>Заказы за {month} →</Link></td></tr>;
+    <td><Link href={"/sales/report/orders?" + orderLink}>Заказы за {month} →</Link>
+      <MonthOrderEvents scope={{ ...filters, from, to }} /></td></tr>;
 }
 
 function SeasonExperiment({ filters }: { filters: Filters }) {
