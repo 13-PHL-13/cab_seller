@@ -2,7 +2,7 @@ import { decryptCredentials } from './marketplace-credentials';
 import { getOzonSnapshot, getWildberriesFunnelDay, getWildberriesFunnelWeek, getWildberriesSnapshot } from './marketplace-data';
 import { getOzonFinanceReport } from './marketplace-finance-ozon';
 import { getWildberriesFinanceReport } from './marketplace-finance';
-import { loadOzonCatalogPrices, loadProductsForImport, loadWbCatalogPrices } from './marketplace-catalog';
+import { loadOzonCatalogPrices, loadOzonPhotoCategories, loadProductsForImport, loadWbCatalogPrices } from './marketplace-catalog';
 import { reserveMarketplaceRequest, sharedDataset,type startMarketplaceSync } from './marketplace-sync';
 import {getOzonSubscription,loadOzonInboxCounter,type OzonSubscription} from './ozon-subscription';
 import { isOzonInboxFeature, loadOzonInboxEntries } from './ozon-inbox';
@@ -30,6 +30,10 @@ const ozonReport = (kind: 'placement' | 'buyer-price') =>
   };
 
 export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
+  'ozon-photo-categories': connection => {
+    if (connection.marketplace !== 'ozon') throw new Error('Выберите магазин Ozon для проверки категорий.');
+    return loadOzonPhotoCategories(decryptCredentials(connection.credentialsCiphertext));
+  },
   'product-publication': (connection, { taskId }) => {
     const credentials = decryptCredentials<Record<string, string>>(connection.credentialsCiphertext);
     if (connection.marketplace === 'wildberries') return loadWbPublicationErrors(credentials);

@@ -25,7 +25,7 @@ import { safeSellerActionsPage } from './ozon-seller-actions';
 import { ozonPlacementReportParams, ozonReportWindow } from './ozon-generated-reports';
 import { safePublicationPage } from './product-publication-status';
 
-export type DatasetKind = 'snapshot' | 'finance' | 'finance-balance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'campaign-details' | 'search-terms' | 'ozon-ad-phrases' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed' | 'wb-inbox' | 'wb-chat-events' | 'inventory' | 'quality' | 'notices' | 'wb-finance-documents' | 'supply-detail' | 'ozon-seller-actions' | 'ozon-inbox-access' | 'ozon-inbox-entries' | 'wb-cluster-settings' | 'product-publication';
+export type DatasetKind = 'snapshot' | 'finance' | 'finance-balance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'campaign-details' | 'search-terms' | 'ozon-ad-phrases' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-order-feed' | 'wb-inbox' | 'wb-chat-events' | 'inventory' | 'quality' | 'notices' | 'wb-finance-documents' | 'supply-detail' | 'ozon-seller-actions' | 'ozon-inbox-access' | 'ozon-inbox-entries' | 'ozon-photo-categories' | 'wb-cluster-settings' | 'product-publication';
 type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number; sku?: string; campaignId?: string; campaignMode?: string; strategy?: string; inboxTab?: string; inboxCursor?: string; answered?: boolean; page?: number; oldest?: boolean; cursor?: number; inventorySource?: InventorySource; qualitySource?: QualitySource; taskId?: string;
   supplyId?: string; preorder?: boolean; supplySource?: SupplyDetailSource; candidates?: boolean; calendar?: 'moscow' };
 type Job = { id: string; connection_id: number; revision: string; kind: DatasetKind; params: Params; generation: Date; lease_token: string; failures: number; result: string | null; partial_result: string | null; updated_at: Date | null };
@@ -52,6 +52,7 @@ const datasetTtl = (kind: DatasetKind, params: Params = {}) => {
   if (kind === 'subscription' || kind === 'wb-inbox' || kind === 'wb-chat-events' || kind === 'inventory' || kind === 'supply-detail' || kind === 'attention' || kind === 'notices') return 3600_000;
   if (kind === 'ozon-inbox-access') return 6 * 3600_000;
   if (kind === 'ozon-inbox-entries') return 15 * 60_000;
+  if (kind === 'ozon-photo-categories') return 24 * 3600_000;
   if (kind === 'orders' || kind === 'wb-order-feed') return 3 * 3600_000;
   if (kind === 'snapshot') return 2 * 3600_000;
   if (kind === 'finance') return 12 * 3600_000;

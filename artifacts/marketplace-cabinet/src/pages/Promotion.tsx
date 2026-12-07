@@ -390,18 +390,20 @@ function searchComparison(report: Pick<SearchReport, "terms" | "from" | "to" | "
   };
 }
 
-function ShopSearchTerms({ shop, period, sku, term, onSelectSku, clearTerm }: {
-  shop: Shop; period: "current" | "previous"; sku: string; term?: string; onSelectSku: (sku: string) => void; clearTerm?: () => void;
+function ShopSearchTerms({ shop, period, sku, term, from, to, onSelectSku, clearTerm }: {
+  shop: Shop; period: "current" | "previous"; sku: string; term?: string; from?: string; to?: string;
+  onSelectSku: (sku: string) => void; clearTerm?: () => void;
 }) {
   const [products, setProducts] = useState<{ storeId: number; rows: SearchReport["products"] }>();
   const isOzon = shop.marketplace === "ozon";
   const path = "/api/marketplace/promotion/search-terms?" +
-    new URLSearchParams({ storeId: String(shop.id), period, ...(sku ? { sku } : {}) });
+    new URLSearchParams({ storeId: String(shop.id), period, ...(sku ? { sku } : {}), ...(from && to ? { from, to } : {}) });
   const saved = useSavedReport<SearchReport>(path, searchNeedsRefresh);
   const report = saved?.data;
-  const previous = useSavedReport<SearchReport>(period === "current" && report?.terms && (!isOzon || report.sku)
+  const shift = (day: string) => new Date(Date.parse(day) - 14 * 86400_000).toISOString().slice(0, 10);
+  const previous = useSavedReport<SearchReport>(period === "current" && report?.terms && report.from && report.to && (!isOzon || report.sku)
     ? "/api/marketplace/promotion/search-terms?" + new URLSearchParams({
-      storeId: String(shop.id), period: "previous", ...(isOzon ? { sku: report.sku! } : {}),
+      storeId: String(shop.id), period: "previous", from: shift(report.from), to: shift(report.to), ...(isOzon ? { sku: report.sku! } : {}),
     }) : "", searchNeedsRefresh);
   const comparison = searchComparison(report, previous?.data, isOzon ? "buyers" : "clicks");
   const choices = report?.products.length ? report.products : products?.storeId === shop.id ? products.rows : [];
@@ -410,7 +412,8 @@ function ShopSearchTerms({ shop, period, sku, term, onSelectSku, clearTerm }: {
   }, [shop.id, report]);
   const terms = report?.terms?.filter(row => !term || row.text === term) ?? [];
   const selectedProduct = choices.find(item => item.sku === (report?.sku ?? sku));
-  const searchOrigin = new URLSearchParams({ period, store: String(shop.id), ...(report?.sku ? { sku: report.sku } : {}) });
+  const reportDates: Record<string, string> = report?.from && report.to ? { searchFrom: report.from, searchTo: report.to } : {};
+  const searchOrigin = new URLSearchParams({ period, store: String(shop.id), ...reportDates, ...(report?.sku ? { sku: report.sku } : {}) });
   const columns: SortColumn<NonNullable<SearchReport["terms"]>[number]>[] = [
     { key: "text", title: isOzon ? "Запрос" : "Кластер", value: row => row.text },
   ];
@@ -424,7 +427,7 @@ function ShopSearchTerms({ shop, period, sku, term, onSelectSku, clearTerm }: {
   if (!isOzon) columns.push({ key: "campaigns", title: "Кампании", sortable: false, value: () => null, render: row => {
     const known = (row.campaignIds ?? []).filter(id => /^\d{1,20}$/.test(id));
     return known.length ? <ul>{known.map(id => <li key={id}>
-      <Link href={`/promotion/campaigns/${shop.id}/${id}?` + new URLSearchParams({ period, return: "search", term: row.text })}>
+      <Link href={`/promotion/campaigns/${shop.id}/${id}?` + new URLSearchParams({ period, return: "search", term: row.text, ...reportDates })}>
         {shop.campaigns.find(campaign => campaign.id === id)?.name ?? "Кампания №" + id}
       </Link></li>)}</ul> : <small>В выгрузке нет связи с кампанией</small>;
   } });
@@ -1126,6 +1129,10 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
       <select className="select" aria-label="Период продвижения" value={period} onChange={event => {
         if (event.target.value === "previous") searchParams.set("period", "previous");
         else searchParams.delete("period");
+        if (view === "search") {
+          searchParams.delete("searchFrom");
+          searchParams.delete("searchTo");
+        }
         const suffix = searchParams.toString();
         navigate(location + (suffix ? "?" + suffix : ""), { replace: true });
       }}>
@@ -1137,6 +1144,9 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     {view === "campaigns" && storeId && searchParams.get("return") === "search" &&
       <Link className="btn btn-outline" href={"/promotion/search?" + new URLSearchParams({
         store: storeId, period, term: searchParams.get("term") ?? "",
+        ...(searchParams.get("searchFrom") && searchParams.get("searchTo") ? {
+          searchFrom: searchParams.get("searchFrom")!, searchTo: searchParams.get("searchTo")!,
+        } : {}),
       })}>К поисковым кластерам →</Link>}
     {storeId && searchParams.get("return") === "catalog" &&
       <Link className="btn btn-outline" href={"/products/catalog?" + new URLSearchParams({
@@ -1260,6 +1270,8 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
       <ShopSearchTerms shop={shop} period={period} sku={searchSkus[shop.id]
         ?? (searchParams.get("store") === String(shop.id) ? searchParams.get("sku") ?? "" : "")}
         term={searchParams.get("store") === String(shop.id) ? searchParams.get("term") ?? "" : ""}
+        from={searchParams.get("store") === String(shop.id) ? searchParams.get("searchFrom") ?? undefined : undefined}
+        to={searchParams.get("store") === String(shop.id) ? searchParams.get("searchTo") ?? undefined : undefined}
         clearTerm={() => { searchParams.delete("term"); navigate(location + "?" + searchParams, { replace: true }); }}
         onSelectSku={sku => setSearchSkus(previous => ({ ...previous, [shop.id]: sku }))} />
       <details className="section-data-action"><summary>Статистика рекламных показов</summary>{impressions(shop)}</details>

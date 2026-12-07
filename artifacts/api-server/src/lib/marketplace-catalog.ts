@@ -121,6 +121,24 @@ export function ozonCatalogImages(item: Record<string, unknown>): string[] {
   return [...new Set(urls)].slice(0, 5);
 }
 
+export async function loadOzonPhotoCategories(credentials: Record<string, string>) {
+  const response = await marketplaceJson("https://api-seller.ozon.ru/v1/description-category/tree", credentials, { language: "RU" });
+  if (!Array.isArray(response.result)) throw new Error("Ozon не передал список категорий.");
+  const categories: Record<string, boolean> = {};
+  function visit(nodes: unknown[], apparel = false) {
+    for (const raw of nodes) {
+      const node = record(raw);
+      const id = String(node.description_category_id ?? "");
+      const name = String(node.category_name ?? "").toLocaleLowerCase("ru-RU").trim();
+      const family = apparel || /^(?:одежда|обувь)(?:\s*,\s*обувь)?(?:\s+и\s+аксессуары)?$/.test(name);
+      if (/^[1-9]\d+$/.test(id)) categories[id] = family;
+      visit(array(node.children), family);
+    }
+  }
+  visit(response.result);
+  return { categories };
+}
+
 export async function loadProductsForImport(marketplace: "ozon" | "wildberries", credentials: Record<string, string>): Promise<ImportedMarketplaceProduct[]> {
   const result: ImportedMarketplaceProduct[] = [];
   if (marketplace === "ozon") {
@@ -144,7 +162,7 @@ export async function loadProductsForImport(marketplace: "ozon" | "wildberries",
         const catalogSku = String(array(item["barcodes"])[0] ?? sku).trim().slice(0, 120) || sku;
         const images = ozonCatalogImages(item);
         const price = String(record(item["price"])["price"] ?? item["price"] ?? "0").replace(/[^\d.]/g, "");
-        result.push({ catalogSku, marketplaceSku: sku, externalProductId: String(item["sku"] ?? item["id"] ?? item["product_id"] ?? ""), productName: String(item["name"] ?? sku), brand: String(item["brand"] ?? ""), description: String(item["description"] ?? ""), images, price: /^\d{1,12}(?:\.\d{1,2})?$/.test(price) && (!item["currency_code"] || item["currency_code"] === "RUB") ? Number(price).toFixed(2) : "0.00", archived: item["is_archived"] === true || item["is_autoarchived"] === true, marketplaceData: JSON.stringify({ offerId: sku, ozonSku: item["sku"] ?? "", productId: item["id"] ?? item["product_id"] ?? "", barcode: catalogSku !== sku ? catalogSku : "", barcodes: array(item["barcodes"]).filter((value) => typeof value === "string" && value.trim()), attributes: item["attributes"] ?? [] }) });
+        result.push({ catalogSku, marketplaceSku: sku, externalProductId: String(item["sku"] ?? item["id"] ?? item["product_id"] ?? ""), productName: String(item["name"] ?? sku), brand: String(item["brand"] ?? ""), description: String(item["description"] ?? ""), images, price: /^\d{1,12}(?:\.\d{1,2})?$/.test(price) && (!item["currency_code"] || item["currency_code"] === "RUB") ? Number(price).toFixed(2) : "0.00", archived: item["is_archived"] === true || item["is_autoarchived"] === true, marketplaceData: JSON.stringify({ offerId: sku, ozonSku: item["sku"] ?? "", productId: item["id"] ?? item["product_id"] ?? "", descriptionCategoryId: item["description_category_id"], barcode: catalogSku !== sku ? catalogSku : "", barcodes: array(item["barcodes"]).filter((value) => typeof value === "string" && value.trim()), attributes: item["attributes"] ?? [] }) });
       }
       const nextId = String(listingResult["last_id"] ?? "");
       if (nextId && nextId === lastId) throw new Error("Ozon: повторный курсор каталога.");

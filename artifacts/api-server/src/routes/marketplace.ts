@@ -23,6 +23,7 @@ import { campaignEarlyMinutesSql, campaignScheduleTable, canScheduleCampaign, di
 import { nextCampaignInterval } from '../lib/campaign-schedule-timing';
 import { campaignActivity, isCampaignTimeCommand, latestCampaignStates, observeCampaignActivity, observedCampaignChanges, recordCampaignCommand } from '../lib/campaign-activity';
 import { PHOTO_BYTES, photoCatalogCard, photoHash, photoSize, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
+import type { loadOzonPhotoCategories } from '../lib/marketplace-catalog';
 import { loadPhotoTestPrimary, ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
 import type { loadAttention } from '../lib/marketplace-attention';
 import type { loadOzonInboxCounter } from '../lib/ozon-subscription';
@@ -541,10 +542,11 @@ async function readActionReports(connection: MarketplaceConnection, actions: { i
 }
 
 async function placementCatalog(connection: MarketplaceConnection) {
-  const { rows } = await pool.query<{ externalId: string; productId: string; sku: string; nmId: string; subjectId: string; sellerSku: string; name: string; archived: boolean }>(`
+  const { rows } = await pool.query<{ externalId: string; productId: string; sku: string; nmId: string; subjectId: string; descriptionCategoryId: string | null; sellerSku: string; name: string; archived: boolean }>(`
     SELECT l.external_id AS "externalId",(l.item->>'marketplaceData')::jsonb->>'productId' AS "productId",
       (l.item->>'marketplaceData')::jsonb->>'ozonSku' AS sku,
       (l.item->>'marketplaceData')::jsonb->>'nmId' AS "nmId",
+      (l.item->>'marketplaceData')::jsonb->>'descriptionCategoryId' AS "descriptionCategoryId",
       (l.item->>'marketplaceData')::jsonb->>'subjectId' AS "subjectId", l.seller_sku AS "sellerSku",
       COALESCE((l.item->>'archived')::boolean,false) AS archived,
       COALESCE(p.product_name,l.item->>'productName') AS name
@@ -785,6 +787,11 @@ function photoAvailability(stock: Awaited<ReturnType<typeof photoStock>>, listin
   };
 }
 
+async function savedOzonPhotoCategories(store: MarketplaceConnection) {
+  const result = await sharedDataset<Awaited<ReturnType<typeof loadOzonPhotoCategories>>>(store, 'ozon-photo-categories', {}).catch(() => undefined);
+  return result?.categories;
+}
+
 router.get('/marketplace/wb-photo-tests', async (req, res) => {
   const nmId = req.query.nmId;
   const storeId = storeIdFromRequest(req);
@@ -796,10 +803,12 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
       if (connection.marketplace === 'ozon' && !ozonPhotoDeliveryAvailable())
         return { id, amounts: {}, confirmed: false, saleChecked: false, detail: 'Для теста Ozon нужен публичный HTTPS-адрес Навигатора.' };
       try {
-        const stock = await photoStock(connection);
+        const [stock, categories] = await Promise.all([
+          photoStock(connection), connection.marketplace === 'ozon' ? savedOzonPhotoCategories(connection) : undefined,
+        ]);
         return { id, amounts: Object.fromEntries(stock.amounts), confirmed: stock.confirmed, saleChecked: stock.saleChecked,
           updatedAt: stock.updatedAt, saleUpdatedAt: stock.saleUpdatedAt, inSale: stock.inSale && Object.fromEntries(stock.inSale),
-          stockSource: stock.stockSource, saleSource: stock.saleSource, aggregate: stock.aggregate };
+          stockSource: stock.stockSource, saleSource: stock.saleSource, aggregate: stock.aggregate, categories };
       } catch (error) { return { id, amounts: {}, confirmed: false, saleChecked: false, detail: errorMessage(error) }; }
     }));
     res.json({ shops }); return;
@@ -807,7 +816,8 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
   const [store] = stores;
   const ozon = store?.marketplace === 'ozon';
   let historyId = storeId && validWbPhotoId(nmId) ? nmId : null;
-  let card: { name: string; sellerSku: string; storeName: string; quantity: number | null; confirmed: boolean; sale: boolean | null; updatedAt?: string | null } | null = null;
+  let card: { name: string; sellerSku: string; storeName: string; quantity: number | null; confirmed: boolean; sale: boolean | null;
+    updatedAt?: string | null; ozonApparel?: boolean } | null = null;
   let detail: string | undefined;
   if (storeId && store && validWbPhotoId(nmId)) {
     try {
@@ -818,8 +828,9 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
         if (ozon && !ozonPhotoDeliveryAvailable()) detail = 'Для теста фото Ozon нужен публичный HTTPS-адрес Навигатора.';
         else if (!listing.campaignItemId) detail = 'Тест будет доступен после загрузки SKU товара Ozon.';
         else {
-          const stock = await photoStock(store);
-          Object.assign(card, photoAvailability(stock, listing, ozon));
+          const category = listing.card.descriptionCategoryId;
+          const [stock, categories] = await Promise.all([photoStock(store), ozon && category ? savedOzonPhotoCategories(store) : undefined]);
+          Object.assign(card, photoAvailability(stock, listing, ozon), { ozonApparel: category ? categories?.[category] : undefined });
         }
       } else detail = listing?.card.archived ? 'Для нового теста сначала восстановите карточку из архива.' : 'Карточка появится после загрузки каталога.';
     } catch (error) { detail = errorMessage(error); }
@@ -897,6 +908,7 @@ router.post('/marketplace/wb-photo-tests', requireSameOrigin, async (req, res, n
         (ozon && [photoType(a), photoType(b)].includes('image/webp')) || photoHash(a) === photoHash(b)) {
         res.status(400).json({ error: 'Выберите карточку и два разных фото ' + formats + '.' }); return;
       }
+      const bounds: { variant: string; width: number; height: number }[] = [];
       for (const [variant, bytes] of [['А', a], ['Б', b]] as const) {
         const size = await photoSize(bytes);
         if (!size?.width || !size.height) {
@@ -905,11 +917,23 @@ router.post('/marketplace/wb-photo-tests', requireSameOrigin, async (req, res, n
         if (!ozon && (size.width < 700 || size.height < 900)) {
           res.status(400).json({ error: 'Фото ' + variant + ' для ВБ должно быть не меньше 700 × 900 пикселей.' }); return;
         }
+        bounds.push({ variant, width: size.width, height: size.height });
       }
       try {
         const listing = photoCatalogCard(store.marketplace, await placementCatalog(store), nmId);
         if (!listing || listing.card.archived) { res.status(409).json({ error: 'Карточка недоступна для теста. Проверьте её в каталоге.' }); return; }
         const { card, productId, campaignItemId } = listing;
+        if (ozon) {
+          const categories = card.descriptionCategoryId ? await savedOzonPhotoCategories(store) : undefined;
+          const apparel = Boolean(card.descriptionCategoryId && categories?.[card.descriptionCategoryId]);
+          for (const { variant, width, height } of bounds) {
+            if (variant === 'А' && originalHash) continue;
+            if (apparel ? width < 900 || height < 1200 : width < 200 || height < 200 || width > 4320 || height > 7680) {
+              res.status(400).json({ error: 'Фото ' + variant + ' для карточки Ozon «' + card.name + '» должно иметь размер ' +
+                (apparel ? 'от 900 × 1200 пикселей для одежды, обуви и аксессуаров.' : 'от 200 × 200 до 4320 × 7680 пикселей.') }); return;
+            }
+          }
+        }
         if (!campaignItemId) { res.status(409).json({ error: 'Площадка пока не передала SKU товара.' }); return; }
         const stock = await photoStock(store);
         const { quantity, confirmed, sale } = photoAvailability(stock, listing, ozon);
@@ -2160,8 +2184,20 @@ router.get('/marketplace/promotion/search-terms', async (req, res): Promise<void
   if (!connection) { res.status(404).json({ error: 'Магазин недоступен.' }); return; }
 
   res.setHeader('Cache-Control', 'private, no-store');
-  const window = dashboardWindow(req.query.period === 'previous' ? 'previous' : 'current');
   const isOzon = connection.marketplace === 'ozon';
+  const today = dashboardWindow('current').to;
+  const earliest = new Date(Date.parse(today) - 92 * 86400_000).toISOString().slice(0, 10);
+  const lastCalculatedDay = new Date(Date.parse(today) - 2 * 86400_000).toISOString().slice(0, 10);
+  const latest = isOzon ? lastCalculatedDay : today;
+  const relative = dashboardWindow(req.query.period === 'previous' ? 'previous' : 'current');
+  const from = req.query.from ?? relative.from;
+  const to = req.query.to ?? (relative.to > latest ? latest : relative.to);
+  const validDate = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+  if (!validDate(from) || !validDate(to) || from < earliest || to > latest || from > to
+    || Date.parse(to) - Date.parse(from) > 13 * 86400_000) {
+    res.status(400).json({ error: 'Выберите доступный период до 14 дней.' }); return;
+  }
   const products = isOzon ? (await placementCatalog(connection)).filter(row => /^[1-9]\d*$/.test(row.sku ?? ''))
     .map(({ sku, sellerSku, name }) => ({ sku, sellerSku, name }))
     .sort((a, b) => a.sellerSku.localeCompare(b.sellerSku, 'ru')) : [];
@@ -2173,12 +2209,9 @@ router.get('/marketplace/promotion/search-terms', async (req, res): Promise<void
   if (isOzon && !product) {
     res.json({ products, detail: 'Для отчёта нужен загруженный каталог Ozon с витринными SKU.' }); return;
   }
-  const today = dashboardWindow('current').to;
-  const lastCalculatedDay = new Date(Date.parse(today + 'T00:00:00Z') - 2 * 86400_000).toISOString().slice(0, 10);
-  const to = isOzon && window.to > lastCalculatedDay ? lastCalculatedDay : window.to;
   try {
     const report = await sharedDataset<Awaited<ReturnType<typeof loadOzonSearchTerms>>>(connection, 'search-terms',
-      { from: window.from, to, ...(product ? { sku: product.sku } : {}), sourceVersion: isOzon ? 3 : 2 });
+      { from, to, ...(product ? { sku: product.sku } : {}), sourceVersion: isOzon ? 3 : 2 });
     res.json({ ...report, products, sku: product?.sku });
   } catch (error) {
     const detail = error instanceof SyncRejected && [401, 403].includes(error.status)

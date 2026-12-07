@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {parseOzonSubscription,safeSellerInfo,metricAccessReason,PREMIUM_REQUIRED,loadOzonInboxCounter} from './ozon-subscription.ts';
-import {syncContext} from './sync-context.ts';
+import {assertReplaySafe,syncContext} from './sync-context.ts';
 import { confirmedOzonInboxReply, loadOzonInboxEntries, prepareOzonInboxReply, safeOzonInboxPage } from './ozon-inbox.ts';
 
 test('seller-info distinguishes the exact Ozon subscription tiers',()=>{
@@ -50,6 +50,7 @@ test('Ozon list access and the reply grant are checked separately for each featu
   const credentials = { clientId: 'mock', apiKey: 'mock' };
   await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
     const path = new URL(url).pathname;
+    assertReplaySafe(url, init.method ?? 'GET');
     if (path === '/v1/roles') return Response.json({ roles: [{ methods: ['/v1/question/answer/create'] }] });
     if (path === '/v2/review/list') {
       assert.equal(JSON.parse(String(init.body)).limit, 20);
@@ -65,12 +66,14 @@ test('Ozon list access and the reply grant are checked separately for each featu
       next: 'page3', canReply: true, incomplete: false });
     const submission = prepareOzonInboxReply(credentials, 'questions', report.items[0]!, 'Размер M')!;
     assert.equal(new URL(submission.url).pathname, '/v1/question/answer/create');
+    assert.throws(() => assertReplaySafe(submission.url, 'POST'));
     assert.deepEqual(JSON.parse(String(submission.init.body)), { question_id: 'question1', sku: 123, text: 'Размер M' });
     assert.equal(confirmedOzonInboxReply({ answer_id: 'answer1' }, submission.result), true);
     assert.equal(confirmedOzonInboxReply({}, submission.result), false);
     assert.equal(prepareOzonInboxReply(credentials, 'questions', { id: 'question1', sku: '' }, 'Размер M'), null);
     const reviewReply = prepareOzonInboxReply(credentials, 'reviews', { id: 'review1', sku: '' }, 'Спасибо за отзыв')!;
     assert.equal(new URL(reviewReply.url).pathname, '/v1/review/comment/create');
+    assert.throws(() => assertReplaySafe(reviewReply.url, 'POST'));
     assert.deepEqual(JSON.parse(String(reviewReply.init.body)), { review_id: 'review1', text: 'Спасибо за отзыв' });
     assert.equal(confirmedOzonInboxReply({ comment_id: 'comment1' }, reviewReply.result), true);
   });
