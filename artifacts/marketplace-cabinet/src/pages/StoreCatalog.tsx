@@ -301,6 +301,9 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
       : Boolean(card.archived) === (view === "archive") && [card.sellerSku, card.cardName, card.productName ?? "", card.productSku ?? ""]
         .some(value => value.toLocaleLowerCase("ru").includes(needle)))
   );
+  const standaloneProducts = view === "catalog" && !shop && !wbCard ? (data?.products ?? []).filter(product =>
+    !data?.cards.some(card => card.productId === product.id) &&
+    [product.name, product.sku].some(value => value.toLocaleLowerCase("ru").includes(needle))) : [];
   const groups = new Map<string, StoreCatalogCard[]>();
   for (const card of visible) {
     const key = card.productId ?? cardKey(card);
@@ -447,9 +450,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
             <ul className="catalog-store-cards">{ordered.map(renderCard)}</ul>
           </details>;
         })}
-        {view === "catalog" && !shop && !wbCard && data.products.filter(product => !data.cards.some(card => card.productId === product.id)).filter(product =>
-          [product.name, product.sku].some(value => value.toLocaleLowerCase("ru").includes(needle))
-        ).map(product => <div key={product.id}><Link href={`/products/card/${product.id}`}>{product.name} · {product.sku}</Link></div>)}
+        {standaloneProducts.map(product => <div key={product.id}><Link href={`/products/card/${product.id}`}>{product.name} · {product.sku}</Link></div>)}
         {view === "prices" && data.canSeeFinance && visible.length > 0 && <>
           {data.canEdit && <div className="header-actions">
             <button type="button" className="btn btn-outline" disabled={!shopMap.has(Number(shop))}
@@ -525,7 +526,14 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
           </div>
         </>}
         {view === "prices" && !data.canSeeFinance && <p>Для просмотра цен нужен доступ к финансовым данным.</p>}
-        {!visible.length && (shop || wbCard || view !== "catalog" || !data.products.length) && <p>{needle || shop || wbCard ? "По выбранным фильтрам карточек нет." : "Карточки появятся после загрузки из магазинов."}</p>}
+        {!visible.length && !standaloneProducts.length && <>
+          {loadingExtras ? <p role="status">Загружаем данные каталога…</p>
+            : needle || wbCard ? <div role="status">
+              <p>По этому поиску карточек не найдено.</p>
+              <button type="button" className="btn btn-card-action" onClick={() => setFilter('')}>Очистить поиск</button>
+            </div>
+              : <p>{shop ? "В этом магазине пока нет карточек." : "Карточки появятся после загрузки из магазинов."}</p>}
+        </>}
       </section>
     </>)}
     {interactionError && !edit && <p role="alert">{interactionError}</p>}

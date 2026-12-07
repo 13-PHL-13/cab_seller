@@ -52,6 +52,11 @@
 .campaign-disclosure > .section-data-page { margin-top:12px; }
 .section-data-action { border-top:1px solid #dbe7e1; padding:10px 0; }
 .section-data-action summary, .section-data-page summary { cursor:pointer; }
+.store-event-summary { overflow-wrap: anywhere; white-space: normal; }
+.store-event-meta { color: var(--text-muted, #526962); margin-inline-start: .5rem; }
+@media (max-width: 640px) {
+  .store-event-meta { display: block; margin-inline-start: 1.1rem; }
+}
 .section-data-page .header-actions { flex-wrap:wrap; }
 .section-data-campaign dl { display:grid; gap:6px; }
 .section-data-campaign dl div { display:grid; grid-template-columns:minmax(110px, 180px) 1fr; gap:10px; }

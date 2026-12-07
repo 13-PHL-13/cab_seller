@@ -10,6 +10,7 @@ export interface DashboardStore {
   marketplace: "ozon" | "wildberries";
   data: {
     subscription?: {type:string;label:string;isPremium:boolean|null;advancedAnalytics:boolean|null;checkedAt:string|null};
+    orderCohort?: { orders: number; bought: number };
     totals: Record<DashboardMetric, number | null>;
     daily: DashboardPoint[];
     reasons?: Partial<Record<DashboardMetric,string>>;
@@ -83,7 +84,7 @@ export function limitDashboardWindow(window: DashboardWindow, dates: string[]): 
       for (const metric of Object.keys(totals) as DashboardMetric[]) {
         totals[metric] = completeSum(dates.map(date => byDate.get(date)?.[metric]));
       }
-      return { ...store, data: { ...store.data, daily, totals } };
+      return { ...store, data: { ...store.data, daily, totals, orderCohort: undefined } };
     }),
   };
 }
@@ -143,6 +144,31 @@ export function platformPeriodMetric(stores: StoreIdentity[], window: DashboardW
     if (days.length) values.push(days.reduce((sum, value) => sum + value, 0));
   }
   return { value: completeSum(values), partial: partial && values.length > 0 };
+}
+
+export function marketplaceCardMetric(stores: StoreIdentity[], window: DashboardWindow | undefined, key: 'orders' | 'orderAmount' | 'bought') {
+  const dates = window ? calendarDays(window.from, window.to) : [];
+  const covered = new Set<string>();
+  const values: number[] = [];
+  const reasons = new Set<string>();
+  let partial = false;
+  for (const store of stores) {
+    const source = window?.stores.find(row => row.id === store.id)?.data;
+    const days = source?.daily.filter(day => dates.includes(day.date) && day[key] != null) ?? [];
+    if (source?.totals[key] != null) {
+      values.push(source.totals[key]);
+      for (const date of days.length ? days.map(day => day.date) : dates) covered.add(date);
+      if (days.length > 0 && days.length < dates.length) partial = true;
+    } else {
+      partial = true;
+      if (days.length) {
+        values.push(...days.map(day => day[key]!));
+        days.forEach(day => covered.add(day.date));
+      }
+      if (source?.reasons?.[key]) reasons.add(source.reasons[key]);
+    }
+  }
+  return { value: completeSum(values), days: covered.size, expectedDays: dates.length, partial, reasons: [...reasons] };
 }
 export function sameMetricCohort(stores: StoreIdentity[], current: DashboardWindow | undefined, previous: DashboardWindow | undefined, key: DashboardMetric, daily=false) {
   const ids=(window:DashboardWindow|undefined)=>metricCoverage(stores,window,key,daily).included.map(s=>s.id).sort((a,b)=>a-b).join(',');

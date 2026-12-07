@@ -39,6 +39,7 @@ export function dashboardStoreData(
   const buyoutTotal=(field:'boughtUnits'|'boughtAmount')=>points.length && points.every(point=>typeof point[field]==='number') ? points.reduce((sum,point)=>sum+point[field]!,0) : null;
   return {
     subscription:snapshot.subscription,
+    ...(!ozon && snapshot.wbOrderCohort && { orderCohort: snapshot.wbOrderCohort }),
     reasons:{views:snapshot.unavailable?.views??snapshot.unavailable?.funnel??snapshot.unavailable?.funnelDays,carts:snapshot.unavailable?.carts??snapshot.unavailable?.funnel??snapshot.unavailable?.funnelDays,orders:snapshot.unavailable?.orders??(!ozon?snapshot.unavailable?.funnel??snapshot.unavailable?.funnelDays:undefined),bought:snapshot.unavailable?.buyouts??snapshot.unavailable?.sales,boughtAmount:snapshot.unavailable?.buyouts??snapshot.unavailable?.sales},
     totals: {
       views: snapshot.unavailable?.funnel || snapshot.unavailable?.views ? null : snapshot.funnel.views as number | null,

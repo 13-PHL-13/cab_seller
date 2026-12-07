@@ -9,6 +9,7 @@ import { useCollaboration } from '@/components/CollaborationProvider';
 import { getMarketplaceStores, type MarketplaceStore } from '@/lib/marketplace-api';
 import type { WorkspaceStore } from '@/lib/workspace-api';
 import SourceTask, { taskSourceKey, useSourceTaskLinks, type EventReminder } from '@/components/SourceTask';
+import './section-data.css';
 
 import { datasetName, sourceName, integrationProblemLabel } from '@/lib/integration-labels';
 
@@ -148,7 +149,10 @@ function NoticeList({ path, label, details, storeId, platform, resetFilters }: {
       {details ? <ul>{shop.notices?.slice(0, 3).map(notice => <li key={notice.id}>{notice.title} · {readDate(notice.date)}</li>)}</ul>
         : shop.notices?.map(notice => <details key={notice.id + ':' + notice.category}
           open={selectedNotice === notice.id ? true : undefined}>
-        <summary>{notice.title} · {readDate(notice.date)} · {notice.action ? 'Нужно действие' : 'Информация'}</summary>
+        <summary className="store-event-summary">
+          <span>{notice.title}</span>
+          <span className="store-event-meta">{readDate(notice.date)} · {notice.action ? 'Нужно действие' : 'Информация'}</span>
+        </summary>
         {notice.action && <p><strong>{notice.action}</strong></p>}
         <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{notice.body}</p>
         {notice.orderNumber && <Link className="btn btn-card-action" href={'/sales/report/orders?' + new URLSearchParams({

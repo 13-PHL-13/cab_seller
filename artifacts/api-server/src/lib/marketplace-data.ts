@@ -37,6 +37,7 @@ export type MarketplaceSnapshot = {
   subscription?:OzonSubscription;
   metricSchemaVersion?:number;
   wbDailyFunnel?: boolean;
+  wbOrderCohort?: { orders: number; bought: number };
   operationalOrdersDays?: string[];
   orderAmount?: number | null;
   daily: Map<string, DailyPoint>;
@@ -403,7 +404,10 @@ export async function getWildberriesSnapshot(
   if(funnelResult.status==='rejected' && salesResult.status==='rejected')throw funnelResult.reason;
   const snapshot = emptySnapshot();
   snapshot.unavailable={};
-  if(funnelResult.status==='fulfilled')snapshot.funnel=readWildberriesFunnel(funnelResult.value);
+  if (funnelResult.status === 'fulfilled') {
+    snapshot.funnel = readWildberriesFunnel(funnelResult.value);
+    snapshot.wbOrderCohort = { orders: snapshot.funnel.orders, bought: snapshot.funnel.units };
+  }
   else snapshot.unavailable.funnel=funnelResult.reason instanceof Error ? funnelResult.reason.message : 'Нет данных воронки ВБ.';
   if(salesResult.status==='rejected'){
     snapshot.unavailable.sales=salesResult.reason instanceof Error ? salesResult.reason.message : 'Нет данных продаж ВБ.';

@@ -107,6 +107,11 @@ export default function DashboardChart({
     step = Math.max(1, W - left - right) / Math.max(1, dates.length),
     x = (i: number) => left + (i + 0.5) * step;
   const lastDate = dates.length - 1;
+  const [tabDate, setTabDate] = useState(0);
+  const selectDate = (index: number) => {
+    setTabDate(index);
+    setActive(index);
+  };
   const dateSpacing = Math.max(1, Math.ceil((categoryLabels ? 64 : 37) / step));
   const all = series
       .flatMap((s) => s.values)
@@ -201,7 +206,7 @@ export default function DashboardChart({
           className="time-chart"
           data-chart-unit={unit}
           viewBox={`0 0 ${W} ${H}`}
-          role="img"
+          role="group"
           aria-label={title}
           onPointerLeave={(event) => {
             if (!dayReportHref && event.pointerType !== "touch") setActive(null);
@@ -337,25 +342,33 @@ export default function DashboardChart({
                 hits.current[i] = el;
               }}
               className={"chart-date-hit " + (active === i ? "is-active" : "")}
-              tabIndex={0}
+              tabIndex={i === Math.min(tabDate, lastDate) ? 0 : -1}
               role="button"
+              aria-expanded={active === i}
               aria-label={slotLabel(i) + (i === currentDayIndex && currentDayStatus ? " · " + currentDayStatus : "")
                 + (metricOnly ? ": показать показатели" : ": показать все показатели")}
-              onPointerEnter={event => { if (event.pointerType !== "touch") setActive(i); }}
-              onClick={() => setActive(i)}
-              onFocus={() => setActive(i)}
+              onPointerEnter={event => { if (event.pointerType !== "touch") selectDate(i); }}
+              onClick={() => selectDate(i)}
+              onFocus={() => selectDate(i)}
               onBlur={() => { if (!dayReportHref) setActive(null); }}
               onKeyDown={(e) => {
                 let next: number | null = null;
-                if (e.key === "ArrowLeft") next = Math.max(0, i - 1);
-                if (e.key === "ArrowRight") next = Math.min(lastDate, i + 1);
+                if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = Math.max(0, i - 1);
+                if (e.key === "ArrowRight" || e.key === "ArrowDown") next = Math.min(lastDate, i + 1);
                 if (e.key === "Home") next = 0;
                 if (e.key === "End") next = lastDate;
                 if (next !== null) {
                   e.preventDefault();
                   hits.current[next]?.focus();
                 }
-                if (e.key === "Escape") setActive(null);
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  selectDate(i);
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setActive(null);
+                }
               }}
             >
               <rect
@@ -378,7 +391,10 @@ export default function DashboardChart({
       </div>
       {compact && !categoryLabels && dates.length > 0 && <label className="chart-date-select">
         <span>Дата графика</span>
-        <select value={active ?? ""} onChange={event => setActive(event.target.value === "" ? null : Number(event.target.value))}
+        <select value={active ?? ""} onChange={event => {
+          if (event.target.value === "") setActive(null);
+          else selectDate(Number(event.target.value));
+        }}
           onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setActive(null); } }}>
           <option value="">Выберите дату</option>
           {dates.map((date, index) => <option key={date} value={index}>{slotLabel(index, true)}</option>)}

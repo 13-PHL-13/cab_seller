@@ -1095,7 +1095,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         .slice(0, 10),
       points = dayPoints(own, windows.current, [currentDay, yesterday],true);
     return (
-      <div className="platform-funnel-legend">
+      <div className="platform-funnel-legend matched-funnel-metrics">
         {(
           [
             ["views", "Переходы"],
@@ -1108,15 +1108,24 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
           const previousStep = ({ carts: ["views", "корзины / переходы"], orders: ["carts", "заказы / корзины"],
             bought: ["orders", "выкупы / заказы"] } as const)[key as "carts" | "orders" | "bought"];
           const denominator = previousStep ? platformPeriodMetric(own, chartWindow, previousStep[0], true) : null;
-          const conversion = period.value != null && !period.partial && denominator?.value != null && !denominator.partial && denominator.value > 0
-            ? period.value / denominator.value * 100 : null;
+          const cohort = key === "bought" ? own.map(store => chartWindow.stores.find(item => item.id === store.id)?.data.orderCohort) : [];
+          const cohortOrders = completeSum(cohort.map(item => item?.orders));
+          const cohortBought = completeSum(cohort.map(item => item?.bought));
+          const conversion = key === "bought"
+            ? cohortOrders != null && cohortOrders > 0 && cohortBought != null ? cohortBought / cohortOrders * 100 : null
+            : period.value != null && !period.partial && denominator?.value != null && !denominator.partial && denominator.value > 0
+              ? period.value / denominator.value * 100 : null;
           return (
           <span className="legend-item" key={key}>
             <span className={"stage-dot " + key} />
             {label}
             {[...new Set(selectedStores.map(store=>chartWindow.stores.find(item=>item.id===store.id)?.data.reasons?.[key]).filter((reason):reason is string=>!!reason&&/Требуется Premium/.test(reason)))].map(reason=><small key={reason} className="card-sub" style={{display:'block'}}>{key==='views'?'Просмотры':label} — {reason.replace('Требуется','требуется')}</small>)}
             {previousStep && <small className="card-sub" style={{display:'block'}}>
-              {conversion === null ? "Конверсия недоступна" : quantity(conversion) + "% · " + previousStep[1]}
+              {key === "bought" ? conversion == null
+                ? cohortOrders === 0 ? "Доля выкупа · в выбранный период заказов не было"
+                  : "Доля выкупа · ждём отчёт по датам исходных заказов"
+                : quantity(conversion) + "% выкупа по датам исходных заказов"
+                : conversion === null ? "Конверсия недоступна" : quantity(conversion) + "% · " + previousStep[1]}
             </small>}
             <div className="metric-periods">
               <div>
@@ -1455,7 +1464,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
       );})()}
       {view !== "funnel" && wbStores.length > 0 && <Block
         id="bought-chart"
-        title={view === "sales" ? "Динамика выкупов · ВБ" : "Выкупы · ВБ"}
+        title={view === "sales" ? "Динамика выкупов по датам продажи · ВБ" : "Выкупы по датам продажи · ВБ"}
         stores={wbStores}
         period={datesLabel(buyoutPeriods.chartWindow)}
         sourceData={contextData(wbStores)}
