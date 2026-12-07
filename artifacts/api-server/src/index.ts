@@ -10,6 +10,7 @@ import { ensureSupportSchema, purgeExpiredSupportScreenshots } from './lib/suppo
 import { startWbPhotoTests } from './lib/wb-photo-tests';
 import { startCampaignSchedules } from './lib/campaign-schedule';
 import { ensureWbReviewReplySchema, startWbReviewReplies } from './lib/wb-review-replies';
+import { startSellerNotificationEmail } from './lib/seller-notifications';
 
 const workerOnly = process.argv.includes('--marketplace-worker');
 const rawPort = process.env["PORT"];
@@ -39,6 +40,7 @@ if (workerOnly || process.env.MARKETPLACE_SYNC_EXTERNAL !== '1') {
   process.once('SIGTERM', startCampaignSchedules('ozon'));
   process.once('SIGTERM', startCampaignSchedules('wildberries'));
   process.once('SIGTERM', startWbReviewReplies());
+  process.once('SIGTERM', startSellerNotificationEmail());
 }
 
 if (workerOnly) logger.info('Marketplace background worker started');

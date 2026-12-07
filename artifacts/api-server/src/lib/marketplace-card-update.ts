@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { retryAtFromHeaders, SyncDeferred } from './sync-context';
+import { retryAtFromHeaders, SyncDeferred } from './sync-context.ts';
 
 type Json = Record<string, unknown>;
 type Credentials = { apiKey: string; clientId?: string };
@@ -7,6 +7,31 @@ type Marketplace = 'ozon' | 'wildberries';
 export type CardChanges = { name: string; description: string; brand: string; dimensions?: { length: number; width: number; height: number } };
 const record = (value: unknown): Json => value && typeof value === 'object' ? value as Json : {};
 const items = (value: unknown): Json[] => Array.isArray(value) ? value.map(record) : [];
+
+const documentFields = ['type', 'number', 'productNumber', 'tradeName', 'applicant', 'startDate', 'endDate'] as const;
+function writableDocument(document: Json) {
+  return Object.fromEntries(documentFields.filter(key => document[key] != null).map(key => [key, document[key]]));
+}
+
+export function wbCardDocuments(value: unknown, includeVerdicts = false) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const source = record(value);
+  const verdict = (field: unknown) => {
+    const data = record(field);
+    return Object.keys(data).length ? {
+      status: data.status, reason: typeof data.reason === 'string' ? data.reason.slice(0, 1000) : null,
+      ...(typeof data.verified === 'boolean' ? { verified: data.verified } : {}),
+      ...(typeof data.isFullyChecked === 'boolean' ? { isFullyChecked: data.isFullyChecked } : {}),
+    } : undefined;
+  };
+  return {
+    ...(typeof source.excludeDocuments === 'boolean' ? { excludeDocuments: source.excludeDocuments } : {}),
+    ...(Array.isArray(source.items) ? { items: items(source.items).map(item => ({
+      ...writableDocument(item), ...(includeVerdicts ? { verdict: verdict(item.verdict) } : {}),
+    })) } : {}),
+    ...(includeVerdicts ? { overallVerdict: verdict(source.overallVerdict) } : {}),
+  };
+}
 
 async function cardRequest(url: string, keys: Credentials, body: object) {
   const response = await fetch(url, {
@@ -74,8 +99,7 @@ export async function sendCardChanges(marketplace: Marketplace, keys: Credential
   const { card } = plan;
   // The WB method replaces the provided card. Carry the latest dimensions,
   // documents, characteristics, and all sizes from the confirmed read.
-  const allowed = ['nmID', 'vendorCode', 'kizMarked', 'brand', 'title', 'gtin', 'description', 'dimensions', 'documents', 'characteristics', 'sizes'];
-  const enriched = Object.fromEntries(allowed.filter(key => card[key] != null).map(key => [key, card[key]]));
+  const enriched = writableWbCard(card);
   for (const row of plan.fields) {
     if (row.field === 'Габариты в упаковке' && plan.dimensions) {
       enriched.dimensions = plan.dimensions;
@@ -86,4 +110,29 @@ export async function sendCardChanges(marketplace: Marketplace, keys: Credential
   }
   await cardRequest('https://content-api.wildberries.ru/content/v2/cards/update', keys, [enriched]);
   return 'ВБ принял изменения на проверку.';
+}
+
+function writableWbCard(card: Json) {
+  const allowed = ['nmID', 'vendorCode', 'kizMarked', 'brand', 'title', 'gtin', 'description', 'dimensions', 'characteristics', 'sizes'];
+  const fields = Object.fromEntries(allowed.filter(key => card[key] != null).map(key => [key, card[key]]));
+  const documents = wbCardDocuments(card.documents);
+  return documents ? { ...fields, documents } : fields;
+}
+
+export async function prepareWbDocumentChange(keys: Credentials, sku: string, externalId: string,
+  change: { index: number; number: string } | { exempt: true }) {
+  const card = await currentCard('wildberries', keys, sku, externalId);
+  const before = wbCardDocuments(card.documents);
+  const docs = before?.items ?? [];
+  if ('exempt' in change && docs.length) throw new Error('У карточки уже есть документы ВБ. Сначала проверьте их в кабинете площадки.');
+  if ('index' in change && !docs[change.index]) throw new Error('Документ изменился на площадке. Обновите список.');
+  const after = 'exempt' in change ? { excludeDocuments: true }
+    : { ...before, items: docs.map((item, index) => index === change.index ? { ...item, number: change.number } : item) };
+  const fingerprint = createHash('sha256').update(JSON.stringify([sku, externalId, before, after])).digest('hex');
+  return { before, after, fingerprint, card };
+}
+
+export async function sendWbDocumentChange(keys: Credentials, plan: Awaited<ReturnType<typeof prepareWbDocumentChange>>) {
+  await cardRequest('https://content-api.wildberries.ru/content/v2/cards/update', keys,
+    [{ ...writableWbCard(plan.card), documents: plan.after }]);
 }

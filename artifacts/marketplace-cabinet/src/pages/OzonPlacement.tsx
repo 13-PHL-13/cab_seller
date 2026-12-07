@@ -4,8 +4,8 @@ import { Link } from "wouter";
 import ReportRefreshError from "@/components/ReportRefreshError";
 import { useSavedReport } from "@/lib/use-saved-report";
 import { downloadAttachment } from "@/lib/download-attachment";
-import { formatMoscowDateTime } from "@/lib/format";
-import { money } from "@/lib/dashboard-model";
+import { formatExactMoney, formatMoscowDateTime } from "@/lib/format";
+import { sumAmounts } from "@/lib/finance-overview";
 import "./section-data.css";
 
 type Report = {
@@ -32,7 +32,8 @@ export default function OzonPlacement({ storeId }: { storeId: string }) {
   const rows = useMemo(() => (report?.rows ?? []).filter(row =>
     [row.name, row.sellerSku, row.sku].some(value => value.toLowerCase().includes(search.trim().toLowerCase()))
   ).sort((a, b) => b.amount - a.amount), [report, search]);
-  const total = (report?.rows ?? []).reduce((sum, row) => sum + Math.round(row.amount * 100), 0) / 100;
+  const total = sumAmounts((report?.rows ?? []).map(row => row.amount));
+  const searchTotal = sumAmounts(rows.map(row => row.amount));
   const reportStatus = report?.nextAttemptAt
     ? report.status?.split(/Следующая попытка\s*:?/i)[0].trim() || "Ozon готовит отчёт о размещении."
     : report?.status;
@@ -82,7 +83,9 @@ export default function OzonPlacement({ storeId }: { storeId: string }) {
         </>}
         <label>Поиск <input className="input" type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Название, артикул или SKU" /></label>
       </div>
-      {report.from && report.to && <h2>{date(report.from)} — {date(report.to)} · {money(total)}</h2>}
+      <h2>Итого по товарам в отчёте · {formatExactMoney(total)}</h2>
+      {report.from && report.to && <p className="card-sub">{date(report.from)} — {date(report.to)}</p>}
+      {search.trim() && <p role="status">Найдено товаров · {rows.length}. Сумма найденных строк · {formatExactMoney(searchTotal)}.</p>}
       {report.sync?.updatedAt && <p className="card-sub">Начисления загружены {new Date(report.sync.updatedAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} МСК{report.sync.stale ? " · обновляются" : ""}</p>}
       {report.stockAt && <p className="card-sub">Остатки FBO на {new Date(report.stockAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} МСК{report.stockPartial ? " · по доступным данным" : ""}</p>}
       <p className="card-sub">Начисления взяты из отчёта за выбранный период. Прогноз и дату начала платного размещения можно сверить в Ozon Seller.</p>
@@ -92,7 +95,7 @@ export default function OzonPlacement({ storeId }: { storeId: string }) {
           { key: "name", title: "Товар", value: row => row.name, render: row => row.name || "Название недоступно" },
           { key: "article", title: "Артикул продавца", value: row => row.sellerSku, render: row => row.sellerSku || "—" },
           { key: "sku", title: "SKU Ozon", value: row => row.sku, render: row => row.sku || "—" },
-          { key: "amount", title: "Стоимость размещения", value: row => row.amount, numeric: true, render: row => money(row.amount) },
+          { key: "amount", title: "Стоимость размещения", value: row => row.amount, numeric: true, render: row => formatExactMoney(row.amount) },
           { key: "available", title: "Доступно на FBO, шт.", value: row => row.available ?? null, numeric: true },
           { key: "inTransit", title: "В поставках в пути, шт.", value: row => row.inTransit ?? null, numeric: true },
         ]} /> : <p>{search ? "Товары по поиску не найдены." : "В отчёте за этот период нет товаров с положительными начислениями за размещение."}</p>}

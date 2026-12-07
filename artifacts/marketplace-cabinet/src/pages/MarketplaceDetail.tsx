@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { Link, useRoute } from "wouter";
+import { Link, useRoute, useSearch } from "wouter";
 import DashboardChart, { Change } from "@/components/DashboardChart";
 import DataNotice from "@/components/DataNotice";
 import { getDashboardWindow } from "@/lib/dashboard-api";
 import { calendarDays, change, completeSum, coveredChartDates, dailyMetricSum, metricSum,
-  money, quantity, sameDailyMetricCohort, type DashboardWindow } from "@/lib/dashboard-model";
+  marketplaceCardMetric, money, quantity, sameDailyMetricCohort, type DashboardWindow } from "@/lib/dashboard-model";
 import { formatApiError } from "@/lib/marketplace-api";
 import { EmptyState } from "@/components/ui-bits";
 import "./dashboard-prototype.css";
@@ -14,6 +14,9 @@ export default function MarketplaceDetailPage() {
   const id = match ? (params?.id ?? "") : "";
   const valid = id === "ozon" || id === "wb";
   const marketplace = id === "ozon" ? "ozon" : "wildberries";
+  const query = new URLSearchParams(useSearch());
+  const store = query.get("store") ?? "";
+  const from = query.get("from"), to = query.get("to");
   const [current, setCurrent] = useState<DashboardWindow>();
   const [previous, setPrevious] = useState<DashboardWindow>();
   const [error, setError] = useState("");
@@ -25,14 +28,14 @@ export default function MarketplaceDetailPage() {
     setError("");
     setCurrent(undefined);
     setPrevious(undefined);
-    const store = "";
-    getDashboardWindow("current", marketplace, store, "platform").then((value) => { if (active) { setCurrent(value); setError(""); } })
+    const dates = from && to ? { from, to } : undefined;
+    getDashboardWindow("current", marketplace, store, "platform", dates).then((value) => { if (active) { setCurrent(value); setError(""); } })
       .catch((reason) => { if (active) setError(formatApiError(reason)); })
       .finally(() => { if (active) setLoading(false); });
-    void getDashboardWindow("previous", marketplace, store, "platform")
+    void getDashboardWindow("previous", marketplace, store, "platform", dates)
       .then(value => { if (active) setPrevious(value); }).catch(() => undefined);
     return () => { active = false; };
-  }, [valid, marketplace]);
+  }, [valid, marketplace, store, from, to]);
 
   if (!valid) return <EmptyState icon={null} title="Площадка не найдена" text="Доступны только Ozon и Wildberries." action={<Link href="/marketplaces" className="btn btn-primary">К маркетплейсам</Link>} />;
 
@@ -52,16 +55,25 @@ export default function MarketplaceDetailPage() {
   const delta = change(total, completeSum(known.map(index => comparableValues[index])));
   const shortDate = (day: string) => day.slice(8) + "." + day.slice(5, 7);
   const name = marketplace === "ozon" ? "Ozon" : "Wildberries";
+  const orders = marketplaceCardMetric(stores, current, "orders");
+  const bought = marketplaceCardMetric(stores, current, "bought");
+  const amount = marketplaceCardMetric(stores, current, "orderAmount");
 
   return <>
-    <div className="page-header"><div><h1>{name}</h1><div className="subtitle">Реальные данные API за 30 дней</div></div></div>
+    <div className="page-header"><div><h1>{name}</h1><div className="subtitle">
+      {current ? shortDate(current.from) + " — " + shortDate(current.to) + " · " + allDates.length + " дн." : "Показатели площадки"}
+      {store && stores[0] && " · " + stores[0].storeName}
+    </div></div></div>
     {error ? <div className="info-banner" role="alert">{error}</div> : null}
     {current?.partialErrors.map((item) => <div className="info-banner" role="status" key={item}>{item}</div>)}
     <div className="kpi-grid">
-      {[["Сумма заказов", money(total)], ["Заказано, шт.", quantity(metricSum(stores, current, "orders"))],
-        ["Выкуплено, шт.", quantity(metricSum(stores, current, "bought"))], ["Просмотры", quantity(metricSum(stores, current, "views"))]]
-        .map(([label, value]) => <div className="kpi-card" key={label}><div><div className="kpi-label">{label}</div>
-          <div className="kpi-value">{loading ? "…" : value}</div></div></div>)}
+      {([["Сумма заказанных товаров", money(amount.value), amount], ["Заказано, шт.", quantity(orders.value), orders],
+        ["Выкуплено, шт.", quantity(bought.value), bought], ["Просмотры", quantity(metricSum(stores, current, "views")), null]] as const)
+        .map(([label, value, metric]) => <div className="kpi-card" key={label}><div><div className="kpi-label">{label}</div>
+          <div className="kpi-value">{loading ? "…" : value}</div>
+          {metric?.partial && metric.value !== null && <p className="card-sub">Доступные данные · {metric.days} из {metric.expectedDays} дн.</p>}
+          {!!metric?.reasons.length && <p className="card-sub">{metric.reasons.join(" ")}</p>}
+        </div></div>)}
     </div>
     <div className="card">
       <h2 className="card-title">Сумма заказов по дням</h2>

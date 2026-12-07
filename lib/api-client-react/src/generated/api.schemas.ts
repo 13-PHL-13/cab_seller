@@ -31,7 +31,7 @@ export interface OzonCredentialsInput {
   clientId: string;
   /** @minLength 1 */
   apiKey: string;
-  performance: OzonCredentialsInputPerformance;
+  performance?: OzonCredentialsInputPerformance;
 }
 
 export interface PerformanceCredentialsInput {
@@ -73,9 +73,12 @@ export interface MarketplaceConnection {
 
 export interface DailySalesPoint {
   date: string;
-  ozonRevenue: number;
-  wildberriesRevenue: number;
-  totalRevenue: number;
+  /** @nullable */
+  ozonRevenue: number | null;
+  /** @nullable */
+  wildberriesRevenue: number | null;
+  /** @nullable */
+  totalRevenue: number | null;
 }
 
 export type FunnelMetricsMarketplace = typeof FunnelMetricsMarketplace[keyof typeof FunnelMetricsMarketplace];
@@ -118,12 +121,14 @@ export const MarketplaceDashboardMarketplace = {
 export interface MarketplaceDashboard {
   period: MarketplaceDashboardPeriod;
   marketplace: MarketplaceDashboardMarketplace;
-  revenue: number;
+  /** @nullable */
+  revenue: number | null;
   /** @nullable */
   revenueChangePercent: number | null;
   orders: number;
   units: number;
-  averageOrderValue: number;
+  /** @nullable */
+  averageOrderValue: number | null;
   salesSeries: DailySalesPoint[];
   funnels: FunnelMetrics[];
   partialErrors: string[];

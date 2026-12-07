@@ -186,3 +186,9 @@
 .store-spend-legend dd { margin: 3px 0 0; font-weight: 650; }
 .store-finance-details { border-top: 1px solid #dce6e0; margin: 12px 0; padding-top: 10px; }
 .store-finance-details > summary { color: #246951; font-weight: 650; cursor: pointer; }
+
+@media (max-width: 620px) {
+  :where(.prototype-dashboard) .matched-funnel-metrics > .legend-item { min-width: 0; overflow-wrap: anywhere; }
+  :where(.prototype-dashboard) .matched-funnel-metrics .metric-periods > div { flex-wrap: wrap; gap: 1px 8px; }
+  :where(.prototype-dashboard) .matched-funnel-metrics .metric-periods > div > span:last-child { display: flex; flex-wrap: wrap; white-space: normal; }
+}

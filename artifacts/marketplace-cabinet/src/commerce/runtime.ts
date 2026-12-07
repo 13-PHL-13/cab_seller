@@ -26,7 +26,8 @@ export interface CommerceRuntime {
   refreshCostState: () => Promise<State>;
   getPreviousDashboardFinance: (market: string) => State;
   getUnitSnapshot: () => State;
-  loadUnitSnapshot?: (from: string, to: string, signal: AbortSignal) => Promise<State>;
+  loadUnitSnapshot?: (from: string, to: string, signal: AbortSignal, basis: "sales" | "orders",
+    accrualLinks?: Record<string, string>) => Promise<State>;
   dispose: () => void;
   loadFinance: (period?: { from: string; to: string }) => Promise<void>;
 }
@@ -159,46 +160,81 @@ export function makeRuntime(
       operationNotice: boot.operationNotice,
       notice: boot.notice,
     }),
-    loadUnitSnapshot: async (from, to, signal) => {
+    loadUnitSnapshot: async (from, to, signal, basis, accrualLinks = {}) => {
       type Accrual = { id: string; date: string; orderDate?: string; sellerSku?: string; externalProductId?: string;
         revenue: number; bought: number; returns: number; commission: number; logistics: number; ads: number; other: number };
-      const result = await request<{ end: string; stores: Array<{ storeId: string;
+      const result = await request<{ end: string; stores: Array<{ storeId: string; accrualThrough?: string | null;
+        unlinkedOperations?: number; unlinkedRevenue?: number; unlinkedExpenses?: number;
         days: Array<{ date: string; totalExpenses: number | null; revenue: number | null; operations: Accrual[] }> }> }>(
-        "/api/commerce/unit-operations?" + new URLSearchParams({ from, to }), { signal });
+        "/api/commerce/unit-operations?" + new URLSearchParams({ from, to, basis }), { signal });
       const listings = boot.listings;
       const operations = [];
       const coverage = [];
       const round = (n: number) => Math.round(n * 100) / 100;
       for (const shop of result.stores) {
         const cards = listings.filter(item => item.storeId === shop.storeId);
-        let unassignedExpense = 0;
+        const unassigned = { noArticle: 0, ambiguous: 0, missingCard: 0 };
+        const articles = new Map<string, { key: string; article: string; possible: { sku: string; id: string; name: string } | null; amount: number }>();
+        let matchedOperations = 0;
         let knownExpenseDays = 0;
         let completeProductDays = 0;
         const seen = new Set<string>();
         for (const day of shop.days) {
           let assignedExpense = 0;
+          let listedUnassigned = 0;
           let assignedRevenue = 0;
           for (const operation of day.operations) {
             const id = shop.storeId + ":" + operation.id;
             if (seen.has(id)) continue;
             seen.add(id);
             const candidates = operation.externalProductId ? cards.filter(card => card.externalProductId === operation.externalProductId) : [];
-            const matching = candidates.length ? candidates : cards.filter(card => operation.sellerSku && card.sku === operation.sellerSku);
-            if (matching.length !== 1) continue;
-            assignedExpense += operation.commission + operation.logistics + operation.ads + operation.other;
+            const exact = candidates.length ? candidates : cards.filter(card => operation.sellerSku && card.sku === operation.sellerSku);
+            const key = JSON.stringify([shop.storeId, operation.sellerSku ?? "", operation.externalProductId ?? ""]);
+            const linked = exact.length === 0 && Object.hasOwn(accrualLinks, key)
+              ? cards.filter(card => card.id === accrualLinks[key]) : [];
+            const matching = exact.length ? exact : linked;
+            const amount = Math.round((operation.commission + operation.logistics + operation.ads + operation.other) * 100);
+            if (matching.length !== 1) {
+              if (day.totalExpenses !== null) {
+                listedUnassigned += amount;
+                const article = operation.sellerSku || operation.externalProductId;
+                const reason = !article ? "noArticle" : matching.length ? "ambiguous" : "missingCard";
+                unassigned[reason] += amount;
+                if (article && reason === "missingCard") {
+                  const sku = operation.sellerSku?.trim().toLocaleLowerCase("ru");
+                  const similar = sku ? cards.filter(card => String(card.sku).trim().toLocaleLowerCase("ru") === sku) : [];
+                  const [candidate] = similar;
+                  const possible = similar.length === 1 && candidate
+                    ? { id: String(candidate.id), sku: String(candidate.sku), name: String(candidate.name) } : null;
+                  articles.set(key, { key, article, possible, amount: (articles.get(key)?.amount ?? 0) + amount });
+                }
+              }
+              continue;
+            }
+            matchedOperations++;
+            assignedExpense += amount;
             assignedRevenue += operation.revenue;
             operations.push({ ...operation, id, storeId: shop.storeId, listingId: matching[0].id,
               saleDate: operation.date, orders: 0, cancellations: 0, fromAccrual: true });
           }
-          if (day.totalExpenses !== null) { unassignedExpense += day.totalExpenses - assignedExpense; knownExpenseDays++; }
+          const totalCents = day.totalExpenses === null ? null : Math.round(day.totalExpenses * 100);
+          if (totalCents !== null) {
+            unassigned.noArticle += totalCents - assignedExpense - listedUnassigned;
+            knownExpenseDays++;
+          }
           if (day.revenue !== null && round(day.revenue - assignedRevenue) === 0 && day.totalExpenses !== null &&
-            round(day.totalExpenses - assignedExpense) === 0) completeProductDays++;
+            totalCents === assignedExpense) completeProductDays++;
         }
-        coverage.push({ storeId: shop.storeId, days: shop.days.length, completeProductDays, knownExpenseDays, unassignedExpense: round(unassignedExpense) });
+        coverage.push({ storeId: shop.storeId, days: shop.days.length, completeProductDays, knownExpenseDays,
+          cardCount: cards.length, matchedOperations, unassignedExpense: (unassigned.noArticle + unassigned.ambiguous + unassigned.missingCard) / 100,
+          unassigned: { noArticle: unassigned.noArticle / 100, ambiguous: unassigned.ambiguous / 100, missingCard: unassigned.missingCard / 100 },
+          unmatchedArticles: [...articles.values()].map(article => ({ ...article, amount: article.amount / 100 })),
+          accrualThrough: shop.accrualThrough, unlinkedOperations: shop.unlinkedOperations, unlinkedRevenue: shop.unlinkedRevenue, unlinkedExpenses: shop.unlinkedExpenses });
       }
       return { listings, operations, source: "api", complete: false, coverage, end: result.end,
         notice: boot.notice, operationNotice: operations.length
-          ? "Показаны подтверждённые товарные начисления. Даты заказов доступны только для связанных операций."
+          ? basis === "orders" ? "Подтверждённые начисления отнесены к дате заказа. Поздние начисления учитываются по мере поступления."
+            : "Показаны подтверждённые товарные начисления. Даты заказов доступны только для связанных операций."
           : "В сохранённых отчётах пока нет сопоставленных товарных операций за выбранный период." };
     },
     dispose: () => {
@@ -211,6 +247,10 @@ export function makeRuntime(
   async function loadFinance(period?: { from: string; to: string }, retries = 20): Promise<void> {
       window.clearTimeout(financeTimer);
       const requestId = ++financeRequest;
+      const selectedStore = new URLSearchParams(window.location.search).get("store") ??
+        localStorage.getItem("navigator-active-store-id") ?? "";
+      const storeId = boot.stores.some(store => String(store.id) === selectedStore) ? selectedStore : "";
+      const filters = new URLSearchParams({ ...period, ...(storeId ? { storeId } : {}) });
       try {
         const response = await request<{
           from: string;
@@ -220,7 +260,7 @@ export function makeRuntime(
             { revenue: number | null; payout: number | null; payoutRate: number | null;
               coveredStoreDays: number; totalStoreDays: number; pending: boolean; error?: string } | null
           >;
-        }>("/api/cogs/min-prices" + (period ? "?" + new URLSearchParams(period) : ""));
+        }>("/api/cogs/min-prices" + (filters.size ? "?" + filters : ""));
         if (requestId !== financeRequest || disposed) return;
         for (const [m, target] of [
           ["wb", "wildberries"],
@@ -236,9 +276,11 @@ export function makeRuntime(
             from: response.from,
             to: response.to,
             periodLabel: `${formatDate(response.from)} — ${formatDate(response.to)}`,
+            storeId,
             ready,
             payouts: s?.payout ?? null,
             revenue: s?.revenue ?? null,
+            pending: Boolean(s?.pending),
             message: [s?.error ?? (ready ? "Расчёт по начислениям после расходов площадки." :
               "За этот период нет данных для расчёта цены."), coverage,
               partial && ready ? "Цена рассчитана по доступной части периода." : "",

@@ -12,3 +12,10 @@
 :where(.commerce-prototype) .cost-manual-table .cost-expense-group{text-align:center;background:#dceee3;color:#24573f;font-size:12px;border-bottom:1px solid #c5dfcf}:where(.commerce-prototype) .cost-required-mark{color:#b94b4b}:where(.commerce-prototype) .cost-manual-table th[rowspan]{vertical-align:middle}:where(.commerce-prototype) .cost-manual-table thead small{font-size:9px;line-height:1.5;white-space:normal;font-weight:400}
 
 .cost-sort-heading { display:inline-flex; gap:5px; align-items:baseline; text-align:left; color:inherit; font:inherit; cursor:pointer; }
+.cost-price-evidence { white-space: normal; min-width: 8rem; max-width: 16rem; }
+.cost-price-evidence summary, .cost-mobile-price summary { cursor: pointer; }
+.cost-price-evidence p, .cost-mobile-price p { margin-block: 6px 0; }
+.cost-mobile-price { display: none; }
+@media (max-width: 620px) {
+  .cost-mobile-price { display: block; max-width: 10rem; margin-top: 6px; white-space: normal; }
+}

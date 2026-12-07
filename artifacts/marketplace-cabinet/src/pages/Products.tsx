@@ -1,5 +1,5 @@
 import SortableTable from "@/components/SortableTable";
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link, useLocation } from "wouter";
 import UpdateMarketplaceCards from "./UpdateMarketplaceCards";
 import ProductPlatformFields, { requiredAttribute } from "./ProductPlatformFields";
@@ -83,6 +83,14 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
   const [editing, setEditing] = useState<string | null>(null);
   const [creating, setCreating] = useState(Boolean(newProduct));
   const [creationStep, setCreationStep] = useState(0);
+  const stepHeading = useRef<HTMLHeadingElement>(null);
+  const focusStep = useRef(false);
+  useEffect(() => {
+    if (!creating || !focusStep.current || !stepHeading.current) return;
+    focusStep.current = false;
+    stepHeading.current.focus({ preventScroll: true });
+    stepHeading.current.scrollIntoView({ block: "start" });
+  }, [creating, creationStep]);
   const [schemaStores, setSchemaStores] = useState<Partial<Record<ProductPlatform, number>>>({});
   const [filter, setFilter] = useState<"all" | CogsMarketplace>("all");
   const [search, setSearch] = useState("");
@@ -244,6 +252,7 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
         setError("Введите наименование и артикул товара."); return;
       }
       setError("");
+      focusStep.current = true;
       setCreationStep(current => current + 1);
       return;
     }
@@ -476,7 +485,7 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
     <div className="page-header">
       <div><h1>Товары</h1><div className="subtitle">Единый каталог товаров, себестоимости и размещения на маркетплейсах</div></div>
     </div>
-    {error && <div className="info-banner" role="alert">{error}</div>}
+    {error && !creating && <div className="info-banner" role="alert">{error}</div>}
     {creating || selected || editing ? (
       <div className="card">
         <div className="card-head">
@@ -502,7 +511,10 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
         })()}
         {selected && !editing && <Link className="btn btn-card-action" href={"/products/barcodes?productId=" + encodeURIComponent(selected.id)}>Подготовить этикетку или получить штрихкод →</Link>}
         {editing || !selected ? <form onSubmit={submit} style={{display:"grid",gap:16}}>
-          {creating && <p className="card-sub" role="status">Шаг {creationStep + 1} из 3 · {["Площадки и категории", "Данные товара", "Проверка"][creationStep]}</p>}
+          {creating && <h3 ref={stepHeading} tabIndex={-1} style={{ scrollMarginTop: "5rem" }}>
+            Шаг {creationStep + 1} из 3 · {["Площадки и категории", "Данные товара", "Проверка"][creationStep]}
+          </h3>}
+          {creating && creationStep > 0 && error && <p className="info-banner" role="alert" id="creation-error">{error}</p>}
           <section hidden={creating && creationStep !== 1}><h3>Основная информация</h3><div className="grid-2-even">
             {field("Наименование товара", "productName", "Например, коврик для ванной", "text", 240)}
             {field("Артикул продавца / SKU", "sellerSku", "Ваш внутренний артикул", "text", 120)}
@@ -517,8 +529,11 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
           </div><p className="card-sub">Цену продажи задайте для каждого магазина при подготовке публикации.</p></section>
 
           <section className="product-platform-fields" hidden={creating && creationStep !== 0}><h3>Площадки для публикации</h3>
+            {creating && creationStep === 0 && error && <p className="info-banner" role="alert" id="creation-error">{error}</p>}
             <div className="header-actions">{([["wildberries", "ВБ"], ["ozon", "Ozon"]] as const).map(([platform, name]) =>
-              <label key={platform}><input type="checkbox" checked={form.marketplaces.includes(platform)} onChange={event => setForm(current => ({
+              <label key={platform}><input type="checkbox" checked={form.marketplaces.includes(platform)}
+                aria-describedby={creating && creationStep === 0 && error ? "creation-error" : undefined}
+                onChange={event => setForm(current => ({
                 ...current, marketplaces: event.target.checked ? [...current.marketplaces, platform] : current.marketplaces.filter(item => item !== platform),
               }))} /> {name}</label>)}</div>
             {form.marketplaces.filter(platform => !selected?.marketplaces?.some(link => link.marketplace === platform && link.publicationStatus === "published"))
@@ -686,7 +701,7 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
           </section>}
           <div className="header-actions">
             {creating && creationStep > 0 && <button className="btn btn-outline" type="button" disabled={saving} onClick={() => {
-              setError(""); setCreationStep(current => current - 1);
+              setError(""); focusStep.current = true; setCreationStep(current => current - 1);
             }}>Назад</button>}
             <button className="btn btn-primary" type="submit" disabled={saving} formNoValidate={creating && creationStep === 0}>
               <Save size={15}/>{saving ? "Сохраняем…" : creating && creationStep < 2 ? "Далее" : "Сохранить товар"}

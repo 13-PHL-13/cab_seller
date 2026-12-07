@@ -59,6 +59,7 @@ export default function SupportPage() {
   const [section, setSection] = useState(source.slice(0, 100));
   const [description, setDescription] = useState('');
   const [photo, setPhoto] = useState<File | null>(null);
+  const [fileError, setFileError] = useState('');
   const [preview, setPreview] = useState<string | null>(null);
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -143,12 +144,18 @@ export default function SupportPage() {
         <form className="support-form" onSubmit={share}>
           <label>Раздел<input className="input" maxLength={100} required value={section} onChange={event => setSection(event.target.value)} /></label>
           <label>Что произошло<textarea className="input" rows={3} maxLength={500} required value={description} onChange={event => setDescription(event.target.value)} /></label>
-          <label>Снимок экрана в PNG до 2 МБ<input ref={input} type="file" accept="image/png,.png" onChange={event => {
+          <label>Снимок экрана в PNG до 2 МБ<input ref={input} type="file" accept="image/png,.png"
+            aria-invalid={!!fileError} aria-describedby={fileError ? 'support-file-error' : undefined} onChange={event => {
             const file = event.target.files?.[0] ?? null;
             setConsent(false);
-            if (file && file.size > 2 * 1024 * 1024) { setError('Размер снимка превышает 2 МБ.'); setPhoto(null); event.currentTarget.value = ''; return; }
-            setError(''); setPhoto(file);
+            if (file && (file.size > 2 * 1024 * 1024 || !/\.png$/i.test(file.name))) {
+              setFileError(file.size > 2 * 1024 * 1024 ? 'Размер снимка превышает 2 МБ.' : 'Выберите снимок в формате PNG.');
+              setPhoto(null); event.currentTarget.value = ''; return;
+            }
+            setFileError(''); setError(''); setPhoto(file);
           }} /></label>
+          {fileError && <p id="support-file-error" className="support-error" role="alert">{fileError}</p>}
+          {photo && <p className="support-file-name">{photo.name}</p>}
           {preview && <details className="section-data-action" open>
             <summary>Что увидит поддержка</summary>
             <dl className="support-properties">

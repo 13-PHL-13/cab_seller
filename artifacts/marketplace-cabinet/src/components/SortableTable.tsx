@@ -3,7 +3,7 @@ import { ArrowDown, ArrowDownUp, ArrowUp } from "lucide-react";
 import "./sortable-table.css";
 
 type SortValue = string | number | null | undefined;
-type Sort = { key: string; ascending: boolean };
+export type Sort = { key: string; ascending: boolean };
 export type SortColumn<Row> = {
   key: string;
   title: string;
@@ -21,18 +21,21 @@ function compare(a: SortValue, b: SortValue, ascending: boolean) {
   return ascending ? delta : -delta;
 }
 
-export default function SortableTable<Row>({ label, rows, columns, rowKey, rowClassName, initialSort, expanded, limit, sticky = false }: {
+export default function SortableTable<Row>({ label, rows, columns, rowKey, rowClassName, initialSort, order, onSort, expanded, limit, sticky = false }: {
   label: string;
   rows: readonly Row[];
   columns: readonly SortColumn<Row>[];
   rowKey: (row: Row) => string | number;
   rowClassName?: (row: Row) => string | undefined;
   initialSort?: Sort;
+  order?: Sort;
+  onSort?: (sort: Sort) => void;
   expanded?: (row: Row) => ReactNode;
   limit?: number;
   sticky?: boolean | string;
 }) {
-  const [sort, setSort] = useState<Sort | undefined>(initialSort);
+  const [localSort, setSort] = useState<Sort | undefined>(initialSort);
+  const sort = order ?? localSort;
   const column = columns.find(item => item.key === sort?.key);
   const pinnedColumn = sticky === true ? columns[0]?.key : sticky;
   const ordered = column && sort
@@ -45,7 +48,7 @@ export default function SortableTable<Row>({ label, rows, columns, rowKey, rowCl
         const Icon = active ? (sort.ascending ? ArrowUp : ArrowDown) : ArrowDownUp;
         return <th scope="col" key={item.key} className={item.numeric ? "sortable-numeric" : undefined} data-pinned={item.key === pinnedColumn || undefined}
           aria-sort={active ? (sort.ascending ? "ascending" : "descending") : undefined}>
-          {item.sortable === false ? item.title : <button type="button" onClick={() => setSort({ key: item.key, ascending: active ? !sort.ascending : !item.numeric })}>
+          {item.sortable === false ? item.title : <button type="button" onClick={() => (onSort ?? setSort)({ key: item.key, ascending: active ? !sort.ascending : !item.numeric })}>
             {item.title}<Icon size={13} aria-hidden="true" />
           </button>}
         </th>;

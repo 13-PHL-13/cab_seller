@@ -5,27 +5,33 @@ import { unpackSyncResult } from './sync-context.ts';
 
 type Archive = { day: string; kind: string; result: string | null; source: string };
 
-export async function savedReplenishmentSignals(connection: Pick<MarketplaceConnection, 'id' | 'marketplace' | 'credentialsCiphertext'>, articles: string[]) {
+export async function savedReplenishmentSignals(connection: Pick<MarketplaceConnection, 'id' | 'marketplace' | 'credentialsCiphertext' | 'sellerRevision'>, articles: string[], candidates = false) {
   const { rows } = await pool.query<{ kind: string; actionId: string; result: string; updatedAt: Date }>(`
     SELECT DISTINCT ON (kind,COALESCE(params->>'actionId','')) kind,COALESCE(params->>'actionId','') AS "actionId",
       result,updated_at AS "updatedAt"
     FROM marketplace_sync_jobs
-    WHERE connection_id=$1 AND revision=$2 AND result IS NOT NULL AND octet_length(result)<=2000000
+    WHERE connection_id=$1 AND revision=CASE WHEN kind='promotion' THEN $2 ELSE $3 END AND result IS NOT NULL AND octet_length(result)<=2000000
       AND updated_at>=now()-interval '1 day' AND kind IN ('promotion','action-products')
     ORDER BY kind,COALESCE(params->>'actionId',''),updated_at DESC,id DESC LIMIT 80
-  `, [connection.id, createHash('sha256').update(connection.credentialsCiphertext).digest('hex')]);
+  `, [connection.id, createHash('sha256').update(connection.credentialsCiphertext).digest('hex'),
+    connection.sellerRevision || createHash('sha256').update(connection.credentialsCiphertext).digest('hex')]);
   const wb = connection.marketplace === 'wildberries';
   const wanted = new Set(articles);
+  const links = candidates && !wb ? await pool.query<{ productId: string; sku: string; article: string }>(`
+    SELECT (item->>'marketplaceData')::jsonb->>'productId' AS "productId",(item->>'marketplaceData')::jsonb->>'ozonSku' AS sku,
+      seller_sku AS article FROM marketplace_product_links WHERE connection_id=$1 AND seller_sku=ANY($2::text[])
+  `, [connection.id, articles]) : undefined;
+  const articleById = new Map(links?.rows.flatMap(row => [[row.productId, row.article], [row.sku, row.article]]) ?? []);
   const matches: { article: string; name: string; href: string; updatedAt: Date }[] = [];
   type Item = { id?: string | number; sku?: string; sellerSku?: string; inAction?: boolean };
   type Saved = { campaigns?: { id: string; name: string; status: string; items?: Item[] }[];
-    actions?: { id: string; name: string; from: string; to: string }[]; products?: Item[] };
+    actions?: { id: string; name: string; from: string; to: string; type?: string }[]; products?: Item[] };
   const today = moscowDate(new Date());
   const snapshots = rows.map(row => ({ ...row, data: unpackSyncResult<Saved>(row.result) }));
   const promotion = snapshots.find(row => row.kind === 'promotion');
   const add = (items: Item[], name: string, href: string, updatedAt: Date) => {
     for (const item of items) {
-      const article = String((wb ? item.id : item.sellerSku ?? item.sku) ?? '');
+      const article = String((wb ? item.id : item.sellerSku ?? articleById.get(String(item.id)) ?? item.sku) ?? '');
       if (wanted.has(article) && !matches.some(match => match.article === article && match.href === href)) {
         matches.push({ article, name, href, updatedAt });
       }
@@ -38,8 +44,12 @@ export async function savedReplenishmentSignals(connection: Pick<MarketplaceConn
   for (const action of promotion?.data?.actions ?? []) {
     if (action.from.slice(0, 10) > today || action.to.slice(0, 10) < today) continue;
     const detail = snapshots.find(row => row.kind === 'action-products' && row.actionId === String(action.id));
-    if (detail) add((detail.data?.products ?? []).filter(item => item.inAction), action.name,
-      `/promotion/actions/${connection.id}/${encodeURIComponent(action.id)}`, detail.updatedAt);
+    if (detail) {
+      add((detail.data?.products ?? []).filter(item => item.inAction), action.name,
+        `/promotion/actions/${connection.id}/${encodeURIComponent(action.id)}`, detail.updatedAt);
+      if (candidates && action.type !== 'auto') add((detail.data?.products ?? []).filter(item => item.inAction === false),
+        'Кандидат · ' + action.name, `/promotion/actions/${connection.id}/${encodeURIComponent(action.id)}?candidate=1`, detail.updatedAt);
+    }
   }
   return matches;
 }

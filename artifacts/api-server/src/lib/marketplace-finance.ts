@@ -57,12 +57,16 @@ function textField(row: UnknownRecord, ...keys: string[]): string {
 const FIELDS = [
   "rrdId", "rrDate", "saleDt", "orderDt", "docTypeName", "sellerOperName", "currency", "retailAmount", "forPay", "vendorCode", "nmId", "quantity",
   "deliveryService", "paidStorage", "paidAcceptance", "penalty", "bonusTypeName",
-  "additionalPayment", "deduction", "acquiringFee", "ppvzReward",
+  "additionalPayment", "deduction", "acquiringFee", "ppvzReward", "shkId",
 ];
 
 const rubles = (value: number) => Math.round(value * 100) / 100;
 
-export type LedgerOperation = { id: string | null; label: string; amount: number | null; posting?: string; payoutDate?: string };
+export type LedgerOperation = {
+  id: string | null; label: string; amount: number | null; posting?: string; payoutDate?: string;
+  category?: string; code?: string; details?: Array<{ label: string; code?: string; amount: number | null }>;
+  wbDeduction?: { product: string; item: string; reason: string; amount: number };
+};
 
 export type WbFinanceDay = {
   date: string;
@@ -141,7 +145,9 @@ export function wbFinanceDays(input: unknown[], from: string, to: string): WbFin
         amount(row.paidAcceptance ?? row.acceptance) + amount(row.penalty) + deduction - amount(row.additionalPayment);
       day.operations!.push({ id: textField(row, 'rrdId') || null,
         label: textField(row, 'sellerOperName', 'docTypeName') || 'Начисление ВБ',
-        amount: payout === null ? null : rubles((returned ? -Math.abs(payout) : payout) - expense) });
+        amount: payout === null ? null : rubles((returned ? -Math.abs(payout) : payout) - expense),
+        ...(deduction !== 0 && textField(row, 'shkId') && { wbDeduction: { product: textField(row, 'nmId'),
+          item: textField(row, 'shkId'), reason: detail || operation, amount: rubles(deduction) } }) });
       const id = textField(row, 'rrdId');
       const retail = sold || returned ? requiredAmount(row.retailAmount) : 0;
       const externalProductId = textField(row, 'nmId');

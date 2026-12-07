@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { PublicCabinetLanding } from "@/components/PublicCabinetLanding";
 import { BrandLogo } from "@/components/Logo";
 import { ErrorBoundary } from "@/components/error-boundary";
-import "./index.css";
+import "./public-base.css";
 
 type User = { id: string; email: string };
 type AuthMode = "login" | "register" | "forgot" | "verify";
@@ -258,9 +258,14 @@ function Root() {
   </Suspense></ErrorBoundary>;
 }
 
-const fontStyles = document.querySelector<HTMLLinkElement>("#navigator-font");
-if (fontStyles) fontStyles.rel = "stylesheet";
-
 createRoot(document.getElementById("root")!, {
   onCaughtError: (error, errorInfo) => console.error(error, errorInfo.componentStack),
 }).render(<Root />);
+
+requestAnimationFrame(() => requestAnimationFrame(() => {
+  const fontStyles = document.querySelector<HTMLLinkElement>("#navigator-font");
+  if (fontStyles) {
+    fontStyles.href = fontStyles.dataset.href ?? "";
+    fontStyles.rel = "stylesheet";
+  }
+}));

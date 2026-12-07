@@ -19,6 +19,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   const { default: workspaceRouter } = await import('../routes/workspace.ts');
   const { default: tasksRouter } = await import('../routes/tasks.ts');
   const { default: authRouter } = await import('../routes/auth.ts');
+  const { default: marketplaceRouter } = await import('../routes/marketplace.ts');
   const { AI_CONNECTION_ID, createAiChatRouter } = await import('../routes/ai-chat.ts');
   const { requireUser } = await import('../middlewares/requireUser.ts');
   const { ensureCollaborationSchema } = await import('./collaboration-schema.ts');
@@ -36,6 +37,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     completions.push(context);
     return 'Ответ с контрольной цифрой';
   }));
+  host.use('/api', express.json(), marketplaceRouter);
   const server = host.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -89,11 +91,15 @@ test('support registry and temporary screens enforce account access in PostgreSQ
         role text NOT NULL, content text NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE marketplace_connections (id serial PRIMARY KEY, company_id uuid NOT NULL, owner_id text NOT NULL DEFAULT 'fixture',
         marketplace text NOT NULL, store_name text NOT NULL, credentials_ciphertext text NOT NULL DEFAULT '',
+        seller_revision text, paused_at timestamptz,
         last_sync_at timestamptz, analytics_retry_at timestamptz, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());
       CREATE TABLE marketplace_sync_jobs (connection_id integer, kind text, state text, last_error text, next_attempt_at timestamptz,
-        result text, updated_at timestamptz, params jsonb, last_problem text, result_count integer);
+        result text, updated_at timestamptz, completed_at timestamptz, params jsonb, last_problem text, result_count integer);
       CREATE TABLE marketplace_sync_health_days (day date, connection_id integer, kind text, completed integer, incomplete integer);
       CREATE TABLE marketplace_sync_budgets (id text PRIMARY KEY, next_allowed_at timestamptz NOT NULL DEFAULT now());
+      CREATE TABLE seller_expenses (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), company_id uuid NOT NULL, owner_id uuid NOT NULL,
+        expense_date text NOT NULL, category text NOT NULL, description text NOT NULL DEFAULT '', amount numeric NOT NULL, currency text NOT NULL DEFAULT 'RUB',
+        created_at timestamptz NOT NULL DEFAULT now());
     `);
     await ensureSupportSchema();
     await ensureSupportSchema();
@@ -111,6 +117,21 @@ test('support registry and temporary screens enforce account access in PostgreSQ
         [randomUUID(), id, companyId, hashToken(token)]);
     }
     const store = (await pool.query("INSERT INTO marketplace_connections(company_id,owner_id,marketplace,store_name,last_sync_at) VALUES($1,$2,'ozon','Тестовый магазин',now()) RETURNING id", [company, reporter])).rows[0];
+    await t.test('expense retries share one confirmed entry and preserve its date outside the current report', async () => {
+      const requestKey = randomUUID();
+      const payload = { expenseDate: '2026-12-07', category: 'Тестовый расход', amount: '123,45', description: '', requestKey };
+      const save = (input = payload) => request('/marketplace/finance/expenses', 'client-fixture', { method: 'POST', body: JSON.stringify(input) });
+      const concurrent = await Promise.all([save(), save()]);
+      assert.deepEqual(concurrent.map(result => result.status).sort(), [200, 201]);
+      const entries = await Promise.all(concurrent.map(result => result.json() as Promise<{ id: string; expenseDate: string }>));
+      assert.equal(entries[0].id, entries[1].id);
+      assert.equal(entries[0].expenseDate, payload.expenseDate);
+      assert.equal((await save({ ...payload, amount: '124.45' })).status, 409);
+      const record = await request('/marketplace/finance/expenses/' + entries[0].id, 'client-fixture');
+      assert.equal(record.status, 200);
+      assert.equal((await record.json() as { expenseDate: string }).expenseDate, payload.expenseDate);
+      assert.equal((await request('/marketplace/finance/expenses/' + entries[0].id, 'outsider-fixture')).status, 404);
+    });
     await t.test('scoped event tasks deduplicate and access checks reflect live membership', async () => {
       const agent = randomUUID();
       const extra = (await pool.query("INSERT INTO marketplace_connections(company_id,marketplace,store_name) VALUES($1,'wildberries','Одноимённый магазин') RETURNING id",[company])).rows[0];
@@ -126,6 +147,37 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       assert.equal(await permitted('dashboard', store.id),true);
       assert.equal(await permitted('price', store.id),false);
       assert.equal(await permitted('dashboard', extra.id),false);
+      const noticeEndpoint = '/workspace/seller-notifications';
+      const rule = (id: number, token: string, email: boolean) => request(noticeEndpoint + '/' + id, token, {
+        method: 'PUT', body: JSON.stringify({ kinds: ['returns'], email }),
+      });
+      assert.equal((await rule(store.id, 'client-fixture', true)).status, 200);
+      assert.equal((await rule(extra.id, 'client-fixture', false)).status, 200);
+      assert.equal((await rule(store.id, 'agent-fixture', false)).status, 200);
+      assert.equal((await rule(extra.id, 'agent-fixture', true)).status, 404);
+      const insertNotice = (id: number) => pool.query(`
+        INSERT INTO seller_notification_events(connection_id,source_key,kind,section,title,href)
+        VALUES($1,'attention:101','returns','dashboard','Возврат к проверке',$2) ON CONFLICT DO NOTHING
+      `, [id, '/dashboard/' + id]);
+      await Promise.all([insertNotice(store.id), insertNotice(store.id), insertNotice(extra.id)]);
+      const notices = async (token: string) => {
+        const result = await request(noticeEndpoint, token);
+        assert.equal(result.status, 200);
+        return result.json() as Promise<{ rules: Array<{ id: number; kinds: string[]; email: boolean }>;
+          events: Array<{ id: string; href: string; readAt: string | null }> }>;
+      };
+      const ownNotices = await notices('client-fixture');
+      assert.deepEqual(ownNotices.events.map(event => event.href).sort(), ['/dashboard/' + store.id, '/dashboard/' + extra.id].sort());
+      assert.equal(ownNotices.rules.find(rule => rule.id === store.id)?.email, true);
+      const agentNotices = await notices('agent-fixture');
+      assert.deepEqual(agentNotices.rules.map(rule => [rule.id, rule.email]), [[store.id, false]]);
+      assert.deepEqual(agentNotices.events.map(event => event.href), ['/dashboard/' + store.id]);
+      assert.equal((await notices('agent-fixture')).events.length, 1);
+      const readNotice = (id: string) => request(noticeEndpoint + '/read/' + id, 'agent-fixture', { method: 'PUT' });
+      assert.equal((await readNotice(ownNotices.events.find(event => event.href === '/dashboard/' + extra.id)!.id)).status, 404);
+      assert.equal((await readNotice(agentNotices.events[0]!.id)).status, 200);
+      assert.ok((await notices('agent-fixture')).events[0]?.readAt);
+      assert.equal((await notices('client-fixture')).events.find(event => event.id === agentNotices.events[0]!.id)?.readAt, null);
       const body = JSON.stringify({title:'Проверить событие', assigneeUserId:agent, dueDate:'2099-12-30',context:{
         sectionId:'events', section:'Возврат',stores:'Ozon',period:'Сегодня',storeIds:[String(store.id)], sourceKey:key,
         reference:'/events?event=return-101',
@@ -145,6 +197,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       assert.deepEqual((await savedReminders('agent-fixture')).map(row => row.dueDate), ['2099-12-30']);
       assert.deepEqual(await savedReminders('client-fixture'), []);
       await pool.query(`UPDATE company_memberships SET store_access='[]' WHERE user_id=$1 AND company_id=$2`,[agent,company]);
+      assert.deepEqual(await notices('agent-fixture'), { rules: [], events: [] });
       assert.equal(await permitted('dashboard',store.id),false);
       assert.deepEqual(await linked(),[]);
       assert.deepEqual(await savedReminders('agent-fixture'), []);

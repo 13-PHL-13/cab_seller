@@ -5,6 +5,7 @@ import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, 
 import { chartNumber, useChartValueLabels } from "@/components/chart-value-labels";
 import SortableTable, { type SortColumn } from "@/components/SortableTable";
 import DashboardChart from "@/components/DashboardChart";
+import { MonthOrderEvents } from "@/components/OrderEvents";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { useSavedReport } from "@/lib/use-saved-report";
 import { getMarketplaceStores, type MarketplaceStore } from "@/lib/marketplace-api";
@@ -15,6 +16,7 @@ import SalesAttention from "./SalesAttention";
 import DataNotice from "@/components/DataNotice";
 import { SellerDeliveryReports } from "./Inventory";
 import { getStoreCatalog, type StoreCatalog } from "@/lib/cogs-api";
+import { formatMoscowDateTime } from "@/lib/format";
 import { localCsvDate, readLocalCsv } from "@/lib/local-csv";
 import "./section-data.css";
 
@@ -26,8 +28,10 @@ type Line = {
 };
 type Shop = {
   id: number; name: string; marketplace: string; sourceFrom?: string; error?: string;
+  orderCoverage?: { from: string; to: string } | null;
   sync?: { stale: boolean; nextAttemptAt: string };
-  sources: Array<{ source: string; lines: Line[]; error?: string }>;
+  sources: Array<{ source: string; lines: Line[]; error?: string;
+    sync?: { stale: boolean; state: string; updatedAt: string | null; nextAttemptAt: string } }>;
 };
 type Row = Line & { shop: Shop };
 type Result = { finance: boolean; shops: Shop[] };
@@ -133,7 +137,16 @@ function Coverage({ data, error, from }: { data?: Result; error?: string; from: 
     shop.sourceFrom && shop.sourceFrom > from ? "Доступные заказы с " + shop.sourceFrom + "." : undefined,
     shop.sync?.stale ? "Показаны сохранённые данные. Идёт обновление." : undefined,
   ].filter(Boolean).map(note => shopLabel(shop) + " — " + note));
-  return <>{error && <p role="status">{error}</p>}{notices.length > 0 && <div className="info-banner" role="status">{notices.map(note => <p key={note}>{note}</p>)}</div>}</>;
+  return <>{error && <p role="status">{error}</p>}{notices.length > 0 && <div className="info-banner" role="status">{notices.map(note => <p key={note}>{note}</p>)}</div>}
+    {data.shops.some(shop => shop.sources.some(source => source.sync)) && <details className="section-data-action">
+      <summary>Свежесть строк по источникам</summary>
+      {data.shops.flatMap(shop => shop.sources.map(source => <p className="card-sub" key={shop.id + ':' + source.source}>
+        {shopLabel(shop)} · {source.source} · {source.lines.length} строк
+        {source.sync?.updatedAt && ' · данные на ' + formatMoscowDateTime(source.sync.updatedAt)}
+        {source.sync?.stale && source.sync.state !== "blocked" && ' · следующая попытка ' + formatMoscowDateTime(source.sync.nextAttemptAt)}
+      </p>))}
+    </details>}
+  </>;
 }
 
 function summaries(rows: Row[]) {
@@ -482,6 +495,11 @@ function coveredForAbc(shop: Shop) {
   return Boolean(shop.sourceFrom && !shop.error && !shop.sync?.stale && sources.length && sources.every(source => !source.error));
 }
 
+function abcOrderCoverage(shop: Shop, to: string) {
+  if (shop.orderCoverage !== undefined) return shop.orderCoverage;
+  return coveredForAbc(shop) ? { from: shop.sourceFrom!, to } : null;
+}
+
 function rankAbcOrders(rows: Row[], from: string, to: string, covered: boolean) {
   const items = summaries(rows.filter(row => row.date >= from && row.date <= to));
   const total = items.reduce((sum, item) => sum + item.units, 0);
@@ -523,7 +541,10 @@ function CatalogWithoutOrders({ filters, orders, sales }: { filters: Filters; or
   const shops = result.shops.filter(shop => (!filters.store || String(shop.id) === filters.store)
     && (filters.platform === "all" || shop.marketplace === filters.platform));
   const shopById = new Map(shops.map(shop => [shop.id, shop]));
-  const completed = new Set(sales.shops.filter(shop => coveredForAbc(shop) && shop.sourceFrom! <= filters.from).map(shop => shop.id));
+  const completed = new Set(sales.shops.filter(shop => {
+    const range = abcOrderCoverage(shop, filters.to);
+    return range && range.from <= filters.from && range.to >= filters.to;
+  }).map(shop => shop.id));
   const identities = new Set(orders.filter(row => row.date >= filters.from && row.date <= filters.to)
     .flatMap(row => [row.sku, row.sellerSku].filter(Boolean).map(id => row.shop.id + ":" + id)));
   const rows = result.cards.filter(card => shopById.has(card.storeId) && !card.archived
@@ -557,16 +578,17 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
   const [classFilter, setClassFilter] = useState(() => new URLSearchParams(window.location.search).get("class") ?? "");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [withoutOrders, setWithoutOrders] = useState(false);
+  const [fullOnMobile, setFullOnMobile] = useState(false);
   const from = new Date(Date.parse(filters.to) - (period - 1) * 86400_000).toISOString().slice(0, 10);
   const { value, error } = useOrders({ ...filters, from });
-  const available = value?.shops.filter(coveredForAbc) ?? [];
-  const commonFrom = available.reduce((day, shop) => shop.sourceFrom && shop.sourceFrom > day ? shop.sourceFrom : day, from);
-  const canCompare = available.length > 0;
+  const shops = value?.shops ?? [];
+  const coverage = shops.map(shop => ({ shop, range: abcOrderCoverage(shop, filters.to) }));
+  const commonFrom = coverage.reduce((day, item) => item.range && item.range.from > day ? item.range.from : day, from);
+  const commonTo = coverage.reduce((day, item) => item.range && item.range.to < day ? item.range.to : day, filters.to);
+  const canCompare = coverage.length > 0 && coverage.every(item => item.range) && commonFrom <= commonTo;
   const orders = resultRows(value).filter(row => row.category === "order");
-  const activeStores = new Set(available.map(shop => shop.id));
-  const rows = canCompare ? orders.filter(row => activeStores.has(row.shop.id)) : orders;
-  const ranked = rankAbcOrders(rows, canCompare ? commonFrom : from, filters.to, canCompare);
-  const days = calendarDays(canCompare ? commonFrom : from, filters.to);
+  const ranked = rankAbcOrders(orders, canCompare ? commonFrom : from, canCompare ? commonTo : filters.to, canCompare);
+  const days = calendarDays(canCompare ? commonFrom : from, canCompare ? commonTo : filters.to);
   const showAbc = mode !== "XYZ" && canCompare;
   const showMean = mode !== "ABC" && ranked.some(item => item.mean !== null);
   const showXyz = showMean && ranked.some(item => item.variation !== null);
@@ -579,8 +601,9 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
   const positions = new Map<string, Array<{ shop: Shop; ranking: (typeof ranked)[number] }>>();
   for (const [id, shopRows] of groups) {
     const shop = shopRows[0].shop;
-    const covered = activeStores.has(id);
-    for (const ranking of rankAbcOrders(shopRows, covered ? commonFrom : from, filters.to, covered)) {
+    const range = abcOrderCoverage(shop, filters.to);
+    for (const ranking of rankAbcOrders(shopRows, canCompare ? commonFrom : range?.from ?? from,
+      canCompare ? commonTo : range?.to ?? filters.to, Boolean(range))) {
       const list = positions.get(ranking.key) ?? [];
       list.push({ shop, ranking });
       positions.set(ranking.key, list);
@@ -665,9 +688,14 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
         <label><input type="checkbox" checked={hide} onChange={event => setHide(event.target.checked)} /> Больше не спрашивать</label>
       </div>}
       <Coverage data={value} error={error} from={from} />
-      {canCompare && <p className="card-sub">Учтено {days.length} дн. · {commonFrom} — {filters.to}</p>}
-      {canCompare && available.length !== value?.shops.length && <p className="card-sub" role="status">Общий рейтинг включает {available.map(shopLabel).join(", ")}. По остальным магазинам данные уточняются.</p>}
-      {!canCompare && ranked.length > 0 && <p className="card-sub" role="status">Показан рейтинг по загруженным заказам. Классы появятся после подтверждения периода.</p>}
+      {canCompare && <p className="card-sub">Учтено {days.length} дн. · {commonFrom} — {commonTo} · {shops.map(shopLabel).join(", ")}</p>}
+      {canCompare && commonTo < filters.to && <p className="card-sub">Последние дни вне общего подтверждённого периода.</p>}
+      {coverage.length > 0 && <details className="section-data-action">
+        <summary>Какие даты подтверждены по магазинам</summary>
+        <ul>{coverage.map(({shop, range}) => <li key={shop.id}>{shopLabel(shop)} · {range
+          ? `${range.from} — ${range.to}` : "Период ещё не подтверждён"}</li>)}</ul>
+      </details>}
+      {!canCompare && ranked.length > 0 && <p className="card-sub" role="status">Показан рейтинг по загруженным заказам. Для общих классов нужен подтверждённый период всех выбранных магазинов.</p>}
       {canCompare && mode !== "ABC" && days.length < 14 && <p className="card-sub">Для XYZ нужны две полные недели.</p>}
       {value && !ranked.length && <p className="card-sub">{canCompare ? "Заказов без отмен за учтённый период нет." : "Данные для рейтинга пока недоступны."}</p>}
       {canCompare && ranked.length > 0 && (showAbc || showXyz) && <section aria-label="Распределение товаров по группам ABC и XYZ">
@@ -692,8 +720,18 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
       {full && !withoutOrders && ranked.length > 0 && <>
         <p className="card-sub">ABC показывает вклад товара в заказанное количество. XYZ оценивает стабильность заказов по полным неделям.</p>
         <label>Найти товар <input className="select" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название или артикул" /></label>
-        {filtered.length ? <SortableTable label="Таблица ABC/XYZ" rows={filtered} columns={columns} rowKey={item => item.key} sticky="product"
-          initialSort={{ key: "position", ascending: true }} expanded={item => expanded.has(item.key) && breakdown(item.key)} />
+        {filtered.length ? <><button className="btn btn-outline abc-mobile-toggle" type="button"
+          onClick={() => setFullOnMobile(value => !value)}>{fullOnMobile ? "Показать компактный список" : "Показать полную таблицу"}</button>
+          <div className={"abc-full-table" + (fullOnMobile ? " abc-full-table--mobile" : "")}><SortableTable label="Таблица ABC/XYZ" rows={filtered} columns={columns} rowKey={item => item.key} sticky="product"
+          initialSort={{ key: "position", ascending: true }} expanded={item => expanded.has(item.key) && breakdown(item.key)} /></div>
+          <ul className={"abc-mobile-list" + (fullOnMobile ? " abc-mobile-list--closed" : "")}>{filtered.map(item => <li key={item.key}>
+            <details><summary><span>{item.name}</span><strong>{quantity(item.units)} шт.
+              {item.abc || item.xyz ? ` · ${item.abc ?? ""}${item.xyz ?? ""}` : ""}</strong></summary>
+              <dl>{columns.filter(column => !["product", "units", "abc", "xyz"].includes(column.key))
+                .map(column => <div key={column.key}><dt>{column.title}</dt><dd>{column.render ? column.render(item) : column.value(item) ?? "—"}</dd></div>)}</dl>
+              {breakdown(item.key)}
+            </details>
+          </li>)}</ul></>
           : <p>Товары по этому запросу не найдены.</p>}
       </>}
       {!full && ranked.length > 0 && <>
@@ -842,7 +880,8 @@ function SeasonMonth({ filters, month, interest, keyword, card, onTotal }: {
   return <tr><th scope="row">{month}</th><td>{quantity(interest)}</td>
     <td>{total !== null ? quantity(total)
       : error ? "Не удалось получить заказы" : value ? "Период подтверждён частично" : "Загружаем…"}</td>
-    <td><Link href={"/sales/report/orders?" + orderLink}>Заказы за {month} →</Link></td></tr>;
+    <td><Link href={"/sales/report/orders?" + orderLink}>Заказы за {month} →</Link>
+      <MonthOrderEvents scope={{ ...filters, from, to }} /></td></tr>;
 }
 
 function SeasonExperiment({ filters }: { filters: Filters }) {
@@ -1025,6 +1064,14 @@ function SalesChangeReport({ filters }: { filters: Filters }) {
     {open && (!valid ? <p>Выберите период хотя бы с одним завершённым днём по Москве.</p> : <>
       <p className="card-sub">{closed.from} — {closed.to} и {prior.from} — {prior.to} · {calendarDays(closed.from, closed.to).length} дн. · заказано без отмен</p>
       {(currentError || previousError) && <p role="status">{currentError ?? previousError}</p>}
+      {!comparison && ([[closed, current, "Текущий"], [prior, previous, "Предыдущий"]] as const).map(([range, result, label]) =>
+        <div className="section-data-action" key={label}>
+          <p>{label} период · {range.from} — {range.to}</p>
+          {result?.shops.map(shop => <p className="card-sub" key={shop.id}>{shopLabel(shop)} · {hasOrderCoverage({ ...result, shops: [shop] }, range.from)
+            ? "Заказы подтверждены" : "Есть пропуски"}{' '}
+            <Link href={"/settings/integrations?" + new URLSearchParams({ storeId: String(shop.id), kind: "orders", from: range.from, to: range.to })}>Проверить источник →</Link>
+          </p>)}
+        </div>)}
       {comparison ? <>
         <p><strong>{signed(comparison.total.units, quantity)} шт.</strong>
           {finance && <> · {comparison.total.unknownAmounts ? "Сумма подтверждена частично" : signed(comparison.total.cents / 100, money)}</>}
@@ -1057,6 +1104,15 @@ function SalesChangeReport({ filters }: { filters: Filters }) {
 }
 
 export default function SalesDetails({ period = "current", detail, ...filters }: Filters & { period?: string; detail?: SalesReport }) {
+  const [deliveryStores, setDeliveryStores] = useState<MarketplaceStore[]>();
+  useEffect(() => {
+    if (detail !== "delivery") return;
+    let active = true;
+    void getMarketplaceStores().then(result => { if (active) setDeliveryStores(result.stores); })
+      .catch(() => { if (active) setDeliveryStores([]); });
+    return () => { active = false; };
+  }, [detail]);
+  const deliveryPlatform = filters.store ? deliveryStores?.find(shop => String(shop.id) === filters.store)?.marketplace : filters.platform;
   const { value, error } = useOrders(filters);
   const { value: previous } = useOrders(previousOrderRange(filters), Boolean(value));
   const chartPeriod = orderChartPeriod(filters, value, previous);
@@ -1123,8 +1179,14 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
       {!detail && <Link className="btn btn-card-action" href={reportLink("geography")}>Открыть географию продаж →</Link>}
     </section>}
     {(!detail || detail === "delivery") && <section className="card" id="sales-delivery">{!detail && <h2>{salesReports.delivery}</h2>}
-      {!detail ? <p className="card-sub">Доставка покупателям и самовывоз по данным магазинов</p> : filters.platform === "ozon" ? <p className="card-sub">Забор отправлений курьером Ozon доступен в разделе «Склады и фулфилмент».</p>
-        : <SellerDeliveryReports store={filters.store} />}
+      {!detail ? <p className="card-sub">Доставка покупателям и самовывоз по данным магазинов</p> : <>
+        {filters.store && !deliveryStores && <p role="status">Определяем площадку магазина…</p>}
+        {filters.store && deliveryStores && !deliveryPlatform && <p>Выбранный магазин недоступен.</p>}
+        {deliveryPlatform && deliveryPlatform !== "wildberries" && <Link className="btn btn-card-action" href={'/inventory?' + new URLSearchParams({
+          section: 'warehouses', store: filters.store, report: 'ozon-pickup-history',
+        })}>Открыть забор и историю выездов курьера Ozon →</Link>}
+        {deliveryPlatform && deliveryPlatform !== "ozon" && <SellerDeliveryReports store={filters.store} />}
+      </>}
       {!detail && <Link className="btn btn-card-action" href={reportLink("delivery")}>Открыть отчёт о доставке →</Link>}
     </section>}
     {!detail && <SeasonExperiment key={filters.platform + ":" + filters.store} filters={filters} />}

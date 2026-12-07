@@ -173,6 +173,9 @@ export interface StoreCatalogCard {
   sellerPrice: string | null;
   buyerPrice?: number | null;
   buyerPriceAt?: string | null;
+  buyerPriceStale?: boolean;
+  wbSizePrices?: { id: string; label: string; price: number | null; discounted: number | null; club: number | null }[];
+  wbPriceAt?: string | null;
   promotionPrice?: string | null;
   promotion?: { id: string; name: string } | null;
   marketplaceMinimum?: string;
@@ -189,11 +192,12 @@ export interface StoreCatalog {
   buyerStatus?: { storeId: number; detail: string }[];
 }
 
-export function getStoreCatalog(signal?: AbortSignal, withBuyerPrices = false, withStock = false, baseOnly = false): Promise<StoreCatalog> {
+export function getStoreCatalog(signal?: AbortSignal, withBuyerPrices = false, withStock = false, baseOnly = false, marketplace?: "wildberries"): Promise<StoreCatalog> {
   const filters = new URLSearchParams({
     ...(withBuyerPrices ? { prices: "1" } : {}),
     ...(withStock ? { stock: "1" } : {}),
     ...(baseOnly ? { base: "1" } : {}),
+    ...(marketplace ? { marketplace } : {}),
   });
   return request("/api/cogs/store-catalog" + (filters.size ? "?" + filters : ""), { signal }, false);
 }
@@ -224,8 +228,8 @@ export function setStoreMinimum(storeId: number, sellerSku: string, minimum: str
 }
 
 export type PriceChangeReceipt = {
-  status: "sending" | "pending" | "applied" | "rejected" | "unknown"; taskId?: string;
-  requestedPrice: string; message?: string;
+  status: "sending" | "pending" | "applied" | "rejected" | "quarantined" | "unknown"; taskId?: string;
+  requestedPrice: string; message?: string; nextCheckAt?: string;
 };
 export type StorePriceQuote = {
   marketplace: "ozon" | "wildberries"; current?: number;

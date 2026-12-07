@@ -7,9 +7,10 @@ import { downloadAttachment } from '@/lib/download-attachment';
 import { workspaceRequest } from '@/lib/collaboration-api';
 import { useSavedReport } from '@/lib/use-saved-report';
 import ReportRefreshError from '@/components/ReportRefreshError';
-import { createSellerExpense } from '@/lib/marketplace-api';
+import { createSellerExpense, type SellerExpense } from '@/lib/marketplace-api';
 import { calendarDays, change, money } from '@/lib/dashboard-model';
-import { alignedFinanceResult, bankStatement, companyExpensePeriod, financeMetric, financeWeeks, shopExpenseComparison, sumAmounts, type AmountKey, type FinanceDay, type FinanceOverview, type Range } from '@/lib/finance-overview';
+import { formatExactMoney, formatMoscowDateTime } from '@/lib/format';
+import { alignedFinanceResult, bankStatement, companyExpensePeriod, financeMarginComparison, financeMetric, financeWeeks, revenueContribution, shopExpenseComparison, sumAmounts, type AmountKey, type FinanceDay, type FinanceOverview, type Range } from '@/lib/finance-overview';
 import { readLocalCsv } from '@/lib/local-csv';
 import { useReportSpeed } from '@/lib/support-engagement';
 import './finance.css';
@@ -30,7 +31,10 @@ const dateLabel = (value: string) => {
 };
 const windowLabel = (range: Range) => dateLabel(range.from) + ' — ' + dateLabel(range.to);
 const shopName = (shop: { name: string; marketplace: string }) => (shop.marketplace === 'ozon' ? 'Ozon · ' : 'ВБ · ') + shop.name;
-const signedMoney = (amount: number | null) => amount === null ? '—' : (amount > 0 ? '+' : '') + money(amount);
+const signedMoney = (amount: number | null) => amount === null ? '—' : (amount > 0 ? '+' : '') + formatExactMoney(amount);
+const percentage = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 1 });
+const contributionLabel = (amount: number, total: number | null) =>
+  signedMoney(amount) + (total ? ' · ' + percentage.format(amount / total) : '');
 const detailsUrl = (store: string) => store ? '?storeId=' + encodeURIComponent(store) : '';
 
 type LedgerPage = {
@@ -39,18 +43,19 @@ type LedgerPage = {
   rows: NonNullable<FinanceDay['operations']>;
 };
 
-function FinanceOperations({ day, store, range }: { day: FinanceDay; store: number; range: Range }) {
-  const [active, setActive] = useState(false);
+function FinanceOperations({ day, store, range, operation = '' }: { day: FinanceDay; store: number; range: Range; operation?: string }) {
+  const [active, setActive] = useState(Boolean(operation));
   const [page, setPage] = useState(1);
-  const [value, setValue] = useState('');
-  const [search, setSearch] = useState('');
+  const [value, setValue] = useState(operation);
+  const [search, setSearch] = useState(operation);
   const params = new URLSearchParams({storeId:String(store),date:day.date,from:range.from,to:range.to,page:String(page),search});
   if (day.snapshot) params.set('snapshot', day.snapshot.id);
   const report = useSavedReport<LedgerPage>(active ? '/api/marketplace/finance/operations?' + params : '');
   const response = Array.isArray(report?.data?.rows) ? report.data : undefined;
   const preview = day.operations ?? [];
   const total = response?.total ?? day.operationsTotal ?? preview.length;
-  const local = preview.filter(line => [line.id, line.label, line.posting].some(text => text?.toLocaleLowerCase('ru-RU').includes(search.toLocaleLowerCase('ru-RU'))));
+  const local = preview.filter(line => [line.id, line.label, line.posting, line.code, line.category, ...line.details?.flatMap(item => [item.label, item.code]) ?? []]
+    .some(text => text?.toLocaleLowerCase('ru-RU').includes(search.toLocaleLowerCase('ru-RU'))));
   const rows = response?.rows ?? local.slice((page - 1) * 50, page * 50);
   const available = response?.available ?? preview.length;
   const matches = response?.matches ?? local.length;
@@ -59,7 +64,7 @@ function FinanceOperations({ day, store, range }: { day: FinanceDay; store: numb
   const difference = response ? response.difference
     : allAmountsKnown && day.revenue != null && day.expenses != null
       ? sumAmounts([day.revenue, -day.expenses, ...preview.map(line => -line.amount!)]) : null;
-  return <details className="section-data-action" onToggle={event => setActive(event.currentTarget.open)}>
+  return <details className="section-data-action" open={active} onToggle={event => setActive(event.currentTarget.open)}>
     <summary>{!day.operations && !response ? 'Строки операций площадки · ожидают загрузки' : `Строки операций площадки · ${available} из ${total}`}</summary>
     {active && <>
       <p className="card-sub">Дата начисления {dateLabel(day.date)}. Дата выплаты указана в строке, если её передала площадка.</p>
@@ -76,16 +81,24 @@ function FinanceOperations({ day, store, range }: { day: FinanceDay; store: numb
       {!rows.length && <p role="status">{search ? 'Поиск не нашёл операций среди сохранённых строк.' : 'Сохранённых строк на этой странице пока нет.'}</p>}
       <dl className="finance-article-list">{rows.map((line, index) => <div key={String(line.id) + ':' + index}>
         <dt>{line.label}{line.id && ' · № ' + line.id}{line.posting && ' · отправление ' + line.posting}
-          {line.payoutDate && <small> · Выплата {dateLabel(line.payoutDate)}</small>}</dt>
-        <dd>{money(line.amount)}</dd>
+          {line.payoutDate && <small> · Выплата {dateLabel(line.payoutDate)}</small>}
+          {(line.category || line.code || line.details?.length) && <details className="finance-ledger-detail">
+            <summary>Состав и код операции</summary>
+            {(line.category || line.code) && <p className="card-sub">{[line.category, line.code && 'код ' + line.code].filter(Boolean).join(' · ')}</p>}
+            {line.details?.map((item, itemIndex) => <div key={itemIndex}>
+              {item.label}{item.code && ' · код ' + item.code} · {formatExactMoney(item.amount)}
+            </div>)}
+          </details>}</dt>
+        <dd>{formatExactMoney(line.amount)}</dd>
       </div>)}</dl>
       <div className="section-data-action" aria-label="Страницы операций">
-        <p role="status">{rows.length ? `Показаны ${(page - 1) * pageSize + 1}–${(page - 1) * pageSize + rows.length} из ${matches}` : `Найдено ${matches}`}</p>
+        <p role="status">{rows.length ? `Показаны ${(page - 1) * pageSize + 1}–${(page - 1) * pageSize + rows.length} из ${matches}`
+          : allAmountsKnown && (response || day.operations) ? `Найдено ${matches}` : 'Строки за этот день ещё загружаются'}</p>
         {page > 1 && <button className="btn btn-outline btn-sm" type="button" onClick={() => setPage(page - 1)}>Предыдущая страница</button>}{' '}
         {(page * pageSize < matches || (!response && !search && page * pageSize < total && page * pageSize === available)) &&
           <button className="btn btn-outline btn-sm" type="button" onClick={() => setPage(page + 1)}>Следующая страница</button>}
       </div>
-      {difference !== null && difference !== 0 && <p role="status">Разница, требующая сверки · {money(difference)}</p>}
+      {difference !== null && difference !== 0 && <p role="status">Разница, требующая сверки · {signedMoney(difference)}</p>}
       {(!allAmountsKnown || rows.some(line => !line.id)) && <p className="card-sub">У части строк отсутствует ключ или подтверждённая сумма. Связь с выплатой по таким строкам пока не установлена.</p>}
     </>}
   </details>;
@@ -96,13 +109,22 @@ const overviewLoading = (data: FinanceOverview) => data.shops.some(shop => [shop
 
 type Balance = {
   marketplace?: string; detail?: string; waiting?: boolean; current?: number | null; withdrawable?: number | null;
+  sync?: { updatedAt?: string | null; stale?: boolean };
   statements?: Array<Range & { opening: number | null; closing: number | null; due: number | null; paid: number | null; payouts?: number[] }>;
 };
 const balanceLoading = (data: Balance) => Boolean(data.waiting);
 
-function BalancePanel({ shops, store, accrualsHref }: {
+function paymentFitsPeriod(item: { date: string; amount: number }, period: NonNullable<Balance['statements']>[number]) {
+  if (item.date < period.from) return false;
+  if (item.date <= period.to) return true;
+  const latest = new Date(Date.parse(period.to) + 14 * 86_400_000).toISOString().slice(0, 10);
+  return item.date <= latest && (item.amount === period.paid || Boolean(period.payouts?.includes(item.amount)));
+}
+
+function BalancePanel({ shops, store, range, accrualsHref }: {
   shops: Pick<FinanceOverview['shops'][number], 'id' | 'name' | 'marketplace'>[];
   store: string;
+  range: Range | null;
   accrualsHref: (selected: string) => string;
 }) {
   const [choice, setChoice] = useState(store || (shops.length === 1 ? String(shops[0].id) : ''));
@@ -172,12 +194,20 @@ function BalancePanel({ shops, store, accrualsHref }: {
     {choice && !result && <p role="status">Загружаем баланс…</p>}
     <ReportRefreshError report={result} />
     {result?.data?.detail && <p role="status">{result.data.detail}</p>}
-    {result?.data?.marketplace === 'wildberries' && <dl className="finance-kpis">
-      <div><dt>Текущий баланс</dt><dd>{money(result.data.current ?? null)}</dd></div>
-      <div><dt>Доступно к выводу</dt><dd>{money(result.data.withdrawable ?? null)}</dd></div>
-    </dl>}
+    {result?.data?.marketplace === 'wildberries' && <>
+      <dl className="finance-kpis">
+        <div><dt>Текущий баланс</dt><dd>{formatExactMoney(result.data.current ?? null)}</dd></div>
+        <div><dt>Доступно к выводу</dt><dd>{formatExactMoney(result.data.withdrawable ?? null)}</dd></div>
+      </dl>
+      {result.data.sync?.updatedAt && <p className="card-sub">Снимок баланса от {formatMoscowDateTime(result.data.sync.updatedAt)}
+        {result.data.sync.stale && ' · ожидает обновления'}</p>}
+      <Link className="btn btn-card-action" href={accrualsHref(choice)}>Открыть начисления по финансовым отчётам ВБ →</Link>
+    </>}
     {result?.data?.statements?.length === 0 && <p className="card-sub">Ozon пока не вернул закрытые периоды выплат.</p>}
     {Boolean(result?.data?.statements?.length) && <>
+      <p className="card-sub">{range && 'Даты финансового отчёта ' + windowLabel(range) + '. '}
+        Ниже показаны закрытые периоды выплат Ozon.
+        {result?.data?.sync?.updatedAt && ' Обновлено ' + formatMoscowDateTime(result.data.sync.updatedAt) + '.'}</p>
       <label className="form-field">
         <span>Выписка по этому магазину</span>
         <input type="file" accept=".csv,text/csv" onChange={event => { void read(event.target.files?.[0]); event.target.value = ''; }} />
@@ -198,44 +228,46 @@ function BalancePanel({ shops, store, accrualsHref }: {
         <button className="btn btn-outline" type="button" onClick={previewStatement}
           disabled={dateColumn < 0 || amountColumn < 0 || dateColumn === amountColumn}>Посмотреть поступления</button>
         {entries && <p role="status">Поступлений к сверке · {entries.length}
-          {entries[0] && ' · первая строка ' + dateLabel(entries[0].date) + ' · ' + money(entries[0].amount)}</p>}
+          {entries[0] && ' · первая строка ' + dateLabel(entries[0].date) + ' · ' + formatExactMoney(entries[0].amount)}</p>}
       </fieldset>}
       {reading && <p role="status">Читаем выписку в браузере…</p>}
       {error && <p role="alert">{error}</p>}
       <div className="finance-rows">
         {result?.data?.statements?.map(row => {
           const period = row.from + ':' + row.to;
-          const latest = new Date(Date.parse(row.to) + 14 * 86_400_000).toISOString().slice(0, 10);
           const options = entries?.map((item, index) => ({
             ...item, index,
             candidate: item.amount === row.paid || Boolean(row.payouts?.includes(item.amount)),
+            matchingPeriods: result?.data?.statements?.filter(statement => paymentFitsPeriod(item, statement)).length ?? 0,
           })).filter(item => confirmed[item.index] === period ||
-            (!confirmed[item.index] && item.date >= row.from && (item.date <= row.to || item.date <= latest && item.candidate)))
+            (!confirmed[item.index] && paymentFitsPeriod(item, row)))
             .sort((a, b) => Number(b.candidate) - Number(a.candidate) || a.date.localeCompare(b.date));
           const deposits = options?.filter(item => confirmed[item.index] === period);
           const bank = deposits && deposits.length ? sumAmounts(deposits.map(item => item.amount)) : null;
           const delta = bank !== null && row.paid !== null ? sumAmounts([bank, -row.paid]) : null;
           const status = row.paid === null ? 'Нет суммы выплаты' : delta === null ? 'Нужно сопоставить' : delta === 0 ? 'Совпало' : 'Расходится';
           return <details className="section-data-action" key={period}>
-            <summary><strong>{windowLabel(row)}</strong> · {status}</summary>
+            <summary><strong>{windowLabel(row)}</strong> · {status}
+              {range && (row.to < range.from || row.from > range.to) && ' · вне дат отчёта'}</summary>
             <dl className="finance-kpis">
-              <div><dt>Баланс на начало</dt><dd>{money(row.opening)}</dd></div>
-              <div><dt>Баланс на конец</dt><dd>{money(row.closing)}</dd></div>
-              <div><dt>К выплате по отчёту</dt><dd>{money(row.due)}</dd></div>
-              <div><dt>Выплачено Ozon</dt><dd>{money(row.paid)}</dd></div>
-              <div><dt>По выписке</dt><dd>{money(bank)}</dd></div>
+              <div><dt>Баланс на начало</dt><dd>{formatExactMoney(row.opening)}</dd></div>
+              <div><dt>Баланс на конец</dt><dd>{formatExactMoney(row.closing)}</dd></div>
+              <div><dt>К выплате по отчёту</dt><dd>{formatExactMoney(row.due)}</dd></div>
+              <div><dt>Выплачено Ozon</dt><dd>{formatExactMoney(row.paid)}</dd></div>
+              <div><dt>По выписке</dt><dd>{formatExactMoney(bank)}</dd></div>
               <div><dt>Разница</dt><dd>{signedMoney(delta)}</dd></div>
             </dl>
             {Boolean(row.payouts?.length) && <p className="card-sub">
-              Выплаты по отчёту · {row.payouts!.map(amount => money(amount)).join(' + ')}
+              Выплаты по отчёту · {row.payouts!.map(formatExactMoney).join(' + ')}
             </p>}
-            {delta !== null && delta !== 0 && <p className="card-sub" role="note">Расхождение {money(Math.abs(delta))} за {windowLabel(row)}. Проверьте отмеченные операции.</p>}
+            {delta !== null && delta !== 0 && <p className="card-sub" role="note">Расхождение {formatExactMoney(Math.abs(delta))} за {windowLabel(row)}. Проверьте отмеченные операции.</p>}
             {options?.length === 0 && <p className="card-sub">В выписке нет подходящих поступлений для этого периода.</p>}
             {Boolean(options?.length) && <fieldset>
               <legend>Поступления из выписки</legend>
               {options?.map(item => <label className="form-field" key={item.index}>
-                <span>Выписка · {dateLabel(item.date)} · {money(item.amount)}{item.candidate ? ' · совпадает сумма выплаты Ozon' : ' · дата внутри периода Ozon'}
-                  {item.date > row.to && ' · поступило после периода'}</span>
+                <span>Выписка · {dateLabel(item.date)} · {formatExactMoney(item.amount)}{item.candidate ? ' · совпадает сумма выплаты Ozon' : ' · дата внутри периода Ozon'}
+                  {item.date > row.to && ' · поступило после периода'}
+                  {item.matchingPeriods > 1 && ' · подходит к нескольким периодам. Отметьте только один.'}</span>
                 <input type="checkbox" checked={confirmed[item.index] === period} onChange={event => {
                   const checked = event.target.checked;
                   setConfirmed(current => ({ ...current, [item.index]: checked ? period : '' }));
@@ -250,9 +282,11 @@ function BalancePanel({ shops, store, accrualsHref }: {
   </>;
 }
 
-function ExpenseForm({ to, onSave }: { to: string; onSave: () => void }) {
+function ExpenseForm({ range, onSave }: { range: Range; onSave: () => void }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState<SellerExpense | null>(null);
+  const request = useRef<{ signature: string; key: string } | null>(null);
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -260,10 +294,15 @@ function ExpenseForm({ to, onSave }: { to: string; onSave: () => void }) {
     setBusy(true);
     setError('');
     try {
-      await createSellerExpense({
+      const input = {
         expenseDate: String(data.get('day')), category: String(data.get('category')), amount: String(data.get('amount')),
         description: String(data.get('description')),
-      });
+      };
+      const signature = JSON.stringify(input);
+      if (request.current?.signature !== signature) request.current = { signature, key: crypto.randomUUID() };
+      const expense = await createSellerExpense({ ...input, requestKey: request.current.key });
+      request.current = null;
+      setSaved(expense);
       form.reset();
       onSave();
     } catch (error) {
@@ -273,13 +312,20 @@ function ExpenseForm({ to, onSave }: { to: string; onSave: () => void }) {
   return <details className="section-data-action">
     <summary>Добавить собственный расход</summary>
     <form className="finance-expense-form" onSubmit={event => void save(event)}>
-      <label className="form-field">Дата<input type="date" required name="day" defaultValue={to} /></label>
+      <label className="form-field">Дата расхода<input type="date" required name="day" defaultValue={range.to} aria-describedby="own-expense-date-note" /></label>
+      <p className="card-sub" id="own-expense-date-note">Укажите день, к которому относится расход. Итог отчёта меняется за этот день.</p>
       <label className="form-field">Статья<input name="category" required maxLength={80} /></label>
       <label className="form-field">Сумма, ₽<input name="amount" required inputMode="decimal" /></label>
       <label className="form-field">Описание<input name="description" maxLength={300} /></label>
       {error && <p role="alert">{error}</p>}
       <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить расход'}</button>
     </form>
+    {saved && <div role="status" className="section-data-action">
+      <p>Расход сохранён · {dateLabel(saved.expenseDate)} · {saved.category} · {formatExactMoney(Number(saved.amount))}.</p>
+      {(saved.expenseDate < range.from || saved.expenseDate > range.to) && <p>Запись за пределами дат {windowLabel(range)}. Она появится в отчёте за {dateLabel(saved.expenseDate)}.</p>}
+      <Link className="btn btn-card-action" href={'/finance?' + new URLSearchParams({ section: 'cost', platform: 'all',
+        store: '', ...range, expense: saved.id }) + '#company-expense'}>Открыть запись →</Link>
+    </div>}
   </details>;
 }
 
@@ -438,11 +484,22 @@ export default function Finance() {
   const from = query.get('from');
   const to = query.get('to');
   const section = sections.find(([id]) => id === 'finance-' + query.get('section'))?.[0];
+  const operationDate = query.get('date');
+  const operationId = query.get('operation') ?? '';
+  const expenseId = query.get('expense');
+  const expenseDay = query.get('expenseDay') ?? '';
+  const openedExpense = useSavedReport<SellerExpense>(section === 'finance-cost' && expenseId
+    ? '/api/marketplace/finance/expenses/' + encodeURIComponent(expenseId) : '');
+  const dailyExpenses = useSavedReport<{ expenses: SellerExpense[]; total: number }>(section === 'finance-cost' && /^\d{4}-\d{2}-\d{2}$/.test(expenseDay)
+    ? '/api/marketplace/finance/expenses?' + new URLSearchParams({ from: expenseDay, to: expenseDay }) : '');
   const details = (id: string, selected = store) => {
     const filters = new URLSearchParams(query);
     filters.set('platform', platform);
     filters.set('store', selected);
     filters.set('section', id.slice(8));
+    filters.delete('date');
+    filters.delete('operation');
+    filters.delete('expenseDay');
     if (data && ['finance-accruals', 'finance-balance'].includes(id)) {
       filters.set('from', data.current.from);
       filters.set('to', data.current.to);
@@ -481,10 +538,13 @@ export default function Finance() {
   const lastCompanyExpenses = companyExpensePeriod(data, "previous");
   const own = companyExpenses?.total ?? null;
   const result = data ? alignedFinanceResult(data, own) : null;
+  const storeResult = data ? alignedFinanceResult(data) : null;
+  const profitChange = data ? financeMarginComparison(data, data.includeOwn) : null;
+  const contribution = data ? revenueContribution(data) : null;
   const profit = result?.margin ?? null;
   const expenseGap = result?.revenue != null && result.expenses != null ? sumAmounts([result.expenses, -result.revenue]) : null;
   const margin = result?.profitability ?? null;
-  const estimated = profit !== null && (!result?.complete || result.cost === null || result.ownIncluded === null);
+  const estimated = profit !== null && (!result?.complete || result.cost === null || data?.includeOwn && result.ownIncluded === null);
   const estimatedCost = result?.cost == null && result?.knownCost != null;
   const weeks = data ? financeWeeks(data) : [];
   const chartRevenue = weeks.some(week => week.revenue !== null) ? sumAmounts(weeks.flatMap(week => week.revenue === null ? [] : [week.revenue])) : null;
@@ -499,6 +559,8 @@ export default function Finance() {
   }));
   function changeFilter(key: 'platform' | 'store', value: string) {
     query.set(key, value);
+    query.delete('date');
+    query.delete('operation');
     if (key === 'platform') query.delete('store');
     navigate('/finance?' + query);
   }
@@ -527,20 +589,53 @@ export default function Finance() {
           {' '}До учёта себестоимости и собственных расходов · {result?.days} дн. с сопоставимыми начислениями.
         </p>}
         <dl className="finance-kpis">
-          <div><dt>{estimated ? "Предварительный результат до налогов" : "Прибыль до налогов"}</dt><dd>{profit === null ? 'Пока не рассчитана' : money(profit)}</dd></div>
+          <div><dt>{estimated ? "Предварительный результат" : data.includeOwn ? "Прибыль до налогов" : "Маржа магазинов"}</dt>
+            <dd>{profit === null ? 'Пока не рассчитана' : money(profit)}</dd>
+            {profitChange?.margin != null && <dd className="card-sub">{signedMoney(profitChange.margin)} к предыдущему периоду</dd>}</div>
           <div><dt>Выручка после возвратов</dt><dd>{money(revenue?.current ?? null)}</dd></div>
-          <div><dt>Маржа</dt><dd>{margin === null ? '—' : new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format(margin) + '%'}</dd></div>
+          <div><dt>Рентабельность</dt><dd>{margin === null ? '—' : new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format(margin) + '%'}</dd>
+            {profitChange?.points != null && <dd className="card-sub">{profitChange.points > 0 && '+'}
+              {new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format(profitChange.points)} п. п.</dd>}</div>
         </dl>
+        <p className="card-sub">Предыдущий период {windowLabel(data.previous)}.
+          {profitChange?.reason && <> {profitChange.reason}{' '}<Link href={details('finance-cost')}>Проверить покрытие данных →</Link></>}
+          {!profitChange?.reason && profitChange?.points === null && ' Для сравнения рентабельности нужна положительная выручка в обоих периодах.'}
+        </p>
+        {result && result.margin !== null && <>
+          <p className="card-sub">Начисления за {result.days} из {result.totalDays} дн. · Себестоимость подтверждена за {result.confirmedCostDays} из {result.totalDays} дн.</p>
+          <p className="card-sub">Маржа магазинов до собственных расходов {formatExactMoney(storeResult?.margin ?? null)}.
+            {result.ownIncluded !== null && <> Собственные расходы компании {formatExactMoney(result.ownIncluded)}.</>}
+          </p>
+        </>}
+        {contribution && contribution.shops.length > 0 && <details className="section-data-action">
+          <summary>Вклад магазинов в изменение выручки · {signedMoney(contribution.total)}</summary>
+          <p className="card-sub">{windowLabel(data.current)} к {windowLabel(data.previous)}. Суммы сверяются по сопоставимым дням до копейки.
+            {!contribution.complete && ' Итог рассчитан по магазинам с доступным сравнением.'}</p>
+          {Boolean(contribution.total) && <p className="card-sub">Процент показывает долю в общем изменении выручки. Отрицательная доля означает, что магазин частично компенсировал общее изменение.</p>}
+          <dl className="finance-article-list">{(['ozon', 'wildberries'] as const).flatMap(marketplace => {
+            const rows = contribution.shops.filter(row => row.shop.marketplace === marketplace);
+            if (!rows.length) return [];
+            const amounts = rows.flatMap(row => row.amount === null ? [] : [row.amount]);
+            return [<div key={marketplace}><dt>{marketplace === 'ozon' ? 'Ozon' : 'ВБ'}</dt>
+              <dd>{amounts.length ? contributionLabel(sumAmounts(amounts), contribution.total) : 'Сравнение недоступно'}</dd></div>,
+              ...rows.map(({ shop, amount, days, sales, returns }) => <div key={shop.id}>
+                <dt><Link href={details('finance-accruals', String(shop.id))}>{shopName(shop)} · Продажи и возвраты →</Link></dt>
+                <dd>{amount === null ? 'Сравнение недоступно' : <>{contributionLabel(amount, contribution.total)} · {days} дн.
+                  <small> · Продажи {signedMoney(sales)} · Возвраты {signedMoney(returns)}</small></>}</dd>
+              </div>)];
+          })}</dl>
+        </details>}
         {days.length > 0 && <p className="card-sub">Даты с выручкой · {dateLabel(days[0])} — {dateLabel(days.at(-1)!)} · {days.length} из {calendarDays(data.current.from, data.current.to).length} дн.</p>}
         {revenue?.current !== null && !revenue?.completeCurrent && <p className="card-sub">Выручка показана по имеющимся начислениям.</p>}
         {profit !== null && result?.cost === null && <p className="finance-cost-warning">
-          <Link href="/products/minimum?tab=upload">
+          <Link href={details('finance-cost')}>
             {result.knownCost === null ? "Без учёта себестоимости товаров" : result.missingCosts
               ? "Оценка · себестоимость загружена не для всех товаров" : "Оценка по доступной себестоимости"}
           </Link>
         </p>}
         {profit !== null && !result?.complete && <p className="card-sub">Результат рассчитан по датам и магазинам, где есть и выручка, и расходы площадок.</p>}
-        {profit !== null && result?.ownIncluded === null && <p className="card-sub">Собственные расходы компании в этот результат не входят.</p>}
+        {profit !== null && result?.ownIncluded === null && <p className="card-sub">{data.includeOwn
+          ? 'Собственные расходы компании будут учтены после загрузки начислений.' : 'Собственные расходы учитываются в отчёте по всей компании.'}</p>}
         {profit === null && <p className="card-sub">Для расчёта прибыли нужны подтверждённые начисления, себестоимость на дату продажи и собственные расходы по выбранному охвату.</p>}
         {!!readiness?.length && <section className="finance-rows">
           <h3>Готовность расчёта по магазинам</h3>
@@ -645,14 +740,16 @@ export default function Finance() {
             Сверить выплаты магазина →
           </Link>
           <p className="card-sub">Начисления относятся к датам операций. Выплата и поступление в банк учитываются отдельно. Связь с выплатой проверяется по данным площадки.</p>
-          {shop.current.days.filter(day => day.revenue != null || day.expenses != null || day.articles.length || day.unclassified?.length).slice().reverse().map(day => <details key={day.date}>
-            <summary>{dateLabel(day.date)} · Начислено {money(day.revenue == null || day.expenses == null ? null : sumAmounts([day.revenue, -day.expenses]))}</summary>
+          {shop.current.days.filter(day => day.revenue != null || day.expenses != null || day.articles.length || day.unclassified?.length || day.operations?.length).slice().reverse().map(day => <details
+            key={day.date + ':' + operationId} open={operationDate === day.date || undefined}>
+            <summary>{dateLabel(day.date)} · Начислено {formatExactMoney(day.revenue == null || day.expenses == null ? null : sumAmounts([day.revenue, -day.expenses]))}</summary>
             <p className="card-sub">Продажи {money(day.sales)} · Возвраты {money(day.returns ? -day.returns : day.returns)} · Выручка после возвратов {money(day.revenue)} · Расходы площадки {money(day.expenses)}</p>
             {day.expenses !== null && day.expenses < 0 && <p className="card-sub">Отрицательные расходы увеличивают начисление за счёт корректировок.</p>}
             <p className="card-sub">Себестоимость {money(day.cost ?? day.estimatedCost ?? null)}{day.cost == null && day.estimatedCost != null && " · оценка"}. <Link href={details('finance-cost')}>Собственные расходы · вся компания</Link></p>
-            <FinanceOperations key={shop.id + ':' + data.current.from + ':' + day.date} day={day} store={shop.id} range={data.current} />
+            <FinanceOperations key={shop.id + ':' + data.current.from + ':' + day.date + ':' + operationId} day={day}
+              store={shop.id} range={data.current} operation={operationDate === day.date ? operationId : undefined} />
             {day.expenses !== null && (day.articles.length > 0 || day.unclassified?.length) && <p className="card-sub">
-              Статьи ниже входят в расходы площадки. Сумма расшифровки {money(sumAmounts([...day.articles, ...day.unclassified ?? []].map(row => row.amount)))}.
+              Статьи ниже входят в расходы площадки. Сумма расшифровки {formatExactMoney(sumAmounts([...day.articles, ...day.unclassified ?? []].map(row => row.amount)))}.
               {Math.abs(day.expenses - sumAmounts([...day.articles, ...day.unclassified ?? []].map(row => row.amount))) > 0.009 &&
                 ' Часть расходов пока не разнесена по статьям.'}
             </p>}
@@ -680,12 +777,14 @@ export default function Finance() {
       {storesState.error && <p role="alert">{storesState.error}</p>}
       {storesState.loaded && !storesState.error && !balanceShops.length && <p>Для этого отбора нет доступных магазинов.</p>}
       {balanceShops.length > 0 && <BalancePanel key={balanceShops.map(shop => shop.id).join(',') + ':' + store} shops={balanceShops} store={store}
+        range={data?.current ?? (from && to ? { from, to } : null)}
         accrualsHref={selected => details('finance-accruals', selected)} />}
     </section>}
     {section === 'finance-cost' && <section className="card" id="finance-cost">
       <h2>Себестоимость и собственные расходы</h2>
       {data && <>
         <p>{estimatedCost ? 'Доступная себестоимость · оценка' : 'Себестоимость'} за {windowLabel(data.current)} · <strong>{money(result?.knownCost ?? null)}</strong></p>
+        {result && <p className="card-sub">Себестоимость подтверждена за {result.confirmedCostDays} из {result.totalDays} дн.</p>}
         {data.shops.filter(shop => shop.marketplace === 'ozon' && shop.current.days.some(day => day.cost === null)).map(shop =>
           <p className="card-sub" key={shop.id}>{shopName(shop)} · Для расчёта себестоимости нужны количества из отчёта о реализации.</p>)}
         {data.shops.flatMap(shop => shop.current.days.flatMap(day => day.missingCost.map((item, index) =>
@@ -697,7 +796,25 @@ export default function Finance() {
           {companyExpenses.rows.length ? companyExpenses.rows.map((expense, index) =>
             <p key={index}>{dateLabel(expense.date)} · {expense.category} · {money(Number(expense.amount))}
               {expense.description && ` · ${expense.description}`}</p>) : <p className="card-sub">За этот период нет записей о собственных расходах.</p>}
-          <ExpenseForm to={data.current.to} onSave={() => setRefresh(value => value + 1)} />
+          {expenseId && <div id="company-expense" className="section-data-action" role="status">
+            {openedExpense?.data ? <p>Запись расхода · {dateLabel(openedExpense.data.expenseDate)} · {openedExpense.data.category} · {formatExactMoney(Number(openedExpense.data.amount))}
+              {openedExpense.data.description && ' · ' + openedExpense.data.description}</p>
+              : <p>{openedExpense?.error || 'Загружаем запись расхода…'}</p>}
+            {openedExpense?.data && (openedExpense.data.expenseDate < data.current.from || openedExpense.data.expenseDate > data.current.to) &&
+              <Link className="btn btn-card-action" href={'/finance?' + new URLSearchParams({ section: 'cost', platform: 'all', store: '',
+                expenseDay: openedExpense.data.expenseDate }) + '#company-expense-day'}>Открыть расходы за этот день →</Link>}
+          </div>}
+          {expenseDay && <section id="company-expense-day" className="section-data-action">
+            <h4>Собственные расходы за {dateLabel(expenseDay)}</h4>
+            <p className="card-sub">Начисления площадок в сводке доступны за завершённые дни.</p>
+            <ReportRefreshError report={dailyExpenses} />
+            {!dailyExpenses && <p role="status">Загружаем расходы этого дня…</p>}
+            {dailyExpenses?.data && <>
+              <p>Всего · {formatExactMoney(dailyExpenses.data.total)}</p>
+              {dailyExpenses.data.expenses.map(expense => <p key={expense.id}>{expense.category} · {formatExactMoney(Number(expense.amount))}</p>)}
+            </>}
+          </section>}
+          <ExpenseForm range={data.current} onSave={() => setRefresh(value => value + 1)} />
         </div> : <p className="card-sub">Собственные расходы ведутся по компании целиком. В отдельных магазинах эта сумма не распределена.</p>}
       </>}
     </section>}

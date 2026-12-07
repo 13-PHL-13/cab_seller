@@ -72,6 +72,19 @@ export async function latestCampaignStates(connectionId: number, campaignId?: st
   return new Map(rows.map(row => [row.campaign_id, { state: row.state, at: row.seen_at }]));
 }
 
+export async function observedCampaignChanges(storeIds: number[], from: string, to: string) {
+  const { rows } = await pool.query<{ storeId: number; campaignId: string; date: string; value: string }>(`
+    SELECT connection_id AS "storeId",campaign_id AS "campaignId",
+      to_char(occurred_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD') AS date,value
+    FROM marketplace_campaign_activity
+    WHERE connection_id=ANY($1::integer[]) AND kind='campaign-state'
+      AND occurred_at >= ($2::date::timestamp AT TIME ZONE 'Europe/Moscow')
+      AND occurred_at < (($3::date + 1)::timestamp AT TIME ZONE 'Europe/Moscow')
+    GROUP BY connection_id,campaign_id,date,value ORDER BY date,connection_id,campaign_id,value
+  `, [storeIds, from, to]);
+  return rows;
+}
+
 export async function campaignActivity(connectionId: number, campaignId: string) {
   const { rows } = await pool.query<{
     kind: 'campaign-command' | 'campaign-state'; value: string; at: Date;

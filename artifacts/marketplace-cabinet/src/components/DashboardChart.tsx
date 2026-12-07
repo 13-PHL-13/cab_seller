@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import { chartNumber, placeValueLabels } from "./chart-value-labels";
+import { OrderEventList, type EventScope, useOrderEvents } from "./OrderEvents";
 import {
   change,
   money,
@@ -68,6 +69,8 @@ export default function DashboardChart({
   dayReportHref,
   priorDayComparable,
   priorToRange,
+  emptyMessage,
+  orderEventScope,
 }: {
   title: string;
   dates: string[];
@@ -84,12 +87,16 @@ export default function DashboardChart({
   dayReportHref?: (date: string) => string;
   priorDayComparable?: (metric: DashboardMetric, index: number) => boolean;
   priorToRange?: DashboardPoint;
+  emptyMessage?: string;
+  orderEventScope?: EventScope & { source: "sales" | "dashboard" };
 }) {
   const container = useRef<HTMLDivElement>(null),
     [width, setWidth] = useState(800),
     [selected, setActive] = useState<number | null>(null),
     hits = useRef<Array<SVGGElement | null>>([]);
   const active = selected !== null && selected < dates.length ? selected : null;
+  const [showEvents, setShowEvents] = useState(false);
+  const { events: orderEvents, status: orderEventsStatus } = useOrderEvents(orderEventScope, orderEventScope?.source ?? "dashboard", showEvents);
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) =>
       setWidth(Math.max(1, Math.floor(entry.contentRect.width))),
@@ -107,6 +114,11 @@ export default function DashboardChart({
     step = Math.max(1, W - left - right) / Math.max(1, dates.length),
     x = (i: number) => left + (i + 0.5) * step;
   const lastDate = dates.length - 1;
+  const [tabDate, setTabDate] = useState(0);
+  const selectDate = (index: number) => {
+    setTabDate(index);
+    setActive(index);
+  };
   const dateSpacing = Math.max(1, Math.ceil((categoryLabels ? 64 : 37) / step));
   const all = series
       .flatMap((s) => s.values)
@@ -196,12 +208,16 @@ export default function DashboardChart({
       className="dashboard-chart"
     >
       {currentDayStatus && <p className="chart-day-status card-sub">{currentDayStatus} · МСК</p>}
+      {orderEventScope && <label className="chart-day-status card-sub">
+        <input type="checkbox" checked={showEvents} onChange={event => setShowEvents(event.target.checked)} /> Показать события
+      </label>}
+      {showEvents && orderEventsStatus && <p className="chart-day-status card-sub" role="status">{orderEventsStatus}</p>}
       <div className="plot" ref={container}>
         <svg
           className="time-chart"
           data-chart-unit={unit}
           viewBox={`0 0 ${W} ${H}`}
-          role="img"
+          role="group"
           aria-label={title}
           onPointerLeave={(event) => {
             if (!dayReportHref && event.pointerType !== "touch") setActive(null);
@@ -320,6 +336,8 @@ export default function DashboardChart({
           ))}
           {valueLabels.map(item => <text key={item.key} x={item.x} y={item.y}
             fill={item.color} textAnchor="middle" className="chart-value-label" aria-hidden="true">{item.text}</text>)}
+          {dates.map((date, index) => orderEvents.has(date) && <circle key={date}
+            cx={x(index)} cy={bottom + 7} r={2.8} fill="#9a641d" aria-hidden="true" />)}
           {!all.length && (
             <text
               x={W / 2}
@@ -327,7 +345,7 @@ export default function DashboardChart({
               textAnchor="middle"
               className="no-chart-data"
             >
-              Показатели пока недоступны
+              {emptyMessage ?? "Показатели пока недоступны"}
             </text>
           )}
           {dates.map((date, i) => (
@@ -337,25 +355,34 @@ export default function DashboardChart({
                 hits.current[i] = el;
               }}
               className={"chart-date-hit " + (active === i ? "is-active" : "")}
-              tabIndex={0}
+              tabIndex={i === Math.min(tabDate, lastDate) ? 0 : -1}
               role="button"
+              aria-expanded={active === i}
               aria-label={slotLabel(i) + (i === currentDayIndex && currentDayStatus ? " · " + currentDayStatus : "")
+                + (orderEvents.has(date) ? " · есть события" : "")
                 + (metricOnly ? ": показать показатели" : ": показать все показатели")}
-              onPointerEnter={event => { if (event.pointerType !== "touch") setActive(i); }}
-              onClick={() => setActive(i)}
-              onFocus={() => setActive(i)}
+              onPointerEnter={event => { if (event.pointerType !== "touch") selectDate(i); }}
+              onClick={() => selectDate(i)}
+              onFocus={() => selectDate(i)}
               onBlur={() => { if (!dayReportHref) setActive(null); }}
               onKeyDown={(e) => {
                 let next: number | null = null;
-                if (e.key === "ArrowLeft") next = Math.max(0, i - 1);
-                if (e.key === "ArrowRight") next = Math.min(lastDate, i + 1);
+                if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = Math.max(0, i - 1);
+                if (e.key === "ArrowRight" || e.key === "ArrowDown") next = Math.min(lastDate, i + 1);
                 if (e.key === "Home") next = 0;
                 if (e.key === "End") next = lastDate;
                 if (next !== null) {
                   e.preventDefault();
                   hits.current[next]?.focus();
                 }
-                if (e.key === "Escape") setActive(null);
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  selectDate(i);
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setActive(null);
+                }
               }}
             >
               <rect
@@ -378,7 +405,10 @@ export default function DashboardChart({
       </div>
       {compact && !categoryLabels && dates.length > 0 && <label className="chart-date-select">
         <span>Дата графика</span>
-        <select value={active ?? ""} onChange={event => setActive(event.target.value === "" ? null : Number(event.target.value))}
+        <select value={active ?? ""} onChange={event => {
+          if (event.target.value === "") setActive(null);
+          else selectDate(Number(event.target.value));
+        }}
           onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setActive(null); } }}>
           <option value="">Выберите дату</option>
           {dates.map((date, index) => <option key={date} value={index}>{slotLabel(index, true)}</option>)}
@@ -440,6 +470,8 @@ export default function DashboardChart({
               })}
             </div>
             {!metricOnly && metricNotes?.[active] && <p className="chart-tooltip-detail">{metricNotes[active]}</p>}
+            {showEvents && orderEvents.has(dates[active]) && <OrderEventList events={orderEvents.get(dates[active]) ?? []} />}
+            {showEvents && !orderEvents.has(dates[active]) && !orderEventsStatus && <p className="card-sub">На эту дату нет событий календаря.</p>}
             {dayReportHref && <Link className="btn btn-card-action" href={dayReportHref(dates[active])}>
               Открыть заказы за этот день →
             </Link>}

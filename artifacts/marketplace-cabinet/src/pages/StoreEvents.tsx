@@ -9,10 +9,29 @@ import { useCollaboration } from '@/components/CollaborationProvider';
 import { getMarketplaceStores, type MarketplaceStore } from '@/lib/marketplace-api';
 import type { WorkspaceStore } from '@/lib/workspace-api';
 import SourceTask, { taskSourceKey, useSourceTaskLinks, type EventReminder } from '@/components/SourceTask';
+import './section-data.css';
 
 import { datasetName, sourceName, integrationProblemLabel } from '@/lib/integration-labels';
 
 type Notice = { id: string; title: string; body: string; date: string; orderNumber?: string; category?: string; action?: string };
+const officialNewsHosts = new Set(['dev.ozon.ru', 'docs.ozon.ru', 'seller.ozon.ru', 'dev.wildberries.ru', 'seller.wildberries.ru']);
+function officialNewsLink(value: string) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && officialNewsHosts.has(url.hostname) && !url.username && !url.password ? url.href : undefined;
+  } catch { return undefined; }
+}
+const cleanNotice = (value: string) => value.replace(/<\/?(?:p|div|br|li|ul|ol|strong|b|em|i)\b[^>]*>/gi, ' ')
+  .replace(/^(?:#{1,6}\s+|>\s*)/gm, '').replace(/\*\*|__|`/g, '');
+function NoticeText({ text }: { text: string }) {
+  const parts = cleanNotice(text).split(/(\[[^\]\n]+\]\(https:\/\/[^\s)]+\)|https:\/\/[^\s<>"')]+)/gu);
+  return <p className="store-notice-copy">{parts.map((part, index) => {
+    const mark = /^\[([^\]]+)\]\((https:\/\/[^)]+)\)$/.exec(part);
+    const url = officialNewsLink(mark?.[2] ?? part.replace(/[.,;:!?]+$/, ''));
+    return url ? <a key={index} href={url} target="_blank" rel="noreferrer">{mark?.[1] ?? 'Источник площадки'}</a>
+      : mark?.[1] ?? part;
+  })}</p>;
+}
 type Shop = { id: number; name: string; marketplace: string; error?: string; waiting?: boolean; notices?: Notice[];
   sync?: { updatedAt: string | null; stale: boolean; state: string } };
 type Dataset = { storeId: number; storeName: string; marketplace: string; kind: string; source?: string | null; state: string;
@@ -20,12 +39,13 @@ type Dataset = { storeId: number; storeName: string; marketplace: string; kind: 
   from?: string | null; to?: string | null; lastRequestedAt?: string;
   currentConfiguration?: boolean;
   sourceUpdatedAt: string | null; nextAttemptAt: string; hasSavedResult: boolean; hasPartialProgress?: boolean; error?: string | null;
+  completedAt?: string | null; actionId?: string | number | null; sourceVersion?: string | number | null;
   resultCount?: number | null };
 const readDate = (value?: string | null) => value
   ? /^\d{4}-\d{2}-\d{2}$/.test(value) ? value.split('-').reverse().join('.') : new Date(value).toLocaleString('ru-RU')
   : '—';
 const nameOf = (platform: string) => platform === 'ozon' ? 'Ozon' : 'ВБ';
-const stage: Record<string, string> = { ready: 'Загружено', running: 'Загружается', queued: 'В очереди', waiting: 'Ожидает повтора', blocked: 'Требуется проверка' };
+const stage: Record<string, string> = { ready: 'Загружено', running: 'Загружается', queued: 'В очереди', waiting: 'Ожидает повтора', blocked: 'Требуется проверка', paused: 'На паузе' };
 const diagnose = (item: Dataset) => {
   const detail = item.error?.split('Данные загружаются в фоне.')[0].trim();
   if (item.marketplace === 'wildberries' && item.source === 'platform-stock' && detail?.includes('403')) {
@@ -39,9 +59,12 @@ const diagnose = (item: Dataset) => {
 const apiDate = (value?: string | null) => value && !/^\d{4}-\d{2}-\d{2}$/.test(value)
   ? formatMoscowDateTime(value) : readDate(value);
 const sourceKey = (item: Dataset) => [item.storeId, item.kind, item.source ?? ''].join(':');
+const datasetNameFor = (item: Dataset) => item.source && item.marketplace === 'wildberries' && ['reviews', 'questions'].includes(item.source)
+  ? item.source === 'questions' ? 'Доступ к вопросам ВБ' : 'Доступ к отзывам ВБ'
+  : (item.source && sourceName[item.source]) || datasetName[item.kind] || item.kind;
 const isSubscription = (item: Dataset) => item.problem === 'subscription' ||
   (!item.problem && item.marketplace === 'ozon' && /ограничения подписки/i.test(item.error ?? ''));
-const statusText = (item: Dataset) => isSubscription(item) ? 'Ограничение тарифа'
+const statusText = (item: Dataset) => item.state === 'paused' ? 'На паузе' : isSubscription(item) ? 'Ограничение тарифа'
   : item.problem === 'response-shape' ? integrationProblemLabel(item.problem)!
   : item.problem === 'credential' ? 'Площадка отклонила ключ'
   : item.problem === 'permission' ? 'Не хватает доступа к источнику'
@@ -50,7 +73,7 @@ const statusText = (item: Dataset) => isSubscription(item) ? 'Ограничен
   : item.state === 'ready' && item.error ? 'Часть данных недоступна'
   : item.state === 'ready' && item.resultCount === 0 ? 'Загружено · записей нет'
   : stage[item.state] ?? 'Состояние неизвестно';
-const retryTime = (item: Dataset) => ['ready', 'blocked'].includes(item.state) && !isSubscription(item) ? null : item.nextAttemptAt;
+const retryTime = (item: Dataset) => item.state === 'paused' || ['ready', 'blocked'].includes(item.state) && !isSubscription(item) ? null : item.nextAttemptAt;
 function diagnosticLink(item: Dataset) {
   if (!item.error && !item.problem || item.state === 'ready' || item.currentConfiguration === false) return null;
   return <Link className="integration-detail" href={"/support?" + new URLSearchParams({
@@ -92,7 +115,11 @@ function currentDatasets(datasets: Dataset[]) {
 
 const integrationColumns: SortColumn<Dataset>[] = [
   { key: 'shop', title: 'Магазин', value: item => nameOf(item.marketplace) + ' · ' + item.storeName },
-  { key: 'data', title: 'Источник', value: item => (item.source && sourceName[item.source]) || datasetName[item.kind] || item.kind },
+  { key: 'data', title: 'Источник', value: datasetNameFor, render: item => <>
+    {item.actionId != null ? <Link href={`/promotion/actions/${item.storeId}/${encodeURIComponent(String(item.actionId))}`}>
+      {datasetNameFor(item)} · акция № {item.actionId}</Link> : datasetNameFor(item)}
+    {item.sourceVersion != null && <small className="integration-detail">Версия источника {item.sourceVersion}</small>}
+  </> },
   { key: 'period', title: 'Период запроса', value: item => item.to ?? item.from,
     render: item => item.from && item.to && item.from !== item.to ? readDate(item.from) + ' — ' + readDate(item.to) : readDate(item.to ?? item.from) },
   { key: 'state', title: 'Состояние', value: statusText, render: item => <>
@@ -104,7 +131,8 @@ const integrationColumns: SortColumn<Dataset>[] = [
       ? <small className="integration-detail">Предыдущие настройки подключения</small> : integrationAction(item)}
     {diagnosticLink(item)}
   </> },
-  { key: 'loaded', title: 'Последняя загрузка', value: item => item.sourceUpdatedAt, render: item => apiDate(item.sourceUpdatedAt) },
+  { key: 'loaded', title: 'Последняя сборка', value: item => item.completedAt, render: item => apiDate(item.completedAt) },
+  { key: 'source-at', title: 'Данные источника на', value: item => item.sourceUpdatedAt, render: item => apiDate(item.sourceUpdatedAt) },
   { key: 'retry', title: 'Следующая попытка', value: retryTime, render: item => <>
     {apiDate(retryTime(item))}
     {isSubscription(item) && <small className="integration-detail">Повторная проверка доступа</small>}
@@ -124,12 +152,16 @@ function NoticeList({ path, label, details, storeId, platform, resetFilters }: {
   const result = useStoreReport<{ shops: Shop[] }>(path, pending, storeId);
   const visibleShops = result?.data?.shops.filter(shop => !platform || shop.marketplace === platform);
   const important = !details && path === '/api/marketplace/notices';
+  const technical = path === '/api/marketplace/integrations/notices';
+  const selectedNotice = new URLSearchParams(useSearch()).get('event');
+  const [opened, setOpened] = useState<Set<string>>(() => new Set());
+  const itemKey = (shop: Shop, notice: Notice) => [shop.id, notice.category, notice.id].join(':');
   const [reminderRevision, setReminderRevision] = useState(0);
   const reminders = useSavedReport<{ reminders: EventReminder[] }>(important ? '/api/event-reminders' : '',
     undefined, reminderRevision);
   const taskLinks = useSourceTaskLinks(details ? [] : (visibleShops ?? []).flatMap(shop => (shop.notices ?? [])
-    .filter(notice => notice.action || important).map(notice => taskSourceKey('events', shop.id, [path, notice.category, notice.id].join(':')))));
-  const selectedNotice = new URLSearchParams(useSearch()).get('event');
+    .filter(notice => (opened.has(itemKey(shop, notice)) || selectedNotice === notice.id) && (notice.action || important))
+    .map(notice => taskSourceKey('events', shop.id, [path, notice.category, notice.id].join(':')))));
   return <section className="card" aria-label={label}>
     <h2>{label}</h2>
     {!result && <p role="status">Загружаем сообщения…</p>}
@@ -146,11 +178,31 @@ function NoticeList({ path, label, details, storeId, platform, resetFilters }: {
       {shop.notices?.length === 0 && !shop.error && (shop.waiting || shop.sync?.stale) &&
         <p role="status">{shop.sync?.state === 'blocked' ? 'Не удалось обновить список сообщений.' : 'Ждём обновление списка сообщений.'}</p>}
       {details ? <ul>{shop.notices?.slice(0, 3).map(notice => <li key={notice.id}>{notice.title} · {readDate(notice.date)}</li>)}</ul>
-        : shop.notices?.map(notice => <details key={notice.id + ':' + notice.category}
-          open={selectedNotice === notice.id ? true : undefined}>
-        <summary>{notice.title} · {readDate(notice.date)} · {notice.action ? 'Нужно действие' : 'Информация'}</summary>
+        : shop.notices?.map(notice => {
+          const key = itemKey(shop, notice);
+          const active = opened.has(key) || selectedNotice === notice.id;
+          const effectiveDate = technical && /(?:вступает в силу|вступят в силу|начинает действовать)\s*(?:с\s*)?(\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4})/i.exec(notice.body)?.[1];
+          return <details key={key} open={selectedNotice === notice.id ? true : undefined} onToggle={event => {
+            const open = event.currentTarget.open;
+            setOpened(current => {
+              if (current.has(key) === open) return current;
+              const next = new Set(current);
+              if (open) next.add(key); else next.delete(key);
+              return next;
+            });
+          }}>
+        <summary className="store-event-summary">
+          <span>{cleanNotice(notice.title)}</span>
+          <span className="store-event-meta">{technical && 'Опубликовано '}{readDate(notice.date)}
+            {notice.action ? ' · Нужно действие' : technical ? '' : ' · Информация'}</span>
+        </summary>
+        {active && <>
         {notice.action && <p><strong>{notice.action}</strong></p>}
-        <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{notice.body}</p>
+        {effectiveDate && <p className="card-sub">Вступает в силу {readDate(effectiveDate)}.</p>}
+        {technical ? <>
+          <NoticeText text={notice.body} />
+          <details><summary>Исходный текст сообщения</summary><p className="store-notice-copy">{notice.body}</p></details>
+        </> : <p className="store-notice-copy">{notice.body}</p>}
         {notice.orderNumber && <Link className="btn btn-card-action" href={'/sales/report/orders?' + new URLSearchParams({
           from: notice.date.slice(0, 10), to: notice.date.slice(0, 10), store: String(shop.id), platform: shop.marketplace, order: notice.orderNumber,
           ...(notice.category === 'return' ? { status: 'return' } : {}),
@@ -164,7 +216,8 @@ function NoticeList({ path, label, details, storeId, platform, resetFilters }: {
           reference: '/events?' + new URLSearchParams({ tab: path.endsWith('/orders') ? 'orders' : 'notices',
             storeId: String(shop.id), platform: shop.marketplace, event: notice.id }),
         }} />}
-      </details>)}
+        </>}
+      </details>})}
     </section>)}
     {details && <Link className="btn btn-card-action" href={details}>Открыть «{label}» →</Link>}
   </section>;
@@ -258,6 +311,7 @@ export function IntegrationStatus() {
   const filter = params.get('storeId') ?? undefined;
   const requestedKind = params.get('kind');
   const requestedSource = params.get('source');
+  const from = params.get('from'), to = params.get('to');
   const { workspace } = useCollaboration();
   const [revision, setRevision] = useState(0);
   const appliedStore = filter ?? localStorage.getItem('navigator-active-store-id');
@@ -266,7 +320,16 @@ export function IntegrationStatus() {
     pendingDatasets, revision,
   );
   const full = result?.data?.datasets ?? [];
-  const datasets = full.filter(item => (!requestedKind || item.kind === requestedKind) && (!requestedSource || item.source === requestedSource));
+  const datasets = full.filter(item => (!requestedKind || item.kind === requestedKind) && (!requestedSource || item.source === requestedSource)
+    && (!from || item.to == null || item.to >= from) && (!to || item.from == null || item.from <= to));
+  const actions = new Map<number, { loaded: number; pending: number }>();
+  for (const item of currentDatasets(datasets.filter(item => item.kind === 'action-products' && item.currentConfiguration !== false)
+      .map(item => ({ ...item, source: String(item.actionId ?? '') })))) {
+    const counts = actions.get(item.storeId) ?? { loaded: 0, pending: 0 };
+    if (item.state === 'ready' && !item.error) counts.loaded++;
+    else counts.pending++;
+    actions.set(item.storeId, counts);
+  }
   const current = currentDatasets(datasets.filter(item => item.currentConfiguration !== false));
   const overdueThreshold = Date.now() - 10 * 60_000;
   const delayed = current.filter(item => ['queued', 'waiting'].includes(item.state)
@@ -315,6 +378,9 @@ export function IntegrationStatus() {
         })}
       </section>}
       {result?.data?.datasets.length === 0 && <p>За последние сутки загрузок не было.</p>}
+      {[...actions].map(([id, counts]) => <p key={id} className="card-sub">
+        Товары акций · {full.find(item => item.storeId === id)?.storeName} · Загружено {counts.loaded} · Требуют внимания {counts.pending}
+      </p>)}
       {datasets.length > 0 && <>
         {delayed.length > 0 && <p role="status" className="card-sub">Запланированное время повтора прошло более 10 минут назад. Заданий в ожидании: {delayed.length}.</p>}
         {current.length ? <SortableTable label="Текущее состояние источников" rows={current} rowKey={sourceKey} columns={integrationColumns} />

@@ -1,7 +1,32 @@
 import assert from "node:assert/strict";
+import { parseQuality, wbQualityAccrual } from './marketplace-quality.ts';
 import test from "node:test";
 import { aggregateWildberriesFinance, matchedFinanceAmounts, wbFinanceDays } from "./marketplace-finance.ts";
 import { financeOverviewDays, financeSnapshot, historicalProductCosts } from "./finance-overview.ts";
+import { unitOperationsByOrder, type UnitFinanceDay } from "./unit-finance.ts";
+
+test("order-date reports include late accruals and returns, skip duplicates and disclose undated amounts", () => {
+  const sale = { id: "s1", date: "2026-12-02", orderDate: "2026-11-29", sellerSku: "0001",
+    revenue: 720, bought: 1, returns: 0, commission: 48, logistics: 32, ads: 0, other: 0 };
+  const refund = { ...sale, id: "r1", date: "2026-12-05", revenue: -240, bought: -1, returns: 1, commission: -16, logistics: 0 };
+  const outside = { ...sale, id: "s2", orderDate: "2026-12-01" };
+  const unknown = { ...sale, id: "u1", date: "2026-11-30", orderDate: "2026-02-31", revenue: 16.01, commission: 5.41, logistics: 0 };
+  const days: UnitFinanceDay[] = [
+    { date: "2026-11-30", operations: [unknown], totalExpenses: 5.41, revenue: 16.01 },
+    { date: "2026-12-02", operations: [sale, outside, sale], totalExpenses: 160, revenue: 1440 },
+    { date: "2026-12-05", operations: [refund], totalExpenses: -16, revenue: -240 },
+  ];
+  const report = unitOperationsByOrder(days, "2026-11-27", "2026-11-30");
+  assert.deepEqual(report.days, [
+    { date: sale.date, operations: [sale], totalExpenses: null, revenue: null },
+    { date: refund.date, operations: [refund], totalExpenses: null, revenue: null },
+  ]);
+  assert.equal(report.accrualThrough, "2026-12-05");
+  assert.equal(report.unlinkedOperations, 1);
+  assert.equal(report.unlinkedRevenue, 16.01);
+  assert.equal(report.unlinkedExpenses, 5.41);
+  assert.equal(days[1]?.operations.length, 3);
+});
 
 test('the finance snapshot changes with the original operation rows', () => {
   const range = { marketplace: 'wildberries', from: '2026-11-02', to: '2026-11-02' };
@@ -142,6 +167,27 @@ test('product accruals retain returns and leave a multi-item Ozon charge unassig
   assert.deepEqual(ozon?.[0]?.unitAccruals.map(row => [row.id, row.externalProductId, row.revenue]), [['one', '42', 210]]);
 });
 
+test("Ozon breaks down nested fees without adding ledger rows or changing totals", () => {
+  const date = "2026-11-30";
+  const money = (amount: number) => ({ amount: String(amount), currency: "RUB" });
+  const fee = (type_id: number, value: number) => ({ type_id, accrued: money(value) });
+  const types = new Map([[7, { name: "Warehouse", description: "Хранение на складе" }]]);
+  const rows = [
+    { accrual_id: "single", date, accrued_category: "NON_ITEM", total_amount: money(-50.01), non_item_fee: fee(7, -50.01) },
+    { accrual_id: "compound", date, accrued_category: "ITEM", total_amount: money(-9.99),
+      item_fees: { fees: [{ fees: [fee(7, -11), fee(89, 1.01)] }] } },
+  ];
+  const operations = ozonDailyDashboard(rows, date, date, types)?.[0]?.operations;
+  assert.deepEqual(operations?.map(({ label, category, code, amount }) => [label, category, code, amount]), [
+    ["Хранение на складе", "NON_ITEM", "7", -50.01],
+    ["Услуга по товару", "ITEM", undefined, -9.99],
+  ]);
+  assert.deepEqual(operations?.[1]?.details, [
+    { label: "Хранение на складе", code: "7", amount: -11 },
+    { label: "Тип начисления № 89", code: "89", amount: 1.01 },
+  ]);
+});
+
 test("Ozon separates promotion and FBO, reconciles delivery services and retains ordinary charges", () => {
   const labels = ["Логистика", "Обратная логистика", "Доставка до места выдачи силами Ozon",
     "Продвижение и реклама", "Размещение товаров на складах Ozon", "Эквайринг",
@@ -235,4 +281,22 @@ test("WB advertising deductions stay inside the published expense total", () => 
   assert.equal(day.advertising, 27);
   assert.equal(day.deductions, 32);
   assert.equal(day.expenses, 32);
+});
+
+test("WB quality rows link only to a unique deduction for the same item, date, reason and signed value", () => {
+  const [retention] = parseQuality('deductions', { data: { reports: [{
+    dtBonus: '2026-11-01T21:30:00Z', nmId: 42, oldShkId: 111, newShkId: 222, bonusType: 'Подмена FBW', bonusSumm: 120,
+  }] } }).rows;
+  assert.ok(retention);
+  const row = { rrDate: '2026-11-02', nmId: 42, shkId: 111, sellerOperName: 'Удержание',
+    bonusTypeName: 'Подмена FBW', forPay: 0, retailAmount: 0, deduction: 120 };
+  const ledger = (entries: unknown[]) => wbFinanceDays(entries, '2026-11-02', '2026-11-02')!;
+  const days = ledger([
+    { ...row, rrdId: 10 }, { ...row, rrdId: 11, deduction: -120 }, { ...row, rrdId: 12, shkId: 222 },
+    { ...row, rrdId: 13, bonusTypeName: 'Прочее' }, { ...row, rrdId: 14, nmId: 43 },
+  ]);
+  assert.deepEqual(wbQualityAccrual('deductions', retention, days), { date: '2026-11-02', id: '10' });
+  assert.equal(wbQualityAccrual('deductions', retention, ledger([{ ...row, rrdId: 10 }, { ...row, rrdId: 20 }])), null);
+  assert.equal(wbQualityAccrual('antifraud', retention, days), null);
+  assert.deepEqual(wbQualityAccrual('deductions', { ...retention, charge: -120 }, days), { date: '2026-11-02', id: '11' });
 });

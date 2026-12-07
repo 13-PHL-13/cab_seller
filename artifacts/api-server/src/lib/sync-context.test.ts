@@ -60,13 +60,17 @@ test('WB editor can load seller and size prices without a product catalog snapsh
     return Response.json({ data: { listGoods: [{
       nmID: 789, vendorCode: ' SKU-1 ', currencyIsoCode4217: 'RUB', discount: 20, editableSizePrice: true,
       sizes: [
-        { sizeID: 10, techSizeName: 'S', price: 1500, discountedPrice: 1200 },
+        { sizeID: 10, techSizeName: 'S', price: 1500, discountedPrice: 1200, clubDiscountedPrice: 1150 },
         { sizeID: 11, techSizeName: 'M', price: 1750, discountedPrice: 1400 },
       ],
     }] } });
   } }, () => loadWbCatalogPrices({ apiKey: 'fixture' }));
   assert.deepEqual(prices, [{
     externalId: '789', sku: 'SKU-1', shown: '1200.00',
+    sizePrices: [
+      { id: '10', label: 'S', price: 1500, discounted: 1200, club: 1150 },
+      { id: '11', label: 'M', price: 1750, discounted: 1400, club: null },
+    ],
     setup: { currency: 'RUB', discount: 20, bySize: true, sizes: [
       { id: 10, label: 'S', price: 1500 }, { id: 11, label: 'M', price: 1750 },
     ] },

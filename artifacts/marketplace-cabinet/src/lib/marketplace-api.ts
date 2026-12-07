@@ -11,7 +11,7 @@ export interface MarketplaceConnection {
   lastSyncAt: string | null;
   statusMessage: string | null;
 }
-export interface MarketplaceStore { id: number; marketplace: MarketplaceId; storeName: string; lastSyncAt: string | null; performanceConnected?: boolean }
+export interface MarketplaceStore { id: number; marketplace: MarketplaceId; storeName: string; lastSyncAt: string | null; performanceConnected?: boolean; pausedAt?: string | null }
 
 export interface AiAssistantConfig {
   configured: boolean;
@@ -64,16 +64,16 @@ export function startAiAssistantChat(context: string): Promise<{ conversationId:
 export interface MarketplaceDashboard {
   period: MarketplacePeriod;
   marketplace: MarketplaceFilter;
-  revenue: number;
+  revenue: number | null;
   revenueChangePercent: number | null;
   orders: number;
   units: number;
-  averageOrderValue: number;
+  averageOrderValue: number | null;
   salesSeries: Array<{
     date: string;
-    ozonRevenue: number;
-    wildberriesRevenue: number;
-    totalRevenue: number;
+    ozonRevenue: number | null;
+    wildberriesRevenue: number | null;
+    totalRevenue: number | null;
   }>;
   funnels: Array<{
     marketplace: MarketplaceId;
@@ -136,6 +136,11 @@ export function getMarketplaceConnections(): Promise<MarketplaceConnection[]> {
 
 export function getMarketplaceStores(): Promise<{ stores: MarketplaceStore[] }> {
   return apiRequest("/api/marketplace/stores");
+}
+
+export function setMarketplaceStorePaused(storeId: number, paused: boolean) {
+  return apiRequest<{ pausedAt: string | null }>(`/api/marketplace/stores/${storeId}/pause`,
+    { method: "PUT", body: JSON.stringify({ paused }) });
 }
 
 export function deleteMarketplaceStore(id: number): Promise<void> {
@@ -263,7 +268,7 @@ export function getSellerExpenses(from: string, to: string): Promise<SellerExpen
   return apiRequest(`/api/marketplace/finance/expenses?${query.toString()}`);
 }
 
-export function createSellerExpense(input: { expenseDate: string; category: string; description?: string; amount: string }): Promise<SellerExpense> {
+export function createSellerExpense(input: { expenseDate: string; category: string; description?: string; amount: string; requestKey?: string }): Promise<SellerExpense> {
   return apiRequest("/api/marketplace/finance/expenses", { method: "POST", body: JSON.stringify(input) });
 }
 

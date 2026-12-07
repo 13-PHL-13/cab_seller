@@ -8,6 +8,11 @@ export function formatMoney(value: number): string {
   return `${Math.round(value).toLocaleString('ru-RU')} ₽`;
 }
 
+const exactRubles = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export function formatExactMoney(value: number | null): string {
+  return value === null ? 'Нет данных' : exactRubles.format(value) + ' ₽';
+}
+
 export function formatNumber(value: number): string {
   return Math.round(value).toLocaleString('ru-RU');
 }

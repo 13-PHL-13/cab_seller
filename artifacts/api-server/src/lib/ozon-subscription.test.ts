@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {parseOzonSubscription,safeSellerInfo,metricAccessReason,PREMIUM_REQUIRED,loadOzonInboxCounter} from './ozon-subscription.ts';
-import {syncContext} from './sync-context.ts';
+import {assertReplaySafe,syncContext} from './sync-context.ts';
+import { confirmedOzonInboxReply, loadOzonInboxEntries, prepareOzonInboxReply, safeOzonInboxPage } from './ozon-inbox.ts';
 
 test('seller-info distinguishes the exact Ozon subscription tiers',()=>{
   for(const [type,label,advanced] of [['UNSPECIFIED','Без Премиум',false],['PREMIUM_LITE','Premium Lite',false],['PREMIUM','Premium',false],['PREMIUM_PLUS','Premium Plus',true],['PREMIUM_PRO','Premium Pro',true]] as const){
@@ -43,4 +44,56 @@ test('Ozon reviews and questions use their separate counters and preserve zero',
     assert.deepEqual(await loadOzonInboxCounter(credential, 'questions'), { count: 0, newCount: undefined, unprocessedCount: 0 });
   });
   assert.deepEqual(requests, ['/v2/review/count', '/v1/question/count']);
+});
+
+test('Ozon list access and the reply grant are checked separately for each feature', async () => {
+  const credentials = { clientId: 'mock', apiKey: 'mock' };
+  await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
+    const path = new URL(url).pathname;
+    assertReplaySafe(url, init.method ?? 'GET');
+    if (path === '/v1/roles') return Response.json({ roles: [{ methods: ['/v1/question/answer/create'] }] });
+    if (path === '/v2/review/list') {
+      assert.equal(JSON.parse(String(init.body)).limit, 20);
+      return Response.json({ reviews: [], has_next: false });
+    }
+    assert.equal(path, '/v1/question/list');
+    assert.equal(JSON.parse(String(init.body)).last_id, 'page2');
+    return Response.json({ questions: [{ id: 'question1', sku: 123, text: 'Какой размер?', author_name: 'Лишнее поле' }], has_next: true, last_id: 'page3' });
+  } }, async () => {
+    assert.deepEqual(await loadOzonInboxEntries(credentials, 'reviews'), { items: [], next: null, canReply: false, incomplete: false });
+    const report = await loadOzonInboxEntries(credentials, 'questions', 'page2');
+    assert.deepEqual(report, { items: [{ id: 'question1', sku: '123', text: 'Какой размер?', date: '', rating: null }],
+      next: 'page3', canReply: true, incomplete: false });
+    const submission = prepareOzonInboxReply(credentials, 'questions', report.items[0]!, 'Размер M')!;
+    assert.equal(new URL(submission.url).pathname, '/v1/question/answer/create');
+    assert.throws(() => assertReplaySafe(submission.url, 'POST'));
+    assert.deepEqual(JSON.parse(String(submission.init.body)), { question_id: 'question1', sku: 123, text: 'Размер M' });
+    assert.equal(confirmedOzonInboxReply({ answer_id: 'answer1' }, submission.result), true);
+    assert.equal(confirmedOzonInboxReply({}, submission.result), false);
+    assert.equal(prepareOzonInboxReply(credentials, 'questions', { id: 'question1', sku: '' }, 'Размер M'), null);
+    const reviewReply = prepareOzonInboxReply(credentials, 'reviews', { id: 'review1', sku: '' }, 'Спасибо за отзыв')!;
+    assert.equal(new URL(reviewReply.url).pathname, '/v1/review/comment/create');
+    assert.throws(() => assertReplaySafe(reviewReply.url, 'POST'));
+    assert.deepEqual(JSON.parse(String(reviewReply.init.body)), { review_id: 'review1', text: 'Спасибо за отзыв' });
+    assert.equal(confirmedOzonInboxReply({ comment_id: 'comment1' }, reviewReply.result), true);
+  });
+  let checkedRoles = false;
+  await syncContext.run({ deferredUntil: [], fetch: async url => {
+    if (url.endsWith('/v1/roles')) checkedRoles = true;
+    return Response.json({}, { status: 403 });
+  } }, async () => {
+    await assert.rejects(() => loadOzonInboxEntries(credentials, 'reviews'), /HTTP 403/);
+  });
+  assert.equal(checkedRoles, false);
+});
+
+test('Ozon cached inbox pages retain product and message fields without customer metadata', () => {
+  const page = safeOzonInboxPage('/v1/question/list', {
+    questions: [{ id: 'item1', sku: '123', text: 'Какой размер?', author_name: 'Покупатель', product_url: 'https://example.invalid' }],
+  });
+  assert.match(JSON.stringify(page), /Какой размер/);
+  assert.doesNotMatch(JSON.stringify(page), /Покупатель|example\.invalid/);
+  assert.deepEqual(safeOzonInboxPage('/v1/roles', {
+    roles: [{ name: 'Admin', methods: ['/v1/question/answer/create', '/v1/product/update'] }],
+  }), { roles: [{ methods: ['/v1/question/answer/create'] }] });
 });

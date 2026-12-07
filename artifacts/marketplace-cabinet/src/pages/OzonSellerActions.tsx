@@ -91,12 +91,27 @@ function localDateTime(value?: string) {
     ? new Date(date.valueOf() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 19) : '';
 }
 
+function ActionDateField({ name, label, value }: { name: string; label: string; value?: string }) {
+  const [dateTime, setDateTime] = useState(localDateTime(value));
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const instant = new Date(dateTime);
+  const moscow = Number.isFinite(instant.valueOf()) ? instant.toLocaleString('ru-RU', {
+    timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  }) : null;
+  return <label className="form-field">{label} по местному времени
+    <input name={name} type="datetime-local" step="1" defaultValue={localDateTime(value)} required
+      onChange={event => setDateTime(event.target.value)} />
+    <small className="card-sub">{zone}{moscow ? ` · ${moscow} МСК` : ''}</small>
+  </label>;
+}
+
 function SellerActionEditor({ path, action, onSaved }: { path: string; action?: Action; onSaved: (id: number | null, message: string) => void }) {
   const [mechanicType, setMechanic] = useState(action?.type === 'DISCOUNT_WITH_CONDITION' ? 'discount-with-condition'
     : action?.type === 'VOUCHER_DISCOUNT' ? 'voucher' : 'discount');
   const [discountType, setDiscountType] = useState(action?.discountType === 'CURRENCY' ? 'CURRENCY' : 'PERCENT');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
+  const [dateFieldsVersion, setDateFieldsVersion] = useState(0);
   const conditional = mechanicType === 'discount-with-condition';
   const voucher = mechanicType === 'voucher';
   const hasDiscount = conditional || voucher;
@@ -130,7 +145,10 @@ function SellerActionEditor({ path, action, onSaved }: { path: string; action?: 
         }),
       });
       setStatus(result.message);
-      if (result.actionId && !action) form.reset();
+      if (result.actionId && !action) {
+        form.reset();
+        setDateFieldsVersion(version => version + 1);
+      }
       onSaved(result.actionId, result.message);
     } catch (error) { setStatus(error instanceof Error ? error.message : 'Не удалось сохранить акцию.'); }
     finally { setBusy(false); }
@@ -148,8 +166,8 @@ function SellerActionEditor({ path, action, onSaved }: { path: string; action?: 
       </label>}
       <label className="form-field">Название<input name="title" defaultValue={action?.title} maxLength={256} required /></label>
       <div className="form-grid">
-        <label className="form-field">Начало по местному времени<input name="from" type="datetime-local" step="1" defaultValue={localDateTime(action?.from)} required /></label>
-        <label className="form-field">Окончание по местному времени<input name="to" type="datetime-local" step="1" defaultValue={localDateTime(action?.to)} required /></label>
+        <ActionDateField key={`from-${dateFieldsVersion}`} name="from" label="Начало" value={action?.from} />
+        <ActionDateField key={`to-${dateFieldsVersion}`} name="to" label="Окончание" value={action?.to} />
         {hasDiscount && !action && <label className="form-field">Единица скидки
           <select value={discountType} onChange={event => setDiscountType(event.target.value === 'CURRENCY' ? 'CURRENCY' : 'PERCENT')}>
             <option value="PERCENT">Проценты</option><option value="CURRENCY">Рубли</option>

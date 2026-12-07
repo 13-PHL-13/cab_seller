@@ -13,6 +13,10 @@
   max-inline-size: 100%;
 }
 .finance-page .finance-article-list dt { min-inline-size: 0; overflow-wrap: anywhere; }
+.finance-page .btn.btn-card-action {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .finance-documents-form .form-grid {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
 }

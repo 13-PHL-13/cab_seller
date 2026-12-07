@@ -6,6 +6,7 @@ export { campaignEarlyMinutes, campaignScheduleTiming, moscowHourSlot, type Camp
 
 export function campaignOrderHours(lines: OrderLine[], items: Set<string>, articles: Set<string>, window?: { from: string; to: string }) {
   const hours = Array<number>(168).fill(0);
+  const datesWithOrders = Array.from({ length: 168 }, () => new Set<string>());
   let missingHours = 0;
   for (const line of lines) {
     const product = line.wbItemId || line.ozonSku;
@@ -18,13 +19,23 @@ export function campaignOrderHours(lines: OrderLine[], items: Set<string>, artic
     // WB Statistics supplies local Moscow timestamps when the offset is omitted.
     const date = new Date(/[zZ]$|[+-]\d{2}:\d{2}$/.test(time) ? time : time + "+03:00");
     if (!Number.isFinite(date.getTime())) { missingHours += line.units; continue; }
-    if (window) {
-      const day = new Date(date.getTime() + 3 * 3600_000).toISOString().slice(0, 10);
-      if (day < window.from || day > window.to) continue;
-    }
-    hours[moscowHourSlot(date)]! += line.units;
+    const day = new Date(date.getTime() + 3 * 3600_000).toISOString().slice(0, 10);
+    if (window && (day < window.from || day > window.to)) continue;
+    const slot = moscowHourSlot(date);
+    hours[slot]! += line.units;
+    datesWithOrders[slot]!.add(day);
   }
-  return { hours, missingHours };
+  return { hours, missingHours, daysWithOrders: datesWithOrders.map(values => values.size) };
+}
+
+export function campaignOrderCoverage(window?: { from: string; to: string }) {
+  if (!window) return null;
+  const covered = Array<number>(168).fill(0);
+  for (let midnight = Date.parse(window.from + 'T00:00:00+03:00'); midnight <= Date.parse(window.to + 'T00:00:00+03:00'); midnight += 86400_000) {
+    const slot = moscowHourSlot(new Date(midnight));
+    for (let hour = 0; hour < 24; hour++) covered[slot + hour]!++;
+  }
+  return covered;
 }
 
 export function campaignOrderSources(sources: OrderSource[], platform: "ozon" | "wildberries",

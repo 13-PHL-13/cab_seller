@@ -99,6 +99,41 @@ const expenseLabels = {
 } as const;
 type ExpenseGroup = keyof typeof expenseLabels;
 type AccrualType = { name: string; description: string };
+export const ozonFinanceDashboardVersion = 11;
+const accrualCategoryLabel: Record<string, string> = {
+  POSTING: "Операция по отправлению",
+  ITEM: "Услуга по товару",
+  NON_ITEM: "Начисление без привязки к товару",
+  CONTAINER_FEES: "Услуги по грузоместу",
+};
+
+function ozonServiceFees(row: RecordValue) {
+  if (row.accrued_category === "NON_ITEM") return [row.non_item_fee];
+  if (row.accrued_category === "ITEM") return asArray(asRecord(row.item_fees).fees).flatMap(item => asArray(asRecord(item).fees));
+  return row.accrued_category === "CONTAINER_FEES" ? asArray(asRecord(row.container_fees).fees) : [];
+}
+
+function ozonAccrualName(code: unknown, types?: ReadonlyMap<number, AccrualType>) {
+  if (typeof code !== "number" && (typeof code !== "string" || !code.trim())) return undefined;
+  const type = types?.get(Number(code));
+  return [type?.description, type?.name].find(value => value && /[а-яё]/iu.test(value)) ?? type?.name;
+}
+
+function ozonLedgerDescription(row: RecordValue, types?: ReadonlyMap<number, AccrualType>) {
+  const category = String(row.accrued_category ?? "");
+  const details = ozonServiceFees(row).filter(Boolean).map(raw => {
+    const fee = asRecord(raw);
+    const code = typeof fee.type_id === "number" || typeof fee.type_id === "string" ? String(fee.type_id) : undefined;
+    return { label: ozonAccrualName(code, types) ?? (code ? "Тип начисления № " + code : "Начисление без типа"),
+      ...(code && { code }), amount: amount(asRecord(fee.accrued).amount) };
+  });
+  const code = typeof row.accrual_type_id === "number" || typeof row.accrual_type_id === "string"
+    ? String(row.accrual_type_id) : details.length === 1 ? details[0]?.code : undefined;
+  const single = details.length === 1 ? details[0] : undefined;
+  const label = single?.label ?? ozonAccrualName(row.accrual_type_id, types) ?? accrualCategoryLabel[category] ?? "Начисление Ozon";
+  const showDetails = details.length > 1 || single && (code !== single.code || single.amount !== amount(asRecord(row.total_amount).amount));
+  return { label, ...(category && { category }), ...(code && { code }), ...(showDetails && { details }) };
+}
 type ExpenseItem = { label: string; amount: number };
 type ExpenseArticle = ExpenseItem & { key: ExpenseGroup; details: ExpenseItem[] };
 type OzonExpenseBreakdown = {
@@ -192,9 +227,7 @@ export function ozonExpenseBreakdown(rows: unknown[], types: ReadonlyMap<number,
         }
       }
     } else {
-      const fees = row.accrued_category === "NON_ITEM" ? [row.non_item_fee]
-        : row.accrued_category === "ITEM" ? asArray(asRecord(row.item_fees).fees).flatMap(item => asArray(asRecord(item).fees))
-        : row.accrued_category === "CONTAINER_FEES" ? asArray(asRecord(row.container_fees).fees) : [];
+      const fees = ozonServiceFees(row);
       for (const rawFee of fees) {
         const fee = service(rawFee);
         if (fee.value === null) { incomplete = true; continue; }
@@ -439,7 +472,7 @@ export function ozonDailyDashboard(rows:unknown[],from:string,to:string,types?:R
         const id = typeof rawId === 'string' ? rawId : typeof rawId === 'number' && Number.isSafeInteger(rawId) ? String(rawId) : null;
         const posting = asRecord(row.posting).posting_number ?? row.posting_number;
         const payoutDate = typeof row.payout_date === 'string' ? row.payout_date.slice(0, 10) : '';
-        return { id, label: String(types?.get(Number(row.accrual_type_id))?.name ?? row.accrued_category ?? 'Начисление Ozon'),
+        return { id, ...ozonLedgerDescription(row, types),
           amount: amount(asRecord(row.total_amount).amount), ...(typeof posting === 'string' && { posting }),
           ...(/^\d{4}-\d{2}-\d{2}$/.test(payoutDate) && { payoutDate }) };
       }),
@@ -587,7 +620,7 @@ export async function getOzonFinanceReport(
     dashboard,
     coveredThrough,
     dailyDashboard:coveredThrough ? ozonDailyDashboard(rows,from,coveredThrough,types) : undefined,
-    dashboardVersion:10,
+    dashboardVersion:ozonFinanceDashboardVersion,
     expenseBreakdown:types ? ozonExpenseBreakdown(rows,types) : undefined,
     dashboardDiagnostics:ozonAccrualShape(rows),
     currency,

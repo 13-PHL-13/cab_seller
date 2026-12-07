@@ -1,12 +1,39 @@
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { Router, type IRouter } from "express";
-import { db, companiesTable, companyInvitationsTable, companyMembershipsTable, emailVerificationTokensTable, passwordResetTokensTable, sessionsTable, usersTable } from "@workspace/db";
+import { db, pool, companiesTable, companyInvitationsTable, companyMembershipsTable, emailVerificationTokensTable, passwordResetTokensTable, sessionsTable, usersTable } from "@workspace/db";
 import { clearSessionCookie, createOpaqueToken, hashPassword, hashToken, normalizeEmail, readSessionCookie, sessionCookie, sessionExpiry, verifyPassword } from "../lib/auth";
 import { sendPasswordResetEmail, sendVerificationEmail } from "../lib/mailer";
 import { requireUser } from "../middlewares/requireUser";
 import { recordSignupSubmission } from "../lib/support-store";
 
 const router: IRouter = Router();
+const profileLimits = { name: 120, email: 254, company: 160, inn: 20 };
+type Profile = Record<keyof typeof profileLimits, string>;
+
+router.get("/auth/seller-profile", requireUser, async (req, res) => {
+  const { rows } = await pool.query<{ profile: Profile }>("SELECT profile FROM seller_profiles WHERE user_id=$1", [req.userId]);
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ profile: rows[0]?.profile ?? null });
+});
+
+router.put("/auth/seller-profile", requireUser, requireSameOrigin, async (req, res) => {
+  const input = req.body?.profile as Partial<Profile> | undefined;
+  const fields = Object.keys(profileLimits) as (keyof Profile)[];
+  if (!input || fields.some(field => typeof input[field] !== "string" || input[field]!.trim().length > profileLimits[field])) {
+    res.status(400).json({ error: "Проверьте длину полей профиля." }); return;
+  }
+  const profile = Object.fromEntries(fields.map(field => [field, input[field]!.trim()])) as Profile;
+  if (profile.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(profile.email)) {
+    res.status(400).json({ error: "Проверьте контактный адрес для отчётов." }); return;
+  }
+  if (profile.inn && !/^(?:\d{10}|\d{12})$/.test(profile.inn)) {
+    res.status(400).json({ error: "Укажите ИНН из 10 или 12 цифр." }); return;
+  }
+  await pool.query(`INSERT INTO seller_profiles(user_id,profile) VALUES($1,$2)
+    ON CONFLICT(user_id) DO UPDATE SET profile=EXCLUDED.profile,updated_at=now()`, [req.userId, profile]);
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ profile });
+});
 const attempts = new Map<string, { count: number; resetAt: number }>();
 const dummyHash = "scrypt$v1$32768$8$1$MDEyMzQ1Njc4OWFiY2RlZg$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 

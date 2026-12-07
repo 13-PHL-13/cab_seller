@@ -47,7 +47,7 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
   process.env.SESSION_SECRET = 'isolated-sync-test-fixture';
   const { pool } = await import('@workspace/db');
   const { encryptCredentials } = await import('./marketplace-credentials.ts');
-  const { datasetStatuses, ensureMarketplaceSyncSchema, sharedDataset, sharedPromotion, sharedSnapshot, sharedWbCampaignOrders, startMarketplaceSync, workOne } = await import('./marketplace-sync.ts');
+  const { datasetStatuses, ensureMarketplaceSyncSchema, sellerDatasetRevision, sharedDataset, sharedPromotion, sharedSnapshot, sharedSalesOrders, sharedWbCampaignOrders, startMarketplaceSync, workOne } = await import('./marketplace-sync.ts');
   const { packSyncResult, providerFetch, SyncDeferred } = await import('./sync-context.ts');
   const { ensureGeneratedReportsSchema, isOzonReportFile, ozonPlacementReportParams } = await import('./ozon-generated-reports.ts');
   assert.ok(isOzonReportFile('https://ir.ozone.ru/s3/item-picture-6/example.csv'));
@@ -67,6 +67,33 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     finance: async () => ({ value: 1 }), catalog: async () => [], buyouts:async()=>({daily:new Map()}),subscription:async()=>({type:"UNKNOWN",isPremium:null,advancedAnalytics:null,label:"Unknown",checkedAt:null}),
   };
   try {
+    await t.test('store pause survives schema restart and Performance credentials keep Seller orders', async () => {
+      const seller = encryptCredentials({ apiKey: 'test-key', clientId: '91' });
+      const { rows: [saved] } = await pool.query(`
+        INSERT INTO marketplace_connections(company_id,marketplace,store_name,credentials_ciphertext)
+        VALUES($1,'ozon','Ozon fixture',$2) RETURNING id`, [companyId, seller]);
+      const ozon = { id: saved.id, companyId, marketplace: 'ozon', storeName: 'Ozon fixture', credentialsCiphertext: seller } as typeof connection;
+      const window = { from: '2026-11-07', to: '2026-11-09', calendar: 'moscow' as const };
+      await assert.rejects(sharedDataset(ozon, 'orders', window), SyncDeferred);
+      await pool.query(`UPDATE marketplace_sync_jobs SET result=$1,state='ready',updated_at=now(),next_attempt_at=now()+interval '1 hour'
+        WHERE connection_id=$2`, [packSyncResult({ sources: [{ source: 'Ozon FBO', lines: [{ id: 'test-1' }] }] }), ozon.id]);
+      const revised = { ...ozon, sellerRevision: sellerDatasetRevision(ozon),
+        credentialsCiphertext: encryptCredentials({ apiKey: 'test-key', clientId: '91', performance: { clientId: 'perf', clientSecret: 'test-secret' } }) };
+      await pool.query('UPDATE marketplace_connections SET credentials_ciphertext=$2,seller_revision=$3,paused_at=now() WHERE id=$1',
+        [ozon.id, revised.credentialsCiphertext, revised.sellerRevision]);
+      await ensureMarketplaceSyncSchema();
+      const paused = { ...revised, pausedAt: new Date() };
+      const savedOrders = await sharedDataset<{ sources: unknown[] }>(paused, 'orders', window);
+      assert.equal(savedOrders.sources.length, 1);
+      assert.equal(savedOrders.sync.state, 'paused');
+      assert.equal((await datasetStatuses([paused])).find(row => row.kind === 'orders')?.currentConfiguration, true);
+      await assert.rejects(sharedDataset(paused, 'finance', window), /на паузе/);
+      assert.equal(await workOne(handlers), false);
+      await pool.query('UPDATE marketplace_connections SET paused_at=NULL WHERE id=$1', [ozon.id]);
+      assert.equal(await workOne(handlers), true);
+      assert.equal((await sharedDataset<{ value: number }>(revised, 'finance', window)).value, 1);
+      await pool.query('DELETE FROM marketplace_connections WHERE id=$1', [ozon.id]);
+    });
     await t.test('historical audit only counts matching observations for the active store and issues aggregate results', async () => {
       const { auditSignalHistory } = await import('./audit-signal-history.ts');
       const revision = createHash('sha256').update(ciphertext).digest('hex');
@@ -112,6 +139,51 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
       assert.equal(ready.savedWindow, undefined);
       assert.deepEqual(ready.sources[0]?.lines, []);
       await pool.query("DELETE FROM marketplace_sync_jobs WHERE connection_id=$1 AND kind='orders'", [connection.id]);
+    });
+    await t.test('WB sales reuse the saved full range without creating a second order job', async () => {
+      await assert.rejects(sharedDataset(connection, 'orders', { from: '2026-11-01', to: '2026-11-30' }), SyncDeferred);
+      await pool.query(`UPDATE marketplace_sync_jobs SET result=$1,state='ready',updated_at=now(),next_attempt_at=now()+interval '1 hour'
+        WHERE connection_id=$2 AND kind='orders'`, [packSyncResult({ sources: [{ source: 'ВБ',
+        lines: ['2026-11-07', '2026-11-08'].map(date => ({ id: date, date })) }] }), connection.id]);
+      const result = await sharedSalesOrders(connection, '2026-11-08', '2026-11-08');
+      assert.equal(result.sync.stale, false);
+      assert.deepEqual(result.sources[0]?.lines.map(line => line.date), ['2026-11-08']);
+      const { rows } = await pool.query("SELECT count(*)::int AS count FROM marketplace_sync_jobs WHERE connection_id=$1 AND kind='orders'", [connection.id]);
+      assert.equal(rows[0].count, 1);
+      await pool.query("DELETE FROM marketplace_sync_jobs WHERE connection_id=$1 AND kind='orders'", [connection.id]);
+    });
+    await t.test('Ozon reuses both delivery schemes and returns from a complete Moscow coverage window', async () => {
+      const seller = encryptCredentials({ apiKey: 'fixture-ozon-sales', clientId: '123' });
+      const { rows: [row] } = await pool.query(`
+        INSERT INTO marketplace_connections(company_id,marketplace,store_name,credentials_ciphertext)
+        VALUES($1,'ozon','Ozon orders range fixture',$2) RETURNING id
+      `, [companyId, seller]);
+      const ozon = { ...connection, id: row.id, marketplace: 'ozon', credentialsCiphertext: seller };
+      const range = { from: '2026-11-01', to: '2026-11-30', calendar: 'moscow' as const };
+      const date = '2026-11-08';
+      const save = (incomplete: boolean) => pool.query(`
+        UPDATE marketplace_sync_jobs SET result=$2,state='ready',updated_at=now()
+        WHERE connection_id=$1 AND kind='orders' AND params->>'from'=$3
+      `, [ozon.id, packSyncResult({ sources: [
+        { source: 'Ozon FBO', lines: [{ id: 'older', date: '2026-11-07' }, { id: 'fbo', date }] },
+        { source: 'Ozon FBS', lines: [{ id: 'fbs', date }] },
+        { source: 'Возвраты Ozon', lines: [], ...(incomplete && { error: 'Выгрузка неполная' }) },
+      ] }), range.from]);
+      try {
+        await assert.rejects(sharedDataset(ozon, 'orders', range), SyncDeferred);
+        await save(true);
+        await assert.rejects(sharedSalesOrders(ozon, date, date), SyncDeferred);
+        await pool.query("DELETE FROM marketplace_sync_jobs WHERE connection_id=$1 AND params->>'from'=$2", [ozon.id, date]);
+        await save(false);
+        const report = await sharedSalesOrders(ozon, date, date);
+        assert.equal(report.sync.stale, false);
+        assert.deepEqual(report.sources.map(source => source.lines.map(line => line.id)), [['fbo'], ['fbs'], []]);
+        const count = await pool.query("SELECT count(*)::int AS count FROM marketplace_sync_jobs WHERE connection_id=$1", [ozon.id]);
+        assert.equal(count.rows[0].count, 1);
+      } finally {
+        await pool.query("DELETE FROM marketplace_sync_jobs WHERE connection_id=$1", [ozon.id]);
+        await pool.query("DELETE FROM marketplace_connections WHERE id=$1", [ozon.id]);
+      }
     });
     await assert.rejects(sharedDataset(connection, 'snapshot', { from: 'a', to: 'b' }), SyncDeferred);
     await Promise.all([sharedDataset(connection,'snapshot',{from:'a',to:'b'}).catch(()=>{}),sharedDataset(connection,'snapshot',{from:'a',to:'b'}).catch(()=>{})]);
@@ -489,7 +561,8 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     await workOne(planHandlers);
     const oldFinance=await sharedDataset(ozon,'finance',{from:'rollout',to:'rollout'});
     assert.equal(oldFinance.sync.state,'queued');
-    await workOne({...planHandlers,finance:async()=>({value:2,dashboardVersion:10,dashboardDiagnostics:{postingRows:0}})});
+    const { ozonFinanceDashboardVersion } = await import('./marketplace-finance-ozon.ts');
+    await workOne({...planHandlers,finance:async()=>({value:2,dashboardVersion:ozonFinanceDashboardVersion,dashboardDiagnostics:{postingRows:0}})});
     assert.equal((await sharedDataset(ozon,'finance',{from:'rollout',to:'rollout'})).sync.state,'ready');
     // A change of calendar window keeps saved days visible while new jobs are queued.
     await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');

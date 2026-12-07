@@ -397,13 +397,14 @@ export function startWbPhotoTests() {
         UPDATE wb_photo_tests SET lease_until=now()+interval '3 minutes'
         WHERE id IN (SELECT id FROM wb_photo_tests WHERE state IN ('queued','running','restoring','report','applying')
           AND next_at<=now() AND (lease_until IS NULL OR lease_until<now())
+          AND EXISTS (SELECT 1 FROM marketplace_connections c WHERE c.id=wb_photo_tests.connection_id AND c.paused_at IS NULL)
           ORDER BY next_at LIMIT 2 FOR UPDATE SKIP LOCKED)
         RETURNING *
       `);
       for (const job of rows) {
         try {
           const [connection] = await db.select().from(marketplaceConnectionsTable).where(eq(marketplaceConnectionsTable.id, job.connection_id));
-          if (connection) await checkPhoto(connection, job);
+          if (connection && !connection.pausedAt) await checkPhoto(connection, job);
         } catch (error) {
           const state = error instanceof PhotoTestNeedsReview ? job.state === 'report' ? 'done' : 'review' : job.state;
           const wait = error instanceof SyncDeferred ? new Date(error.retryAt) : new Date(Date.now() + (job.state === 'report' ? 120 : 10) * minute);

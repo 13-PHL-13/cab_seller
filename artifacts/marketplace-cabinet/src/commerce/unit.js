@@ -1,8 +1,8 @@
 // Approved prototype UI, with server persistence and scoped lifecycle.
 import {COST_KEY,loadCostState,effectiveCost} from './costs-model.js';
-import {UNIT_KEY,unitRows,summarize,dateRange,listingKey,groupKey,setMatch,detachMatch,exportRows,unitReportStatus,unitRowStatus} from './unit-model.js';
+import {UNIT_KEY,unitRows,summarize,dateRange,listingKey,groupKey,setMatch,detachMatch,unitWorkbookSheets,unitReportStatus,unitRowStatus} from './unit-model.js';
 
-import {xlsxBytes} from './unit-xlsx.js';
+import {xlsxWorkbook} from './unit-xlsx.js';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const num=(n,d=0)=>n==null?'—':Number(n).toLocaleString('ru-RU',{maximumFractionDigits:d}),money=n=>n==null?'—':num(n,2)+' ₽',pct=n=>n==null?'—':num(n,1)+'%';
 const arrow='<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>';
@@ -23,17 +23,17 @@ export function initUnitEconomics(root,runtime){
  let loadedUnit=null, unitRequest, requestedUnit='';
  function loadUnit(){
   if(!runtime.loadUnitSnapshot)return;
-  const {from,to}=filters,key=from+':'+to;
+  const {from,to,basis}=filters,key=[from,to,basis].join(':');
   if(requestedUnit===key)return;
   requestedUnit=key;unitRequest?.abort();
   const controller=new AbortController();unitRequest=controller;
-  runtime.loadUnitSnapshot(from,to,controller.signal).then(value=>{
+  runtime.loadUnitSnapshot(from,to,controller.signal,basis,saved.accrualLinks).then(value=>{
    if(!controller.signal.aborted&&!abort.signal.aborted){loadedUnit={key,value};refresh();}
   }).catch(error=>{
    if(!controller.signal.aborted&&!abort.signal.aborted){requestedUnit='';status(error.message||'Не удалось прочитать операции.',true);}
   });
  }
- function compute(){dataset=loadedUnit?.key===filters.from+':'+filters.to?loadedUnit.value:getUnitSnapshot(currentCompany()?.id);costState=loadCostState(readScoped(COST_KEY));const q=filters.query.trim().toLocaleLowerCase('ru');
+ function compute(){dataset=loadedUnit?.key===[filters.from,filters.to,filters.basis].join(':')?loadedUnit.value:getUnitSnapshot(currentCompany()?.id);costState=loadCostState(readScoped(COST_KEY));const q=filters.query.trim().toLocaleLowerCase('ru');
   if(dataset.coverage){const expected=dateRange(filters.from,filters.to).length, selected=stores().filter(s=>(filters.platform==='all'||s.platform===filters.platform)&&(!filters.stores||filters.stores.includes(s.id)));
    dataset={...dataset,complete:filters.basis==='sales'&&selected.length>0&&selected.every(s=>dataset.coverage.some(c=>c.storeId===s.id&&c.completeProductDays===expected))};}
   groups=unitRows({...dataset,...filters,stores:stores(),links:saved.links,settings:saved.settings,costFor,storeIds:filters.stores}).filter(g=>(!q||[g.sku,g.name,...g.listings.map(l=>l.sku)].join(' ').toLocaleLowerCase('ru').includes(q))&&(filters.condition==='all'||filters.condition==='loss'&&g.total.profit!==null&&g.total.profit<0||filters.condition==='missing'&&(g.total.missingCost>0||g.listings.some(l=>costFor(l,stores().find(s=>s.id===l.storeId).platform,filters.to)===null))));
@@ -49,6 +49,22 @@ export function initUnitEconomics(root,runtime){
 const d=unit?(t.bought||null):1,value=k=>k==='cost'&&t.missingCost||t[k]===null||d===null?null:t[k]/d;return `<td>${num(t.bought)}${explanation}</td>${['revenue','cost','expenses','profit'].map(k=>`<td class="${k==='profit'?'ue-profit '+(t.profit<0?'ue-negative':''):''}">${money(value(k))}${k==='cost'&&t.missingCost?'<small class="ue-error">Укажите себестоимость!</small>':''}</td>`).join('')}<td>${money(t.unitProfit)}</td><td>${pct(t.profitRate)}</td>${extras.map(k=>`<td>${['drr','markup','buyoutRate'].includes(k)?pct(t[k]):['orders','returns','cancellations'].includes(k)?num(t[k]):money(value(k))}${k==='margin'&&t.missingCost?'<small class="ue-error">Без учета себестоимости товаров</small>':''}</td>`).join('')}`;}
  function groupHtml(g,extras){const open=opened.has(g.id);return `<tr class="ue-product"><th scope="row"><button class="ue-tree" data-ue-group="${esc(g.id)}" aria-expanded="${open}">${arrow}<span><strong>${esc(g.name)}</strong><small>Арт. ${esc(g.sku)} · ${g.markets.length} площадок · ${g.listings.length} предложений</small></span></button></th>${cells(g.total,extras)}<td><button class="ue-link" data-ue-chart-product="${esc(g.id)}">График</button></td></tr>${open?g.markets.map(m=>{const key=JSON.stringify([g.id,m.platform]),mo=marketOpened.has(key);return `<tr class="ue-platform-row"><th scope="row"><button class="ue-tree" data-ue-market="${esc(key)}" aria-expanded="${mo}">${arrow}<span><span class="market-dot ${m.platform}"></span><strong>${PLATFORMS[m.platform]}</strong><small>${m.stores.length} магазинов</small></span></button></th>${cells(m.total,extras)}<td></td></tr>${mo?m.stores.map(s=>{const sk=JSON.stringify([g.id,s.store.id]),detail=details.has(sk);return `<tr class="ue-store-row"><th scope="row"><span class="ue-store-name">${esc(s.store.name)}<small>${s.listings.map(l=>esc(l.sku)).join(', ')}</small></span></th>${cells(s.total,extras)}<td><button class="ue-link" data-ue-detail="${esc(sk)}" aria-expanded="${detail}">${detail?'Скрыть':'Расходы'}</button></td></tr>${detail?`<tr class="ue-detail"><td colspan="${9+extras.length}"><div class="ue-expense-grid">${[['Комиссия',s.total.commission],['Логистика и возвраты',s.total.logistics],['Реклама',s.total.ads],['Прочие удержания',s.total.other],['Налоги',s.total.tax],['Доп. расходы',s.total.extra]].map(([n,v])=>`<div><span>${n}</span><strong>${money(unit?(s.total.bought?v/s.total.bought:null):v)}</strong></div>`).join('')}</div><a href="/products/minimum">Себестоимость и минимальные цены →</a></td></tr>`:''}`;}).join(''):''}`;}).join(''):''}`;}
  function shopLabel(shop){return PLATFORMS[shop.platform]+' · '+shop.name;}
+ function unassignedDetails(rows){
+  const known=rows.filter(row=>row.knownExpenseDays&&row.unassigned);
+  if(!known.length)return '';
+  return '<details class="section-data-action"><summary>Расходы без привязки к товару</summary>'+known.map(row=>{
+   const shop=selectedStores.find(store=>store.id===row.storeId);
+   const catalog='/products/catalog?'+new URLSearchParams({store:row.storeId});
+   const reasons=[['noArticle','Начислено на магазин без артикула'],['ambiguous','Найдено несколько карточек'],['missingCard','Артикул отсутствует в связях каталога']];
+   return '<div><strong>'+esc(shopLabel(shop))+' · '+money(row.unassignedExpense)+'</strong><p>'+num(row.cardCount)+' карточек · '+
+    num(row.matchedOperations)+' сопоставленных операций</p><ul>'+reasons.map(([key,label])=>'<li>'+label+' · '+money(row.unassigned[key])+'</li>').join('')+
+    '</ul>'+((row.unmatchedArticles??[]).length?'<details><summary>Артикулы, которые стоит сверить</summary><ul>'+
+      row.unmatchedArticles.slice(0,30).map(item=>'<li>'+esc(item.article)+' · '+money(item.amount)+
+        (item.possible?' · возможное совпадение <a href="'+esc(catalog+'&'+new URLSearchParams({article:item.possible.sku}))+'">'+esc(item.possible.sku)+'</a>'+
+          (editable()?' <button type="button" class="ue-btn" data-ue-accrual="'+esc(item.key)+'">Проверить связь</button>':''):'')+'</li>').join('')+'</ul></details>':'')+
+    '<a class="ue-btn" href="'+esc(catalog)+'">Связи карточек магазина</a></div>';
+  }).join('')+'</details>';
+ }
  function selectedCoverage(){
   return (dataset.coverage??[]).filter(row=>selectedStores.some(store=>store.id===row.storeId));
  }
@@ -60,13 +76,22 @@ const d=unit?(t.bought||null):1,value=k=>k==='cost'&&t.missingCost||t[k]===null|
     filtered:Boolean(filters.query.trim())||filters.condition!=='all',filterNeedsOperations:filters.condition==='loss'});
   $('#ue-store-label').textContent=filters.stores===null?'Все магазины':`Магазины: ${selectedStores.length}`;
   const coverage=selectedCoverage();
-  const scope=coverage.map(row=>{const shop=selectedStores.find(store=>store.id===row.storeId);return shopLabel(shop)+' · '+row.days+' дн. с операциями'+(row.knownExpenseDays?' · не распределено по товарам '+money(row.unassignedExpense):'');});
+  const scope=coverage.map(row=>{
+   const shop=selectedStores.find(store=>store.id===row.storeId);
+   if(filters.basis==='orders'){
+    const through=row.accrualThrough?'последняя дата начислений '+new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeZone:'UTC'}).format(new Date(row.accrualThrough)):'даты начислений пока не подтверждены';
+    const unlinked=row.unlinkedOperations?' · без даты заказа '+row.unlinkedOperations+' операций за период. Выручка '+money(row.unlinkedRevenue)+', расходы '+money(row.unlinkedExpenses):'';
+    return shopLabel(shop)+' · '+through+unlinked;
+   }
+   return shopLabel(shop)+' · '+row.days+' дн. с операциями'+(row.knownExpenseDays?' · не распределено по товарам '+money(row.unassignedExpense):'');
+  });
   $('#ue-source-note').textContent=[availability.label,availability.reason,dataset.notice,...scope].filter(Boolean).join(' ');
   for(const l of root.querySelectorAll('[data-store-platform]'))l.hidden=filters.platform!=='all'&&l.dataset.storePlatform!==filters.platform;
   const checks=[...root.querySelectorAll('[data-ue-store]')];$('#ue-all-stores').checked=filters.stores===null||checks.every(c=>c.checked);$('#ue-all-stores').indeterminate=checks.some(c=>c.checked)&&!checks.every(c=>c.checked);
   const active=document.activeElement,fa=['data-ue-group','data-ue-market','data-ue-detail','data-ue-sort','data-ue-unit','data-ue-chart-product'].find(a=>active?.hasAttribute(a)),fv=fa?active.getAttribute(fa):null,fi=active?.closest('#ue-content')?active.id:null;
   const total=summarize(groups.flatMap(g=>g.rows),dataset.complete!==true),extras=['margin', ...saved.columns.filter(k=>k in columns&&k!=='margin')];
   $('#ue-content').innerHTML=`<div class="ue-kpis">${[['Выручка',money(total.revenue)],['Выкуплено',total.bought===null?'—':num(total.bought)+' шт.'],['Расходы площадок и налоги',money(total.expenses)],['Прибыль',money(total.profit)],['Прибыль на единицу',money(total.unitProfit)]].map(([label,value],i)=>`<div${i===3?' class="ue-kpi-main"':''}><span>${label}</span><strong>${value}</strong></div>`).join('')}</div>${total.missingTax?'<p class="ue-warning">Не задана налоговая ставка магазина. Прибыль после налогов не рассчитана. Настройте её в «Расходы и налоги».</p>':''}${total.missingCost?`<p class="ue-warning ue-error">Маржа до налогов · <strong>${money(total.margin)}</strong>. Без учета себестоимости товаров. <a href="/products/minimum">Укажите себестоимость!</a></p>`:''}
+  ${unassignedDetails(coverage)}
   <section class="ue-chart-card" data-task-block><div class="ue-section-head" data-task-heading><div><h2>Динамика ${chartProduct?'товара':'всех товаров'}</h2><p>${chartProduct?esc(groups.find(g=>g.id===chartProduct)?.name):'По выбранным магазинам и товарам'} · ${filters.from} — ${filters.to}</p></div></div><div class="ue-chart-tools"><label>Показатель<select id="ue-chart-metric">${[['revenue','Выручка, ₽'],['profit','Прибыль, ₽'],['margin','Маржа до налогов, ₽'],['orders','Заказы, шт.'],['bought','Выкупы, шт.'],['returns','Возвраты, шт.']].map(([id,n])=>option(id,n,metric)).join('')}</select></label>${chartProduct?'<button class="ue-btn" id="ue-chart-reset">Все товары</button>':''}</div><div id="ue-chart"></div><div id="ue-day" hidden></div></section>
   <section class="ue-table-card"><div class="ue-section-head"><div><h2>Товары <span class="ue-count">${groups.length}</span></h2><p>Товар → площадка → магазин. Объединение по артикулу продавца.</p></div><div class="ue-actions"><button class="ue-btn" id="ue-match">Связи товаров</button><button class="ue-btn" id="ue-settings">Расходы и налоги</button><button class="ue-btn" id="ue-export">Скачать Excel</button></div></div><div class="ue-table-tools"><div class="ue-segment" role="group" aria-label="Единицы таблицы"><button data-ue-unit="total" aria-pressed="${!unit}">Всего</button><button data-ue-unit="unit" aria-pressed="${unit}">На единицу</button></div><label>Показать<select id="ue-condition">${[['all','Все товары'],['loss','Убыточные'],['missing','Без себестоимости']].map(([k,n])=>option(k,n,filters.condition)).join('')}</select></label><button class="ue-btn" id="ue-expand">${opened.size?'Свернуть всё':'Развернуть всё'}</button><details class="ue-column-picker"><summary>Столбцы</summary><div>${Object.entries(columns).filter(([key])=>key!=='margin').map(([k,n])=>`<label class="ue-check"><input type="checkbox" data-ue-column="${k}"${extras.includes(k)?' checked':''}>${n}</label>`).join('')}</div></details></div><p class="ue-unit-note">${unit?'Денежные показатели — на одну выкупленную единицу. Количества — за период.':'Денежные показатели и количества — за выбранный период.'} Рентабельность — прибыль / выручка.</p><div class="ue-table-scroll" tabindex="0" aria-label="Таблица прибыльности товаров"><table class="ue-table"><thead><tr><th scope="col"><button data-ue-sort="sku">Товар / артикул ${sort==='sku'?(ascending?'↑':'↓'):''}</button></th>${[['bought','Выкупы, шт.'],['revenue','Выручка'],['cost','Себестоимость'],['expenses','Расходы'],['profit','Прибыль'],['unitProfit','Прибыль / шт.'],['profitRate','Рентабельность']].map(([k,n])=>`<th scope="col"><button data-ue-sort="${k}">${n} ${sort===k?(ascending?'↑':'↓'):''}</button></th>`).join('')}${extras.map(k=>`<th scope="col">${columns[k]}</th>`).join('')}<th scope="col"><span class="ue-sr">Действия</span></th></tr></thead><tbody>${groups.map(g=>groupHtml(g,extras)).join('')||`<tr><td colspan="${9+extras.length}" class="ue-empty">${esc(statusText(availability))}${availability.label==='Пустой отбор'?'<br><button class="ue-btn" id="ue-reset-filters">Сбросить фильтры</button>':availability.label==='Нет подключённых магазинов'?'<br><a href="/settings">Открыть подключения</a>':''}</td></tr>`}</tbody>${groups.length?`<tfoot><tr><th scope="row">Итого · ${groups.length} товаров</th>${cells(total,extras)}<td></td></tr></tfoot>`:''}</table></div></section><details class="ue-definitions"><summary>Как считаются показатели</summary><p>Расходы = комиссия + логистика + реклама + прочие удержания + налоги + дополнительные расходы. Прибыль = выручка − себестоимость выкупленных товаров − расходы. Возвраты в снимке уже учтены в выручке и выкупах. Расходы на возвраты входят в логистику.</p><p>Рентабельность = прибыль / выручка. Прибыль к себестоимости = прибыль / себестоимость. Проценты групп рассчитываются из сумм. Без выкупов показатели на единицу не рассчитываются.</p><p>Расходы на поставку уже включены в себестоимость и повторно не добавляются. Дополнительные расходы магазина за месяц распределяются по выручке полного месяца. Расходы без связи с товаром сверяются со сводкой по финансам.</p><p>Налог рассчитывается от выручки по указанной ставке магазина. Себестоимость берётся из истории на дату заказа. Для иной системы налогообложения нужен соответствующий источник данных.</p></details>`;
   drawChart();const ft=fa?[...root.querySelectorAll('['+fa+']')].find(e=>e.getAttribute(fa)===fv):fi?root.querySelector('#'+CSS.escape(fi)):null;ft?.focus({preventScroll:true});
@@ -76,13 +101,64 @@ const d=unit?(t.bought||null):1,value=k=>k==='cost'&&t.missingCost||t[k]===null|
  }
  function showDay(el){const day=days[Number(el.dataset.ueDay)];if(!day)return;const t=day.total;$('#ue-day').innerHTML=`<strong>${new Date(day.date+'T12:00:00Z').toLocaleDateString('ru-RU',{day:'numeric',month:'long'})}</strong><div>${[['Заказы',t.orders===null?'—':num(t.orders)+' шт.'],['Выкупы',t.bought===null?'—':num(t.bought)+' шт.'],['Возвраты',t.returns===null?'—':num(t.returns)+' шт.'],['Выручка',money(t.revenue)],['Расходы',money(t.expenses)],['Прибыль',money(t.profit)]].map(([n,v])=>`<span>${n}<b>${v}</b></span>`).join('')}</div>`;const state=unitRowStatus(t,{availability,unit});if(state.reason)$('#ue-day').insertAdjacentHTML('beforeend','<p>'+esc(state.reason)+'</p>');if(t.missingCost&&metric==='margin')$('#ue-day').insertAdjacentHTML('beforeend','<p class="ue-error">Без учета себестоимости товаров</p>');$('#ue-day').hidden=false;}
  function dialog(title,body){const d=$('#ue-dialog');d.innerHTML=`<div class="ue-dialog-head"><h2 id="ue-dialog-title">${title}</h2><button class="ue-btn" data-ue-close aria-label="Закрыть окно">×</button></div>${body}<p id="ue-dialog-error" role="alert"></p>`;d.showModal();}
+ function accrualMatch(key){
+  for(const row of selectedCoverage()){
+   const item=row.unmatchedArticles?.find(entry=>entry.key===key&&entry.possible);
+   if(item)return {row,item,shop:selectedStores.find(store=>store.id===row.storeId)};
+  }
+  return null;
+ }
+ function accrualDialog(match){
+  const {shop,item}=match;
+  dialog('Связать начисления с карточкой',`<p>${esc(shopLabel(shop))}</p><dl>
+   <dt>Артикул в финансовом отчёте</dt><dd>${esc(item.article)} · ${money(item.amount)} за выбранный период</dd>
+   <dt>Карточка в каталоге</dt><dd>${esc(item.possible.name)} · ${esc(item.possible.sku)}</dd></dl>
+   <p>Связь применяется только к этому магазину. После сохранения таблица и Excel пересчитаются за выбранные даты.</p>
+   <button type="button" class="ue-primary" data-ue-confirm-accrual="${esc(item.key)}">Подтвердить связь</button>`);
+ }
+ async function saveAccrualLink(key,id,button){
+  if(!editable()||button.disabled)return;
+  const links={...saved.accrualLinks};
+  if(id)links[key]=id;else delete links[key];
+  const next={...saved,accrualLinks:links};
+  button.disabled=true;
+  try {
+   await runtime.persistConfirmed('unit',next);
+   saved=next;
+   $('#ue-dialog').close();
+   requestedUnit='';loadedUnit=null;
+   refresh();
+  }catch(error){
+   $('#ue-dialog-error').textContent=error.message||'Не удалось сохранить связь.';
+  }finally{button.disabled=false;}
+ }
  function matchDialog(){const ls=dataset.listings.filter(l=>stores().some(s=>s.id===l.storeId)),opts=new Map();for(const l of ls)opts.set(groupKey(l,saved.links),l);
-  dialog('Связи товаров',`<p>Совпадающие артикулы объединяются автоматически. Можно связать разные артикулы или отделить ошибочное совпадение. Связь не меняет себестоимость предложений.</p><div class="ue-match-list">${ls.map(l=>`<div><strong>${esc(l.sku)}<small>${esc(stores().find(s=>s.id===l.storeId)?.name)} · ${esc(l.name)}</small></strong><label>Общий товар<select data-ue-match="${esc(listingKey(l))}"${editable()?'':' disabled'}>${[...opts].map(([key,item])=>option(key,key.startsWith('sku:')?key.slice(4):item.sku+' · отдельный товар',groupKey(l,saved.links))).join('')}</select></label><button class="ue-btn" data-ue-detach="${esc(listingKey(l))}"${editable()?'':' disabled'}>Отделить</button><button class="ue-link" data-ue-auto="${esc(listingKey(l))}"${editable()?'':' disabled'}>По артикулу</button></div>`).join('')}</div><p class="ue-note">Изменение связей доступно сотрудникам с правом изменять себестоимость. Сохраняется отдельно для этой компании.</p>`);
+  const accrualLinks=Object.entries(saved.accrualLinks??{}).flatMap(([key,id])=>{
+   let value;try{value=JSON.parse(key);}catch{return [];}
+   if(!Array.isArray(value)||value.length!==3)return [];
+   const [storeId,sku,externalId]=value,shop=stores().find(s=>s.id===storeId);
+   if(!shop)return [];
+   const card=ls.find(l=>l.storeId===storeId&&l.id===id);
+   return [`<li>${esc(shopLabel(shop))} · ${esc(sku||externalId)} → ${esc(card?.sku??'Карточка недоступна')}
+     ${editable()?'<button type="button" class="ue-btn" data-ue-remove-accrual="'+esc(key)+'">Снять связь начислений</button>':''}</li>`];
+  });
+  dialog('Связи товаров',`<p>Совпадающие артикулы объединяются автоматически. Можно связать разные артикулы или отделить ошибочное совпадение. Связь не меняет себестоимость предложений.</p><div class="ue-match-list">${ls.map(l=>`<div><strong>${esc(l.sku)}<small>${esc(shopLabel(stores().find(s=>s.id===l.storeId)))} · ${esc(l.name)}</small></strong><label>Общий товар<select data-ue-match="${esc(listingKey(l))}"${editable()?'':' disabled'}>${[...opts].map(([key,item])=>option(key,key.startsWith('sku:')?key.slice(4):item.sku+' · отдельный товар',groupKey(l,saved.links))).join('')}</select></label><button class="ue-btn" data-ue-detach="${esc(listingKey(l))}"${editable()?'':' disabled'}>Отделить</button><button class="ue-link" data-ue-auto="${esc(listingKey(l))}"${editable()?'':' disabled'}>По артикулу</button></div>`).join('')}</div>
+   ${accrualLinks.length?'<h3>Подтверждённые связи начислений</h3><ul>'+accrualLinks.join('')+'</ul>':''}
+   <p class="ue-note">Изменение связей доступно сотрудникам с правом изменять себестоимость. Сохраняется отдельно для этой компании.</p>`);
  }
  function settingsDialog(){dialog('Расходы и налоги',`<p>Дополнительные расходы за ${filters.from.slice(0,7)} распределяются по выручке полного месяца магазина. Расходы на поставку повторно не вводите.</p><form id="ue-settings-form" autocomplete="off"><div class="ue-settings-list">${stores().map(s=>`<div><strong>${PLATFORMS[s.platform]} · ${esc(s.name)}</strong><label>Налог от выручки, %<input type="number" min="0" max="100" step="0.01" data-ue-tax="${esc(s.id)}" value="${esc(saved.settings[s.id]?.taxRate??'')}" required${editable()?'':' disabled'}></label><label>Доп. расходы за месяц, ₽<input type="number" min="0" step="0.01" data-ue-extra="${esc(s.id)}" value="${esc(saved.settings[s.id]?.monthly?.[filters.from.slice(0,7)]??0)}" required${editable()?'':' disabled'}></label></div>`).join('')}</div><p class="ue-note">Укажите ставку налога от выручки для каждого магазина. Если ставка не задана, прибыль после налогов не рассчитывается.</p><button class="ue-primary" type="submit"${editable()?'':' disabled'}>Сохранить</button></form>`);}
  function listing(key){return dataset.listings.find(l=>listingKey(l)===key&&stores().some(s=>s.id===l.storeId));}
  listen(root,'click',e=>{const b=e.target.closest('button');if(!b)return;
   if(b.hasAttribute('data-ue-close')){$('#ue-dialog').close();return;}
+  if(b.dataset.ueAccrual||b.dataset.ueConfirmAccrual){
+   const match=accrualMatch(b.dataset.ueAccrual||b.dataset.ueConfirmAccrual);
+   if(match&&editable()){
+    if(b.dataset.ueAccrual)accrualDialog(match);
+    else void saveAccrualLink(match.item.key,match.item.possible.id,b);
+   }
+   return;
+  }
+  if(b.dataset.ueRemoveAccrual){void saveAccrualLink(b.dataset.ueRemoveAccrual,null,b);return;}
   for(const [attr,set] of [['ueGroup',opened],['ueMarket',marketOpened],['ueDetail',details]])if(b.dataset[attr]){set.has(b.dataset[attr])?set.delete(b.dataset[attr]):set.add(b.dataset[attr]);refresh();return;}
   if(b.dataset.ueSort){ascending=sort===b.dataset.ueSort?!ascending:false;sort=b.dataset.ueSort;refresh();return;}
   if(b.dataset.ueUnit){unit=b.dataset.ueUnit==='unit';refresh();return;}
@@ -93,7 +169,31 @@ const d=unit?(t.bought||null):1,value=k=>k==='cost'&&t.missingCost||t[k]===null|
   if(b.id==='ue-expand'){if(opened.size){opened.clear();marketOpened.clear();details.clear();}else for(const g of groups){opened.add(g.id);for(const m of g.markets)marketOpened.add(JSON.stringify([g.id,m.platform]));}refresh();return;}
   if(b.id==='ue-match'){matchDialog();return;}if(b.id==='ue-settings'){settingsDialog();return;}
   if(b.dataset.ueDetach||b.dataset.ueAuto){if(!editable())return;const key=b.dataset.ueDetach||b.dataset.ueAuto,l=listing(key);if(!l)return;const old=saved.links;saved.links=b.dataset.ueDetach?detachMatch(old,l):{...old};if(b.dataset.ueAuto)delete saved.links[key];if(!persist()){saved.links=old;return;}$('#ue-dialog').close();refresh();matchDialog();return;}
-  if(b.id==='ue-export'){const coverage=selectedCoverage();const rows=exportRows(groups,{unit,availability});rows.unshift(['Юнит-экономика',currentCompany().name,filters.from,filters.to,filters.basis,unit?'На единицу':'Всего',dataset.source==='demo'?'Демонстрационные данные':'API',selectedStores.map(shopLabel).join(', '),availability.label,availability.reason], ...(coverage.length?[['Охват','Магазин','Дни с операциями','Полные дни по товарам','Расходы без связи с товаром, ₽']]:[]), ...coverage.map(row=>['Охват',shopLabel(selectedStores.find(store=>store.id===row.storeId)),row.days,row.completeProductDays,row.knownExpenseDays ? row.unassignedExpense : null]));const url=URL.createObjectURL(new Blob([xlsxBytes(rows)],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})),a=document.createElement('a');a.href=url;a.download=`Юнит-экономика ${filters.from} ${filters.to}.xlsx`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);status('Файл Excel сформирован по выбранным магазинам и товарам.');}
+  if(b.id==='ue-export'){
+   const coverage=selectedCoverage();
+   const orderBasis=filters.basis==='orders';
+   const scope=[
+    ['Юнит-экономика',currentCompany().name],
+    ['Период',filters.from,filters.to,orderBasis?'По дате заказа':'По дате продажи',unit?'На единицу':'Всего'],
+    ['Выбранные магазины',selectedStores.map(shopLabel).join(', ')],
+    ['Охват',availability.label,availability.reason,dataset.source==='demo'?'Демонстрационные данные':'API'],
+    ['Сложение сумм','Используйте итог одного листа. Остальные листы показывают детализацию той же суммы.'],
+    ...coverage.length?[orderBasis
+     ? ['Магазин','Последняя дата начислений','Операции без даты заказа','Выручка без даты заказа, ₽','Расходы без даты заказа, ₽']
+     : ['Магазин','Дни с операциями','Полные дни по товарам','Расходы без связи с товаром, ₽']]:[],
+    ...coverage.map(row=>{
+     const shop=shopLabel(selectedStores.find(store=>store.id===row.storeId));
+     return orderBasis ? [shop,row.accrualThrough,row.unlinkedOperations,row.unlinkedRevenue,row.unlinkedExpenses]
+      : [shop,row.days,row.completeProductDays,row.knownExpenseDays?row.unassignedExpense:null];
+    }),
+   ];
+   const sheets=unitWorkbookSheets(groups,{unit,availability,scope});
+   const url=URL.createObjectURL(new Blob([xlsxWorkbook(sheets)],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+   const file=document.createElement('a');
+   file.href=url;file.download=`Юнит-экономика ${filters.from} ${filters.to}.xlsx`;file.click();
+   setTimeout(()=>URL.revokeObjectURL(url),1000);
+   status('Файл Excel сформирован по выбранным магазинам и товарам.');
+  }
  });
  listen(root,'change',e=>{const el=e.target;
   if(el.id==='ue-from'||el.id==='ue-to'){try{const from=$('#ue-from').value,to=$('#ue-to').value;dateRange(from,to);filters.from=from;filters.to=to;status('');refresh();}catch(error){status(error.message,true);}return;}

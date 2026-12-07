@@ -5,6 +5,11 @@ export function trackSupportAction(event: 'photo-ready' | 'photo-queued' | 'sche
   void supportRequest('/events', { method: 'POST', keepalive: true, body: JSON.stringify({ event }) }).catch(() => undefined);
 }
 
+export function trackFirstReportCoverage(marketplace: string, state: 'waiting' | 'partial' | 'empty' | 'complete') {
+  void supportRequest('/first-report-coverage', { method: 'POST', keepalive: true,
+    body: JSON.stringify({ marketplace, state }) }).catch(() => undefined);
+}
+
 type OperationOutcome = 'sent' | 'partial' | 'failed';
 type OperationError = 'file-format' | 'validation' | 'request';
 type OperationPhase = 'opened' | 'preview' | 'submitted' | OperationOutcome;

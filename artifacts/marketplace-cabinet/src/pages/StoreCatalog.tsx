@@ -1,4 +1,5 @@
 import SortableTable from '@/components/SortableTable';
+import { useCollaboration } from "@/components/CollaborationProvider";
 import DataNotice from '@/components/DataNotice';
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useSearch } from "wouter";
@@ -7,6 +8,7 @@ import { chartNumber, useChartValueLabels } from "@/components/chart-value-label
 import { CostsPage } from "@/pages/Commerce";
 import { completedFinanceWindows } from "@/lib/finance-comparison";
 import { moscowDate } from "@/lib/dashboard-model";
+import { useSavedReport } from "@/lib/use-saved-report";
 import { catalogBarcodes, getCogsMinPrices, getStoreCatalog, setStoreCatalogLink, setStoreCatalogVisibility, setStoreMinimum, type StoreCatalog as Catalog, type StoreCatalogCard } from "@/lib/cogs-api";
 import PriceEditor from "./PriceEditor";
 import BulkPrices from "./BulkPrices";
@@ -18,17 +20,75 @@ const priceLabel = new Intl.NumberFormat("ru-RU", {
   style: "currency", currency: "RUB", minimumFractionDigits: 0, maximumFractionDigits: 2,
 });
 const date = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short" });
-const price = (value: string | null | undefined) => Number(value) > 0 ? rubles.format(Number(value)) : "Нет данных";
+const price = (value: string | number | null | undefined) => Number(value) > 0 ? rubles.format(Number(value)) : "Нет данных";
 const platformName = (value: string) => value === "ozon" ? "Ozon" : "ВБ";
 const cardKey = (card: StoreCatalogCard) => card.storeId + ":" + card.sellerSku;
 
+function ozonCatalogSku(card: StoreCatalogCard) {
+  try { return String(JSON.parse(card.marketplaceData).ozonSku ?? ""); } catch { return ""; }
+}
+
 function storefront(card: StoreCatalogCard, marketplace: string) {
-  let id = card.externalId;
-  if (marketplace === "ozon") {
-    try { id = String(JSON.parse(card.marketplaceData).ozonSku ?? ""); } catch { return null; }
-  }
+  const id = marketplace === "ozon" ? ozonCatalogSku(card) : card.externalId;
   if (!/^[1-9]\d*$/.test(id)) return null;
   return marketplace === "ozon" ? `https://www.ozon.ru/product/${id}/` : `https://www.wildberries.ru/catalog/${id}/detail.aspx`;
+}
+
+function CatalogBuyerPrice({ card, marketplace }: { card: StoreCatalogCard; marketplace?: string }) {
+  if (marketplace === "wildberries") return <>
+    <span>ВБ API не передаёт персональную цену покупателя.</span>
+    {card.wbSizePrices?.length ? <details className="section-data-action">
+      <summary>Цены ВБ по размерам</summary>
+      {card.wbPriceAt && <p className="card-sub">Проверено {date.format(new Date(card.wbPriceAt))}</p>}
+      <ul>{card.wbSizePrices.map((size, index) => <li key={size.id || index}>
+        <strong>{size.label}</strong> · цена продавца {price(size.price)} · со скидкой продавца {price(size.discounted)}
+        {" · "}ВБ Клуб {size.club == null ? "цена не передана" : price(size.club)}
+      </li>)}</ul>
+    </details> : null}
+  </>;
+  return <>
+    {card.buyerPrice == null ? "В отчёте нет цены этого товара" : rubles.format(card.buyerPrice)}
+    {card.buyerPriceAt && <small className="card-sub"> · снимок {date.format(new Date(card.buyerPriceAt))}
+      {card.buyerPriceStale && " · ждём обновления"}</small>}
+  </>;
+}
+
+function CatalogSellerPrice({ card }: { card: StoreCatalogCard }) {
+  const sizes = (card.wbSizePrices ?? []).flatMap(size => size.discounted ?? size.price ?? []);
+  if (sizes.length < 2 || Math.min(...sizes) === Math.max(...sizes)) return <>{price(card.sellerPrice)}</>;
+  return <>{price(Math.min(...sizes))} — {price(Math.max(...sizes))}<small className="card-sub">ВБ · цены размеров после скидки продавца, где она указана</small></>;
+}
+
+function PromotionReadiness({ card, shop }: { card: StoreCatalogCard; shop: Catalog["shops"][number] }) {
+  const [open, setOpen] = useState(false);
+  const article = shop.marketplace === "ozon" ? card.sellerSku : card.externalId;
+  const report = useSavedReport<{ matches: { name: string; href: string; updatedAt: string }[];
+    stock: number | null; checkedAt: string | null; stockConfirmed: boolean; stockSource: string }>(open && article
+    ? "/api/marketplace/promotion/product-signals?" + new URLSearchParams({ storeId: String(shop.id), article }) : "");
+  const data = report?.data;
+  return <details className="section-data-action" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Готовность к акциям и продвижению</summary>
+    <p>{platformName(shop.marketplace)} · {shop.name} · {card.sellerSku}</p>
+    {report?.error ? <p role="status">{report.error}</p> : !data && <p role="status">Сверяем сохранённые остатки и участие товара…</p>}
+    {data && <p className="card-sub">Остаток · {data.stockConfirmed && data.stock !== null ? data.stock + " шт."
+      : data.stock !== null ? data.stock + " шт. по сохранённой выгрузке" : "Пока не подтверждён"}
+      {" · "}{data.stockSource}{data.checkedAt && " · " + date.format(new Date(data.checkedAt))}
+      {data.stockConfirmed && data.stock === 0 && " · Товар отсутствует на складе площадки."}</p>}
+    <p className="card-sub">Цена продавца · {price(card.sellerPrice)} · Наш минимум · {Number(card.minimumPrice) > 0 ? price(card.minimumPrice) : "Не задан или недоступен"}
+      {card.catalogUpdatedAt && " · каталог от " + date.format(new Date(card.catalogUpdatedAt))}</p>
+    {data && !data.matches.length && <p>Участие и доступные акции для этого товара пока не подтверждены.</p>}
+    {data && data.matches.length > 0 && <ul>{data.matches.map(match => {
+      const url = new URL(match.href, window.location.origin);
+      url.searchParams.set("return", "catalog");
+      url.searchParams.set("article", card.sellerSku);
+      return <li key={match.href}><Link href={url.pathname + url.search}>{match.name} →</Link>
+        {" · "}{date.format(new Date(match.updatedAt))}</li>;
+    })}</ul>}
+    <div className="header-actions">
+      <Link className="btn btn-outline" href={`/promotion/actions/${shop.id}`}>Открыть акции магазина →</Link>
+      <Link className="btn btn-outline" href={"/inventory?" + new URLSearchParams({ store: String(shop.id), section: "stock" })}>Проверить остатки →</Link>
+    </div>
+  </details>;
 }
 
 function PriceChart({ card, compact }: { card: StoreCatalogCard; compact?: boolean }) {
@@ -204,15 +264,21 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
   sellerSku?: string;
 }) {
   const [data, setData] = useState<Catalog | null>(null);
+  const { workspace } = useCollaboration();
+  const member = workspace?.members.find(member => member.userId === workspace.currentUserId);
+  const canReadPromotion = workspace?.role === "owner" || workspace?.role === "admin" || member?.sections.includes("funnel");
   const [location, navigate] = useLocation();
   const query = new URLSearchParams(useSearch());
   const filter = query.get('article') ?? "";
   const wbCard = view === "catalog" ? query.get("wbCard") : null;
+  const ozonSku = view === "catalog" ? query.get("ozonSku") : null;
+  const searchOrigin = new URLSearchParams(query.get("returnSearch") ?? "");
   const quality = query.get("quality") ?? "";
   const fromQuality = view === "catalog" && ["measurements", "penalties", "blocked"].includes(quality);
   const setFilter = (value: string) => {
     if (value) query.set('article', value); else query.delete('article');
     query.delete('wbCard');
+    query.delete('ozonSku');
     navigate(location + (query.size ? '?' + query : '') + window.location.hash, { replace: true });
   };
   const [shop, setShop] = useState(() => query.get('store') ?? "");
@@ -296,11 +362,15 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
   const needle = filter.trim().toLocaleLowerCase("ru");
   const visible = (data?.cards ?? []).filter(card =>
     (!shop || String(card.storeId) === shop) &&
-    (wbCard
+    (ozonSku ? shopMap.get(card.storeId)?.marketplace === "ozon" && ozonCatalogSku(card) === ozonSku
+      : wbCard
       ? shopMap.get(card.storeId)?.marketplace === "wildberries" && card.externalId === wbCard
       : Boolean(card.archived) === (view === "archive") && [card.sellerSku, card.cardName, card.productName ?? "", card.productSku ?? ""]
         .some(value => value.toLocaleLowerCase("ru").includes(needle)))
   );
+  const standaloneProducts = view === "catalog" && !shop && !wbCard && !ozonSku ? (data?.products ?? []).filter(product =>
+    !data?.cards.some(card => card.productId === product.id) &&
+    [product.name, product.sku].some(value => value.toLocaleLowerCase("ru").includes(needle))) : [];
   const groups = new Map<string, StoreCatalogCard[]>();
   for (const card of visible) {
     const key = card.productId ?? cardKey(card);
@@ -334,6 +404,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
           : card.catalogUpdatedAt ? ' · проверено ' + date.format(new Date(card.catalogUpdatedAt)) : ''}</small>
       {location.marketplace === "ozon" && <small>{codes.length ? "Штрихкоды Ozon · " + codes.join(" · ") : "Ozon пока не передал штрихкод"}</small>}
       {withStock && <span>Доступно {card.availableStock == null ? "—" : card.availableStock + " шт."}{card.stockPartial && card.availableStock != null && " · по доступным складам"}</span>}
+      {withStock && canReadPromotion && !card.archived && <PromotionReadiness card={card} shop={location} />}
       {url && <a href={url} target="_blank" rel="noopener noreferrer">Открыть на витрине ↗</a>}
       {!card.archived && <Link className="btn btn-outline btn-sm" href={"/products/barcodes?" +
         new URLSearchParams({ store: String(card.storeId), sku: card.sellerSku })}>Штрихкоды и этикетки</Link>}
@@ -380,6 +451,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
         {fromQuality && <Link className="btn btn-outline btn-sm" href={'/quality?' + new URLSearchParams({
           source: quality, store: query.get('store') ?? '',
         })}>К отчёту качества</Link>}
+        {searchOrigin.size > 0 && <Link className="btn btn-outline btn-sm" href={"/promotion/search?" + searchOrigin}>К поисковым запросам →</Link>}
         <h1>{view === "catalog" ? "Каталог" : view === "prices" ? "Цены" : view === "archive" ? "Архив и корзина" : "История цен"}</h1>
       </div>
       {view === "catalog" && <div className="header-actions">
@@ -423,7 +495,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
             - Number(shopMap.get(a.storeId)?.marketplace === "wildberries") || (data.shops.findIndex(shop => shop.id === a.storeId) - data.shops.findIndex(shop => shop.id === b.storeId)));
           const first = ordered[0]!;
           const image = ordered.find(card => card.image)?.image;
-          return <details key={key} className="section-data-action" open={wbCard ? true : undefined}>
+          return <details key={key} className="section-data-action" open={wbCard || ozonSku ? true : undefined}>
             <summary><CatalogPhoto image={image} />{first.productName ?? first.cardName} · {first.productSku ?? first.sellerSku} · {cards.length} {cards.length === 1 ? "карточка" : cards.length < 5 ? "карточки" : "карточек"}
               {withStock && <strong> · {stock === null ? "Остатки уточняются" : "Доступно " + stock + " шт." + (cards.some(card => card.stockPartial || card.availableStock == null) ? " по доступным данным" : "")}</strong>}</summary>
             {first.productId && <Link href={`/products/card/${first.productId}`}>Открыть товар</Link>}
@@ -447,9 +519,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
             <ul className="catalog-store-cards">{ordered.map(renderCard)}</ul>
           </details>;
         })}
-        {view === "catalog" && !shop && !wbCard && data.products.filter(product => !data.cards.some(card => card.productId === product.id)).filter(product =>
-          [product.name, product.sku].some(value => value.toLocaleLowerCase("ru").includes(needle))
-        ).map(product => <div key={product.id}><Link href={`/products/card/${product.id}`}>{product.name} · {product.sku}</Link></div>)}
+        {standaloneProducts.map(product => <div key={product.id}><Link href={`/products/card/${product.id}`}>{product.name} · {product.sku}</Link></div>)}
         {view === "prices" && data.canSeeFinance && visible.length > 0 && <>
           {data.canEdit && <div className="header-actions">
             <button type="button" className="btn btn-outline" disabled={!shopMap.has(Number(shop))}
@@ -464,7 +534,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
                 <strong>{card.productName ?? card.cardName}</strong>
                 <p className="card-sub">{card.sellerSku}{shop && ' · ' + platformName(shop.marketplace) + ' · ' + shop.name}</p>
                 <dl>
-                  <div><dt>Цена продавца</dt><dd>{price(card.sellerPrice)}</dd></div>
+                  <div><dt>Цена продавца</dt><dd><CatalogSellerPrice card={card} /></dd></div>
                   <div><dt>Наш минимум</dt><dd>{price(card.minimumPrice)}</dd></div>
                 </dl>
                 {data.canEdit && <button className="btn btn-outline" type="button" onClick={() => setPriceCard(card)}>Изменить цену</button>}
@@ -474,8 +544,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
                     <div><dt>Цена по акции</dt><dd>{card.promotion && Number(card.promotionPrice) > 0
                       ? <Link href={'/promotion/actions/' + card.storeId + '/' + card.promotion.id + '?return=prices'}>{price(card.promotionPrice)} →</Link>
                       : price(card.promotionPrice)}</dd></div>
-                    <div><dt>Цена покупателя</dt><dd>{card.buyerPrice == null ? 'Нет данных' : rubles.format(card.buyerPrice)}
-                      {card.buyerPrice != null && card.buyerPriceAt && <small> · {date.format(new Date(card.buyerPriceAt))}</small>}</dd></div>
+                    <div><dt>Цена покупателя</dt><dd><CatalogBuyerPrice card={card} marketplace={shop?.marketplace} /></dd></div>
                     <div><dt>Минимум площадки</dt><dd>{price(card.marketplaceMinimum)}</dd></div>
                   </dl>
                   <div className="header-actions">
@@ -499,7 +568,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
               return location ? platformName(location.marketplace) + " · " + location.name : null;
             } },
             { key: "seller", title: "Цена продавца", value: card => Number(card.sellerPrice) || null, numeric: true,
-              render: card => <>{price(card.sellerPrice)} {data.canEdit && <button className="btn btn-outline btn-sm" type="button" onClick={() => setPriceCard(card)}>Изменить цену</button>}
+              render: card => <><CatalogSellerPrice card={card} /> {data.canEdit && <button className="btn btn-outline btn-sm" type="button" onClick={() => setPriceCard(card)}>Изменить цену</button>}
                 {shopMap.get(card.storeId)?.marketplace === 'wildberries' && <button className="btn btn-outline btn-sm" type="button"
                   onClick={() => setWholesaleCard(card)}>Оптовые цены ВБ</button>}</> },
             { key: "promo", title: "Цена по акции", value: card => Number(card.promotionPrice) || null, numeric: true,
@@ -507,9 +576,7 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
                 ? <Link href={'/promotion/actions/' + card.storeId + '/' + card.promotion.id + '?return=prices'} title={card.promotion.name}>{price(card.promotionPrice)} →</Link>
                 : price(card.promotionPrice) },
             { key: "buyer", title: "Цена покупателя", value: card => card.buyerPrice, numeric: true,
-              render: card => card.buyerPrice != null ? <>{rubles.format(card.buyerPrice)}
-                {card.buyerPriceAt && <small className="card-sub"> · {date.format(new Date(card.buyerPriceAt))}</small>}
-              </> : "Нет данных" },
+              render: card => <CatalogBuyerPrice card={card} marketplace={shopMap.get(card.storeId)?.marketplace} /> },
             { key: "platformMin", title: "Минимум в кабинете", value: card => Number(card.marketplaceMinimum) || null, numeric: true,
               render: card => price(card.marketplaceMinimum) },
             { key: "ownMin", title: "Наш минимум", value: card => Number(card.minimumPrice) || null, numeric: true,
@@ -525,7 +592,14 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
           </div>
         </>}
         {view === "prices" && !data.canSeeFinance && <p>Для просмотра цен нужен доступ к финансовым данным.</p>}
-        {!visible.length && (shop || wbCard || view !== "catalog" || !data.products.length) && <p>{needle || shop || wbCard ? "По выбранным фильтрам карточек нет." : "Карточки появятся после загрузки из магазинов."}</p>}
+        {!visible.length && !standaloneProducts.length && <>
+          {loadingExtras ? <p role="status">Загружаем данные каталога…</p>
+            : needle || wbCard || ozonSku ? <div role="status">
+              <p>По этому поиску карточек не найдено.</p>
+              <button type="button" className="btn btn-card-action" onClick={() => setFilter('')}>Очистить поиск</button>
+            </div>
+              : <p>{shop ? "В этом магазине пока нет карточек." : "Карточки появятся после загрузки из магазинов."}</p>}
+        </>}
       </section>
     </>)}
     {interactionError && !edit && <p role="alert">{interactionError}</p>}

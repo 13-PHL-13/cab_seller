@@ -10,6 +10,8 @@ import { requireUser } from "../middlewares/requireUser";
 import { canApproveCompanyPrices, canEditCompanyCogs, canOpenCompanySection, canReadCompanyFinance } from "../middlewares/requireCompanyAccess";
 import { requireSameOrigin } from "./auth";
 import { accessRevision, accessSnapshot, accessValues, canChangeAccess, isAccessManager, type AccessRole } from "../lib/workspace-access";
+import { markSellerNoticeRead, sellerNotifications } from "../lib/seller-notifications";
+import { notificationTypes, type NotificationType } from "../lib/seller-notification-events";
 
 const router: IRouter = Router();
 router.use("/workspace", requireUser);
@@ -26,6 +28,47 @@ function companyStores(id: string) {
     marketplace: marketplaceConnectionsTable.marketplace }).from(marketplaceConnectionsTable)
     .where(eq(marketplaceConnectionsTable.companyId, id)).orderBy(marketplaceConnectionsTable.storeName, marketplaceConnectionsTable.id);
 }
+
+router.get("/workspace/seller-notifications", async (req, res, next) => {
+  try {
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json(await sellerNotifications(companyId(req), userId(req)));
+  } catch (error) { next(error); }
+});
+
+router.put("/workspace/seller-notifications/:storeId", requireSameOrigin, async (req, res, next) => {
+  try {
+    const storeId = Number(req.params.storeId);
+    const kinds: unknown = req.body?.kinds;
+    const email: unknown = req.body?.email;
+    if (!Number.isSafeInteger(storeId) || storeId < 1 || storeId > 2147483647 || typeof email !== "boolean" ||
+        !Array.isArray(kinds) || kinds.length > notificationTypes.length || !kinds.every(value => notificationTypes.includes(value as NotificationType))) {
+      res.status(400).json({ error: "Проверьте магазин, события и канал уведомлений." }); return;
+    }
+    const record = await pool.query(`
+      INSERT INTO seller_notification_rules(user_id,connection_id,kinds,email_since)
+      SELECT $2,c.id,$4,CASE WHEN $5 THEN now() END
+      FROM marketplace_connections c JOIN company_memberships m ON m.company_id=c.company_id AND m.user_id=$2
+      WHERE c.company_id=$1 AND c.id=$3 AND c.marketplace IN ('ozon','wildberries')
+        AND (m.store_access='"all"'::jsonb OR m.store_access ? c.id::text)
+      ON CONFLICT(user_id,connection_id) DO UPDATE SET kinds=excluded.kinds,
+        email_since=CASE WHEN $5 THEN COALESCE(seller_notification_rules.email_since,now()) ELSE NULL END
+    `, [companyId(req), userId(req), storeId, [...new Set(kinds)], email]);
+    if (!record.rowCount) { res.status(404).json({ error: "Магазин недоступен." }); return; }
+    res.json(await sellerNotifications(companyId(req), userId(req)));
+  } catch (error) { next(error); }
+});
+
+router.put("/workspace/seller-notifications/read/:eventId", requireSameOrigin, async (req, res, next) => {
+  const id = String(req.params.eventId);
+  if (!/^[1-9]\d{0,17}$/.test(id)) { res.status(400).json({ error: "Выберите уведомление." }); return; }
+  try {
+    if (!(await markSellerNoticeRead(companyId(req), userId(req), id))) {
+      res.status(404).json({ error: "Уведомление недоступно." }); return;
+    }
+    res.json({ read: true });
+  } catch (error) { next(error); }
+});
 
 router.get("/workspace/action-access", async (req, res, next) => {
   try {

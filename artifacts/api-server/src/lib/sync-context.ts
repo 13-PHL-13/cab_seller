@@ -140,7 +140,8 @@ export function syncPolicy(url: string): { group: string; interval: number; ttl:
     }
     if (pathname.includes('/stocks-report/')) return { group: 'wb:stocks-report', interval: 20_000, ttl: 3600_000 };
     if (hostname === 'marketplace-api.wildberries.ru' && /^\/api\/v3\/stocks\/[1-9]\d*$/.test(pathname)) return { group: 'wb:stock-edit', interval: 30_000, ttl: 3600_000 };
-    if (['/api/analytics/v1/warehouse-measurements', '/api/analytics/v1/measurement-penalties', '/api/v1/analytics/banned-products/blocked'].includes(pathname)) {
+    if (['/api/analytics/v1/warehouse-measurements', '/api/analytics/v1/measurement-penalties', '/api/v1/analytics/banned-products/blocked',
+      '/api/analytics/v1/deductions', '/api/v1/analytics/antifraud-details', '/api/v1/analytics/goods-labeling'].includes(pathname)) {
       return { group: 'wb:quality:' + pathname, interval: 6 * 3600_000, ttl: 6 * 3600_000 };
     }
     if (hostname === 'supplies-api.wildberries.ru') {
@@ -220,6 +221,9 @@ export function assertReplaySafe(url: string, method: string): void {
     'POST https://seller-analytics-api.wildberries.ru/api/analytics/v1/stocks-report/seller-warehouses',
     'GET https://seller-analytics-api.wildberries.ru/api/analytics/v1/warehouse-measurements',
     'GET https://seller-analytics-api.wildberries.ru/api/analytics/v1/measurement-penalties',
+    'GET https://seller-analytics-api.wildberries.ru/api/analytics/v1/deductions',
+    'GET https://seller-analytics-api.wildberries.ru/api/v1/analytics/antifraud-details',
+    'GET https://seller-analytics-api.wildberries.ru/api/v1/analytics/goods-labeling',
     'GET https://seller-analytics-api.wildberries.ru/api/v1/analytics/banned-products/blocked',
     'POST https://supplies-api.wildberries.ru/api/v1/supplies',
     'GET https://marketplace-api.wildberries.ru/api/v3/warehouses',
@@ -267,6 +271,10 @@ export function assertReplaySafe(url: string, method: string): void {
     'POST https://api-seller.ozon.ru/v1/seller/info',
     'POST https://api-seller.ozon.ru/v2/review/count',
     'POST https://api-seller.ozon.ru/v1/question/count',
+    'POST https://api-seller.ozon.ru/v2/review/list',
+    'POST https://api-seller.ozon.ru/v1/question/list',
+    'POST https://api-seller.ozon.ru/v1/roles',
+    'POST https://api-seller.ozon.ru/v1/description-category/tree',
     'POST https://api-seller.ozon.ru/v1/finance/accrual/by-day',
     'POST https://api-seller.ozon.ru/v1/finance/cash-flow-statement/list',
     'POST https://api-seller.ozon.ru/v1/finance/accrual/types',

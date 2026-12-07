@@ -22,3 +22,8 @@
 .inbox-entry-summary { flex: 1; }
 .inbox-product-thumbnail { object-fit: contain; border-radius: 8px; background: #f2f7f5; flex: none; }
 .inbox-entry { scroll-margin-top: 70px; }
+.ozon-inbox-entries { margin-block: 12px; }
+.ozon-entry-list { list-style: none; padding: 0; }
+.ozon-entry-list > li { padding-block: 12px; border-block-end: 1px solid var(--border); overflow-wrap: anywhere; }
+.ozon-inbox-reply { display: grid; gap: 8px; margin-block-start: 8px; max-inline-size: 40rem; }
+.ozon-inbox-reply textarea { width: 100%; }

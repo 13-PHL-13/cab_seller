@@ -13,12 +13,14 @@ import type { MarketplaceDashboardPeriod } from './marketplaceDashboardPeriod';
 export interface MarketplaceDashboard {
   period: MarketplaceDashboardPeriod;
   marketplace: MarketplaceDashboardMarketplace;
-  revenue: number;
+  /** @nullable */
+  revenue: number | null;
   /** @nullable */
   revenueChangePercent: number | null;
   orders: number;
   units: number;
-  averageOrderValue: number;
+  /** @nullable */
+  averageOrderValue: number | null;
   salesSeries: DailySalesPoint[];
   funnels: FunnelMetrics[];
   partialErrors: string[];

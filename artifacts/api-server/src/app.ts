@@ -41,9 +41,25 @@ app.use("/api", router);
 // Keep this conditional so local development can still use Vite's dev server.
 const webRoot = fileURLToPath(new URL("../../marketplace-cabinet/dist/public/", import.meta.url));
 if (existsSync(webRoot)) {
-  app.use(express.static(webRoot, { index: false }));
+  app.use("/assets", (req, res, next) => {
+    if (!/^(GET|HEAD)$/.test(req.method) || !/^\/[A-Za-z\d_-]+\.(?:css|js)$/.test(req.path)) { next(); return; }
+    const file = path.join(webRoot, "assets", req.path.slice(1) + ".br");
+    if (!existsSync(file)) { next(); return; }
+    res.vary("Accept-Encoding");
+    if (req.acceptsEncodings("br", "identity") !== "br" || req.headers.range) { next(); return; }
+    res.type(req.path.endsWith(".css") ? "text/css" : "application/javascript");
+    res.setHeader("Content-Encoding", "br");
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    res.sendFile(file, (error) => { if (error) next(error); });
+  });
+  app.use(express.static(webRoot, { index: false, setHeaders(res, file) {
+    if (/^assets[\\/][^\\/]+-[A-Za-z\d_-]{8,}\.[a-z\d]+$/i.test(path.relative(webRoot, file))) {
+      res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    }
+  } }));
   app.use((req, res, next) => {
     if ((req.method === "GET" || req.method === "HEAD") && req.path !== "/api" && !req.path.startsWith("/api/")) {
+      res.setHeader("Cache-Control", "no-cache");
       res.sendFile(path.join(webRoot, "index.html"), (error) => {
         if (error) next(error);
       });

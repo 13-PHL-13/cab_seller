@@ -12,7 +12,7 @@ import { savedFinanceWindows } from "../lib/marketplace-sync";
 import { completedFinanceWindows } from "../lib/dashboard-layout";
 import type { WildberriesFinanceResult } from "../lib/marketplace-finance";
 import type { OzonFinanceResult } from "../lib/marketplace-finance-ozon";
-import type { UnitAccrual } from "../lib/unit-finance";
+import { unitOperationsByOrder, type UnitFinanceDay } from "../lib/unit-finance";
 import { requireUser } from "../middlewares/requireUser";
 import {
   requireCompanyFinance,
@@ -216,6 +216,11 @@ router.get("/commerce/bootstrap", async (req, res, next) => {
 router.get("/commerce/unit-operations", async (req, res, next) => {
   const from = req.query.from;
   const to = req.query.to;
+  const basis = req.query.basis ?? "sales";
+  if (basis !== "sales" && basis !== "orders") {
+    res.status(400).json({ error: "Выберите расчёт по дате продажи или заказа." });
+    return;
+  }
   const valid = (value: unknown): value is string => {
     if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
     const stamp = Date.parse(value);
@@ -226,35 +231,39 @@ router.get("/commerce/unit-operations", async (req, res, next) => {
     return;
   }
   try {
-    const end = [to, completedFinanceWindows().current.to].sort()[0]!;
+    const closedThrough = completedFinanceWindows().current.to;
+    const end = to < closedThrough ? to : closedThrough;
+    const cutoff = basis === "orders" ? closedThrough : end;
     const stores = await db.select().from(marketplaceConnectionsTable).where(eq(marketplaceConnectionsTable.companyId, req.companyId!));
     const results = await Promise.all(stores.filter(store => store.marketplace === "wildberries" || store.marketplace === "ozon").map(async store => {
-      const reports = from <= end ? await savedFinanceWindows<WildberriesFinanceResult | OzonFinanceResult>(store, from, end) : [];
-      const days = new Map<string, {
-        operations: UnitAccrual[]; totalExpenses: number | null; revenue: number | null;
-      }>();
+      const reports = from <= end
+        ? await savedFinanceWindows<WildberriesFinanceResult | OzonFinanceResult>(store, from, cutoff, basis === "orders")
+        : [];
+      const days = new Map<string, UnitFinanceDay>();
       for (const report of reports) {
         if (report.currency && !["RUB", "RUR", "643"].includes(report.currency.toUpperCase())) continue;
         const recorded = report.marketplace === "ozon" ? report.dailyDashboard : report.dashboardDaily;
         for (const day of recorded ?? []) {
-          if (day.date >= from && day.date <= end && day.unitAccruals && !days.has(day.date)) {
-            days.set(day.date, { operations: day.unitAccruals, totalExpenses: day.expenses, revenue: day.revenue });
+          if (day.date >= from && day.date <= cutoff && day.unitAccruals && !days.has(day.date)) {
+            days.set(day.date, { date: day.date, operations: day.unitAccruals, totalExpenses: day.expenses, revenue: day.revenue });
           }
         }
         if (report.marketplace === "wildberries" && report.unitAccrualsVersion === 1 && !report.incomplete && recorded) {
           const existing = new Set(recorded.map(day => day.date));
           const start = Date.parse(report.from > from ? report.from : from);
-          const final = Date.parse(report.to < end ? report.to : end);
+          const final = Date.parse(report.to < cutoff ? report.to : cutoff);
           for (let stamp = start; stamp <= final; stamp += 86_400_000) {
             const date = new Date(stamp).toISOString().slice(0, 10);
-            if (!existing.has(date) && !days.has(date)) days.set(date, { operations: [], totalExpenses: 0, revenue: 0 });
+            if (!existing.has(date) && !days.has(date)) days.set(date, { date, operations: [], totalExpenses: 0, revenue: 0 });
           }
         }
       }
-      return { storeId: String(store.id), days: [...days].map(([date, data]) => ({ date, ...data })) };
+      const storeId = String(store.id);
+      return basis === "orders" ? { storeId, ...unitOperationsByOrder([...days.values()], from, to) }
+        : { storeId, days: [...days.values()] };
     }));
     res.setHeader("Cache-Control", "private, no-store");
-    res.json({ from, to, end, stores: results });
+    res.json({ from, to, end, basis, stores: results });
   } catch (error) { next(error); }
 });
 router.put("/commerce/:kind", async (req, res, next) => {

@@ -10,7 +10,8 @@ export const datasetName: Record<string, string> = { snapshot: 'Дашборд',
 
 export const sourceName: Record<string, string> = {
   'platform-stock': 'Остатки на складах площадки', 'seller-stock': 'Остатки на складах продавца',
-  'wb-stock-summary': 'Остатки ВБ по товарам и выкупы', 'ozon-campaign-stock': 'Остатки Ozon FBO для кампаний',
+  'wb-stock-summary': 'Остатки на складах ВБ и выкупы', 'wb-seller-stock-summary': 'Сводные остатки по складам продавца ВБ',
+  'ozon-campaign-stock': 'Остатки Ozon FBO для кампаний',
   'ozon-pvz-returns': 'Возвраты Ozon к получению', 'wb-pvz-returns': 'Возвраты ВБ к получению',
   'wb-warehouse-remains': 'Резервный складской отчёт ВБ',
   'ozon-sellable-stock': 'Остатки товаров Ozon в продаже',

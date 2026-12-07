@@ -77,17 +77,21 @@ export function initCosts(root,runtime){
   const rows=d.items.map(item=>({...item,before:recordBySku.get(item.sku)}));
   const changed=rows.filter(item=>item.before!==undefined&&item.before!==item.cost).length;
   const added=rows.filter(item=>item.before===undefined).length;
-  const errors=d.errors.length && draftSource ? `<details class="section-data-action" open><summary>Исправить проблемные строки</summary>
-   <form id="cost-fix-import">${d.errors.slice(0,30).map(item => `<fieldset class="section-data-action">
+  const future=d.items.filter(item=>item.future);
+  const editableRows=[...d.errors,...future.map(item=>({...item,error:"Артикул пока отсутствует в каталоге"}))];
+  const errors=editableRows.length && draftSource ? `<details class="section-data-action" open><summary>Исправить проблемные строки</summary>
+   <form id="cost-fix-import">${editableRows.slice(0,30).map(item => `<fieldset class="section-data-action">
     <legend>Строка ${item.row} · ${esc(item.error)}</legend>
     <div class="form-grid">${draftSource[0].map((header, column) => header ? `<label>${esc(header)}
       <input name="${item.row}-${column}" value="${esc(draftSource[item.row - 1]?.[column] ?? '')}"></label>` : '').join('')}</div>
    </fieldset>`).join('')}
     <div class="cost-actions"><button type="submit" class="cost-secondary">Проверить исправления</button>
-      <button type="button" class="cost-secondary" id="cost-download-errors">Скачать список ошибок</button></div>
+      ${d.errors.length?'<button type="button" class="cost-secondary" id="cost-download-errors">Скачать список ошибок</button>':''}</div>
    </form></details>` : '';
-  const table=sortedRows('upload',rows,(row,key)=>row[key]).slice(0,50).map(row=>`<tr><th>${esc(row.sku)}</th><td>${row.before===undefined?'—':money(row.before)}</td><td>${money(row.cost)}</td><td>${concurrentlyChanged.has(row.sku)?'Значение изменили в другом окне':row.before===undefined?'Новая запись':row.before===row.cost?'Без изменения':'Обновление'}</td></tr>`).join('');
-  $('#cost-import-preview').innerHTML=`<div class="cost-import-summary"><strong>Проверка файла · ${d.items.length} готовых строк · ${d.errors.length} ошибок</strong><span>Сохранение для «${esc(names[draftScope])}»</span><p>Новых значений ${added} · перезапишется ${changed}</p></div>${errors}<div class="cost-table-wrap"><table class="cost-table"><thead><tr>${sortHeader('upload','sku','Артикул продавца')}${sortHeader('upload','before','Было, ₽',{numeric:true})}${sortHeader('upload','cost','Станет, ₽',{numeric:true})}<th>Результат</th></tr></thead><tbody>${table}</tbody></table></div>${d.items.length>50?'<p class="cost-hint">Первые 50 строк предпросмотра. Сохранятся все проверенные строки.</p>':''}<div class="cost-actions"><button type="button" class="cost-primary" id="cost-apply-import"${d.errors.length||!d.items.length?' disabled':''}>Сохранить себестоимость (${d.items.length})</button><button type="button" class="cost-secondary" id="cost-cancel-import">Отменить</button></div>`;
+  const table=sortedRows('upload',rows,(row,key)=>row[key]).slice(0,50).map(row=>`<tr><th>${esc(row.sku)}</th><td>${row.before===undefined?'—':money(row.before)}</td><td>${money(row.cost)}</td><td>${concurrentlyChanged.has(row.sku)?'Значение изменили в другом окне':row.future?'Артикул пока отсутствует в каталоге':row.before===undefined?'Новая запись':row.before===row.cost?'Без изменения':'Обновление'}</td></tr>`).join('');
+  $('#cost-import-preview').innerHTML=`<div class="cost-import-summary"><strong>Проверка файла · ${d.items.length-future.length} совпало с каталогом · ${future.length} ещё нет в каталоге · ${d.errors.length} ошибок</strong><span>Сохранение для «${esc(names[draftScope])}»</span><p>Новых значений ${added} · перезапишется ${changed}</p></div>${errors}<div class="cost-table-wrap"><table class="cost-table"><thead><tr>${sortHeader('upload','sku','Артикул продавца')}${sortHeader('upload','before','Было, ₽',{numeric:true})}${sortHeader('upload','cost','Станет, ₽',{numeric:true})}<th>Результат</th></tr></thead><tbody>${table}</tbody></table></div>${d.items.length>50?'<p class="cost-hint">Первые 50 строк предпросмотра. Сохранятся все проверенные строки.</p>':''}
+   ${future.length?`<label class="form-field"><span><input id="cost-confirm-future" type="checkbox"> Сохранить себестоимость для ${future.length} будущих товаров по указанным артикулам</span></label>`:''}
+   <div class="cost-actions"><button type="button" class="cost-primary" id="cost-apply-import"${d.errors.length||!d.items.length||future.length?' disabled':''}>Сохранить себестоимость (${d.items.length})</button><button type="button" class="cost-secondary" id="cost-cancel-import">Отменить</button></div>`;
  }
  function poolRows(cols){return cols.filter(c=>c.id!=='purchase').map(c=>{
   const pool=state.costPools[c.id]||{total:0,mode:'quantity'};
@@ -134,6 +138,19 @@ export function initCosts(root,runtime){
   pricePeriod={from,to};
   await runtime.loadFinance(pricePeriod);
  }
+ function minimumEvidence(market, finance, cost){
+  const payouts=number(finance.payouts),revenue=number(finance.revenue);
+  const valid=scenario(1,0,payouts,revenue);
+  const shops=runtime.sessionStores().filter(shop=>(shop.platform===(market==='wb'?'wildberries':'ozon')||shop.platform===market)
+   &&(!finance.storeId||String(shop.id)===finance.storeId));
+  const scope=shops.length?shops.map(shop=>shop.name).join(', '):names[market];
+  const reason=cost===null?'Укажите себестоимость товара.':valid
+   ? 'К перечислению '+(payouts/revenue*100).toLocaleString('ru-RU',{maximumFractionDigits:2})+'% от выручки.'
+   : payouts<0?'Выплата за период отрицательная.':payouts===0?'Выплата за период равна нулю.'
+    : finance.pending || !finance.from?'Ожидаем выручку и выплаты.':finance.message||'Нет подтверждённой выручки и выплат.';
+  return {valid,reason,detail:scope+' · '+finance.periodLabel+' · Выручка '+money(Number.isFinite(revenue)?revenue:null)+
+   ' · К перечислению '+money(Number.isFinite(payouts)?payouts:null)};
+ }
  function manualPriceControls(sku, market){
   const fast=!sku;
   const catalogMap=fast?new Map(costProducts(runtime.costCatalog(),market).map(product=>[product.sku,product.name])):null;
@@ -141,7 +158,9 @@ export function initCosts(root,runtime){
    marketSkus(market).map((value)=>'<option value="'+esc(value)+'">'+esc(value+(catalogMap.has(value)?' · '+catalogMap.get(value):''))+'</option>').join('')+
    '</select></label>':'';
   const saved=state.approvals.filter((price)=>price.sku===sku&&price.market===market&&price.source==='manual');
-  return '<details class="cost-formula"><summary>Назначить цену вручную</summary>'+
+  const evidence=minimumEvidence(market,getPreviousDashboardFinance(market));
+  return '<details class="cost-formula"><summary>Назначить цену вручную</summary><p>'+
+   esc(evidence.reason)+' '+esc(evidence.detail)+'</p>'+
    (saved.length?'<ul>'+saved.map((price)=>'<li>'+money(price.price)+' · '+esc(price.from||'без даты начала')+
     ' — '+esc(price.to||'без даты окончания')+
     (permission('approvePrices')?' <button type="button" class="cost-secondary" data-edit-minimum="'+esc(sku)+
@@ -181,7 +200,7 @@ export function initCosts(root,runtime){
   }));
   $('#cost-content').innerHTML=`<h2 class="cost-minimum-heading">Минимальные цены по площадкам</h2>${costDiagram("minimum",esc)}${pricePeriodControls()}<p class="cost-hint">Раскройте площадку. Выберите цену для каждого товара или отметьте весь столбец. Поиск ограничивает массовый выбор найденными товарами.</p>${Object.keys(names).filter(k=>k!=='all').map(market=>{
    const data=priceCosts(state,scope,market);marketRecords[market]=data.records;const f=getPreviousDashboardFinance(market),skus=marketSkus(market),valid=scenario(1,0,number(f.payouts),number(f.revenue)),ratio=valid?number(f.payouts)/number(f.revenue):NaN;
-   return `<section class="cost-panel cost-market-panel" data-task-block data-cost-context data-price-market="${market}"><details class="cost-market" data-market-details="${market}"${openMarkets.has(market)?' open':''}><summary><strong>${esc(names[market])}</strong><span>Товаров: ${skus.length}</span></summary><div class="cost-market-body"><div class="cost-section-title" data-task-heading><div><h2>Минимальные цены · ${esc(names[market])}</h2><p>Себестоимость — затраты на единицу. Остальные суммы — цены продажи на площадке. Процент прибыли считается от себестоимости.</p></div></div><div class="cost-finance-grid">${[['revenue','Выручка, ₽'],['payouts','К перечислению, ₽'],['period','Период финансовых данных']].map(([key,label])=>`<label>${label}<input data-finance-key="${key}" data-market="${market}" readonly${key==='period'?' maxlength="60"':' type="number" min="0" step="0.01"'} value="${esc((key==='period'?f.periodLabel:f[key])??'')}"></label>`).join('')}<div class="cost-ratio"><span>К перечислению / Выручка</span><strong>${Number.isFinite(ratio)?(ratio*100).toLocaleString('ru-RU',{maximumFractionDigits:2})+'%':'—'}</strong></div></div><p class="cost-hint">${esc(f.source)} · ${esc(f.periodLabel)}. ${esc(f.message)}${f.updatedAt?' Обновлено: '+esc(new Date(f.updatedAt).toLocaleString('ru-RU')):''}</p><details class="cost-formula"><summary>Как рассчитываются цены и прибыль</summary><p>Коэффициент = сумма к перечислению после расходов площадки ÷ выручка. Цена = себестоимость × (1 + процент ÷ 100) ÷ коэффициент. Прибыль = цена × коэффициент − себестоимость. Цена округляется вверх до копеек.</p></details><p class="cost-hint">Текущий ручной расчёт применяется автоматически. Отдельная себестоимость площадки имеет приоритет над общей.</p>${data.error?`<p class="cost-status is-error">Исправьте ручной расчёт: ${esc(data.error)}</p>`:''}<label class="cost-search-label">Найти артикул<input data-minimum-search="${market}" value="${esc(marketQueries[market]||'')}" placeholder="Артикул продавца" type="search"></label>${skus.length?manualPriceControls("",market):""}<div data-minimum-table="${market}">${skus.length?minimumTable(skus,market,f):'<p class="cost-empty">Добавьте товары или загрузите себестоимость для этой площадки либо общую для всех.</p>'}</div></div></details></section>`;
+   return `<section class="cost-panel cost-market-panel" data-task-block data-cost-context data-price-market="${market}"><details class="cost-market" data-market-details="${market}"${openMarkets.has(market)?' open':''}><summary><strong>${esc(names[market])}</strong><span>Товаров: ${skus.length}</span></summary><div class="cost-market-body"><div class="cost-section-title" data-task-heading><div><h2>Минимальные цены · ${esc(names[market])}</h2><p>Себестоимость — затраты на единицу. Остальные суммы — цены продажи на площадке. Процент прибыли считается от себестоимости.</p></div></div><div class="cost-finance-grid">${[['revenue','Выручка, ₽'],['payouts','К перечислению, ₽'],['period','Период финансовых данных']].map(([key,label])=>`<label>${label}<input data-finance-key="${key}" data-market="${market}" readonly${key==='period'?' maxlength="60"':' type="number" min="0" step="0.01"'} value="${esc((key==='period'?f.periodLabel:f[key])??'')}"></label>`).join('')}<div class="cost-ratio"><span>К перечислению / Выручка</span><strong>${Number.isFinite(ratio)?(ratio*100).toLocaleString('ru-RU',{maximumFractionDigits:2})+'%':'—'}</strong></div></div><p class="cost-hint">${esc(f.source)} · ${esc(minimumEvidence(market,f).detail)}. ${esc(minimumEvidence(market,f).reason)}${f.updatedAt?' Обновлено: '+esc(new Date(f.updatedAt).toLocaleString('ru-RU')):''}</p><details class="cost-formula"><summary>Как рассчитываются цены и прибыль</summary><p>Коэффициент = сумма к перечислению после расходов площадки ÷ выручка. Цена = себестоимость × (1 + процент ÷ 100) ÷ коэффициент. Прибыль = цена × коэффициент − себестоимость. Цена округляется вверх до копеек.</p></details><p class="cost-hint">Текущий ручной расчёт применяется автоматически. Отдельная себестоимость площадки имеет приоритет над общей.</p>${data.error?`<p class="cost-status is-error">Исправьте ручной расчёт: ${esc(data.error)}</p>`:''}<label class="cost-search-label">Найти артикул<input data-minimum-search="${market}" value="${esc(marketQueries[market]||'')}" placeholder="Артикул продавца" type="search"></label>${skus.length?manualPriceControls("",market):""}<div data-minimum-table="${market}">${skus.length?minimumTable(skus,market,f):'<p class="cost-empty">Добавьте товары или загрузите себестоимость для этой площадки либо общую для всех.</p>'}</div></div></details></section>`;
   }).join('')}`;
   for(const form of root.querySelectorAll('[data-direct-price]')){
    const draft=drafts.get(form.dataset.market+'/'+form.dataset.directPrice);
@@ -194,12 +213,12 @@ export function initCosts(root,runtime){
   }
   syncBulkStates();
  }
- function minimumTable(skus,market,f){const records=marketRecords[market]||[],validFinance=!!scenario(1,0,number(f.payouts),number(f.revenue));return `<div class="cost-table-wrap"><table class="cost-table cost-price-table"><thead><tr>${sortHeader(market,'sku','Артикул продавца',{className:'cost-sticky'})}${sortHeader(market,'cost','Себестоимость',{numeric:true,extra:'<small>Затраты на единицу</small>'})}${sortHeader(market,'0','Цена без убытка',{numeric:true})}${SCENARIOS.map(p=>`${sortHeader(market,String(p),'Цена с прибылью '+p+'%',{numeric:true,extra:`<small>На площадке · прибыль от себестоимости</small><label class="cost-bulk-choice"><input type="checkbox" data-bulk-markup="${p}" data-market="${market}"${validFinance?'':' disabled'} aria-label="Выбрать ${p}% для всех ${skus.length} товаров ${esc(names[market])}">Выбрать все (${skus.length})</label>`})}`).join('')}${sortHeader(market,'approved','Выбранная минимальная цена',{numeric:true})}</tr></thead><tbody>${sortedRows(market,skus,(sku,key)=>{
+ function minimumTable(skus,market,f){const records=marketRecords[market]||[],evidence=minimumEvidence(market,f),validFinance=Boolean(evidence.valid);return `<p class="cost-hint">Прокрутите таблицу, чтобы сравнить цены с разной прибылью.</p><div class="cost-table-wrap" tabindex="0" role="region" aria-label="Таблица минимальных цен · ${esc(names[market])}"><table class="cost-table cost-price-table"><thead><tr>${sortHeader(market,'sku','Артикул продавца',{className:'cost-sticky'})}${sortHeader(market,'cost','Себестоимость',{numeric:true,extra:'<small>Затраты на единицу</small>'})}${sortHeader(market,'0','Цена без убытка',{numeric:true})}${SCENARIOS.map(p=>`${sortHeader(market,String(p),'Цена с прибылью '+p+'%',{numeric:true,extra:`<small>На площадке · прибыль от себестоимости</small><label class="cost-bulk-choice"><input type="checkbox" data-bulk-markup="${p}" data-market="${market}"${validFinance?'':' disabled'} aria-label="Выбрать ${p}% для всех ${skus.length} товаров ${esc(names[market])}">Выбрать все (${skus.length})</label>`})}`).join('')}${sortHeader(market,'approved','Выбранная минимальная цена',{numeric:true})}</tr></thead><tbody>${sortedRows(market,skus,(sku,key)=>{
   if(key==='sku')return sku;
   if(key==='approved')return state.approvals.find(item=>item.sku===sku&&item.market===market)?.price;
   const cost=effectiveCost(records,sku,market)?.cost;
   return key==='cost'?cost:scenario(cost,Number(key),number(f.payouts),number(f.revenue))?.price;
- }).slice(0,200).map((sku,index)=>{const cost=effectiveCost(records,sku,market),base=scenario(cost.cost,0,number(f.payouts),number(f.revenue)),approval=state.approvals.find(a=>a.sku===sku&&a.market===market&&a.source!=='manual'),valid=validApproval(approval,cost.cost,f);return `<tr data-minimum-sku="${esc(sku)}"><th class="cost-sticky">${esc(sku)}</th><td><strong>${money(cost.cost)}</strong><small>${cost.scope==='all'?'Общая себестоимость':esc(names[cost.scope])}</small></td><td>${base?money(base.breakeven):'Нет данных для авторасчёта'}</td>${SCENARIOS.map(p=>{const value=scenario(cost.cost,p,number(f.payouts),number(f.revenue)),checked=valid&&approval.markup===p;return `<td><label class="cost-scenario${checked?' is-approved':''}"><input type="radio" name="minimum-${market}-${index}" data-approve-sku="${esc(sku)}" data-market="${market}" data-markup="${p}"${checked?' checked':''}${value?'':' disabled'} aria-label="${esc(names[market])}: выбрать ${p}% для ${esc(sku)}"><strong>${value?money(value.price):'—'}</strong><span>Прибыль / шт.: ${value?money(value.profit):'—'}</span><em>${checked?'Минимальная цена':'Выбрать минимальную'}</em></label></td>`;}).join('')}<td>${approval?`<strong>${money(approval.price)}</strong><small class="${valid?'cost-ok':'cost-stale'}">${valid?'Выбрана':'Данные изменились — выберите заново'}</small>`:'<small>Автоцена не выбрана</small>'}${manualPriceControls(sku,market)}</td></tr>`;}).join('')}</tbody></table></div>${skus.length>200?`<p class="cost-hint">Показаны первые 200 строк. Выбор столбца применяется ко всем ${skus.length} найденным товарам, включая остальные строки.</p>`:''}<p class="cost-hint">Одна галочка в строке. Цены пока не отправляются на площадку.</p>`;}
+ }).slice(0,200).map((sku,index)=>{const cost=effectiveCost(records,sku,market),base=scenario(cost.cost,0,number(f.payouts),number(f.revenue)),approval=state.approvals.find(a=>a.sku===sku&&a.market===market&&a.source!=='manual'),valid=validApproval(approval,cost.cost,f);return `<tr data-minimum-sku="${esc(sku)}"><th class="cost-sticky">${esc(sku)}<details class="cost-mobile-price"><summary>Цена и себестоимость</summary><p>Себестоимость ${money(cost.cost)}<br>${base?'Цена без убытка '+money(base.breakeven):esc(evidence.reason)}<br>${esc(evidence.detail)}</p></details></th><td><strong>${money(cost.cost)}</strong><small>${cost.scope==='all'?'Общая себестоимость':esc(names[cost.scope])}</small></td><td><details class="cost-price-evidence"><summary>${base?money(base.breakeven):esc(evidence.reason)}</summary><p>${esc(evidence.detail)}<br>${base?esc(evidence.reason):''}</p></details></td>${SCENARIOS.map(p=>{const value=scenario(cost.cost,p,number(f.payouts),number(f.revenue)),checked=valid&&approval.markup===p;return `<td><label class="cost-scenario${checked?' is-approved':''}"><input type="radio" name="minimum-${market}-${index}" data-approve-sku="${esc(sku)}" data-market="${market}" data-markup="${p}"${checked?' checked':''}${value?'':' disabled'} aria-label="${esc(names[market])}: выбрать ${p}% для ${esc(sku)}"><strong>${value?money(value.price):'—'}</strong><span>Прибыль / шт.: ${value?money(value.profit):'—'}</span><em>${checked?'Минимальная цена':'Выбрать минимальную'}</em></label></td>`;}).join('')}<td>${approval?`<strong>${money(approval.price)}</strong><small class="${valid?'cost-ok':'cost-stale'}">${valid?'Выбрана':'Данные изменились — выберите заново'}</small>`:'<small>Автоцена не выбрана</small>'}${manualPriceControls(sku,market)}</td></tr>`;}).join('')}</tbody></table></div>${skus.length>200?`<p class="cost-hint">Показаны первые 200 строк. Выбор столбца применяется ко всем ${skus.length} найденным товарам, включая остальные строки.</p>`:''}<p class="cost-hint">Одна галочка в строке. Цены пока не отправляются на площадку.</p>`;}
  function syncBulkStates(){for(const input of root.querySelectorAll('[data-bulk-markup]')){const market=input.dataset.market,markup=Number(input.dataset.bulkMarkup),skus=marketSkus(market),f=getPreviousDashboardFinance(market),records=marketRecords[market];const count=skus.filter(sku=>{const a=state.approvals.find(a=>a.sku===sku&&a.market===market&&a.source!=='manual'),cost=effectiveCost(records,sku,market);return a?.markup===markup&&validApproval(a,cost.cost,f);}).length;input.checked=!!skus.length&&count===skus.length;input.indeterminate=count>0&&count<skus.length;}}
  function approveMinimum(input){const market=input.dataset.market,sku=input.dataset.approveSku;choosePrices(market,[sku],Number(input.dataset.markup),true);}
  function choosePrices(market,skus,markup,selected){if(!permission('approvePrices'))return;
@@ -262,10 +281,11 @@ export function initCosts(root,runtime){
    return;
   }
   if(target.id==='cost-apply-import'&&draft&&!draft.errors.length){
+   if(draft.items.some(item=>item.future)&&!$('#cost-confirm-future')?.checked)return;
    if (saving) return;
    const result = beginImport();
    let saved = false;
-   await saveChanges(()=>{state.records=mergeCosts(state.records,draft.items,draftScope);},
+   await saveChanges(()=>{state.records=mergeCosts(state.records,draft.items.map(({sku,cost})=>({sku,cost})),draftScope);},
     'Себестоимость сохранена в разделе «Сохранённая себестоимость». Товаров: '+draft.items.length+'.',
     ()=>{saved=true;draft=null;draftSource=null;concurrentlyChanged.clear();uploadView();}, async error => {
      if (error.status !== 409) return false;
@@ -323,6 +343,10 @@ export function initCosts(root,runtime){
   }
   if(!permitted('costs')||!hasFinance()||saving)return;if(!permission('editCosts')&&!e.target.matches('[data-approve-sku],[data-bulk-markup]'))return;
   const el=e.target;
+  if(el.id==='cost-confirm-future'&&draft){
+   $('#cost-apply-import').disabled=!el.checked||!draft.items.length||Boolean(draft.errors.length);
+   return;
+  }
   if(el.name==='key'&&el.form?.id==='cost-direct-form'){
    el.form.elements.identifier.value='';
    el.form.elements.identifier.setAttribute('list',el.value==='sku'?'cost-catalog-options':'cost-options-'+el.value);
@@ -347,7 +371,7 @@ export function initCosts(root,runtime){
    if(sequence!==uploadSequence||tab!==kind||scope!==currentScope)return;
    if(kind==='manual'){manualDraft=validateManualImport(rows);manualImportPreview();}
    else {
-    draft=validateCatalogCostImport(rows,catalog());draftSource=rows;draftScope=currentScope;concurrentlyChanged.clear();importPreview();
+    draft=validateCatalogCostImport(rows,catalog(),runtime.costCatalog());draftSource=rows;draftScope=currentScope;concurrentlyChanged.clear();importPreview();
     beginImport.observe('preview');
     if(draft.errors.length) beginImport()('failed','validation');
    }
@@ -383,7 +407,7 @@ export function initCosts(root,runtime){
     updated[row - 1][column] = value;
    }
    try {
-    draft = validateCatalogCostImport(updated, costProducts(runtime.costCatalog(), draftScope));
+    draft = validateCatalogCostImport(updated, costProducts(runtime.costCatalog(), draftScope), runtime.costCatalog());
     draftSource = updated;
     importPreview();
     inform(draft.errors.length ? 'Есть строки, которые ещё нужно исправить.' : 'Исправления проверены. Проверьте итог и подтвердите сохранение.', !!draft.errors.length);

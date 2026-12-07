@@ -116,3 +116,38 @@ export function exportRows(groups,{unit=false,availability}={}){
  };
  return [header,...groups.flatMap(g=>[row('Товар',g,g.total),...g.markets.flatMap(m=>[row('Площадка',g,m.total,m.platform),...m.stores.map(s=>row('Магазин',g,s.total,m.platform,s.store.name))])])];
 }
+
+export function unitWorkbookSheets(groups, { unit, availability, scope }) {
+ const [header, ...rows] = exportRows(groups, { unit, availability });
+ const absoluteRows = unit ? exportRows(groups, { availability }).slice(1) : rows;
+ const platformName = { wb: 'ВБ', ozon: 'Ozon' };
+ return [['Товары', 'Товар'], ['Площадки', 'Площадка'], ['Магазины', 'Магазин']].map(([name, level], index) => {
+  const notes = index === 0 ? scope : [];
+  const headerRow = notes.length + 1;
+  const detail = rows.flatMap((row, i) => {
+   if(row[0] !== level) return [];
+   const cells = [...row];
+   cells[3] = platformName[cells[3]] ?? cells[3];
+   return [unit ? [...cells, ...absoluteRows[i].slice(7, 11)] : cells];
+  });
+  const first = headerRow + 1, last = headerRow + detail.length;
+  const totals = ['Итого по фильтру'];
+  if (detail.length) {
+   const range = c => c + first + ':' + c + last;
+   const count = 'SUBTOTAL(103,' + range('A') + ')';
+   const total = c => 'SUBTOTAL(109,' + range(c) + ')';
+   const complete = c => 'SUBTOTAL(102,' + range(c) + ')=' + count;
+   const formula = (checks, calculation) => ({ formula: 'IF(AND(' + [count+'>0',...checks].join(',') + '),' + calculation + ',"")' });
+   for (const [i, c] of [[5, 'F'], [6, 'G']]) totals[i] = formula([complete(c)], total(c));
+   const amounts = unit ? ['P','Q','R','S'] : ['H','I','J','K'];
+   for (const [i, c] of amounts.entries()) totals[7+i] = unit
+    ? formula([complete(c), complete('G'), total('G')+'<>0'], 'ROUND('+total(c)+'/'+total('G')+',2)')
+    : formula([complete(c)], total(c));
+   totals[11] = formula([complete(amounts[3]), complete('G'), total('G')+'<>0'], 'ROUND('+total(amounts[3])+'/'+total('G')+',2)');
+   totals[12] = formula([complete(amounts[3]), complete(amounts[0]), total(amounts[0])+'<>0'],
+    'ROUND(100*'+total(amounts[3])+'/'+total(amounts[0])+',2)');
+  }
+  return { name, rows: [...notes, unit ? [...header, 'Выручка всего', 'Себестоимость всего', 'Расходы всего', 'Прибыль всего'] : header,
+    ...detail, ...detail.length ? [totals] : []], headerRow, filterEnd: last, columns: header.length, hiddenColumns: unit ? [16, 19] : undefined };
+ });
+}

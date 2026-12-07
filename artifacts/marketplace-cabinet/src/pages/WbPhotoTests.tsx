@@ -18,10 +18,11 @@ type Test = {
   report: ({ a: Metrics; b: Metrics; higher: "a" | "b" | null; mode?: undefined } |
     { a: OrderMetrics; b: OrderMetrics; higher: "a" | "b" | null; mode: "orders" }) | null; samples: Record<string, "a" | "b">;
 };
-type Screen = { tests: Test[]; card: { name: string; sellerSku: string; storeName: string; quantity: number | null; confirmed: boolean; sale: boolean | null; updatedAt?: string | null } | null;
+type Screen = { tests: Test[]; card: { name: string; sellerSku: string; storeName: string; quantity: number | null; confirmed: boolean; sale: boolean | null;
+  updatedAt?: string | null; ozonApparel?: boolean } | null;
   marketplace?: "ozon" | "wildberries"; editable: boolean; detail?: string };
 type Stock = { id: number; amounts: Record<string, number | null>; confirmed: boolean; saleChecked: boolean; aggregate?: boolean; inSale?: Record<string, number | null>;
-  updatedAt?: string | null; saleUpdatedAt?: string | null; detail?: string; stockSource?: StockSource; saleSource?: StockSource };
+  updatedAt?: string | null; saleUpdatedAt?: string | null; detail?: string; stockSource?: StockSource; saleSource?: StockSource; categories?: Record<string, boolean> };
 type StockSource = { state: "waiting" | "failed" | "partial" | "stale" | "ready"; detail?: string;
   updatedAt?: string | null; nextAttemptAt?: string | null };
 const sourceLabels: Record<StockSource["state"], string> = {
@@ -125,8 +126,13 @@ function PhotoTestPicker() {
     const stock = eligibility?.find(entry => entry.id === card.storeId);
     const ozon = shop?.marketplace === "ozon";
     let sku = card.externalId;
+    let ozonApparel: boolean | undefined;
     if (ozon) {
-      try { sku = String(JSON.parse(card.marketplaceData).ozonSku ?? ""); } catch { sku = ""; }
+      try {
+        const product = JSON.parse(card.marketplaceData);
+        sku = String(product.ozonSku ?? "");
+        ozonApparel = stock?.categories?.[String(product.descriptionCategoryId ?? "")];
+      } catch { sku = ""; }
     }
     const saleUnits = ozon ? stock?.inSale?.["offer:" + card.sellerSku] : undefined;
     const units = saleUnits ?? stock?.amounts["sku:" + sku] ?? (ozon ? stock?.amounts["offer:" + card.sellerSku] : null) ?? null;
@@ -143,7 +149,7 @@ function PhotoTestPicker() {
     const saleLabel = ozon ? 'Продажа Ozon (IN_SALE) · ' + (stock?.saleChecked
       ? Object.hasOwn(stock.inSale ?? {}, 'offer:' + card.sellerSku) ? 'подтверждена' : 'карточка вне продажи'
       : 'уточняется') + (stock?.saleUpdatedAt ? ' · ' + moscowTime.format(new Date(stock.saleUpdatedAt)) + ' МСК' : '') : undefined;
-    return { card, reason, pending, marketplace: shop?.marketplace, stockLabel: (ozon ? "Ozon FBO" : "ВБ FBW") + " · " + (shop?.name ?? "Магазин") + " · " +
+    return { card, reason, pending, marketplace: shop?.marketplace, ozonApparel, stockLabel: (ozon ? "Ozon FBO" : "ВБ FBW") + " · " + (shop?.name ?? "Магазин") + " · " +
       (units === null ? "Остаток неизвестен" : number.format(units) + " шт." + (confirmed ? "" : " по последней выгрузке")) + (stock?.aggregate ? ' · резервная сводка ВБ' : '') +
       (checkedAt ? " · выгрузка " + moscowTime.format(new Date(checkedAt)) + " МСК" : ""), saleLabel, sku };
   });
@@ -245,8 +251,15 @@ function FilePreview({ file, title }: { file?: File; title: string }) {
   return src ? <img src={src} alt={title} /> : null;
 }
 
-function PhotoInput({ title, formats, file, onChoose, children, requireWbSize = false }: {
-  title: string; formats: string; file?: File; onChoose: (file: File | undefined) => void; children?: ReactNode; requireWbSize?: boolean;
+type PhotoDimensions = { width: number; height: number };
+type CheckedPhoto = { file: File; dimensions: PhotoDimensions };
+function ozonPhotoSizeIssue({ width, height }: PhotoDimensions, apparel?: boolean) {
+  if (apparel) return width < 900 || height < 1200 ? "нужен размер от 900 × 1200 пикселей для одежды, обуви и аксессуаров" : "";
+  return width < 200 || height < 200 || width > 4320 || height > 7680 ? "допустим размер от 200 × 200 до 4320 × 7680 пикселей" : "";
+}
+function PhotoInput({ title, formats, file, onChoose, children, requireWbSize = false, ozon = false, ozonApparel }: {
+  title: string; formats: string; file?: File; onChoose: (file: File | undefined, dimensions?: PhotoDimensions) => void;
+  children?: ReactNode; requireWbSize?: boolean; ozon?: boolean; ozonApparel?: boolean;
 }) {
   const id = useId();
   const revision = useRef(0);
@@ -266,8 +279,8 @@ function PhotoInput({ title, formats, file, onChoose, children, requireWbSize = 
         throw new Error("Выберите изображение размером до 10 МБ.");
       }
       const url = URL.createObjectURL(candidate);
+      const image = new Image();
       try {
-        const image = new Image();
         image.src = url;
         await image.decode().catch(() => { throw new Error("Файл не открылся как изображение. Выберите другое фото."); });
         if (image.naturalWidth * image.naturalHeight > 64_000_000) {
@@ -276,8 +289,10 @@ function PhotoInput({ title, formats, file, onChoose, children, requireWbSize = 
         if (requireWbSize && (image.naturalWidth < 700 || image.naturalHeight < 900)) {
           throw new Error("Для ВБ нужно фото размером от 700 × 900 пикселей.");
         }
+        const issue = ozon ? ozonPhotoSizeIssue({ width: image.naturalWidth, height: image.naturalHeight }, ozonApparel) : "";
+        if (issue) throw new Error("Для Ozon " + issue + ".");
       } finally { URL.revokeObjectURL(url); }
-      if (attempt === revision.current) onChoose(candidate);
+      if (attempt === revision.current) onChoose(candidate, { width: image.naturalWidth, height: image.naturalHeight });
     } catch (reason) {
       if (attempt === revision.current) setError(reason instanceof Error ? reason.message : "Проверьте выбранное фото.");
     } finally {
@@ -307,23 +322,38 @@ function PhotoInput({ title, formats, file, onChoose, children, requireWbSize = 
   </div>;
 }
 
-type LinkedPhotoCard = { card: StoreCatalog["cards"][number]; stockLabel: string; marketplace?: string };
+type LinkedPhotoCard = { card: StoreCatalog["cards"][number]; stockLabel: string; marketplace?: string; ozonApparel?: boolean };
 
 function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard[]; onClose: () => void }) {
   const beginGroup = useSupportOperation("photo");
   const keyOf = ({ card }: LinkedPhotoCard) => card.storeId + ":" + card.externalId;
   const paramsOf = ({ card }: LinkedPhotoCard) => new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId });
   const [checked, setChecked] = useState<string[]>(() => products.map(keyOf));
-  const [photoA, setPhotoA] = useState<File>();
-  const [photoB, setPhotoB] = useState<File>();
+  const [photoA, setPhotoA] = useState<CheckedPhoto>();
+  const [photoB, setPhotoB] = useState<CheckedPhoto>();
   const [received, setReceived] = useState<Record<string, { file: File; hash: string }>>();
   const [outcomes, setOutcomes] = useState<Record<string, string>>({});
   const [allowed, setAllowed] = useState(false);
   const [busy, setBusy] = useState(false);
   const selected = products.filter(item => checked.includes(keyOf(item)));
   const formats = "image/jpeg,image/png";
-  const requireWbSize = products.some(item => item.marketplace === "wildberries");
-  const ready = Boolean(photoB && selected.length && selected.every(item => photoA || received?.[keyOf(item)]));
+  const requireWbSize = selected.some(item => item.marketplace === "wildberries");
+  const photoRestrictions = [photoA, photoB].flatMap((photo, index) => {
+    if (!photo) return [];
+    const { width, height } = photo.dimensions;
+    const variant = index === 0 ? "Фото А" : "Фото Б";
+    return selected.flatMap(item => {
+      if (item.marketplace === "wildberries" && (width < 700 || height < 900)) {
+        return [variant + " · " + item.stockLabel + " · требуется минимум 700 × 900 пикселей."];
+      }
+      const issue = item.marketplace === "ozon" ? ozonPhotoSizeIssue(photo.dimensions, item.ozonApparel) : "";
+      if (issue) {
+        return [variant + " · " + item.stockLabel + " · " + issue + "."];
+      }
+      return [];
+    });
+  });
+  const ready = Boolean(photoB && selected.length && !photoRestrictions.length && selected.every(item => photoA || received?.[keyOf(item)]));
   useEffect(() => { beginGroup.observe("opened"); }, []);
   useEffect(() => { if (ready) beginGroup.observe("preview"); }, [ready]);
 
@@ -350,12 +380,12 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
     try {
       for (const item of selected) {
         const primary = received?.[keyOf(item)];
-        const file = photoA ?? primary?.file;
+        const file = photoA?.file ?? primary?.file;
         if (!file) continue;
         const body = new FormData();
         body.append("nmId", item.card.externalId);
         body.append("a", file);
-        body.append("b", photoB);
+        body.append("b", photoB.file);
         if (!photoA && primary) body.append("originalHash", primary.hash);
         let message: string;
         try {
@@ -393,14 +423,15 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
     <fieldset disabled={busy || sent}><legend>Фотографии · {formats.includes("image/webp") ? "JPG, PNG или WebP" : "JPG или PNG"}
       {requireWbSize ? " · от 700 × 900 пикселей" : ""}</legend>
       <div className="wb-photo-grid">
-        <PhotoInput title="Заменить фото А во всех тестах" formats={formats} file={photoA}
-          requireWbSize={requireWbSize} onChoose={file => { setPhotoA(file); setAllowed(false); }}>
+        <PhotoInput title="Заменить фото А во всех тестах" formats={formats} file={photoA?.file}
+          onChoose={(file, dimensions) => { setPhotoA(file && dimensions ? { file, dimensions } : undefined); setAllowed(false); }}>
           {!photoA ? <p className="card-sub">По умолчанию используется текущее фото каждого магазина.</p>
             : <button type="button" className="btn btn-outline" onClick={() => { setPhotoA(undefined); setAllowed(false); }}>Вернуть текущие фото</button>}
         </PhotoInput>
-        <PhotoInput title="Фото Б для всех тестов" formats={formats} file={photoB}
-          requireWbSize={requireWbSize} onChoose={file => { setPhotoB(file); setAllowed(false); }} />
+        <PhotoInput title="Фото Б для всех тестов" formats={formats} file={photoB?.file}
+          onChoose={(file, dimensions) => { setPhotoB(file && dimensions ? { file, dimensions } : undefined); setAllowed(false); }} />
       </div>
+      {photoRestrictions.length > 0 && <ul role="status">{photoRestrictions.map((message, index) => <li key={index}>{message}</li>)}</ul>}
       <label className="wb-photo-check"><input type="checkbox" checked={allowed} onChange={event => setAllowed(event.target.checked)} />
         Разрешаю менять первое фото в выбранных карточках</label>
     </fieldset>
@@ -424,8 +455,8 @@ function PhotoTestsScreen({ search }: { search: string }) {
   const cardMode = Boolean(nmId && storeId);
   const url = path + (cardMode ? "?" + query.toString() : "");
   const [data, setData] = useState<Screen>();
-  const [a, setA] = useState<File>();
-  const [b, setB] = useState<File>();
+  const [a, setA] = useState<CheckedPhoto>();
+  const [b, setB] = useState<CheckedPhoto>();
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -436,7 +467,13 @@ function PhotoTestsScreen({ search }: { search: string }) {
   const [primary, setPrimary] = useState<{ file: File; hash: string }>();
   const [primaryState, setPrimaryState] = useState<"loading" | "failed">();
   const [primaryRetry, setPrimaryRetry] = useState(0);
-  const selectedA = a ?? primary?.file;
+  const selectedA = a?.file ?? primary?.file;
+  const ozon = data?.marketplace === "ozon";
+  const ozonApparel = data?.card?.ozonApparel;
+  const issues = ozon ? [a, b].flatMap((photo, index) => {
+    const issue = photo ? ozonPhotoSizeIssue(photo.dimensions, ozonApparel) : "";
+    return issue ? [`Фото ${index === 0 ? "А" : "Б"} · Ozon · ${issue}.`] : [];
+  }) : [];
   const permitted = Boolean(cardMode && !loadError && data?.editable && data.card?.sale && data.card.confirmed && (data.card.quantity ?? 0) > 0 &&
     !(data.tests.some(test => !["done", "report"].includes(test.state))));
   useEffect(() => { if (permitted) beginPhotoTest.observe("opened"); }, [permitted]);
@@ -486,7 +523,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedA || !b || !nmId || !ready || !permitted) return;
+    if (!selectedA || !b || !nmId || !ready || !permitted || issues.length) return;
     const finish = beginPhotoTest();
     setBusy(true);
     setError("");
@@ -494,7 +531,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
     try {
       const form = new FormData();
       form.append("a", selectedA);
-      form.append("b", b);
+      form.append("b", b.file);
       form.append("nmId", nmId);
       if (!a && primary) form.append("originalHash", primary.hash);
       const response = await fetch(url, { method: "POST", credentials: "include", body: form });
@@ -530,7 +567,6 @@ function PhotoTestsScreen({ search }: { search: string }) {
 
   const tests = data?.tests ?? [];
   const active = tests.some(test => !["done", "report"].includes(test.state));
-  const ozon = data?.marketplace === "ozon";
   const platform = ozon ? "Ozon" : "ВБ";
   const formats = ozon ? "image/jpeg,image/png" : "image/jpeg,image/png,image/webp";
   return <div className="section-data-page">
@@ -552,7 +588,8 @@ function PhotoTestsScreen({ search }: { search: string }) {
       {active ? <p>У этой карточки уже идёт тест.</p>
         : data.editable && (data.card.sale && data.card.confirmed && (data.card.quantity ?? 0) > 0 ? <form className="wb-photo-form" onSubmit={submit}>
           <div className="wb-photo-grid">
-            <PhotoInput title="Фото А" formats={formats} file={selectedA} requireWbSize={!ozon} onChoose={file => { setA(file); setReady(false); }}>
+            <PhotoInput title="Фото А" formats={formats} file={selectedA} requireWbSize={!ozon} ozon={ozon}
+              ozonApparel={ozonApparel} onChoose={(file, dimensions) => { setA(file && dimensions ? { file, dimensions } : undefined); setReady(false); }}>
               {!a && primaryState === "loading" && <p className="card-sub" role="status">Загружаем главное фото карточки…</p>}
               {!a && primaryState === "failed" && <div>
                 <p className="card-sub">Главное фото пока недоступно. Можно выбрать новое фото А.</p>
@@ -563,16 +600,20 @@ function PhotoTestsScreen({ search }: { search: string }) {
                 Вернуть текущее фото в вариант А
               </button>}
             </PhotoInput>
-            <PhotoInput title="Фото Б" formats={formats} file={b} requireWbSize={!ozon} onChoose={file => { setB(file); setReady(false); }} />
+            <PhotoInput title="Фото Б" formats={formats} file={b?.file} requireWbSize={!ozon} ozon={ozon}
+              ozonApparel={ozonApparel} onChoose={(file, dimensions) => { setB(file && dimensions ? { file, dimensions } : undefined); setReady(false); }} />
           </div>
-          <p className="card-sub">{ozon ? "JPG или PNG, до 10 МБ на файл."
+          {issues.length > 0 && <ul role="status">{issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}
+          <p className="card-sub">{ozon ? ("JPG или PNG, до 10 МБ на файл. " + (ozonApparel === true
+            ? "От 900 × 1200 пикселей для одежды, обуви и аксессуаров." : ozonApparel === false
+              ? "От 200 × 200 до 4320 × 7680 пикселей." : "Проверяем общие требования Ozon. Если категория уточнится, проверим файлы повторно."))
             : "JPG, PNG или WebP, от 700 × 900 пикселей, до 10 МБ на файл."} Тест длится 28 дней. По завершении вернём исходное фото.</p>
           <label className="wb-photo-check"><input type="checkbox" checked={ready} onChange={event => {
             setReady(event.target.checked);
             if (event.target.checked && selectedA && b) trackSupportAction("photo-ready");
           }} />
             Разрешаю менять первое фото этой карточки {platform} во время теста</label>
-          <button className="btn btn-primary" type="submit" disabled={busy || !ready || !selectedA || !b}>Запустить тест</button>
+          <button className="btn btn-primary" type="submit" disabled={busy || !ready || !selectedA || !b || issues.length > 0}>Запустить тест</button>
         </form> : <p>{!data.card.confirmed || data.card.quantity === null ? "Ждём подтверждения остатка на складе площадки."
           : data.card.quantity === 0 ? "Товара нет на складе площадки." : data.card.sale === false ? "Карточка Ozon вне продажи."
           : "Проверяем, есть ли товар в продаже."}</p>)}
@@ -655,6 +696,10 @@ function PhotoTestsScreen({ search }: { search: string }) {
       </div>
       {confirm?.id === test.id && <div className="wb-photo-confirm" role="group" aria-label="Подтверждение действия">
         <strong>{actionLabels[confirm.action]}?</strong>
+        {confirm.action === "apply" && test.report && <p>
+          Сопоставлено {Math.min(test.report.a.dates.length, test.report.b.dates.length)} из 7 пар дней.
+          {Math.min(test.report.a.dates.length, test.report.b.dates.length) < 7 && " Результат предварительный. Можно подождать и собрать больше наблюдений в следующем тесте."}
+        </p>}
         {confirm.action === "close" && <p>Если нужно, загрузите исходное фото в кабинет продавца перед завершением теста.</p>}
         <div className="header-actions">
           <button className="btn btn-primary" type="button" disabled={busy} onClick={() => void act()}>Подтвердить</button>

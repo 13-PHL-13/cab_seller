@@ -213,7 +213,7 @@ components:
               minLength: 1
               maxLength: 4000
           required: [clientId, clientSecret]
-      required: [clientId, apiKey, performance]
+      required: [clientId, apiKey]
     PerformanceCredentialsInput:
       type: object
       properties:
@@ -254,11 +254,11 @@ components:
         date:
           type: string
         ozonRevenue:
-          type: number
+          type: ["number", "null"]
         wildberriesRevenue:
-          type: number
+          type: ["number", "null"]
         totalRevenue:
-          type: number
+          type: ["number", "null"]
       required: [date, ozonRevenue, wildberriesRevenue, totalRevenue]
     FunnelMetrics:
       type: object
@@ -299,7 +299,7 @@ components:
           type: string
           enum: [all, ozon, wildberries]
         revenue:
-          type: number
+          type: ["number", "null"]
         revenueChangePercent:
           type: ["number", "null"]
         orders:
@@ -307,7 +307,7 @@ components:
         units:
           type: integer
         averageOrderValue:
-          type: number
+          type: ["number", "null"]
         salesSeries:
           type: array
           items:
