@@ -5,7 +5,7 @@ import { workspaceRequest as request,type Task } from '@/lib/collaboration-api';
 import { visibleTaskContext } from "../../../api-server/src/lib/task-block";
 import TaskDialogs from './TaskDialogs';
 import './collaboration.css';
-interface Collaboration {workspace:Workspace|null;tasks:Task[];loaded:boolean;loading:boolean;error:string;refresh:()=>Promise<void>;openTask:(id:string)=>void;createTask:(context?:BlockContext)=>void;canCreate:boolean}
+interface Collaboration {workspace:Workspace|null;tasks:Task[];loaded:boolean;loading:boolean;error:string;refresh:()=>Promise<void>;openTask:(id:string)=>void;createTask:(context?:BlockContext, opener?:HTMLElement)=>void;canCreate:boolean}
 const Context=createContext<Collaboration|null>(null);
 export function useCollaboration(){const value=useContext(Context);if(!value)throw new Error('Missing collaboration provider');return value;}
 export default function CollaborationProvider({children}:{children:ReactNode}){
@@ -58,5 +58,6 @@ export default function CollaborationProvider({children}:{children:ReactNode}){
  }, [refresh]);
  const member=workspace?.members.find(m=>m.userId===workspace.currentUserId);
  const canCreate=!!workspace&&(workspace.role==='owner'||workspace.role==='admin'||!!member?.canIssueTasks);
- return <Context.Provider value={{workspace,tasks,loaded,loading,error,refresh,openTask:setActive,createTask:(source)=>{setContext(source??null);setCreating(true);},canCreate}}>{children}<TaskDialogs context={context} task={tasks.find(t=>t.id===active)} creating={creating} close={()=>{setActive(null);setCreating(false);}} saved={async(id)=>{setCreating(false);setActive(id);await refresh().catch(() => undefined);}} /></Context.Provider>;
+ const [taskOpener, setTaskOpener] = useState<HTMLElement>();
+ return <Context.Provider value={{workspace,tasks,loaded,loading,error,refresh,openTask:id=>{setTaskOpener(undefined);setActive(id);},createTask:(source, opener)=>{setContext(source??null);setTaskOpener(opener);setCreating(true);},canCreate}}>{children}<TaskDialogs context={context} task={tasks.find(t=>t.id===active)} creating={creating} opener={taskOpener} close={()=>{setActive(null);setCreating(false);setTaskOpener(undefined);}} saved={async(id)=>{setCreating(false);setActive(id);await refresh().catch(() => undefined);}} /></Context.Provider>;
 }

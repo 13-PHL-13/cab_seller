@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react';
 import { Link, useSearch } from 'wouter';
 import { Eye, EyeOff, Info, X, Search, Download } from 'lucide-react';
 import { loadSettings, saveSettings } from '@/data/settings';
-import type { AppSettings } from '@/data/settings';
+import type { AppSettings, Profile } from '@/data/settings';
 import ApiConnections from '@/components/ApiConnections';
+import { useCollaboration } from '@/components/CollaborationProvider';
+import { workspaceRequest } from '@/lib/collaboration-api';
 import { formatApiError, getAiAssistantConfig, fetchAiModels, saveAiAssistantConfig, disconnectAiAssistant } from '@/lib/marketplace-api';
 
 type Tab = 'api' | 'ai' | 'profile' | 'notifications';
@@ -17,6 +19,66 @@ const AI_PROVIDERS = [
   { id: 'custom', name: 'Другой OpenAI-совместимый провайдер', baseUrl: '' },
 ];
 
+const emptyProfile: Profile = { name: '', email: '', company: '', inn: '' };
+const sellerProfilePath = '/api/auth/seller-profile';
+
+function SellerProfile() {
+  const [profile, setProfile] = useState<Profile>();
+  const [draft, setDraft] = useState(emptyProfile);
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setError('');
+    void workspaceRequest<{ profile: Profile | null }>(sellerProfilePath, { signal: controller.signal })
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setProfile(result.profile ?? emptyProfile);
+        setDraft(result.profile ?? emptyProfile);
+      }).catch(reason => { if (!controller.signal.aborted) setError(formatApiError(reason)); });
+    return () => controller.abort();
+  }, [retry]);
+  const changed = profile && Object.keys(profile).some(key => draft[key as keyof Profile] !== profile[key as keyof Profile]);
+  return <section className="card" style={{ maxWidth: 560 }} aria-labelledby="seller-profile-title">
+    <h2 className="card-title" id="seller-profile-title">Профиль продавца</h2>
+    <p className="card-sub">Данные для отчётов, привязанные к вашему аккаунту. Сохраните изменения, чтобы увидеть их на другом устройстве.</p>
+    {error && <p role="alert">{error}</p>}
+    {!profile ? error ? <button className="btn btn-card-action" type="button" onClick={() => setRetry(value => value + 1)}>Повторить загрузку</button>
+      : <p role="status">Загружаем профиль…</p> : <form onSubmit={async event => {
+      event.preventDefault();
+      setBusy(true); setError(''); setStatus('');
+      try {
+        const result = await workspaceRequest<{ profile: Profile }>(sellerProfilePath, { method: 'PUT', body: JSON.stringify({ profile: draft }) });
+        setProfile(result.profile); setDraft(result.profile); setStatus('Профиль сохранён.');
+      } catch (reason) { setError(formatApiError(reason)); }
+      finally { setBusy(false); }
+    }}>
+      {([
+        ['name', 'Имя / ФИО', 120, 'Имя для подписей в отчётах.'],
+        ['email', 'Контактная почта для отчётов', 254, 'Адрес для связи. Адрес входа через это поле не меняется.'],
+        ['company', 'Организация', 160, 'Название организации в отчётах.'],
+        ['inn', 'ИНН', 20, '10 цифр для организации или 12 для ИП и физлица.'],
+      ] as const).map(([key, label, maxLength, help]) => <div className="field" key={key}>
+        <label htmlFor={'seller-profile-' + key}>{label}</label>
+        <input className="input" type={key === 'email' ? 'email' : 'text'} id={'seller-profile-' + key} maxLength={maxLength}
+          inputMode={key === 'inn' ? 'numeric' : undefined} aria-describedby={'seller-profile-help-' + key}
+          value={draft[key]} disabled={busy} onChange={event => {
+            setDraft({ ...draft, [key]: event.target.value }); setStatus('');
+          }} />
+        <small className="card-sub" id={'seller-profile-help-' + key}>{help}</small>
+      </div>)}
+      <div className="header-actions">
+        <button className="btn btn-primary" type="submit" disabled={!changed || busy}>{busy ? 'Сохраняем…' : 'Сохранить профиль'}</button>
+        <button className="btn btn-outline" type="button" disabled={!changed || busy}
+          onClick={() => { setDraft(profile); setError(''); setStatus('Изменения отменены.'); }}>Отменить изменения</button>
+      </div>
+      {status && <p role="status">{status}</p>}
+    </form>}
+  </section>;
+}
+
 export default function SettingsPage() {
   const sections = [
     { id: 'api', title: 'API-подключения', text: 'Подключённые магазины ВБ и Ozon' },
@@ -28,6 +90,7 @@ export default function SettingsPage() {
   const queryTab = query.get('section');
   const connect = query.get('connect');
   const tab = sections.find(item => item.id === queryTab)?.id;
+  const { workspace } = useCollaboration();
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [aiConfig, setAiConfig] = useState({ baseUrl: '', apiKey: '', model: '', configured: false, apiKeyConfigured: false });
   const [aiProvider, setAiProvider] = useState('custom');
@@ -152,37 +215,7 @@ export default function SettingsPage() {
         </section>
       )}
 
-      {tab === 'profile' && (
-        <div className="card" style={{ maxWidth: 560 }}>
-          <div className="card-head">
-            <div>
-              <h2 className="card-title">Профиль продавца</h2>
-              <div className="card-sub">Данные организации для отчётов</div>
-            </div>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
-            <div className="field">
-              <label>Имя / ФИО</label>
-              <input className="input" value={settings.profile.name} onChange={(e) => update({ ...settings, profile: { ...settings.profile, name: e.target.value } })} />
-            </div>
-            <div className="field">
-              <label>Email</label>
-              <input className="input" type="email" value={settings.profile.email} onChange={(e) => update({ ...settings, profile: { ...settings.profile, email: e.target.value } })} />
-            </div>
-            <div className="field">
-              <label>Организация</label>
-              <input className="input" value={settings.profile.company} onChange={(e) => update({ ...settings, profile: { ...settings.profile, company: e.target.value } })} />
-            </div>
-            <div className="field">
-              <label>ИНН</label>
-              <input className="input" value={settings.profile.inn} onChange={(e) => update({ ...settings, profile: { ...settings.profile, inn: e.target.value } })} />
-            </div>
-            <div>
-              <button className="btn btn-primary" onClick={() => saveSettings(settings)}>Сохранить</button>
-            </div>
-          </div>
-        </div>
-      )}
+      {tab === 'profile' && <SellerProfile key={workspace?.currentUserId} />}
 
       {tab === 'notifications' && (
         <div className="card" style={{ maxWidth: 560 }}>

@@ -1,6 +1,6 @@
 import SortableTable from '@/components/SortableTable';
 import { useEffect, useState } from 'react';
-import { useSearch } from 'wouter';
+import { Link, useSearch } from 'wouter';
 import { workspaceRequest } from '@/lib/collaboration-api';
 import './section-data.css';
 
@@ -40,6 +40,7 @@ export default function InventorySupply({ id }: { id: string }) {
   const store = query.get('store') ?? '';
   const platform = query.get('marketplace') ?? '';
   const preorder = query.get('preorder') === '1';
+  const back = new URLSearchParams(query.get('back') ?? new URLSearchParams({ store, section: 'supplies' }).toString());
   const [source, setSource] = useState<Source>('summary');
   const [limit, setLimit] = useState(30);
   const [state, setState] = useState<{ path: string; data?: Report; error?: string }>();
@@ -70,6 +71,7 @@ export default function InventorySupply({ id }: { id: string }) {
   const columns = reports[source].columns.filter(([key]) => rows?.some(row => row[key] != null && row[key] !== ''));
   return <div className="section-data-page inventory-supply-page">
     <div className="page-header"><div>
+      <Link className="btn btn-outline" href={'/inventory?' + back}>К списку поставок</Link>
       <h1>{preorder ? 'Заявка на поставку' : 'Поставка'} {displayId}</h1>
       {data?.shop && <p className="subtitle">{platform === 'ozon' ? 'Ozon FBO' : 'ВБ FBW'} · {data.shop.name}</p>}
     </div></div>

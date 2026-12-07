@@ -79,7 +79,7 @@ function TeamOverview({ workspace, canManage, storeOptions, companyName, self, p
 export default function TeamPage() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [name, setName] = useState("");
-  const [editor, setEditor] = useState<{ member?: WorkspaceMember; review?: AccessRequest } | null>(null);
+  const [editor, setEditor] = useState<{ member?: WorkspaceMember; review?: AccessRequest; opener?: HTMLElement } | null>(null);
   const [requests, setRequests] = useState<AccessRequest[]>();
   const [requestError, setRequestError] = useState("");
   const [asking, setAsking] = useState(false);
@@ -214,7 +214,7 @@ export default function TeamPage() {
     {branch === "members" && workspace && <section className="card" id="team-members">
       <div className="page-header"><div><h2><Users size={19} /> Участники ({workspace.members.length})</h2>
         <p className="card-sub">Роль, магазины и действия каждого сотрудника.</p></div>
-        {canManage && <button className="btn btn-primary" type="button" onClick={() => setEditor({})}><UserPlus size={17} /> Пригласить сотрудника</button>}
+        {canManage && <button className="btn btn-primary" type="button" onClick={event => setEditor({ opener: event.currentTarget })}><UserPlus size={17} /> Пригласить сотрудника</button>}
       </div>
       {canManage && <ActionAccessCheck key={workspace.activeCompanyId} workspace={workspace} />}
       {canManage && <div className="team-access-history" id="team-access-requests">
@@ -235,7 +235,7 @@ export default function TeamPage() {
         {canManage && <AccessHistory key={workspace.activeCompanyId + ':' + selectedMember.userId + ':' + selectedMember.accessRevision}
           userId={selectedMember.userId} stores={storeOptions} />}
         <div className="header-actions">
-          {selectedMember.canEditAccess && <button className="btn btn-outline" type="button" onClick={() => setEditor({ member: selectedMember })}>Изменить доступ</button>}
+          {selectedMember.canEditAccess && <button className="btn btn-outline" type="button" onClick={event => setEditor({ member: selectedMember, opener: event.currentTarget })}>Изменить доступ</button>}
           <Link className="btn" href="/team?section=members">К списку участников</Link>
         </div>
       </section>}
@@ -248,7 +248,7 @@ export default function TeamPage() {
             <Link className="btn btn-outline" href={member.userId === workspace.currentUserId ? "/team?section=access" :
               "/team?" + new URLSearchParams({ section: "members", member: member.userId })}>Посмотреть доступ</Link>
             {member.canEditAccess && <>
-              <button className="btn btn-outline" type="button" onClick={() => setEditor({ member })}>Изменить доступ</button>
+              <button className="btn btn-outline" type="button" onClick={event => setEditor({ member, opener: event.currentTarget })}>Изменить доступ</button>
               <button className="btn" type="button" disabled={busy} aria-label={"Удалить участника " + member.email}
                 onClick={() => void remove(member.userId)}><Trash2 size={16} /></button>
             </>}
@@ -257,7 +257,7 @@ export default function TeamPage() {
       </div>}
     </section>}
     {branch === 'invitations' && canManage && workspace && <section className="card"><div className="page-header"><h2>Отправленные приглашения</h2>
-      <button type="button" className="btn btn-primary" onClick={() => setEditor({})}><UserPlus size={17} /> Пригласить сотрудника</button></div>
+      <button type="button" className="btn btn-primary" onClick={event => setEditor({ opener: event.currentTarget })}><UserPlus size={17} /> Пригласить сотрудника</button></div>
       {inviteLink && <div className="header-actions"><input readOnly value={inviteLink} aria-label="Ссылка приглашения" />
         <button type="button" className="btn" onClick={() => void copyLink()}><Copy size={16} /> Скопировать ссылку</button></div>}
       {!workspace.invitations.length && <p>Приглашений пока нет.</p>}
@@ -277,7 +277,7 @@ export default function TeamPage() {
         ]} />}
     </section>}
     {editor && self && workspace && <AccessEditor actor={self} stores={storeOptions} companyName={companyName}
-      member={editor.member} review={editor.review} onClose={() => setEditor(null)}
+      member={editor.member} review={editor.review} opener={editor.opener} onClose={() => setEditor(null)}
       onDecline={editor.review ? async resolution => {
         await declineAccessRequest(editor.review!.userId, workspace.activeCompanyId, editor.review!.id, resolution);
         setEditor(null); setMessage("Запрос отклонён."); await refreshRequests();

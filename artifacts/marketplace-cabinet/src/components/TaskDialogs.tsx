@@ -20,14 +20,14 @@ function TaskContextPreview({ context }: { context: BlockContext }) {
   {context.image && <TaskSnapshot image={context.image} title={context.section} />}
  </section>;
 }
-function Modal({children,close,creating}:{children:ReactNode;close:()=>void;creating:boolean}){
+function Modal({children,close,creating,opener}:{children:ReactNode;close:()=>void;creating:boolean;opener?:HTMLElement}){
  const ref=useRef<HTMLDialogElement>(null);
- useEffect(()=>{const focus=document.activeElement as HTMLElement|null;const overflow=document.body.style.overflow;ref.current?.showModal();document.body.style.overflow='hidden';return()=>{ref.current?.close();document.body.style.overflow=overflow;focus?.focus();};},[]);
+ useEffect(()=>{const focus=opener??document.activeElement as HTMLElement|null;const element=ref.current;const overflow=document.body.style.overflow;element?.showModal();document.body.style.overflow='hidden';return()=>{element?.close();document.body.style.overflow=overflow;requestAnimationFrame(()=>focus?.focus());};},[]);
  return createPortal(<dialog id={creating?'task-create-dialog':'task-dialog'} className="prototype-dialog" aria-labelledby="task-modal-title" ref={ref} onCancel={e=>{e.preventDefault();close();}}>{children}</dialog>,document.body);
 }
-export default function TaskDialogs({task,creating,close,saved,context}:{context:BlockContext|null;task?:Task;creating:boolean;close:()=>void;saved:(id:string)=>Promise<void>}){
+export default function TaskDialogs({task,creating,close,saved,context,opener}:{context:BlockContext|null;task?:Task;creating:boolean;close:()=>void;saved:(id:string)=>Promise<void>;opener?:HTMLElement}){
  if(!task&&!creating)return null;
- return <Modal key={creating?'create':task!.id} creating={creating} close={close}><TaskContents context={context} task={task} close={close} saved={saved}/></Modal>;
+ return <Modal key={creating?'create':task!.id} creating={creating} close={close} opener={opener}><TaskContents context={context} task={task} close={close} saved={saved}/></Modal>;
 }
 function TaskContents({task,close,saved,context}:{context:BlockContext|null;task?:Task;close:()=>void;saved:(id:string)=>Promise<void>}){
  const {workspace}=useCollaboration(),id=useId();

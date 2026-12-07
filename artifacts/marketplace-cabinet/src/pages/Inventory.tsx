@@ -250,7 +250,26 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
   const [actionsOnly, setActionsOnly] = useState(false);
   const [deadlineOnly, setDeadlineOnly] = useState(false);
   const [editing, setEditing] = useState<{ shop: Shop; row: Row }>();
+  const [pathname, navigate] = useLocation();
+  const query = new URLSearchParams(useSearch());
+  const supplies = source === 'supplies' && !overview;
+  const supplyFilter = query.get('supplyView') ?? 'all';
+  const sortKey = query.get('supplySort') ?? 'date';
+  const descending = query.get('supplyAscending') !== '1';
+  const visibleLimit = supplies ? Math.max(30, Number(query.get('supplyLimit')) || 30) : limit;
+  const returnSupply = supplies ? query.get('returnSupply') : null;
+  const returnLink = useRef<HTMLAnchorElement>(null);
+  const changeSupplyQuery = (changed: Record<string, string>) => {
+    for (const [key, value] of Object.entries(changed)) query.set(key, value);
+    query.delete('returnSupply');
+    navigate(pathname + '?' + query, { replace: true });
+  };
   const result = useInventory(source, store, revision);
+  useEffect(() => {
+    if (!returnSupply || !returnLink.current) return;
+    returnLink.current.focus({ preventScroll: true });
+    returnLink.current.scrollIntoView({ block: 'center' });
+  }, [returnSupply, result?.data]);
   const { workspace } = useCollaboration();
   const editable = source === 'seller-stock' && !result?.error && (workspace?.role === 'owner' || workspace?.role === 'admin');
   const { title, columns } = reports[source]!;
@@ -275,7 +294,8 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
     <h3>{overview === 'stock' ? 'Что заканчивается по данным Ozon' : overview === 'supplies' ? 'Поставки к действию' : title}</h3>
     {canFilterActions && <label className="form-field">
       <span>Какие строки показать</span>
-      <select value={deadlineOnly ? 'deadline' : actionsOnly ? 'action' : 'all'} onChange={event => {
+      <select value={supplies ? supplyFilter : deadlineOnly ? 'deadline' : actionsOnly ? 'action' : 'all'} onChange={event => {
+        if (supplies) { changeSupplyQuery({ supplyView: event.target.value, supplyLimit: '30' }); return; }
         setActionsOnly(event.target.value === 'action'); setDeadlineOnly(event.target.value === 'deadline'); setLimit(30);
       }}>
         <option value="all">Все записи</option><option value="action">Требует действия</option><option value="deadline">До срока · ближайшие сначала</option>
@@ -286,8 +306,10 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
     {result?.data?.from && <p className="card-sub">{result.data.from} — {result.data.to}</p>}
     {displayedShops?.length === 0 && <DataNotice state="unavailable" text="Для этого отчёта нет доступных магазинов в выбранном отборе." />}
     {displayedShops?.map(shop => {
-      const filtered = shop.rows?.filter(row => (overview !== 'supplies' && !actionsOnly || needsAction(row))
-        && (!deadlineOnly || needsAction(row) && deadlineAt(row) >= Date.now())
+      const supplyDates = supplies ? (shop.rows ?? []).flatMap(row => typeof row.date === 'string' && Number.isFinite(Date.parse(row.date)) ? [row.date] : [])
+        .sort((first, second) => Date.parse(first) - Date.parse(second)) : [];
+      const filtered = shop.rows?.filter(row => (overview !== 'supplies' && !(supplies ? supplyFilter === 'action' : actionsOnly) || needsAction(row))
+        && (!(supplies ? supplyFilter === 'deadline' : deadlineOnly) || needsAction(row) && deadlineAt(row) >= Date.now())
         && (overview !== 'stock' || (typeof row.days === 'number' && row.days >= 0 && row.days <= 14 && Number(row.demand) > 0)));
       const rows = deadlineOnly ? filtered?.sort((a, b) => deadlineAt(a) - deadlineAt(b)) : filtered;
       const visibleColumns = columns.filter(([key]) => rows?.some(row => row[key] != null && row[key] !== ''));
@@ -295,6 +317,7 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
       return <div className="section-data-action" key={shop.id}>
         <h4>{shop.marketplace === 'ozon' ? 'Ozon' : 'ВБ'} · {shop.name}</h4>
         {shop.error && <p className="card-sub" role="status">{shop.error}</p>}
+        {supplyDates.length > 0 && <p className="card-sub">Даты загруженных поставок · {inventoryDate(supplyDates[0])} — {inventoryDate(supplyDates.at(-1))}.</p>}
         {shop.aggregate && <p className="card-sub">{source === 'seller-stock'
           ? 'Сводный остаток по складам продавца. Разбивка по отдельным складам сейчас недоступна.'
           : 'Сводный остаток по всем складам ВБ. Детализация по складам сейчас недоступна.'}</p>}
@@ -308,24 +331,38 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
             shop.sync?.updatedAt ? 'Ждём подтверждения актуального результата. Последняя сохранённая выгрузка была пустой.' : 'Ждём первую подтверждённую выгрузку по этому магазину.'} />
           : <DataNotice state={actionsOnly || deadlineOnly || Boolean(overview) ? "filtered" : "empty"}
             text={deadlineOnly ? 'Нет строк с подтверждённым будущим сроком.' : returns && !actionsOnly && !shop.rows?.length ? 'По подтверждённой выгрузке возвратов к получению нет.' : undefined}
-            action={(actionsOnly || deadlineOnly) && <button className="btn btn-outline" type="button" onClick={() => { setActionsOnly(false); setDeadlineOnly(false); }}>Показать все записи</button>} />)}
+            action={(supplies ? supplyFilter !== 'all' : actionsOnly || deadlineOnly) && <button className="btn btn-outline" type="button" onClick={() => {
+              if (supplies) changeSupplyQuery({ supplyView: 'all', supplyLimit: '30' });
+              else { setActionsOnly(false); setDeadlineOnly(false); }
+            }}>Показать все записи</button>} />)}
         {source === 'ozon-pvz-returns' && Boolean(rows?.length || shop.error || shop.sync?.stale) && (workspace?.role === 'owner' || workspace?.role === 'admin') &&
           <PickupBarcode shop={shop} />}
         {rows && rows.length > 0 && <SortableTable label={title + ' · ' + shop.name} rows={rows} sticky={!overview && visibleColumns.length > 5}
-          rowKey={row => rows.indexOf(row)} limit={overview ? 5 : limit}
+          rowKey={row => row.detailId ? String(row.detailId) : rows.indexOf(row)} limit={overview ? 5 : visibleLimit}
+          order={supplies ? { key: sortKey, ascending: !descending } : undefined}
+          onSort={supplies ? sort => changeSupplyQuery({ supplySort: sort.key, supplyAscending: sort.ascending ? '1' : '0' }) : undefined}
+          initialSort={source === 'supplies' ? { key: 'date', ascending: false } : undefined}
           columns={[
             ...(canFilterActions || overview === 'supplies' ? [{ key: 'next-action', title: 'Что сделать', sortable: false,
               value: (row: Row) => nextAction(row), render: (row: Row) => needsAction(row) ? <>{nextAction(row)}
                 {!visibleColumns.some(([key]) => key === 'deadline') && <small className="card-sub"> · {deadlineLabel(row)}</small>}</> : '—' }] : []),
             ...visibleColumns.map(([key, name]): SortColumn<Row> => ({
               key, title: name, numeric: rows.some(row => typeof row[key] === 'number'),
-              value: row => key === 'deadline' && canFilterActions
+              value: row => source === 'supplies' && key === 'date'
+                ? typeof row.date === 'string' && Number.isFinite(Date.parse(row.date)) ? Date.parse(row.date) : null
+                : key === 'deadline' && canFilterActions
                 ? (Number.isFinite(deadlineAt(row)) ? deadlineAt(row) : null) : row[key] as string | number | null,
-              render: row => key === 'deadline' && canFilterActions ? deadlineLabel(row) : formatField(row[key]),
+              render: row => key === 'deadline' && canFilterActions ? deadlineLabel(row)
+                : source === 'supplies' && ['date', 'deadline', 'acceptedAt'].includes(key) && typeof row[key] === 'string'
+                  ? inventoryDate(String(row[key])) : formatField(row[key]),
             })),
             ...(showSupplyLink ? [{ key: 'open-supply', title: 'Поставка', sortable: false, value: () => null,
-              render: (row: Row) => row.detailId && <Link className="btn btn-outline" href={'/inventory/supply/' + encodeURIComponent(row.detailId) + '?' + new URLSearchParams({
+              render: (row: Row) => row.detailId && <Link className="btn btn-outline" ref={returnSupply === shop.id + ':' + row.detailId ? returnLink : undefined}
+                href={'/inventory/supply/' + encodeURIComponent(row.detailId) + '?' + new URLSearchParams({
                 store: String(shop.id), marketplace: shop.marketplace, number: String(row.id ?? row.detailId), ...(row.preorder ? { preorder: '1' } : {}),
+                ...(supplies ? { back: String(new URLSearchParams({
+                  ...Object.fromEntries(query), store, section: 'supplies', returnSupply: shop.id + ':' + row.detailId,
+                })) } : {}),
               })}>Открыть поставку</Link> }] : []),
             ...(editable ? [{ key: 'edit-stock', title: 'Действие', sortable: false, value: () => null,
               render: (row: Row) => row.warehouseId && row.article && typeof row.available === 'number'
@@ -333,7 +370,10 @@ function InventoryReport({ source, store, overview }: { source: string; store: s
                 && <button type="button" className="btn btn-outline" onClick={() => setEditing({ shop, row })}>Изменить остаток</button> }] : []),
           ]} />}
         {shop.more && <p className="card-sub">В отчёте показана часть записей площадки.</p>}
-        {!overview && rows && rows.length > limit && <button className="btn btn-outline" type="button" onClick={() => setLimit(limit + 30)}>Показать ещё 30</button>}
+        {!overview && rows && rows.length > visibleLimit && <button className="btn btn-outline" type="button" onClick={() => {
+          if (supplies) changeSupplyQuery({ supplyLimit: String(visibleLimit + 30) });
+          else setLimit(limit + 30);
+        }}>Показать ещё 30</button>}
       </div>;
     })}
     {editing && <StockEdit {...editing} close={() => setEditing(undefined)} refresh={() => setRevision(current => current + 1)} />}
@@ -560,8 +600,9 @@ function FboReplenishment({ store, region, article }: { store: string; region?: 
 }
 
 function ExpandReport({ source, store }: { source: string; store: string }) {
-  const [open, setOpen] = useState(false);
-  return <details className="section-data-action" onToggle={e => setOpen(e.currentTarget.open)}>
+  const query = new URLSearchParams(useSearch());
+  const [open, setOpen] = useState(source === 'supplies' && query.has('returnSupply'));
+  return <details className="section-data-action" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>{reports[source]!.title}</summary>
     {open && <InventoryReport key={store} source={source} store={store} />}
   </details>;

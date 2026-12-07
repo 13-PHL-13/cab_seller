@@ -14,6 +14,24 @@ import './section-data.css';
 import { datasetName, sourceName, integrationProblemLabel } from '@/lib/integration-labels';
 
 type Notice = { id: string; title: string; body: string; date: string; orderNumber?: string; category?: string; action?: string };
+const officialNewsHosts = new Set(['dev.ozon.ru', 'docs.ozon.ru', 'seller.ozon.ru', 'dev.wildberries.ru', 'seller.wildberries.ru']);
+function officialNewsLink(value: string) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && officialNewsHosts.has(url.hostname) && !url.username && !url.password ? url.href : undefined;
+  } catch { return undefined; }
+}
+const cleanNotice = (value: string) => value.replace(/<\/?(?:p|div|br|li|ul|ol|strong|b|em|i)\b[^>]*>/gi, ' ')
+  .replace(/^(?:#{1,6}\s+|>\s*)/gm, '').replace(/\*\*|__|`/g, '');
+function NoticeText({ text }: { text: string }) {
+  const parts = cleanNotice(text).split(/(\[[^\]\n]+\]\(https:\/\/[^\s)]+\)|https:\/\/[^\s<>"')]+)/gu);
+  return <p className="store-notice-copy">{parts.map((part, index) => {
+    const mark = /^\[([^\]]+)\]\((https:\/\/[^)]+)\)$/.exec(part);
+    const url = officialNewsLink(mark?.[2] ?? part.replace(/[.,;:!?]+$/, ''));
+    return url ? <a key={index} href={url} target="_blank" rel="noreferrer">{mark?.[1] ?? 'Источник площадки'}</a>
+      : mark?.[1] ?? part;
+  })}</p>;
+}
 type Shop = { id: number; name: string; marketplace: string; error?: string; waiting?: boolean; notices?: Notice[];
   sync?: { updatedAt: string | null; stale: boolean; state: string } };
 type Dataset = { storeId: number; storeName: string; marketplace: string; kind: string; source?: string | null; state: string;
@@ -134,12 +152,16 @@ function NoticeList({ path, label, details, storeId, platform, resetFilters }: {
   const result = useStoreReport<{ shops: Shop[] }>(path, pending, storeId);
   const visibleShops = result?.data?.shops.filter(shop => !platform || shop.marketplace === platform);
   const important = !details && path === '/api/marketplace/notices';
+  const technical = path === '/api/marketplace/integrations/notices';
+  const selectedNotice = new URLSearchParams(useSearch()).get('event');
+  const [opened, setOpened] = useState<Set<string>>(() => new Set());
+  const itemKey = (shop: Shop, notice: Notice) => [shop.id, notice.category, notice.id].join(':');
   const [reminderRevision, setReminderRevision] = useState(0);
   const reminders = useSavedReport<{ reminders: EventReminder[] }>(important ? '/api/event-reminders' : '',
     undefined, reminderRevision);
   const taskLinks = useSourceTaskLinks(details ? [] : (visibleShops ?? []).flatMap(shop => (shop.notices ?? [])
-    .filter(notice => notice.action || important).map(notice => taskSourceKey('events', shop.id, [path, notice.category, notice.id].join(':')))));
-  const selectedNotice = new URLSearchParams(useSearch()).get('event');
+    .filter(notice => (opened.has(itemKey(shop, notice)) || selectedNotice === notice.id) && (notice.action || important))
+    .map(notice => taskSourceKey('events', shop.id, [path, notice.category, notice.id].join(':')))));
   return <section className="card" aria-label={label}>
     <h2>{label}</h2>
     {!result && <p role="status">Загружаем сообщения…</p>}
@@ -156,14 +178,31 @@ function NoticeList({ path, label, details, storeId, platform, resetFilters }: {
       {shop.notices?.length === 0 && !shop.error && (shop.waiting || shop.sync?.stale) &&
         <p role="status">{shop.sync?.state === 'blocked' ? 'Не удалось обновить список сообщений.' : 'Ждём обновление списка сообщений.'}</p>}
       {details ? <ul>{shop.notices?.slice(0, 3).map(notice => <li key={notice.id}>{notice.title} · {readDate(notice.date)}</li>)}</ul>
-        : shop.notices?.map(notice => <details key={notice.id + ':' + notice.category}
-          open={selectedNotice === notice.id ? true : undefined}>
+        : shop.notices?.map(notice => {
+          const key = itemKey(shop, notice);
+          const active = opened.has(key) || selectedNotice === notice.id;
+          const effectiveDate = technical && /(?:вступает в силу|вступят в силу|начинает действовать)\s*(?:с\s*)?(\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4})/i.exec(notice.body)?.[1];
+          return <details key={key} open={selectedNotice === notice.id ? true : undefined} onToggle={event => {
+            const open = event.currentTarget.open;
+            setOpened(current => {
+              if (current.has(key) === open) return current;
+              const next = new Set(current);
+              if (open) next.add(key); else next.delete(key);
+              return next;
+            });
+          }}>
         <summary className="store-event-summary">
-          <span>{notice.title}</span>
-          <span className="store-event-meta">{readDate(notice.date)} · {notice.action ? 'Нужно действие' : 'Информация'}</span>
+          <span>{cleanNotice(notice.title)}</span>
+          <span className="store-event-meta">{technical && 'Опубликовано '}{readDate(notice.date)}
+            {notice.action ? ' · Нужно действие' : technical ? '' : ' · Информация'}</span>
         </summary>
+        {active && <>
         {notice.action && <p><strong>{notice.action}</strong></p>}
-        <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{notice.body}</p>
+        {effectiveDate && <p className="card-sub">Вступает в силу {readDate(effectiveDate)}.</p>}
+        {technical ? <>
+          <NoticeText text={notice.body} />
+          <details><summary>Исходный текст сообщения</summary><p className="store-notice-copy">{notice.body}</p></details>
+        </> : <p className="store-notice-copy">{notice.body}</p>}
         {notice.orderNumber && <Link className="btn btn-card-action" href={'/sales/report/orders?' + new URLSearchParams({
           from: notice.date.slice(0, 10), to: notice.date.slice(0, 10), store: String(shop.id), platform: shop.marketplace, order: notice.orderNumber,
           ...(notice.category === 'return' ? { status: 'return' } : {}),
@@ -177,7 +216,8 @@ function NoticeList({ path, label, details, storeId, platform, resetFilters }: {
           reference: '/events?' + new URLSearchParams({ tab: path.endsWith('/orders') ? 'orders' : 'notices',
             storeId: String(shop.id), platform: shop.marketplace, event: notice.id }),
         }} />}
-      </details>)}
+        </>}
+      </details>})}
     </section>)}
     {details && <Link className="btn btn-card-action" href={details}>Открыть «{label}» →</Link>}
   </section>;

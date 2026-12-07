@@ -346,13 +346,13 @@ function Block({
     partial: provenance?.coverage?.some(item => item.excluded.length > 0),
     reference: reference(id),
   };
-  async function task() {
+  async function task(opener: HTMLButtonElement) {
     if (!ref.current) return;
     setError("");
     setBusy(true);
     try {
       const image = await captureDashboardBlock(ref.current);
-      createTask({ ...context, image });
+      createTask({ ...context, image }, opener);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -407,7 +407,7 @@ function Block({
                   type="button"
                   className="task-from-analytics"
                   disabled={busy}
-                  onClick={() => void task()}
+                  onClick={event => void task(event.currentTarget)}
                 >
                   <ClipboardPen size={16} />
                   <span>Поручить</span>

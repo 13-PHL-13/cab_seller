@@ -177,11 +177,12 @@ export function AccessChanges({ before, after, stores, applied = false }: {
 type AccessEditorProps = {
   actor: WorkspaceMember; stores: WorkspaceStore[]; companyName: string;
   member?: WorkspaceMember; review?: AccessRequest; onClose: () => void;
+  opener?: HTMLElement;
   onSave: (input: { email: string; role: EditableRole; permissions: WorkspacePermissions; resolution: string }) => Promise<void>;
   onDecline?: (resolution: string) => Promise<void>;
 };
 
-export function AccessEditor({ actor, stores, companyName, member, review, onClose, onSave, onDecline }: AccessEditorProps) {
+export function AccessEditor({ actor, stores, companyName, member, review, opener, onClose, onSave, onDecline }: AccessEditorProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const headline = useRef<HTMLHeadingElement>(null);
   const [email, setEmail] = useState(member?.email ?? "");
@@ -196,10 +197,15 @@ export function AccessEditor({ actor, stores, companyName, member, review, onClo
   const [resolution, setResolution] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [emailError, setEmailError] = useState("");
   useEffect(() => {
     const element = dialog.current!;
+    const previousFocus = opener ?? document.activeElement;
     element.showModal();
-    return () => { if (element.open) element.close(); };
+    return () => {
+      if (element.open) element.close();
+      if (previousFocus instanceof HTMLElement) requestAnimationFrame(() => previousFocus.focus());
+    };
   }, []);
   useEffect(() => { headline.current?.focus(); }, [stage]);
   const draft = { ...permissions, role };
@@ -236,7 +242,14 @@ export function AccessEditor({ actor, stores, companyName, member, review, onClo
         {review && <blockquote className="team-access-request-note"><strong>Запрос сотрудника</strong><p>{review.reason}</p></blockquote>}
         {stage === "edit" ? <div className="team-access-config">
           <div className="team-access-controls">
-            {!member && <label className="team-access-email">Электронная почта<input className="input" type="email" maxLength={254} autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} required /></label>}
+            {!member && <div>
+              <label className="team-access-email">Электронная почта<input className="input" type="email" maxLength={254}
+                autoComplete="email" value={email} onChange={event => { setEmail(event.target.value); setEmailError(""); }} required
+                aria-invalid={!!emailError} aria-describedby={emailError ? "access-email-error" : undefined}
+                onInvalid={event => setEmailError(event.currentTarget.validity.valueMissing
+                  ? "Введите адрес для приглашения." : "Проверьте адрес. Например, name@example.ru.")} /></label>
+              {emailError && <p className="alert alert-error" role="alert" id="access-email-error">{emailError}</p>}
+            </div>}
             <fieldset><legend>Роль</legend><div className="team-access-role-options">
               {editableRoles.map(option => <label className="team-access-choice" key={option}>
                 <input type="radio" name="access-role" value={option} checked={role === option} onChange={() => setRole(option)} />

@@ -11,6 +11,11 @@ export async function ensureCollaborationSchema():Promise<void>{
    ALTER TABLE company_tasks ADD COLUMN IF NOT EXISTS context jsonb;
    ALTER TABLE seller_expenses ADD COLUMN IF NOT EXISTS request_key uuid;
    CREATE UNIQUE INDEX IF NOT EXISTS seller_expenses_request_key_idx ON seller_expenses(company_id,owner_id,request_key);
+   CREATE TABLE IF NOT EXISTS seller_profiles (
+     user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+     profile jsonb NOT NULL,
+     updated_at timestamptz NOT NULL DEFAULT now()
+   );
    CREATE INDEX IF NOT EXISTS company_tasks_active_source_idx ON company_tasks(company_id,(context->>'sourceKey'))
      WHERE status NOT IN ('completed','archived') AND context ? 'sourceKey';
    CREATE TABLE IF NOT EXISTS marketplace_event_reminders (
