@@ -20,9 +20,10 @@ test('connection editors and company owners retain existing marketplace permissi
   assert.equal(access('employee', ['marketplaces'], 'PUT').next, true);
   assert.equal(access('employee', [], 'PUT').next, false);
 });
-test('new Ozon store contract requires both complete API pairs', () => {
+test('new Ozon store accepts Seller API alone and validates Performance API as a complete pair', () => {
   const seller = { clientId: 'test-seller', apiKey: 'test-key' };
-  assert.equal(ConnectOzonBody.safeParse(seller).success, false);
+  assert.equal(ConnectOzonBody.safeParse(seller).success, true);
+  assert.equal(ConnectOzonBody.safeParse({ clientId: seller.clientId }).success, false);
   assert.equal(ConnectOzonBody.safeParse({ ...seller, performance: { clientId: 'test-perf' } }).success, false);
   assert.equal(ConnectOzonBody.safeParse({ ...seller, performance: { clientId: 'test-perf', clientSecret: 'test-secret' } }).success, true);
 });
