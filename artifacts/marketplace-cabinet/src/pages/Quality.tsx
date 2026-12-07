@@ -27,6 +27,7 @@ type Row = {
   id: string; title: string; date?: string; detail?: string; value?: number;
   previous?: number; unit?: string; charge?: number; reversal?: number; currency?: string; photos?: string[]; sellerSku?: string;
   productId?: string; rowId?: string; reason?: string; orderAmount?: number;
+  accrual?: { date: string; id: string } | null;
   dimensions?: { length: number; width: number; height: number };
 };
 type Result = { from: string; to: string; shops: {
@@ -101,6 +102,7 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
   const elevated = workspace?.role === 'owner' || workspace?.role === 'admin';
   const canOpenProduct = elevated || member?.sections.includes('products');
   const canOpenOrders = elevated || member?.sections.includes('analytics');
+  const canOpenAccruals = elevated || member?.canSeeFinance && member.sections.includes('finance');
   const displayMoney = (value: number, currency?: string) => number.format(value) + (currency === 'RUB' || currency === 'RUR' ? ' ₽' : currency ? ' ' + currency : '');
   const violations = ['postings', 'penalties', 'blocked', 'deductions', 'antifraud', 'labeling'].includes(source.id);
   const selectedRecord = new URLSearchParams(useSearch()).get('record');
@@ -174,6 +176,11 @@ function QualityReport({ source, store, preview }: { source: typeof reports[numb
             { key: 'sku', title: 'Артикул', value: row => row.sellerSku },
             { key: 'detail', title: 'Подробности', value: row => row.detail, render: row => <>{row.detail}
             {row.photos?.map((url, index) => <div key={url}><a href={url} target="_blank" rel="noreferrer">Фото замера {index + 1}</a></div>)}
+            {canOpenAccruals && result && row.accrual && <Link className="btn btn-card-action"
+              href={'/finance?' + new URLSearchParams({ section: 'accruals', platform: 'wildberries', store: String(shop.id),
+                from: result.from, to: result.to, date: row.accrual.date, operation: row.accrual.id })}>Открыть начисление ВБ</Link>}
+            {canOpenAccruals && ['deductions', 'antifraud', 'labeling'].includes(source.id) && !row.accrual &&
+              <p className="card-sub">Связь с конкретной финансовой операцией пока не подтверждена.</p>}
             {source.platform === 'wildberries' && canOpenProduct &&
               (/^[1-9]\d*$/.test(row.id) || row.sellerSku) && <Link className="btn btn-card-action"
                 href={'/products/catalog?' + new URLSearchParams({

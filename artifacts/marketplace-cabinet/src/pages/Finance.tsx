@@ -32,6 +32,9 @@ const dateLabel = (value: string) => {
 const windowLabel = (range: Range) => dateLabel(range.from) + ' — ' + dateLabel(range.to);
 const shopName = (shop: { name: string; marketplace: string }) => (shop.marketplace === 'ozon' ? 'Ozon · ' : 'ВБ · ') + shop.name;
 const signedMoney = (amount: number | null) => amount === null ? '—' : (amount > 0 ? '+' : '') + formatExactMoney(amount);
+const percentage = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 1 });
+const contributionLabel = (amount: number, total: number | null) =>
+  signedMoney(amount) + (total ? ' · ' + percentage.format(amount / total) : '');
 const detailsUrl = (store: string) => store ? '?storeId=' + encodeURIComponent(store) : '';
 
 type LedgerPage = {
@@ -40,11 +43,11 @@ type LedgerPage = {
   rows: NonNullable<FinanceDay['operations']>;
 };
 
-function FinanceOperations({ day, store, range }: { day: FinanceDay; store: number; range: Range }) {
-  const [active, setActive] = useState(false);
+function FinanceOperations({ day, store, range, operation = '' }: { day: FinanceDay; store: number; range: Range; operation?: string }) {
+  const [active, setActive] = useState(Boolean(operation));
   const [page, setPage] = useState(1);
-  const [value, setValue] = useState('');
-  const [search, setSearch] = useState('');
+  const [value, setValue] = useState(operation);
+  const [search, setSearch] = useState(operation);
   const params = new URLSearchParams({storeId:String(store),date:day.date,from:range.from,to:range.to,page:String(page),search});
   if (day.snapshot) params.set('snapshot', day.snapshot.id);
   const report = useSavedReport<LedgerPage>(active ? '/api/marketplace/finance/operations?' + params : '');
@@ -61,7 +64,7 @@ function FinanceOperations({ day, store, range }: { day: FinanceDay; store: numb
   const difference = response ? response.difference
     : allAmountsKnown && day.revenue != null && day.expenses != null
       ? sumAmounts([day.revenue, -day.expenses, ...preview.map(line => -line.amount!)]) : null;
-  return <details className="section-data-action" onToggle={event => setActive(event.currentTarget.open)}>
+  return <details className="section-data-action" open={active} onToggle={event => setActive(event.currentTarget.open)}>
     <summary>{!day.operations && !response ? 'Строки операций площадки · ожидают загрузки' : `Строки операций площадки · ${available} из ${total}`}</summary>
     {active && <>
       <p className="card-sub">Дата начисления {dateLabel(day.date)}. Дата выплаты указана в строке, если её передала площадка.</p>
@@ -481,6 +484,8 @@ export default function Finance() {
   const from = query.get('from');
   const to = query.get('to');
   const section = sections.find(([id]) => id === 'finance-' + query.get('section'))?.[0];
+  const operationDate = query.get('date');
+  const operationId = query.get('operation') ?? '';
   const expenseId = query.get('expense');
   const openedExpense = useSavedReport<SellerExpense>(section === 'finance-cost' && expenseId
     ? '/api/marketplace/finance/expenses/' + encodeURIComponent(expenseId) : '');
@@ -489,6 +494,8 @@ export default function Finance() {
     filters.set('platform', platform);
     filters.set('store', selected);
     filters.set('section', id.slice(8));
+    filters.delete('date');
+    filters.delete('operation');
     if (data && ['finance-accruals', 'finance-balance'].includes(id)) {
       filters.set('from', data.current.from);
       filters.set('to', data.current.to);
@@ -548,6 +555,8 @@ export default function Finance() {
   }));
   function changeFilter(key: 'platform' | 'store', value: string) {
     query.set(key, value);
+    query.delete('date');
+    query.delete('operation');
     if (key === 'platform') query.delete('store');
     navigate('/finance?' + query);
   }
@@ -598,15 +607,16 @@ export default function Finance() {
           <summary>Вклад магазинов в изменение выручки · {signedMoney(contribution.total)}</summary>
           <p className="card-sub">{windowLabel(data.current)} к {windowLabel(data.previous)}. Суммы сверяются по сопоставимым дням до копейки.
             {!contribution.complete && ' Итог рассчитан по магазинам с доступным сравнением.'}</p>
+          {Boolean(contribution.total) && <p className="card-sub">Процент показывает долю в общем изменении выручки. Отрицательная доля означает, что магазин частично компенсировал общее изменение.</p>}
           <dl className="finance-article-list">{(['ozon', 'wildberries'] as const).flatMap(marketplace => {
             const rows = contribution.shops.filter(row => row.shop.marketplace === marketplace);
             if (!rows.length) return [];
             const amounts = rows.flatMap(row => row.amount === null ? [] : [row.amount]);
             return [<div key={marketplace}><dt>{marketplace === 'ozon' ? 'Ozon' : 'ВБ'}</dt>
-              <dd>{amounts.length ? signedMoney(sumAmounts(amounts)) : 'Сравнение недоступно'}</dd></div>,
+              <dd>{amounts.length ? contributionLabel(sumAmounts(amounts), contribution.total) : 'Сравнение недоступно'}</dd></div>,
               ...rows.map(({ shop, amount, days, sales, returns }) => <div key={shop.id}>
                 <dt><Link href={details('finance-accruals', String(shop.id))}>{shopName(shop)} · Продажи и возвраты →</Link></dt>
-                <dd>{amount === null ? 'Сравнение недоступно' : <>{signedMoney(amount)} · {days} дн.
+                <dd>{amount === null ? 'Сравнение недоступно' : <>{contributionLabel(amount, contribution.total)} · {days} дн.
                   <small> · Продажи {signedMoney(sales)} · Возвраты {signedMoney(returns)}</small></>}</dd>
               </div>)];
           })}</dl>
@@ -726,12 +736,14 @@ export default function Finance() {
             Сверить выплаты магазина →
           </Link>
           <p className="card-sub">Начисления относятся к датам операций. Выплата и поступление в банк учитываются отдельно. Связь с выплатой проверяется по данным площадки.</p>
-          {shop.current.days.filter(day => day.revenue != null || day.expenses != null || day.articles.length || day.unclassified?.length).slice().reverse().map(day => <details key={day.date}>
+          {shop.current.days.filter(day => day.revenue != null || day.expenses != null || day.articles.length || day.unclassified?.length || day.operations?.length).slice().reverse().map(day => <details
+            key={day.date + ':' + operationId} open={operationDate === day.date || undefined}>
             <summary>{dateLabel(day.date)} · Начислено {formatExactMoney(day.revenue == null || day.expenses == null ? null : sumAmounts([day.revenue, -day.expenses]))}</summary>
             <p className="card-sub">Продажи {money(day.sales)} · Возвраты {money(day.returns ? -day.returns : day.returns)} · Выручка после возвратов {money(day.revenue)} · Расходы площадки {money(day.expenses)}</p>
             {day.expenses !== null && day.expenses < 0 && <p className="card-sub">Отрицательные расходы увеличивают начисление за счёт корректировок.</p>}
             <p className="card-sub">Себестоимость {money(day.cost ?? day.estimatedCost ?? null)}{day.cost == null && day.estimatedCost != null && " · оценка"}. <Link href={details('finance-cost')}>Собственные расходы · вся компания</Link></p>
-            <FinanceOperations key={shop.id + ':' + data.current.from + ':' + day.date} day={day} store={shop.id} range={data.current} />
+            <FinanceOperations key={shop.id + ':' + data.current.from + ':' + day.date + ':' + operationId} day={day}
+              store={shop.id} range={data.current} operation={operationDate === day.date ? operationId : undefined} />
             {day.expenses !== null && (day.articles.length > 0 || day.unclassified?.length) && <p className="card-sub">
               Статьи ниже входят в расходы площадки. Сумма расшифровки {formatExactMoney(sumAmounts([...day.articles, ...day.unclassified ?? []].map(row => row.amount)))}.
               {Math.abs(day.expenses - sumAmounts([...day.articles, ...day.unclassified ?? []].map(row => row.amount))) > 0.009 &&

@@ -1,4 +1,5 @@
 import { providerFetch, SyncRejected } from './sync-context.ts';
+import type { WbFinanceDay } from './marketplace-finance.ts';
 
 const ozon = 'https://api-seller.ozon.ru';
 const wb = 'https://seller-analytics-api.wildberries.ru';
@@ -21,7 +22,7 @@ type ApiRecord = Record<string, unknown>;
 type QualityRow = {
   id: string; title: string; date?: string; detail?: string; value?: number;
   previous?: number; unit?: string; charge?: number; reversal?: number; currency?: string; photos?: string[]; sellerSku?: string;
-  productId?: string; rowId?: string; reason?: string; orderAmount?: number;
+  productId?: string; rowId?: string; reason?: string; orderAmount?: number; itemId?: string;
   dimensions?: { length: number; width: number; height: number };
 };
 
@@ -103,7 +104,8 @@ export function parseQuality(source: QualitySource, value: unknown): { rows: Qua
     return { id: productId, productId, rowId, title: 'Артикул ВБ ' + productId, date, reason,
       detail: source === 'antifraud' ? [date, str(item.dateTo)].filter(Boolean).join(' — ') : reason,
       orderAmount: source === 'antifraud' ? num(item.sum) : undefined,
-      charge: source === 'labeling' ? num(item.amount) : undefined, currency: str(item.currency) || 'RUB', photos: photoLinks(item.photoUrls) };
+      charge: source === 'labeling' ? num(item.amount) : undefined, itemId: source === 'labeling' ? str(item.shkID) : undefined,
+      currency: str(item.currency) || 'RUB', photos: photoLinks(item.photoUrls) };
   }) };
   const records = reports(response);
   return { truncated: Number(obj(response.data).total) > records.length, rows: records.map(item => {
@@ -113,7 +115,7 @@ export function parseQuality(source: QualitySource, value: unknown): { rows: Qua
       const reason = str(item.bonusType) || 'Подмена или неверное вложение';
       return { id: productId, productId, rowId: [productId, date, item.oldShkId, item.newShkId, reason].join(':'),
         title: 'Артикул ВБ ' + productId, date, reason, detail: [reason, str(item.newVendorCode)].filter(Boolean).join(' · '),
-        sellerSku: str(item.oldVendorCode), charge: num(item.bonusSumm), currency: 'RUB', photos: photoLinks(item.photoUrls) };
+        sellerSku: str(item.oldVendorCode), itemId: str(item.oldShkId), charge: num(item.bonusSumm), currency: 'RUB', photos: photoLinks(item.photoUrls) };
     }
     const warehouse = join([item.length, item.width, item.height], ' см');
     const listing = join([item.lengthSup, item.widthSup, item.heightSup], ' см');
@@ -132,6 +134,28 @@ export function parseQuality(source: QualitySource, value: unknown): { rows: Qua
       dimensions,
     };
   }) };
+}
+
+const dayInMoscow = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit' });
+const normalizeReason = (value: string) => value.trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ');
+
+export function wbQualityAccrual(source: QualitySource, row: QualityRow, days: readonly WbFinanceDay[]) {
+  if ((source !== 'deductions' && source !== 'labeling') || !row.itemId || !row.productId || !row.date || !row.charge) return null;
+  const date = new Date(row.date);
+  if (!Number.isFinite(date.getTime())) return null;
+  const expectedDate = dayInMoscow.format(date);
+  const matches = new Set<string>();
+  for (const day of days) {
+    if (day.date !== expectedDate) continue;
+    for (const operation of day.operations ?? []) {
+      const item = operation.wbDeduction;
+      if (!operation.id || !item || item.item !== row.itemId || item.product !== row.productId
+        || Math.round(item.amount * 100) !== Math.round(row.charge * 100)) continue;
+      if (source === 'labeling' ? /маркиров|(?:^|\s)киз(?:\s|$)/i.test(item.reason)
+        : normalizeReason(item.reason) === normalizeReason(row.reason ?? '')) matches.add(operation.id);
+    }
+  }
+  return matches.size === 1 ? { date: expectedDate, id: [...matches][0]! } : null;
 }
 
 // Persist the normalized rows only.

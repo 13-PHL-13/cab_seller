@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { parseQuality, wbQualityAccrual } from './marketplace-quality.ts';
 import test from "node:test";
 import { aggregateWildberriesFinance, matchedFinanceAmounts, wbFinanceDays } from "./marketplace-finance.ts";
 import { financeOverviewDays, financeSnapshot, historicalProductCosts } from "./finance-overview.ts";
@@ -280,4 +281,22 @@ test("WB advertising deductions stay inside the published expense total", () => 
   assert.equal(day.advertising, 27);
   assert.equal(day.deductions, 32);
   assert.equal(day.expenses, 32);
+});
+
+test("WB quality rows link only to a unique deduction for the same item, date, reason and signed value", () => {
+  const [retention] = parseQuality('deductions', { data: { reports: [{
+    dtBonus: '2026-11-01T21:30:00Z', nmId: 42, oldShkId: 111, newShkId: 222, bonusType: 'Подмена FBW', bonusSumm: 120,
+  }] } }).rows;
+  assert.ok(retention);
+  const row = { rrDate: '2026-11-02', nmId: 42, shkId: 111, sellerOperName: 'Удержание',
+    bonusTypeName: 'Подмена FBW', forPay: 0, retailAmount: 0, deduction: 120 };
+  const ledger = (entries: unknown[]) => wbFinanceDays(entries, '2026-11-02', '2026-11-02')!;
+  const days = ledger([
+    { ...row, rrdId: 10 }, { ...row, rrdId: 11, deduction: -120 }, { ...row, rrdId: 12, shkId: 222 },
+    { ...row, rrdId: 13, bonusTypeName: 'Прочее' }, { ...row, rrdId: 14, nmId: 43 },
+  ]);
+  assert.deepEqual(wbQualityAccrual('deductions', retention, days), { date: '2026-11-02', id: '10' });
+  assert.equal(wbQualityAccrual('deductions', retention, ledger([{ ...row, rrdId: 10 }, { ...row, rrdId: 20 }])), null);
+  assert.equal(wbQualityAccrual('antifraud', retention, days), null);
+  assert.deepEqual(wbQualityAccrual('deductions', { ...retention, charge: -120 }, days), { date: '2026-11-02', id: '11' });
 });

@@ -5,6 +5,7 @@ import { getWildberriesFinanceReport } from './marketplace-finance';
 import { loadOzonCatalogPrices, loadProductsForImport, loadWbCatalogPrices } from './marketplace-catalog';
 import { reserveMarketplaceRequest, sharedDataset,type startMarketplaceSync } from './marketplace-sync';
 import {getOzonSubscription,loadOzonInboxCounter,type OzonSubscription} from './ozon-subscription';
+import { isOzonInboxFeature, loadOzonInboxEntries } from './ozon-inbox';
 import {SyncRejected} from './sync-context';
 import { getOzonBuyouts } from './ozon-buyouts';
 import { loadMarketplaceOrders, loadWbOrderFeed } from './marketplace-orders';
@@ -40,6 +41,10 @@ export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
   'ozon-inbox-access': (connection, { inboxTab }) => {
     if (connection.marketplace !== 'ozon' || (inboxTab !== 'reviews' && inboxTab !== 'questions')) throw new Error('Ozon: проверка не найдена.');
     return loadOzonInboxCounter(decryptCredentials(connection.credentialsCiphertext), inboxTab);
+  },
+  'ozon-inbox-entries': (connection, { inboxTab, inboxCursor }) => {
+    if (connection.marketplace !== 'ozon' || !isOzonInboxFeature(inboxTab)) throw new Error('Ozon: выберите отзывы или вопросы.');
+    return loadOzonInboxEntries(decryptCredentials(connection.credentialsCiphertext), inboxTab, inboxCursor);
   },
   'wb-funnel-day': (connection, params) => {
     if (connection.marketplace !== 'wildberries' || !params.from || params.from !== params.to) throw new Error('ВБ: не задан день воронки.');

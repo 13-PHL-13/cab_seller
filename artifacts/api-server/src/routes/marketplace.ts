@@ -2,7 +2,7 @@ import { SyncDeferred, SyncRejected, marketplaceSyncTime, mergeSyncStatuses, sav
 import { auditSignalHistory, savedReplenishmentSignals } from '../lib/audit-signal-history';
 import { ozonOrdersToday, sharedSalesOrders, sharedPlatformStock, sharedDataset, sharedPromotion, sharedSnapshot, sharedWbCampaignOrders, savedFinanceWindows, savedFinanceWindowSnapshots, savedWbCampaignBidRecommendations, savedMarketplaceActions, datasetStatuses, marketplaceWorkerStatus, reserveMarketplaceRequest, sellerDatasetRevision, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, queueWbClusterRefresh, type CampaignOrders, type SyncStatus } from '../lib/marketplace-sync';
 import { getOzonFinanceReport, getOzonMarketplaceBuyoutCsv, ozonBuyoutReportUrl } from "../lib/marketplace-finance-ozon";
-import { getWildberriesFinanceReport } from "../lib/marketplace-finance";
+import { getWildberriesFinanceReport, type LedgerOperation } from "../lib/marketplace-finance";
 import {
   ConnectOzonBody,
   ConnectOzonResponse,
@@ -26,12 +26,13 @@ import { PHOTO_BYTES, photoCatalogCard, photoHash, photoSize, photoTestDay, phot
 import { loadPhotoTestPrimary, ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
 import type { loadAttention } from '../lib/marketplace-attention';
 import type { loadOzonInboxCounter } from '../lib/ozon-subscription';
+import { confirmedOzonInboxReply, isOzonInboxCursor, isOzonInboxFeature, prepareOzonInboxReply, type loadOzonInboxEntries } from '../lib/ozon-inbox';
 import { isInboxTab, wbReply, type loadInbox, type loadChatEvents } from '../lib/marketplace-inbox';
 import { readWbReviewReplySettings, writeWbReviewReplySettings } from '../lib/wb-review-replies';
 import { inventorySources, platformStockAmounts, loadOzonPickupBarcode, ozonPickupBarcodeUrl, supplyDetailSources, wbDeliverySources, wbPickupReturnWindow, wbStockSummaryWindow, type InventorySource, type SupplyDetailSource, type loadInventory, type loadSupplyDetail } from '../lib/marketplace-inventory';
 import { changeMarketplaceStock, validateStockChange } from '../lib/marketplace-stock-edit';
 import { WbDraftError, changeWbSupplyDraft, checkWbDraftChange, listWbSupplyDrafts, validWbDraftId } from '../lib/wb-supply-drafts';
-import { isQualitySource, qualitySources, type loadQuality } from '../lib/marketplace-quality';
+import { isQualitySource, qualitySources, wbQualityAccrual, type loadQuality } from '../lib/marketplace-quality';
 import type { loadMarketplaceNotices } from '../lib/marketplace-notices';
 import { documentId, documentExtension, getWbFinanceDocument, wbDocumentUrl, type loadWbFinanceDocuments } from '../lib/wb-finance-documents';
 import { changeOzonSellerActionActivity, loadOzonVoucherLink, ozonVoucherUrl, saveOzonSellerAction, sellerActionCommand, type loadOzonSellerActions, type loadOzonSellerActionProducts } from '../lib/ozon-seller-actions';
@@ -1521,6 +1522,11 @@ router.get('/marketplace/quality', async (req, res): Promise<void> => {
     const shop = { id: connection.id, name: connection.storeName };
     try {
       const dataset = await sharedDataset<Awaited<ReturnType<typeof loadQuality>>>(connection, 'quality', params);
+      if (canSeeFinance && (source === 'deductions' || source === 'labeling') && dataset.rows.some(row => row.itemId)) {
+        const reports = await savedFinanceWindows<Awaited<ReturnType<typeof getWildberriesFinanceReport>>>(connection, dates.from, dates.to);
+        const days = reports.flatMap(report => report.dashboardDaily ?? []);
+        return { ...shop, ...dataset, rows: dataset.rows.map(row => ({ ...row, accrual: wbQualityAccrual(source, row, days) })) };
+      }
       const rows = canSeeFinance ? dataset.rows : dataset.rows.map(({ charge: _charge, reversal: _reversal, orderAmount: _amount, currency: _currency, ...row }) => row);
       return { ...shop, ...dataset, rows };
     } catch (error) {
@@ -1530,6 +1536,14 @@ router.get('/marketplace/quality', async (req, res): Promise<void> => {
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ shops, ...dates });
 });
+
+function ozonInboxFailure(error: unknown) {
+  if (error instanceof SyncRejected) {
+    if (error.reason === 'subscription' || error.status === 402) return { state: 'subscription' };
+    return { state: error.status === 403 ? 'denied' : error.status === 401 ? 'key' : 'error', detail: errorMessage(error) };
+  }
+  return { state: error instanceof SyncDeferred ? 'waiting' : 'error', detail: errorMessage(error) };
+}
 
 router.get('/marketplace/inbox/ozon-access', async (req, res): Promise<void> => {
   const storeId = storeIdFromRequest(req);
@@ -1542,12 +1556,7 @@ router.get('/marketplace/inbox/ozon-access', async (req, res): Promise<void> => 
         return { state: result.sync.stale ? 'stale' : 'available', count: result.count, newCount: result.newCount,
           unprocessedCount: result.unprocessedCount, checkedAt: result.sync.updatedAt, detail: result.sync.issue,
           waiting: result.sync.stale && result.sync.state !== 'blocked' };
-      } catch (error) {
-        if (error instanceof SyncRejected) return { state: error.reason === 'subscription' || error.status === 402 ? 'subscription'
-          : error.status === 403 ? 'denied' : error.status === 401 ? 'key' : 'error',
-          detail: error.reason === 'subscription' ? undefined : errorMessage(error) };
-        return { state: error instanceof SyncDeferred ? 'waiting' : 'error', detail: errorMessage(error) };
-      }
+      } catch (error) { return ozonInboxFailure(error); }
     };
     const [reviews, questions] = await Promise.all([check('reviews'), check('questions')]);
     return { id: connection.id, name: connection.storeName, reviews, questions };
@@ -1555,6 +1564,65 @@ router.get('/marketplace/inbox/ozon-access', async (req, res): Promise<void> => 
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ shops });
 });
+
+type OzonInboxEntries = Awaited<ReturnType<typeof loadOzonInboxEntries>>;
+router.route('/marketplace/inbox/ozon-entries')
+  .get(async (req, res): Promise<void> => {
+    const storeId = storeIdFromRequest(req);
+    const tab = req.query.tab;
+    const cursor = req.query.cursor ?? '';
+    if (!storeId || !isOzonInboxFeature(tab) || !isOzonInboxCursor(cursor)) {
+      res.status(400).json({ error: 'Выберите магазин Ozon и раздел обращений.' }); return;
+    }
+    const [connection] = await findConnections(companyIdFromRequest(req), 'ozon', storeId, allowedStoreIds(req)) ?? [];
+    if (!connection) { res.status(404).json({ error: 'Магазин недоступен.' }); return; }
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const result = await sharedDataset<OzonInboxEntries>(connection, 'ozon-inbox-entries', { inboxTab: tab, inboxCursor: cursor });
+      res.json({ ...result, state: result.sync.stale ? 'stale' : 'available',
+        canReply: result.canReply && !result.sync.stale });
+    } catch (error) { res.json(ozonInboxFailure(error)); }
+  })
+  .post(requireSameOrigin, async (req, res): Promise<void> => {
+    const storeId = storeIdFromRequest(req);
+    const tab = req.query.tab;
+    const cursor = req.query.cursor ?? '';
+    const id: unknown = req.body?.id;
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    if (!storeId || !isOzonInboxFeature(tab) || !isOzonInboxCursor(cursor) || !isOzonInboxCursor(id) || !id
+      || [...message].length < 2 || [...message].length > 3000) {
+      res.status(400).json({ error: 'Выберите обращение и введите от 2 до 3000 символов.' }); return;
+    }
+    const [connection] = await findConnections(companyIdFromRequest(req), 'ozon', storeId, allowedStoreIds(req)) ?? [];
+    if (!connection) { res.status(404).json({ error: 'Магазин недоступен.' }); return; }
+    try {
+      const report = await sharedDataset<OzonInboxEntries>(connection, 'ozon-inbox-entries', { inboxTab: tab, inboxCursor: cursor });
+      if (!report.canReply || report.sync.stale) {
+        res.status(403).json({ error: 'Ozon ещё не подтвердил право отвечать через ключ этого магазина.' }); return;
+      }
+      const item = report.items.find(row => row.id === id);
+      if (!item) { res.status(404).json({ error: 'Обращение недоступно в этом магазине.' }); return; }
+      const credentials = decryptCredentials<{ clientId: string; apiKey: string }>(connection.credentialsCiphertext);
+      const reply = prepareOzonInboxReply(credentials, tab, item, message);
+      if (!reply) { res.status(409).json({ error: 'Ozon не передал SKU этого вопроса. Ответьте в Ozon Seller.' }); return; }
+      const extendWait = await reserveMarketplaceRequest(connection, reply.url);
+      const response = await fetch(reply.url, reply.init);
+      if (response.status === 429 || response.headers.get('Ratelimit-Remaining') === '0') await extendWait(response.headers);
+      if (response.status === 429) {
+        res.status(429).json({ error: 'Ozon ограничил запросы. Черновик ответа сохранён в форме.' }); return;
+      }
+      if (response.status >= 400 && response.status < 500) {
+        res.status(422).json({ error: `Ozon отклонил ответ (HTTP ${response.status}). Проверьте права ключа и обращение в Ozon Seller.` }); return;
+      }
+      if (!response.ok || !confirmedOzonInboxReply(await response.json().catch(() => null), reply.result)) {
+        res.status(502).json({ error: 'Ozon не подтвердил отправку. Проверьте обращение в Ozon Seller перед повтором.' }); return;
+      }
+      res.json({ accepted: true });
+    } catch (error) {
+      if (error instanceof SyncDeferred) { res.status(429).json({ error: errorMessage(error) }); return; }
+      res.status(502).json({ error: 'Ozon не подтвердил отправку. Проверьте обращение в Ozon Seller перед повтором.' });
+    }
+  });
 
 router.get('/marketplace/inbox', async (req, res): Promise<void> => {
   const storeId = storeIdFromRequest(req);
@@ -3135,18 +3203,19 @@ router.get('/marketplace/finance/operations', requireCompanySection('finance'), 
   if (!day?.operations) {
     res.status(404).json({ error: 'Операции за этот день пока не сохранены.' }); return;
   }
-  const total = day.operationsTotal ?? day.operations.length;
-  const matched = day.operations.filter(line => !query || [line.id, line.label, line.posting, line.code, line.category,
+  const operations: readonly LedgerOperation[] = day.operations;
+  const total = day.operationsTotal ?? operations.length;
+  const matched = operations.filter(line => !query || [line.id, line.label, line.posting, line.code, line.category,
     ...line.details?.flatMap(item => [item.label, item.code]) ?? []]
     .some(value => value?.toLocaleLowerCase('ru-RU').includes(query)));
   const pageSize = 50;
-  const confirmed = total === day.operations.length && day.operations.every(line => line.amount != null);
-  const ledgerCents = confirmed ? day.operations.reduce((sum, line) => sum + Math.round(line.amount! * 100), 0) : null;
+  const confirmed = total === operations.length && operations.every(line => line.amount != null);
+  const ledgerCents = confirmed ? operations.reduce((sum, line) => sum + Math.round(line.amount! * 100), 0) : null;
   const comparable = !requested || selected?.snapshot.id === requested;
   const difference = comparable && ledgerCents !== null && day.revenue != null && day.expenses != null
     ? (Math.round(day.revenue * 100) - Math.round(day.expenses * 100) - ledgerCents) / 100 : null;
   res.setHeader('Cache-Control', 'private, no-store');
-  res.json({ date, total, available: day.operations.length, matches: matched.length, page, pageSize, difference, complete: confirmed,
+  res.json({ date, total, available: operations.length, matches: matched.length, page, pageSize, difference, complete: confirmed,
     comparable, snapshot: selected?.snapshot,
     rows: matched.slice((page - 1) * pageSize, page * pageSize) });
 });
