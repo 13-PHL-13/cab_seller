@@ -2,6 +2,30 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { aggregateWildberriesFinance, matchedFinanceAmounts, wbFinanceDays } from "./marketplace-finance.ts";
 import { financeOverviewDays, financeSnapshot, historicalProductCosts } from "./finance-overview.ts";
+import { unitOperationsByOrder, type UnitFinanceDay } from "./unit-finance.ts";
+
+test("order-date reports include late accruals and returns, skip duplicates and disclose undated amounts", () => {
+  const sale = { id: "s1", date: "2026-12-02", orderDate: "2026-11-29", sellerSku: "0001",
+    revenue: 720, bought: 1, returns: 0, commission: 48, logistics: 32, ads: 0, other: 0 };
+  const refund = { ...sale, id: "r1", date: "2026-12-05", revenue: -240, bought: -1, returns: 1, commission: -16, logistics: 0 };
+  const outside = { ...sale, id: "s2", orderDate: "2026-12-01" };
+  const unknown = { ...sale, id: "u1", date: "2026-11-30", orderDate: "2026-02-31", revenue: 16.01, commission: 5.41, logistics: 0 };
+  const days: UnitFinanceDay[] = [
+    { date: "2026-11-30", operations: [unknown], totalExpenses: 5.41, revenue: 16.01 },
+    { date: "2026-12-02", operations: [sale, outside, sale], totalExpenses: 160, revenue: 1440 },
+    { date: "2026-12-05", operations: [refund], totalExpenses: -16, revenue: -240 },
+  ];
+  const report = unitOperationsByOrder(days, "2026-11-27", "2026-11-30");
+  assert.deepEqual(report.days, [
+    { date: sale.date, operations: [sale], totalExpenses: null, revenue: null },
+    { date: refund.date, operations: [refund], totalExpenses: null, revenue: null },
+  ]);
+  assert.equal(report.accrualThrough, "2026-12-05");
+  assert.equal(report.unlinkedOperations, 1);
+  assert.equal(report.unlinkedRevenue, 16.01);
+  assert.equal(report.unlinkedExpenses, 5.41);
+  assert.equal(days[1]?.operations.length, 3);
+});
 
 test('the finance snapshot changes with the original operation rows', () => {
   const range = { marketplace: 'wildberries', from: '2026-11-02', to: '2026-11-02' };

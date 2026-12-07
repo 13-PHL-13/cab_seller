@@ -141,7 +141,7 @@ export async function savedWbCampaignBidRecommendations(connection: MarketplaceC
   return recommendations;
 }
 
-async function overlappingSavedDatasets<T>(connection: MarketplaceConnection, kind: 'snapshot' | 'promotion' | 'finance' | 'orders', from: string, to: string) {
+async function overlappingSavedDatasets<T>(connection: MarketplaceConnection, kind: 'snapshot' | 'promotion' | 'finance' | 'orders', from: string, to: string, limit: number | null = 12) {
   const { rows } = await pool.query<{ result: string | null; partial_result: string | null; updated_at: Date | null; params: Params }>(`
     SELECT result,partial_result,updated_at,params FROM marketplace_sync_jobs
     WHERE connection_id=$1 AND revision=$2 AND kind=$3
@@ -149,15 +149,15 @@ async function overlappingSavedDatasets<T>(connection: MarketplaceConnection, ki
       AND ($3 <> 'orders' OR COALESCE(params->>'sourceVersion','') IN ('','4'))
       AND (result IS NOT NULL OR partial_result IS NOT NULL)
     ORDER BY CASE WHEN $3='orders' AND params->>'calendar'='moscow' THEN 0 ELSE 1 END,
-      updated_at DESC NULLS LAST,generation DESC LIMIT 12
-  `, [connection.id, revisionOf(connection.credentialsCiphertext), kind, from, to]);
+      updated_at DESC NULLS LAST,generation DESC LIMIT $6
+  `, [connection.id, revisionOf(connection.credentialsCiphertext), kind, from, to, limit]);
   return rows.flatMap(row => (kind === 'orders' ? [row.partial_result, row.result] : [row.result, row.partial_result]).flatMap(stored => stored ? [{
     data: unpackSyncResult<T>(stored), updatedAt: row.updated_at?.toISOString() ?? null, params: row.params,
   }] : []));
 }
 
-export async function savedFinanceWindows<T>(connection: MarketplaceConnection, from: string, to: string) {
-  return (await savedFinanceWindowSnapshots<T>(connection, from, to)).map(record => record.data);
+export async function savedFinanceWindows<T>(connection: MarketplaceConnection, from: string, to: string, allSaved = false) {
+  return (await overlappingSavedDatasets<T>(connection, 'finance', from, to, allSaved ? null : 12)).map(record => record.data);
 }
 
 export function savedFinanceWindowSnapshots<T>(connection: MarketplaceConnection, from: string, to: string) {

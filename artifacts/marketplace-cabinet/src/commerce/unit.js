@@ -1,8 +1,8 @@
 // Approved prototype UI, with server persistence and scoped lifecycle.
 import {COST_KEY,loadCostState,effectiveCost} from './costs-model.js';
-import {UNIT_KEY,unitRows,summarize,dateRange,listingKey,groupKey,setMatch,detachMatch,exportRows,unitReportStatus,unitRowStatus} from './unit-model.js';
+import {UNIT_KEY,unitRows,summarize,dateRange,listingKey,groupKey,setMatch,detachMatch,unitWorkbookSheets,unitReportStatus,unitRowStatus} from './unit-model.js';
 
-import {xlsxBytes} from './unit-xlsx.js';
+import {xlsxWorkbook} from './unit-xlsx.js';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const num=(n,d=0)=>n==null?'—':Number(n).toLocaleString('ru-RU',{maximumFractionDigits:d}),money=n=>n==null?'—':num(n,2)+' ₽',pct=n=>n==null?'—':num(n,1)+'%';
 const arrow='<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>';
@@ -23,17 +23,17 @@ export function initUnitEconomics(root,runtime){
  let loadedUnit=null, unitRequest, requestedUnit='';
  function loadUnit(){
   if(!runtime.loadUnitSnapshot)return;
-  const {from,to}=filters,key=from+':'+to;
+  const {from,to,basis}=filters,key=[from,to,basis].join(':');
   if(requestedUnit===key)return;
   requestedUnit=key;unitRequest?.abort();
   const controller=new AbortController();unitRequest=controller;
-  runtime.loadUnitSnapshot(from,to,controller.signal).then(value=>{
+  runtime.loadUnitSnapshot(from,to,controller.signal,basis).then(value=>{
    if(!controller.signal.aborted&&!abort.signal.aborted){loadedUnit={key,value};refresh();}
   }).catch(error=>{
    if(!controller.signal.aborted&&!abort.signal.aborted){requestedUnit='';status(error.message||'Не удалось прочитать операции.',true);}
   });
  }
- function compute(){dataset=loadedUnit?.key===filters.from+':'+filters.to?loadedUnit.value:getUnitSnapshot(currentCompany()?.id);costState=loadCostState(readScoped(COST_KEY));const q=filters.query.trim().toLocaleLowerCase('ru');
+ function compute(){dataset=loadedUnit?.key===[filters.from,filters.to,filters.basis].join(':')?loadedUnit.value:getUnitSnapshot(currentCompany()?.id);costState=loadCostState(readScoped(COST_KEY));const q=filters.query.trim().toLocaleLowerCase('ru');
   if(dataset.coverage){const expected=dateRange(filters.from,filters.to).length, selected=stores().filter(s=>(filters.platform==='all'||s.platform===filters.platform)&&(!filters.stores||filters.stores.includes(s.id)));
    dataset={...dataset,complete:filters.basis==='sales'&&selected.length>0&&selected.every(s=>dataset.coverage.some(c=>c.storeId===s.id&&c.completeProductDays===expected))};}
   groups=unitRows({...dataset,...filters,stores:stores(),links:saved.links,settings:saved.settings,costFor,storeIds:filters.stores}).filter(g=>(!q||[g.sku,g.name,...g.listings.map(l=>l.sku)].join(' ').toLocaleLowerCase('ru').includes(q))&&(filters.condition==='all'||filters.condition==='loss'&&g.total.profit!==null&&g.total.profit<0||filters.condition==='missing'&&(g.total.missingCost>0||g.listings.some(l=>costFor(l,stores().find(s=>s.id===l.storeId).platform,filters.to)===null))));
@@ -60,7 +60,15 @@ const d=unit?(t.bought||null):1,value=k=>k==='cost'&&t.missingCost||t[k]===null|
     filtered:Boolean(filters.query.trim())||filters.condition!=='all',filterNeedsOperations:filters.condition==='loss'});
   $('#ue-store-label').textContent=filters.stores===null?'Все магазины':`Магазины: ${selectedStores.length}`;
   const coverage=selectedCoverage();
-  const scope=coverage.map(row=>{const shop=selectedStores.find(store=>store.id===row.storeId);return shopLabel(shop)+' · '+row.days+' дн. с операциями'+(row.knownExpenseDays?' · не распределено по товарам '+money(row.unassignedExpense):'');});
+  const scope=coverage.map(row=>{
+   const shop=selectedStores.find(store=>store.id===row.storeId);
+   if(filters.basis==='orders'){
+    const through=row.accrualThrough?'последняя дата начислений '+new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeZone:'UTC'}).format(new Date(row.accrualThrough)):'даты начислений пока не подтверждены';
+    const unlinked=row.unlinkedOperations?' · без даты заказа '+row.unlinkedOperations+' операций за период. Выручка '+money(row.unlinkedRevenue)+', расходы '+money(row.unlinkedExpenses):'';
+    return shopLabel(shop)+' · '+through+unlinked;
+   }
+   return shopLabel(shop)+' · '+row.days+' дн. с операциями'+(row.knownExpenseDays?' · не распределено по товарам '+money(row.unassignedExpense):'');
+  });
   $('#ue-source-note').textContent=[availability.label,availability.reason,dataset.notice,...scope].filter(Boolean).join(' ');
   for(const l of root.querySelectorAll('[data-store-platform]'))l.hidden=filters.platform!=='all'&&l.dataset.storePlatform!==filters.platform;
   const checks=[...root.querySelectorAll('[data-ue-store]')];$('#ue-all-stores').checked=filters.stores===null||checks.every(c=>c.checked);$('#ue-all-stores').indeterminate=checks.some(c=>c.checked)&&!checks.every(c=>c.checked);
@@ -93,7 +101,31 @@ const d=unit?(t.bought||null):1,value=k=>k==='cost'&&t.missingCost||t[k]===null|
   if(b.id==='ue-expand'){if(opened.size){opened.clear();marketOpened.clear();details.clear();}else for(const g of groups){opened.add(g.id);for(const m of g.markets)marketOpened.add(JSON.stringify([g.id,m.platform]));}refresh();return;}
   if(b.id==='ue-match'){matchDialog();return;}if(b.id==='ue-settings'){settingsDialog();return;}
   if(b.dataset.ueDetach||b.dataset.ueAuto){if(!editable())return;const key=b.dataset.ueDetach||b.dataset.ueAuto,l=listing(key);if(!l)return;const old=saved.links;saved.links=b.dataset.ueDetach?detachMatch(old,l):{...old};if(b.dataset.ueAuto)delete saved.links[key];if(!persist()){saved.links=old;return;}$('#ue-dialog').close();refresh();matchDialog();return;}
-  if(b.id==='ue-export'){const coverage=selectedCoverage();const rows=exportRows(groups,{unit,availability});rows.unshift(['Юнит-экономика',currentCompany().name,filters.from,filters.to,filters.basis,unit?'На единицу':'Всего',dataset.source==='demo'?'Демонстрационные данные':'API',selectedStores.map(shopLabel).join(', '),availability.label,availability.reason], ...(coverage.length?[['Охват','Магазин','Дни с операциями','Полные дни по товарам','Расходы без связи с товаром, ₽']]:[]), ...coverage.map(row=>['Охват',shopLabel(selectedStores.find(store=>store.id===row.storeId)),row.days,row.completeProductDays,row.knownExpenseDays ? row.unassignedExpense : null]));const url=URL.createObjectURL(new Blob([xlsxBytes(rows)],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})),a=document.createElement('a');a.href=url;a.download=`Юнит-экономика ${filters.from} ${filters.to}.xlsx`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);status('Файл Excel сформирован по выбранным магазинам и товарам.');}
+  if(b.id==='ue-export'){
+   const coverage=selectedCoverage();
+   const orderBasis=filters.basis==='orders';
+   const scope=[
+    ['Юнит-экономика',currentCompany().name],
+    ['Период',filters.from,filters.to,orderBasis?'По дате заказа':'По дате продажи',unit?'На единицу':'Всего'],
+    ['Выбранные магазины',selectedStores.map(shopLabel).join(', ')],
+    ['Охват',availability.label,availability.reason,dataset.source==='demo'?'Демонстрационные данные':'API'],
+    ['Сложение сумм','Используйте итог одного листа. Остальные листы показывают детализацию той же суммы.'],
+    ...coverage.length?[orderBasis
+     ? ['Магазин','Последняя дата начислений','Операции без даты заказа','Выручка без даты заказа, ₽','Расходы без даты заказа, ₽']
+     : ['Магазин','Дни с операциями','Полные дни по товарам','Расходы без связи с товаром, ₽']]:[],
+    ...coverage.map(row=>{
+     const shop=shopLabel(selectedStores.find(store=>store.id===row.storeId));
+     return orderBasis ? [shop,row.accrualThrough,row.unlinkedOperations,row.unlinkedRevenue,row.unlinkedExpenses]
+      : [shop,row.days,row.completeProductDays,row.knownExpenseDays?row.unassignedExpense:null];
+    }),
+   ];
+   const sheets=unitWorkbookSheets(groups,{unit,availability,scope});
+   const url=URL.createObjectURL(new Blob([xlsxWorkbook(sheets)],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+   const file=document.createElement('a');
+   file.href=url;file.download=`Юнит-экономика ${filters.from} ${filters.to}.xlsx`;file.click();
+   setTimeout(()=>URL.revokeObjectURL(url),1000);
+   status('Файл Excel сформирован по выбранным магазинам и товарам.');
+  }
  });
  listen(root,'change',e=>{const el=e.target;
   if(el.id==='ue-from'||el.id==='ue-to'){try{const from=$('#ue-from').value,to=$('#ue-to').value;dateRange(from,to);filters.from=from;filters.to=to;status('');refresh();}catch(error){status(error.message,true);}return;}

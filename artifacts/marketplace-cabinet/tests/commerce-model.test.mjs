@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateImport,parseCsv,effectiveCost,mergeCosts,allocateDelivery,calculateAllocatedBatch,scenario,validApproval,demoCostState,COMPONENTS} from '../src/commerce/costs-model.js';
 import {validateManualImport,MANUAL_HEADERS,priceCosts} from '../src/commerce/costs-manual.js';
-import {unitRows,summarize,groupKey,setMatch,detachMatch,dateRange,exportRows,unitReportStatus,unitRowStatus} from '../src/commerce/unit-model.js';
-import {xlsxBytes} from '../src/commerce/unit-xlsx.js';
+import {unitRows,summarize,groupKey,setMatch,detachMatch,dateRange,exportRows,unitReportStatus,unitRowStatus,unitWorkbookSheets} from '../src/commerce/unit-model.js';
+import {xlsxBytes,xlsxWorkbook} from '../src/commerce/unit-xlsx.js';
 import {costTemplateRows, validateCatalogCostImport} from '../src/commerce/costs-catalog.js';
 import {minimumPriceDates} from '../src/commerce/costs-controls.js';
 
@@ -80,6 +80,20 @@ test('price uses markup on cost, rounds upward, and invalidates the selection af
 const stores=[{id:'1',platform:'wb'},{id:'2',platform:'ozon'}],listings=stores.map(s=>({id:'p',storeId:s.id,sku:'001',name:'Product'}));
 const op=(id,rev)=>({id,storeId:id,listingId:'p',orderDate:'2026-11-01',saleDate:'2026-11-05',orders:2,bought:1,cancellations:0,returns:0,revenue:rev,commission:10,logistics:5,ads:5,other:0});
 const base={stores,listings,operations:[op('1',100),op('2',200)],from:'2026-11-01',to:'2026-11-30',costFor:()=>20,settings:{1:{taxRate:0},2:{taxRate:0}}};
+
+test('unit workbook preserves each amount once per level and recalculates filtered weighted totals', () => {
+ const groups = unitRows(base);
+ const sheets = unitWorkbookSheets(groups, { scope: [['Период',base.from,base.to]], unit: false });
+ assert.deepEqual(sheets.map(sheet=>sheet.name), ['Товары','Площадки','Магазины']);
+ assert.deepEqual(sheets.map(sheet=>sheet.rows.slice(sheet.headerRow,sheet.filterEnd).map(row=>row[10])), [[220],[60,160],[60,160]]);
+ assert.equal(sheets[0].rows[2][1], '001');
+ assert.match(sheets[1].rows.at(-1)[10].formula, /SUBTOTAL\(109,K2:K3\)/);
+ const weighted = unitWorkbookSheets(groups, { scope: [], unit: true });
+ assert.match(weighted[2].rows.at(-1)[10].formula, /SUBTOTAL\(109,S2:S3\)\/SUBTOTAL\(109,G2:G3\)/);
+ const xml = new TextDecoder().decode(xlsxWorkbook(weighted));
+ assert.ok(xml.includes('sheet name="Магазины"') && xml.includes('autoFilter ref="A1:O3"') && xml.includes('hidden="1"'));
+ assert.ok(xml.includes('fullCalcOnLoad="1"'));
+});
 test('unit hierarchy reconciles amounts, dates and explicitly matched seller SKUs',()=>{
  const [g]=unitRows(base);assert.equal(g.markets.length,2);assert.equal(g.total.profit,220);assert.equal(g.total.unitProfit,110);
  assert.equal(summarize(g.markets.map(m=>m.total)).profit,g.total.profit);

@@ -26,7 +26,7 @@ export interface CommerceRuntime {
   refreshCostState: () => Promise<State>;
   getPreviousDashboardFinance: (market: string) => State;
   getUnitSnapshot: () => State;
-  loadUnitSnapshot?: (from: string, to: string, signal: AbortSignal) => Promise<State>;
+  loadUnitSnapshot?: (from: string, to: string, signal: AbortSignal, basis: "sales" | "orders") => Promise<State>;
   dispose: () => void;
   loadFinance: (period?: { from: string; to: string }) => Promise<void>;
 }
@@ -159,12 +159,13 @@ export function makeRuntime(
       operationNotice: boot.operationNotice,
       notice: boot.notice,
     }),
-    loadUnitSnapshot: async (from, to, signal) => {
+    loadUnitSnapshot: async (from, to, signal, basis) => {
       type Accrual = { id: string; date: string; orderDate?: string; sellerSku?: string; externalProductId?: string;
         revenue: number; bought: number; returns: number; commission: number; logistics: number; ads: number; other: number };
-      const result = await request<{ end: string; stores: Array<{ storeId: string;
+      const result = await request<{ end: string; stores: Array<{ storeId: string; accrualThrough?: string | null;
+        unlinkedOperations?: number; unlinkedRevenue?: number; unlinkedExpenses?: number;
         days: Array<{ date: string; totalExpenses: number | null; revenue: number | null; operations: Accrual[] }> }> }>(
-        "/api/commerce/unit-operations?" + new URLSearchParams({ from, to }), { signal });
+        "/api/commerce/unit-operations?" + new URLSearchParams({ from, to, basis }), { signal });
       const listings = boot.listings;
       const operations = [];
       const coverage = [];
@@ -194,11 +195,13 @@ export function makeRuntime(
           if (day.revenue !== null && round(day.revenue - assignedRevenue) === 0 && day.totalExpenses !== null &&
             round(day.totalExpenses - assignedExpense) === 0) completeProductDays++;
         }
-        coverage.push({ storeId: shop.storeId, days: shop.days.length, completeProductDays, knownExpenseDays, unassignedExpense: round(unassignedExpense) });
+        coverage.push({ storeId: shop.storeId, days: shop.days.length, completeProductDays, knownExpenseDays, unassignedExpense: round(unassignedExpense),
+          accrualThrough: shop.accrualThrough, unlinkedOperations: shop.unlinkedOperations, unlinkedRevenue: shop.unlinkedRevenue, unlinkedExpenses: shop.unlinkedExpenses });
       }
       return { listings, operations, source: "api", complete: false, coverage, end: result.end,
         notice: boot.notice, operationNotice: operations.length
-          ? "Показаны подтверждённые товарные начисления. Даты заказов доступны только для связанных операций."
+          ? basis === "orders" ? "Подтверждённые начисления отнесены к дате заказа. Поздние начисления учитываются по мере поступления."
+            : "Показаны подтверждённые товарные начисления. Даты заказов доступны только для связанных операций."
           : "В сохранённых отчётах пока нет сопоставленных товарных операций за выбранный период." };
     },
     dispose: () => {
