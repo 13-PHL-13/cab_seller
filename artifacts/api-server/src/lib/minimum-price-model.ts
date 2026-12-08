@@ -46,3 +46,11 @@ export function minimumFinanceWindows(from: string, to: string) {
   }
   return windows;
 }
+
+export function recentClosedFinanceMonths(today: string) {
+  const date = new Date(today + "T00:00:00Z");
+  const year = date.getUTCFullYear(), month = date.getUTCMonth();
+  const first = new Date(Date.UTC(year, month - month % 3 - 12, 1)).toISOString().slice(0, 10);
+  const last = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+  return minimumFinanceWindows(first, last).reverse();
+}

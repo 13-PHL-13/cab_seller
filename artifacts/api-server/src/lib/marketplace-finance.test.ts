@@ -127,7 +127,7 @@ test("projects WB Finance API fields, subtracts returns and uses cost on the ori
 
 
 import { aggregateOzonAccruals,ozonDashboardFinance,ozonDailyDashboard,ozonExpenseBreakdown } from "./marketplace-finance-ozon.ts";
-import { estimateNegativePayout, minimumFinanceWindows, pricingObservations } from "./minimum-price-model.ts";
+import { estimateNegativePayout, minimumFinanceWindows, pricingObservations, recentClosedFinanceMonths } from "./minimum-price-model.ts";
 
 test('Ozon uses the posted SKU and quantity for an accrual-date cost estimate, with gaps for refunds', () => {
   const date = '2026-12-01';
@@ -197,6 +197,9 @@ test('a negative historical payout can yield a price from known expenses and con
   assert.deepEqual(minimumFinanceWindows('2026-09-27', '2026-11-30'), [
     { from: '2026-09-27', to: '2026-09-30' }, { from: '2026-10-01', to: '2026-10-31' }, { from: '2026-11-01', to: '2026-11-30' },
   ]);
+  const months = recentClosedFinanceMonths('2026-12-09');
+  assert.deepEqual(months[0], { from: '2026-11-01', to: '2026-11-30' });
+  assert.deepEqual(months.at(-1), { from: '2025-10-01', to: '2025-10-31' });
 });
 
 test("Ozon breaks down nested fees without adding ledger rows or changing totals", () => {

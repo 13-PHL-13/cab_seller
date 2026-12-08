@@ -5,6 +5,7 @@ import { applyOzonPostings, projectOzonPeriod,type MarketplaceSnapshot } from '.
 import type { OzonBuyouts } from './ozon-buyouts';
 import { describeOzonConnectivity } from './ozon-transport-diagnostics';
 import { ozonFinanceDashboardVersion } from './marketplace-finance-ozon';
+import { recentClosedFinanceMonths } from './minimum-price-model';
 import {metricAccessReason,safeSellerInfo,type OzonSubscription} from './ozon-subscription';
 import { completedFinanceWindows, dashboardWindow, moscowDate } from './dashboard-layout';
 import { SyncDeferred, SyncRejected, syncContext, syncPolicy, assertReplaySafe, retryAtFromHeaders, packSyncResult, unpackSyncResult, providerTransportFailure, deferredRetryAt, savedSyncProblem, type SyncContext } from './sync-context';
@@ -1154,7 +1155,9 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
   const current = dashboardWindow('current');
   const previous = dashboardWindow('previous');
   const finance = completedFinanceWindows();
+  const closedMonths = recentClosedFinanceMonths(current.to);
   const queued: { id: string; connection: number; revision: string; kind: DatasetKind; params: Params }[] = [];
+  const backfill: typeof queued = [];
   for (const raw of rows) {
     const connection = { id: raw.id, companyId: raw.company_id, marketplace: raw.marketplace, storeName: raw.store_name,
       credentialsCiphertext: raw.credentials_ciphertext, sellerRevision: raw.seller_revision } as MarketplaceConnection;
@@ -1165,6 +1168,22 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       const scope = datasetRevision(connection, kind);
       if (handlers[kind]) queued.push({ id: jobId(connection, scope, kind, params), connection: connection.id, revision: scope, kind, params });
     };
+    // Reuse the same jobs as interactive month and quarter requests. Keep at
+    // most one automatic historical report in flight per store.
+    const revisionForFinance = datasetRevision(connection, 'finance');
+    const months = closedMonths.map(range => {
+      const params = wb ? { ...range, sourceVersion: 2 } : range;
+      return { id: jobId(connection, revisionForFinance, 'finance', params), connection: connection.id,
+        revision: revisionForFinance, kind: 'finance' as const, params };
+    });
+    const { rows: savedMonths } = await pool.query<{ id: string; state: string }>(`
+      SELECT id,state FROM marketplace_sync_jobs WHERE id=ANY($1::text[])
+    `, [months.map(month => month.id)]);
+    if (!savedMonths.some(month => ['queued', 'running', 'waiting'].includes(month.state))) {
+      const existing = new Set(savedMonths.map(month => month.id));
+      const next = months.find(month => !existing.has(month.id));
+      if (next) backfill.push(next);
+    }
     add('attention', { sourceVersion: 2 });
     add('notices', { from: finance.current.from });
     add('finance-balance', wb ? {} : finance.current);
@@ -1230,12 +1249,17 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       sharedDataset(connection,'catalog-prices',{}),
     ]);
   }
-  if (!queued.length) return;
-  await pool.query(`
+  if (queued.length) await pool.query(`
     INSERT INTO marketplace_sync_jobs(id,connection_id,revision,kind,params)
     SELECT id,connection,revision,kind,params FROM jsonb_to_recordset($1)
       AS job(id text,connection integer,revision text,kind text,params jsonb)
     ON CONFLICT(id) DO UPDATE SET state='queued',generation=now()
     WHERE marketplace_sync_jobs.state='ready' AND marketplace_sync_jobs.next_attempt_at<=now()
   `, [JSON.stringify(queued)]);
+  if (backfill.length) await pool.query(`
+    INSERT INTO marketplace_sync_jobs(id,connection_id,revision,kind,params)
+    SELECT id,connection,revision,kind,params FROM jsonb_to_recordset($1)
+      AS job(id text,connection integer,revision text,kind text,params jsonb)
+    ON CONFLICT(id) DO NOTHING
+  `, [JSON.stringify(backfill)]);
 }
