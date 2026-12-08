@@ -47,6 +47,13 @@
   .marketplace-activity li { grid-template-columns: 1fr; gap: 3px; }
 }
 .wb-heat-scroll { min-width: 0; max-width: 100%; overflow-x: auto; }
+.campaign-metric-options { display: flex; flex-wrap: wrap; gap: .5rem; min-width: 0; margin: 0; padding: 0; border: 0; }
+.campaign-metric-options legend { margin-bottom: .5rem; font-weight: 650; }
+.campaign-metric-options label { display: inline-flex; align-items: center; gap: .45rem; min-height: 44px; padding: .35rem .7rem;
+  border: 1px solid var(--border, #ccdcd4); border-radius: 8px; cursor: pointer; }
+.campaign-metric-options label:has(input:checked) { background: #e4f3ea; border-color: #8ab7a2; color: #164c3e; font-weight: 650; }
+.campaign-metric-options input { margin: 0; accent-color: #176653; }
+.campaign-planning-chart { min-width: 0; }
 .photo-stock-check { margin-top: 1rem; display: grid; gap: .65rem; }
 .photo-stock-check li { min-width: 0; }
 .wb-heat-grid { display: grid; grid-template-columns: 33px repeat(24, minmax(29px, 1fr)); gap: 3px; min-width: 805px; padding: 2px 2px 6px; }

@@ -200,6 +200,7 @@ export function assertReplaySafe(url: string, method: string): void {
     && /^(?:\/api\/v1\/supplies\/[1-9]\d{0,18}(?:\/(?:goods|package))?|\/api\/supplies\/v1\/discrepancies\/[1-9]\d{0,18})$/.test(target.pathname)) return;
   const allowed = new Set([
     'POST https://seller-analytics-api.wildberries.ru/api/analytics/v3/sales-funnel/products',
+    'POST https://seller-analytics-api.wildberries.ru/api/analytics/v3/sales-funnel/products/history',
     'POST https://seller-analytics-api.wildberries.ru/api/analytics/v3/sales-funnel/grouped/history',
     'GET https://statistics-api.wildberries.ru/api/v1/supplier/sales',
     'GET https://statistics-api.wildberries.ru/api/v1/supplier/orders',

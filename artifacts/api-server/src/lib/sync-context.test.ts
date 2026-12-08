@@ -97,6 +97,11 @@ test('WB scheduling uses a shared status budget and independent budgets per comm
 });
 test('POST read methods can resume, while writes and redirects cannot enter the worker', () => {
   assert.doesNotThrow(() => assertReplaySafe('https://api-seller.ozon.ru/v3/product/list','POST'));
+  const wbCampaignHistory = 'https://seller-analytics-api.wildberries.ru/api/analytics/v3/sales-funnel/products/history';
+  assert.doesNotThrow(() => assertReplaySafe(wbCampaignHistory, 'POST'));
+  assert.equal(syncPolicy(wbCampaignHistory).group, 'wb:funnel');
+  assert.equal(syncPolicy(wbCampaignHistory).interval, 30 * 60_000);
+  assert.throws(() => assertReplaySafe(wbCampaignHistory, 'PUT'));
   assert.throws(() => assertReplaySafe('https://api-seller.ozon.ru/v1/product/import','POST'));
   assert.throws(() => assertReplaySafe('https://evil.example/v3/product/list','POST'));
   assert.throws(() => assertReplaySafe('https://statistics-api.wildberries.ru/api/v1/supplier/sales','DELETE'));

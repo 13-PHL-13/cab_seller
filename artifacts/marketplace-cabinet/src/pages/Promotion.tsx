@@ -121,6 +121,7 @@ function PauseCampaign({ shop, campaign }: { shop: Shop; campaign: Campaign }) {
   const [error, setError] = useState("");
   const pause = campaign.commands?.includes("pause");
   const disableSchedule = campaign.scheduleEnabled && !isActiveCampaign(campaign);
+  const actionLabel = pause ? "Остановить кампанию" : "Отключить расписание";
   useEffect(() => {
     setReceipts(undefined);
     setError("");
@@ -144,12 +145,12 @@ function PauseCampaign({ shop, campaign }: { shop: Shop; campaign: Campaign }) {
   }
   return <div className="campaign-pause-control">
     {(pause || disableSchedule) && <button type="button" className="btn btn-outline" disabled={busy || Boolean(receipts?.accepted)}
-      onClick={() => { setError(""); dialog.current?.showModal(); }}>{pause ? "Приостановить кампанию" : "Отключить расписание"}</button>}
+      onClick={() => { setError(""); dialog.current?.showModal(); }}>{actionLabel}</button>}
     {receipts && <p role="status" className="card-sub">{receipts.message}</p>}
-    <dialog ref={dialog} className="campaign-picker" aria-label={pause ? "Приостановить кампанию" : "Отключить расписание"}
+    <dialog ref={dialog} className="campaign-picker" aria-label={actionLabel}
       onCancel={event => { if (busy) event.preventDefault(); }}>
       <h3>{campaign.name}</h3>
-      <p>{shopLabel(shop)}. {pause ? "Отправим запрос на паузу. Автоматические запуски будут отключены, часы сохранятся."
+      <p>{shopLabel(shop)}. {pause ? "Поставим кампанию на паузу и отключим автоматические запуски. Выбранные часы сохранятся."
         : "Отключим автоматические запуски этой кампании. Выбранные часы сохранятся."}</p>
       {error && <p role="alert">{error}</p>}
       <div className="header-actions">

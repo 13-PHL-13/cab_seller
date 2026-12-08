@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { trackSupportAction, useSupportOperation } from "@/lib/support-engagement";
-import { calendarDays, money, quantity, moscowDate } from "@/lib/dashboard-model";
+import { calendarDays, completeSum, money, quantity, moscowDate } from "@/lib/dashboard-model";
 import MarketplaceActivity, { ScheduleWindows, type MarketplaceActivityEvent } from "./MarketplaceActivity";
 import CampaignScheduleTemplates from "./CampaignScheduleTemplates";
 import { useSavedReport } from "@/lib/use-saved-report";
@@ -17,6 +17,7 @@ type Plan = { from?: string; to?: string; schedule?: number[] | null; hours?: nu
   nextOrdersAttemptAt?: string; savedWindow?: { from: string; to: string }; daysWithOrders?: number[]; coveredDays?: number[] | null;
   items?: Array<{ id: string; title: string; sellerSku?: string }> };
 const days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+const weekdayLabels = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
 const hours = Array.from({ length: 24 }, (_, index) => index);
 const everyHour = Array.from({ length: 168 }, (_, index) => index);
 const timeLabel = (hour: number) => String(hour).padStart(2, "0") + ":00";
@@ -25,37 +26,63 @@ const startChoices = [{ minutes: 0, label: "По расписанию", example:
 const moscowDateTime = new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short", timeZone: "Europe/Moscow" });
 type PlanningMetric = "orders" | "views" | "carts";
 const metricLabel = { orders:"Заказы", views:"Переходы в карточку", carts:"Добавления в корзину" };
-type DailyFunnel = { from: string; to: string; selected: number; waiting: boolean; errors: string[];
-  rows: Array<{ id: number; date: string; views: number; carts: number }> };
-const dailyFunnelLoading = (report: DailyFunnel) => report.waiting;
+type DailyFunnel = { from?: string; to?: string; selected?: number; waiting?: boolean; pending?: boolean; detail?: string; errors?: string[];
+  rows?: Array<{ id: number; date: string; views: number; carts: number }> };
+const dailyFunnelLoading = (report: DailyFunnel) => Boolean(report.waiting || report.pending);
+
+const orderTotals = (counts: number[]) => ({
+  byHour: hours.map(hour => days.reduce((sum, _, day) => sum + (counts[day * 24 + hour] ?? 0), 0)),
+  byDay: days.map((_, day) => hours.reduce((sum, hour) => sum + (counts[day * 24 + hour] ?? 0), 0)),
+});
+
+function PlanningChart({ title, labels, values }: { title: string; labels: string[]; values: Array<number | null> }) {
+  return <div className="prototype-dashboard campaign-planning-chart">
+    <h4>{title}</h4>
+    <DashboardChart title={title} dates={labels} categoryLabels={labels} metricOnly bar
+      series={[{ key:"total", label:title, color:"#227c70", values }]} />
+  </div>;
+}
 
 function MetricSelector({ metric, onChange, label }: {
   metric: PlanningMetric; onChange: (metric: PlanningMetric) => void; label: string;
 }) {
-  return <label className="form-field">{label}<select value={metric} onChange={event => onChange(event.target.value as PlanningMetric)}>
-    {Object.entries(metricLabel).map(([value, title]) => <option key={value} value={value}>{title}</option>)}
-  </select></label>;
+  const name = useId();
+  return <fieldset className="campaign-metric-options">
+    <legend>{label}</legend>
+    {Object.entries(metricLabel).map(([value, title]) => <label key={value}>
+      <input type="radio" name={name} value={value} checked={metric === value}
+        onChange={() => onChange(value as PlanningMetric)} />
+      {title}
+    </label>)}
+  </fieldset>;
 }
 
-function DailyActivity({ metric, report }: { metric: "views" | "carts"; report: ReturnType<typeof useSavedReport<DailyFunnel>> }) {
+function DailyActivity({ metric, report, byWeekday = false }: {
+  metric: "views" | "carts"; report: ReturnType<typeof useSavedReport<DailyFunnel>>; byWeekday?: boolean;
+}) {
   const data = report?.data;
-  const dates = data ? calendarDays(data.from, data.to) : [];
+  const dates = data?.from && data.to ? calendarDays(data.from, data.to) : [];
   const values = dates.map(date => {
-    const rows = data!.rows.filter(row => row.date === date);
-    return rows.length && rows.length === data!.selected ? rows.reduce((sum, row) => sum + row[metric], 0) : null;
+    const rows = data?.rows?.filter(row => row.date === date) ?? [];
+    return rows.length && rows.length === data?.selected ? completeSum(rows.map(row => row[metric])) : null;
   });
   const known = values.filter((value): value is number => value !== null);
+  const weekdayValues = weekdayLabels.map((_, day) => completeSum(dates.flatMap((date, index) =>
+    (new Date(date).getUTCDay() + 6) % 7 === day ? [values[index]] : [])));
+  const waiting = data && dailyFunnelLoading(data);
   return <div className="prototype-dashboard campaign-daily-activity">
-    <p className="card-sub">ВБ передаёт этот показатель по дням, с органическими переходами. Часовой разбивки в API нет.</p>
+    <p className="card-sub">ВБ передаёт этот показатель по дням, включая органический трафик. Почасовая разбивка доступна для заказов.</p>
     {report?.error && <p role="alert">{report.error}</p>}
     {!report?.data && !report?.error && <p role="status">Загружаем дневную статистику ВБ…</p>}
-    {data?.waiting && <p role="status">Загрузка продолжается. Показаны подтверждённые дни.</p>}
-    {data?.errors.map(message => <p className="card-sub" key={message}>{message}</p>)}
+    {waiting && <p role="status">{known.length ? "Загрузка продолжается. Показаны подтверждённые дни." :
+      data.detail ?? "ВБ ещё готовит дневную статистику выбранных товаров."}</p>}
+    {data?.errors?.map(message => <p className="card-sub" key={message}>{message}</p>)}
     {known.length ? <><p>{metricLabel[metric]} · <strong>{quantity(known.reduce((sum, value) => sum + value, 0))}</strong>
       {" · " + data!.from + " — " + data!.to + " · " + known.length + " из " + dates.length + " дн."}</p>
-      <DashboardChart title={metricLabel[metric] + " по дням · ВБ"} dates={dates} metricOnly bar
-        series={[{ key:metric,label:metricLabel[metric],color:"#227c70",values }]} /></> :
-      data && !data.waiting && <p>По этому набору товаров пока нет подтверждённых дней.</p>}
+      {byWeekday ? <PlanningChart title={metricLabel[metric] + " по дням недели"} labels={weekdayLabels} values={weekdayValues} /> :
+        <DashboardChart title={metricLabel[metric] + " по дням · ВБ"} dates={dates} metricOnly bar
+          series={[{ key:metric,label:metricLabel[metric],color:"#227c70",values }]} />}</> :
+      data && !waiting && <p>По этому набору товаров пока нет подтверждённых дней.</p>}
   </div>;
 }
 
@@ -152,6 +179,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [path, check, productQuery]);
   const counts = ordersScope === productQuery ? plan?.hours : undefined;
+  const totals = counts ? orderTotals(counts) : undefined;
   const hourEvidence = (slot: number) => {
     const coverage = plan?.coveredDays?.[slot];
     const ordered = plan?.daysWithOrders?.[slot];
@@ -333,8 +361,11 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
         <button type="button" className="btn btn-outline" onClick={() => setDraft(everyHour)}>Все часы</button>
         <button type="button" className="btn btn-outline" onClick={() => setDraft([])}>Очистить</button>
       </div>}
-      {!ozon && <MetricSelector metric={scheduleMetric} onChange={setScheduleMetric} label="Показатель рядом с расписанием" />}
-      {scheduleMetric !== "orders" && <DailyActivity metric={scheduleMetric} report={daily} />}
+      {!ozon && <MetricSelector metric={scheduleMetric} onChange={setScheduleMetric} label="Показатель для расписания" />}
+      {scheduleMetric !== "orders" ? <DailyActivity metric={scheduleMetric} report={daily} byWeekday /> : totals ? <>
+        <PlanningChart title="Заказы по дням недели" labels={weekdayLabels} values={totals.byDay} />
+        {!plan.coveredDays && <p className="card-sub">Итоги рассчитаны по доступным заказам. Полное покрытие периода пока не подтверждено.</p>}
+      </> : <p className="card-sub">Итоги по дням и часам появятся, когда загрузится история заказов выбранных товаров.</p>}
       <HeatGrid label={ozon ? "Дни и часы работы кампании Ozon" : "Дни и часы работы кампании ВБ"}
         onGroupToggle={plan.editable && !busy ? toggleSlots : undefined} selected={selectedSet} counts={scheduleMetric === "orders" ? counts : undefined}>
         {(cell, day, hour) => {
@@ -350,6 +381,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
           </button>;
         }}
       </HeatGrid>
+      {scheduleMetric === "orders" && totals && <PlanningChart title="Заказы по часам, МСК" labels={hours.map(timeLabel)} values={totals.byHour} />}
       {hasChanges && <div className="campaign-schedule-status" aria-label="Сохранённое расписание">
         <strong>Сейчас сохранено</strong>
         {!plan.enabled || !savedHours.length ? <span>Автоуправление выключено</span> : savedHours.length === 168
@@ -424,8 +456,7 @@ function HeatGrid({ label, children, onGroupToggle, selected, counts }: {
     ? <button key={key} type="button" className="wb-heat-heading wb-heat-group" title={title} aria-label={title}
         aria-pressed={slots.every(slot => selected?.has(slot))} onClick={() => onGroupToggle(slots)}>{key}</button>
     : <strong key={key} className="wb-heat-heading">{key}</strong>;
-  const byHour = hours.map(hour => days.reduce((sum, _, day) => sum + (counts?.[day * 24 + hour] ?? 0), 0));
-  const byDay = days.map((_, day) => hours.reduce((sum, hour) => sum + (counts?.[day * 24 + hour] ?? 0), 0));
+  const { byHour, byDay } = counts ? orderTotals(counts) : { byHour: [], byDay: [] };
   const bar = (total: number, max: number, key: string, title: string) => <span key={key} className="wb-heat-total-bar"
     aria-label={title + " · " + total + " шт."} title={title + " · " + total + " шт."}>
     <strong>{total}</strong><i aria-hidden="true" style={{ height: Math.round(total / Math.max(1,max) * 20) + "px" }} />
