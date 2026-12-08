@@ -28,7 +28,7 @@ export interface CommerceRuntime {
   getPreviousDashboardFinance: (market: string) => State;
   getUnitSnapshot: () => State;
   loadUnitSnapshot?: (from: string, to: string, signal: AbortSignal, basis: "sales" | "orders",
-    accrualLinks?: Record<string, string>) => Promise<State>;
+    accrualLinks?: Record<string, string>, storeIds?: string[]) => Promise<State>;
   dispose: () => void;
   loadFinance: (period?: { from: string; to: string }) => Promise<void>;
 }
@@ -161,14 +161,14 @@ export function makeRuntime(
       operationNotice: boot.operationNotice,
       notice: boot.notice,
     }),
-    loadUnitSnapshot: async (from, to, signal, basis, accrualLinks = {}) => {
+    loadUnitSnapshot: async (from, to, signal, basis, accrualLinks = {}, storeIds) => {
       type Accrual = { id: string; date: string; orderDate?: string; sellerSku?: string; externalProductId?: string;
         revenue: number; bought: number; returns: number; commission: number; logistics: number; ads: number; other: number };
       const result = await request<{ end: string; stores: Array<{ storeId: string; accrualThrough?: string | null;
-        pending?: boolean; sourceError?: boolean;
+        pending?: boolean; sourceError?: boolean; detail?: string; nextAttemptAt?: string | null;
         unlinkedOperations?: number; unlinkedRevenue?: number; unlinkedExpenses?: number;
         days: Array<{ date: string; totalExpenses: number | null; revenue: number | null; operations: Accrual[] }> }> }>(
-        "/api/commerce/unit-operations?" + new URLSearchParams({ from, to, basis }), { signal });
+        "/api/commerce/unit-operations?" + new URLSearchParams({ from, to, basis, ...(storeIds?.length ? {stores:storeIds.join(",")} : {}) }), { signal });
       const listings = [...boot.listings, ...(boot.unlinked ?? [])];
       const withOperations = new Set<string>();
       const operations = [];
@@ -233,12 +233,14 @@ export function makeRuntime(
           cardCount: cards.length, matchedOperations, unassignedExpense: (unassigned.noArticle + unassigned.ambiguous + unassigned.missingCard) / 100,
           unassigned: { noArticle: unassigned.noArticle / 100, ambiguous: unassigned.ambiguous / 100, missingCard: unassigned.missingCard / 100 },
           unmatchedArticles: [...articles.values()].map(article => ({ ...article, amount: article.amount / 100 })),
+          detail:shop.detail,nextAttemptAt:shop.nextAttemptAt,
           accrualThrough: shop.accrualThrough, unlinkedOperations: shop.unlinkedOperations, unlinkedRevenue: shop.unlinkedRevenue, unlinkedExpenses: shop.unlinkedExpenses });
       }
       const pending = result.stores.some(shop => shop.pending);
       const sourceError = result.stores.some(shop => shop.sourceError);
+      const nextAttemptAt = result.stores.flatMap(shop=>shop.nextAttemptAt ? [shop.nextAttemptAt] : []).sort()[0];
       return { listings: listings.filter(item => !item.historicalOnly || withOperations.has(JSON.stringify([item.storeId, item.id]))),
-        operations, source: "api", complete: false, coverage, end: result.end, pending,
+        operations, source: "api", complete: false, coverage, end: result.end, pending, sourceError, nextAttemptAt,
         notice: boot.notice, operationNotice: operations.length
           ? basis === "orders" ? "Подтверждённые начисления отнесены к дате заказа. Поздние начисления учитываются по мере поступления."
             : "Показаны подтверждённые товарные начисления. Даты заказов доступны только для связанных операций."

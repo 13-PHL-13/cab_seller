@@ -208,6 +208,10 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       assert.equal((await queue('agent-fixture'))?.due,true);
       assert.equal((await acknowledge('agent-fixture')).status,204);
       assert.equal(await queue('agent-fixture'),undefined);
+      const ownTasks = await (await request('/tasks','agent-fixture')).json() as {
+        tasks: {id:string;remindAt?:string}[];
+      };
+      assert.equal(ownTasks.tasks.find(task=>task.id===personalId)?.remindAt,dueTaskReminder?.remindAt);
       await pool.query("DELETE FROM company_tasks WHERE id=$1",[personalId]);
       const source = '/tasks/source-links?' + new URLSearchParams({keys:key});
       const linked = async () => ((await (await request(source,'agent-fixture')).json()) as { links: { id: string | null }[] }).links;

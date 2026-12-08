@@ -31,6 +31,8 @@ function CommercePage({ kind }: { kind: "costs" | "unit" }) {
   const [purchaseRuntime, setPurchaseRuntime] = useState<{ companyId: string; runtime: CommerceRuntime }>();
   useEffect(() => {
     if (!companyId || !root.current) return;
+    const activeCompanyId = companyId;
+    const companyName = workspace?.companies.find((c) => c.id === activeCompanyId)?.name ?? "Компания";
     let disposed = false,
       cleanup: (() => void) | undefined,
       runtime: ReturnType<typeof makeRuntime> | undefined,
@@ -42,13 +44,15 @@ function CommercePage({ kind }: { kind: "costs" | "unit" }) {
         setError(isError);
       }
     }
-    void request<CommerceBootstrap>("/api/commerce/bootstrap")
+    const controller = new AbortController();
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    function load() {
+      void request<CommerceBootstrap>("/api/commerce/bootstrap", { signal: controller.signal })
       .then((boot) => {
         if (disposed) return;
         runtime = makeRuntime(
           boot,
-          workspace.companies.find((c) => c.id === companyId)?.name ??
-            "Компания",
+          companyName,
           notify,
         );
         cleanup = (kind === "costs" ? initCosts : initUnitEconomics)(
@@ -56,23 +60,6 @@ function CommercePage({ kind }: { kind: "costs" | "unit" }) {
           runtime,
         );
         const params = new URLSearchParams(location.search);
-        if (kind === "unit" && params.has("from"))
-          document.dispatchEvent(
-            new CustomEvent("unit-source-open", {
-              detail: {
-                filters: {
-                  from: params.get("from"),
-                  to: params.get("to"),
-                  platform: params.get("platform") ?? "all",
-                  basis: params.get("basis") ?? "sales",
-                  stores: params.get("stores")
-                    ? params.get("stores")!.split(",")
-                    : null,
-                },
-                product: params.get("product"),
-              },
-            }),
-          );
         if (kind === "costs" && params.has("tab"))
           document.dispatchEvent(
             new CustomEvent("cost-source-open", {
@@ -174,13 +161,24 @@ function CommercePage({ kind }: { kind: "costs" | "unit" }) {
         decorate();
         notify("");
         if (kind === "costs") {
-          setPurchaseRuntime({ companyId, runtime });
+          setPurchaseRuntime({ companyId: activeCompanyId, runtime });
           void runtime.loadFinance();
         }
       })
-      .catch((e) => notify(e.message, true));
+      .catch((e) => {
+        if (disposed) return;
+        const transient = !e.status || e.status === 408 || e.status === 429 || e.status >= 500;
+        if (kind === "unit" && transient) {
+          notify("Данные компании временно недоступны. Повторяем загрузку автоматически.", true);
+          retry = setTimeout(load, Math.max(30_000, Math.min(120_000, (e.retryAt ?? 0) - Date.now())));
+        } else notify(e.message, true);
+      });
+    }
+    load();
     return () => {
       disposed = true;
+      controller.abort();
+      clearTimeout(retry);
       observer?.disconnect();
       cleanup?.();
       runtime?.dispose();

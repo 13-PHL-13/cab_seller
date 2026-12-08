@@ -3,8 +3,21 @@ import { parseQuality, wbQualityAccrual } from './marketplace-quality.ts';
 import test from "node:test";
 import { aggregateWildberriesFinance, matchedFinanceAmounts, wbFinanceDays } from "./marketplace-finance.ts";
 import { financeOverviewDays, financeSnapshot, historicalProductCosts } from "./finance-overview.ts";
-import { recordOzonPostingDates, unitOperationsByOrder, type UnitFinanceDay } from "./unit-finance.ts";
+import { recordOzonPostingDates, unitFinanceWindows, unitOperationsByOrder, type UnitFinanceDay } from "./unit-finance.ts";
 import type { OrderLine } from "./marketplace-orders.ts";
+
+test("unit accruals reuse background finance windows across Moscow midnight", () => {
+  const now = new Date("2026-12-07T21:00:00Z");
+  assert.deepEqual(unitFinanceWindows("2026-12-01", "2026-12-08", now),
+    [{ from: "2026-11-08", to: "2026-12-07" }]);
+  assert.deepEqual(unitFinanceWindows("2026-12-08", "2026-12-08", now), []);
+  assert.deepEqual(unitFinanceWindows("2026-09-27", "2026-11-08", now), [
+    { from: "2026-11-08", to: "2026-12-07" },
+    { from: "2026-10-09", to: "2026-11-07" },
+    { from: "2026-10-01", to: "2026-10-31" },
+    { from: "2026-09-01", to: "2026-09-30" },
+  ]);
+});
 
 test("order-date reports include late accruals and returns, skip duplicates and disclose undated amounts", () => {
   const sale = { id: "s1", date: "2026-12-02", orderDate: "2026-11-29", sellerSku: "0001",
