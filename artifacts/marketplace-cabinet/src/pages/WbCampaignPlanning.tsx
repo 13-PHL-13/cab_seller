@@ -43,6 +43,26 @@ function PlanningChart({ title, labels, values }: { title: string; labels: strin
   </div>;
 }
 
+function WeekdayChart({ title, values }: { title: string; values: Array<number | null> }) {
+  const heading = useId();
+  const max = Math.max(1, ...values.map(value => value ?? 0));
+  return <section className="campaign-planning-chart" aria-labelledby={heading}>
+    <h4 id={heading}>{title}</h4>
+    <dl className="campaign-weekday-chart">
+      {weekdayLabels.map((label, index) => {
+        const value = values[index];
+        return <div className="campaign-weekday-row" key={label}>
+          <dt><abbr title={label}><span aria-hidden="true">{days[index]}</span><span className="sr-only">{label}</span></abbr></dt>
+          <dd>
+            <strong>{value == null ? <><span aria-hidden="true">—</span><span className="sr-only">Данные за день недоступны</span></> : quantity(value)}</strong>
+            <span className="campaign-weekday-bar" aria-hidden="true" style={{ width: (value ?? 0) / max * 100 + "%" }} />
+          </dd>
+        </div>;
+      })}
+    </dl>
+  </section>;
+}
+
 function MetricSelector({ metric, onChange, label }: {
   metric: PlanningMetric; onChange: (metric: PlanningMetric) => void; label: string;
 }) {
@@ -81,7 +101,7 @@ function DailyActivity({ metric, report, byWeekday = false }: {
     {data?.errors?.map(message => <p className="card-sub" key={message}>{message}</p>)}
     {known.length ? <><p>{metricLabel[metric]} · <strong>{quantity(known.reduce((sum, value) => sum + value, 0))}</strong>
       {" · " + data!.from + " — " + data!.to + " · " + known.length + " из " + dates.length + " дн."}</p>
-      {byWeekday ? <PlanningChart title={metricLabel[metric] + " по дням недели"} labels={weekdayLabels} values={weekdayValues} /> :
+      {byWeekday ? <WeekdayChart title={metricLabel[metric] + " по дням недели"} values={weekdayValues} /> :
         <DashboardChart title={metricLabel[metric] + " по дням · ВБ"} dates={dates} metricOnly bar
           series={[{ key:metric,label:metricLabel[metric],color:"#227c70",values }]} />}</> :
       data && !waiting && <p>По этому набору товаров пока нет подтверждённых дней.</p>}
@@ -365,7 +385,8 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
       </div>}
       {!ozon && <MetricSelector metric={scheduleMetric} onChange={setScheduleMetric} label="Показатель для расписания" />}
       {scheduleMetric !== "orders" ? <DailyActivity metric={scheduleMetric} report={daily} byWeekday /> : totals ? <>
-        <PlanningChart title="Заказы по дням недели" labels={weekdayLabels} values={totals.byDay} />
+        <WeekdayChart title="Заказы по дням недели" values={totals.byDay.map((value, day) =>
+          value === 0 && plan.coveredDays && !plan.coveredDays.slice(day * 24, (day + 1) * 24).some(Boolean) ? null : value)} />
         {!plan.coveredDays && <p className="card-sub">Итоги рассчитаны по доступным заказам. Полное покрытие периода пока не подтверждено.</p>}
       </> : <p className="card-sub">Итоги по дням и часам появятся, когда загрузится история заказов выбранных товаров.</p>}
       <HeatGrid label={ozon ? "Дни и часы работы кампании Ozon" : "Дни и часы работы кампании ВБ"}

@@ -362,7 +362,12 @@ function CampaignSettings({ shop, campaign, finance, canManage }: { shop: Shop; 
       </dd></div>;
     })}</dl>
       : <p className="card-sub">Площадка пока не передала настройки кампании.</p>}
-    {shop.marketplace === "wildberries" && finance && <p className="card-sub">В кабинете ВБ счёт и баланс для взаимозачёта показаны вместе. Состояние автопополнения можно проверить <a href="https://cmp.wildberries.ru/campaigns/finances">в кабинете ВБ</a>.</p>}
+    {shop.marketplace === "wildberries" && finance && <div className="section-data-action">
+      <h4>Автопополнение бюджета</h4>
+      <p className="card-sub">Включите или выключите автопополнение в настройках кампании в ВБ. Ищите кампанию по названию или номеру {campaign.id}. Статус автопополнения в API ВБ недоступен.</p>
+      <a className="btn btn-card-action" href="https://cmp.wildberries.ru/campaigns/list/all" target="_blank" rel="noopener noreferrer">Настроить автопополнение в ВБ ↗</a>
+      <p className="card-sub">В кабинете ВБ счёт и баланс для взаимозачёта показаны вместе. <a href="https://cmp.wildberries.ru/campaigns/finances">Финансы ВБ Продвижения</a></p>
+    </div>}
     <h3>{isProducts ? "Товары кампании" : "Объекты кампании"}</h3>
     {isProducts && !!campaign.details?.items?.length && <p className="card-sub">
       Доступный остаток на складах {shop.marketplace === "ozon" ? "Ozon FBO" : "ВБ FBW"}.

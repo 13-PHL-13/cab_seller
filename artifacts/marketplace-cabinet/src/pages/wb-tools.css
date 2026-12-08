@@ -54,6 +54,13 @@
 .campaign-metric-options label:has(input:checked) { background: #e4f3ea; border-color: #8ab7a2; color: #164c3e; font-weight: 650; }
 .campaign-metric-options input { margin: 0; accent-color: #176653; }
 .campaign-planning-chart { min-width: 0; }
+.campaign-weekday-chart { display: grid; gap: .25rem; max-width: 42rem; margin: .5rem 0; }
+.campaign-weekday-row { display: grid; grid-template-columns: 2.25rem minmax(0, 1fr); align-items: center; }
+.campaign-weekday-row dt abbr { text-decoration: none; }
+.campaign-weekday-row dd { display: flex; justify-content: flex-end; align-items: center; min-height: 1.8rem;
+  margin: 0; padding-inline-start: 5rem; border-inline-end: 1px solid #aecac2; }
+.campaign-weekday-row strong { flex: none; margin-inline-end: .4rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.campaign-weekday-bar { height: .95rem; flex: none; border-radius: .35rem 0 0 .35rem; background: #22786a; }
 .photo-stock-check { margin-top: 1rem; display: grid; gap: .65rem; }
 .photo-stock-check li { min-width: 0; }
 .wb-heat-grid { display: grid; grid-template-columns: 33px repeat(24, minmax(29px, 1fr)); gap: 3px; min-width: 805px; padding: 2px 2px 6px; }
