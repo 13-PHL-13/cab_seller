@@ -159,9 +159,10 @@ export function initCosts(root,runtime){
   selectedPricePreset=priceWindows().find(item=>item.key===form.elements['cost-period-preset'].value&&item.from===from&&item.to===to)?.key??'';
   await runtime.loadFinance(pricePeriod);
  }
- const projectedPrice=(cost,markup,finance)=>scenario(cost,markup,number(finance.payouts),number(finance.revenue),finance.projection);
+ const observedAmount=value=>value==null||value===''?NaN:number(value);
+ const projectedPrice=(cost,markup,finance)=>scenario(cost,markup,observedAmount(finance.payouts),observedAmount(finance.revenue),finance.projection);
  function minimumEvidence(market, finance, cost){
-  const payouts=number(finance.payouts),revenue=number(finance.revenue);
+  const payouts=observedAmount(finance.payouts),revenue=observedAmount(finance.revenue);
   const valid=projectedPrice(1,0,finance);
   const shops=runtime.sessionStores().filter(shop=>(shop.platform===(market==='wb'?'wildberries':'ozon')||shop.platform===market)
    &&(!finance.storeId||String(shop.id)===finance.storeId));
@@ -170,10 +171,12 @@ export function initCosts(root,runtime){
    ? finance.projection ? 'Прогноз: после комиссии остаётся '+(valid.ratio*100).toLocaleString('ru-RU',{maximumFractionDigits:2})+
      '% новой цены, затем вычитаются прочие расходы '+money(finance.projection.expensesPerUnit)+' на единицу.'
      : 'К перечислению '+(valid.ratio*100).toLocaleString('ru-RU',{maximumFractionDigits:2})+'% от выручки.'
-   : payouts<=0?'Для прогноза пока не хватает подтверждённых удержаний и количества реализованных единиц.'
+   : Number.isFinite(payouts)&&payouts<=0?'Для прогноза пока не хватает подтверждённых удержаний и количества реализованных единиц.'
     : finance.pending || !finance.from?'Ожидаем выручку и выплаты.':finance.message||'Нет подтверждённой выручки и выплат.';
+  const coverage=finance.coveredStoreDays>0&&finance.coveredStoreDays<finance.totalStoreDays
+   ? ' · Подтверждено по магазинам и дням: '+finance.coveredStoreDays+' из '+finance.totalStoreDays:'';
   return {valid,reason,detail:scope+' · '+finance.periodLabel+' · Выручка '+money(Number.isFinite(revenue)?revenue:null)+
-   ' · К перечислению '+money(Number.isFinite(payouts)?payouts:null)};
+   ' · К перечислению '+money(Number.isFinite(payouts)?payouts:null)+coverage};
  }
  function manualPriceControls(sku, market){
   const fast=!sku;

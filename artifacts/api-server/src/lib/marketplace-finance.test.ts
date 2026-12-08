@@ -128,7 +128,7 @@ test("projects WB Finance API fields, subtracts returns and uses cost on the ori
 
 
 import { aggregateOzonAccruals,ozonDashboardFinance,ozonDailyDashboard,ozonExpenseBreakdown } from "./marketplace-finance-ozon.ts";
-import { estimateNegativePayout, minimumFinanceWindows, pricingObservations, recentClosedFinanceMonths } from "./minimum-price-model.ts";
+import { coveredPricingDays, estimateNegativePayout, minimumFinanceWindows, pricingObservations, recentClosedFinanceMonths } from "./minimum-price-model.ts";
 
 test('Ozon uses the posted SKU and quantity for an accrual-date cost estimate, with gaps for refunds', () => {
   const date = '2026-12-01';
@@ -220,6 +220,14 @@ test('a negative historical payout can yield a price from known expenses and con
   const months = recentClosedFinanceMonths('2026-12-09');
   assert.deepEqual(months[0], { from: '2026-11-01', to: '2026-11-30' });
   assert.deepEqual(months.at(-1), { from: '2025-10-01', to: '2025-10-31' });
+});
+
+test('the minimum-price calculation keeps saved overlapping days while an exact report is pending', () => {
+  const row = (date: string, revenue: number | null, expenses: number | null) => ({ date, revenue, expenses });
+  const latest = [row('2026-12-01', null, null), row('2026-12-02', 1000, 300), row('2026-12-03', 0, 0)];
+  const saved = [row('2026-12-01', 200, 50), row('2026-12-02', 900, 300), row('2026-11-30', 350, 90)];
+  assert.deepEqual(matchedFinanceAmounts(coveredPricingDays([latest,saved], { from:'2026-12-01', to:'2026-12-03' })),
+    { revenueCents:120000, payoutCents:85000, coveredDays:3 });
 });
 
 test("Ozon breaks down nested fees without adding ledger rows or changing totals", () => {
