@@ -8,6 +8,7 @@ import { useCollaboration } from "@/components/CollaborationProvider";
 import type { EventReminder } from "@/components/SourceTask";
 import { useSavedReport } from "@/lib/use-saved-report";
 import { datasetName, integrationProblemLabel, sourceName } from "@/lib/integration-labels";
+import type { CommerceBootstrap } from "@/commerce/runtime";
 
 type Group = {
   kind: "cancellations" | "returns";
@@ -59,7 +60,7 @@ function DashboardQueue({ shops, store, saved }: { shops: Shop[] | null; store: 
   }
   for (const item of reminders?.data?.reminders ?? []) {
     const shop = byId.get(Number(item.context.storeIds[0]));
-    if (shop && item.dueDate <= moscowDate()) items.push({ key: item.source, shop, due: item.dueDate, priority: 0,
+    if (shop && (item.remindAt ? item.due : item.dueDate <= moscowDate())) items.push({ key: item.source, shop, due: item.dueDate, priority: 0,
       reason: item.context.section, href: item.context.reference || "/events", action: "Открыть событие" });
   }
   const current = new Map<string, QueueSource>();
@@ -106,11 +107,48 @@ function PlacementLine({ shop }: { shop: Shop }) {
   </div>;
 }
 
-export default function SalesAttention({ dashboard, platform, store, financeAlerts = [], soldWithoutCost = [] }: {
+type LossScope = { from: string; to: string; storeIds: string[] };
+
+function useLossAttention(scope: LossScope | undefined) {
+  const from = scope?.from;
+  const to = scope?.to;
+  const stores = scope?.storeIds.join(",") ?? "";
+  const key = [from,to,stores].join(":");
+  const [result,setResult] = useState<{key:string;count:number}>();
+  useEffect(()=>{
+    if(!from||!to||!stores)return;
+    const controller=new AbortController();
+    const storeIds=stores.split(",");
+    let timer:number|undefined;
+    const load=async()=>{
+      const [boot,{makeRuntime},{lossSkuCount}]=await Promise.all([
+        workspaceRequest<CommerceBootstrap>("/api/commerce/bootstrap",{signal:controller.signal}),
+        import("@/commerce/runtime"),import("@/commerce/unit.js"),
+      ]);
+      if(controller.signal.aborted)return;
+      const runtime=makeRuntime(boot,"",()=>undefined);
+      try {
+        const unit=boot.states.unit?.state;
+        const snapshot=await runtime.loadUnitSnapshot!(from,to,controller.signal,"sales",unit?.accrualLinks);
+        if(controller.signal.aborted)return;
+        setResult({key,count:lossSkuCount(runtime,snapshot,{from,to,storeIds,links:unit?.links,settings:unit?.settings})});
+        if(snapshot.pending)timer=window.setTimeout(refresh,45_000);
+      } finally { runtime.dispose(); }
+    };
+    const refresh=()=>void load().catch(()=>undefined);
+    refresh();
+    return ()=>{controller.abort();window.clearTimeout(timer);};
+  },[from,to,stores,key]);
+  return result?.key===key ? result.count : 0;
+}
+
+export default function SalesAttention({ dashboard, platform, store, financeAlerts = [], soldWithoutCost = [], lossScope }: {
   dashboard?: boolean; platform: string; store: string;
   financeAlerts?: { id: number; name: string; amount: number; period: string; href: string }[];
   soldWithoutCost?: { id: number; name: string; platform: string; count: number }[];
+  lossScope?: LossScope;
 }) {
+  const losses=useLossAttention(lossScope);
   const [shops, setShops] = useState<Shop[] | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -144,7 +182,16 @@ export default function SalesAttention({ dashboard, platform, store, financeAler
       <DashboardQueue shops={shops} store={store} saved={Boolean(error)} />
       {error && <p className="card-sub" role="status">{error}</p>}
       {!shops && !error && <p className="card-sub" role="status">Проверяем заявки магазинов…</p>}
-      {shops && !error && !alerts.length && !financeAlerts.length && !soldWithoutCost.length && <p className="card-sub">По доступным данным срочных действий нет.</p>}
+      {shops && !error && !alerts.length && !financeAlerts.length && !soldWithoutCost.length && !losses && <p className="card-sub">По доступным данным срочных действий нет.</p>}
+      {lossScope && losses > 0 && <div className="attention-line">
+        <Link href={"/finance/unit?" + new URLSearchParams([
+          ["loss","1"],["view","stores"],["from",lossScope.from],["to",lossScope.to],
+          ...lossScope.storeIds.map(id=>["store",id]),
+        ])}>
+          Разобраться с {losses} {losses===1 ? "убыточным SKU" : "убыточными SKU"} →
+        </Link>
+        <span>По загруженным начислениям за выбранный период</span>
+      </div>}
       {financeAlerts.map(item => <div className="attention-line" key={item.id}>
         <Link href={item.href}>{item.name} · расходы выше выручки →</Link>
         <span>{money(item.amount)} · {item.period}</span>

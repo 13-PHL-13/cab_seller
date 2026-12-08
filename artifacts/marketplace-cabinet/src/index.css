@@ -66,6 +66,13 @@
 .sidebar-subnav a { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 7px; border-radius: 7px; color: #c8ded5; font-size: .88rem; text-decoration: none; }
 .sidebar-subnav a:hover, .sidebar-subnav a:focus-visible { color: #fff; }
 .sidebar-subnav a[aria-current] { color: #effcf5; background: #2a4d41; box-shadow: inset 0 0 0 1px #8ac3aa; font-weight: 700; }
+.sidebar-store-navigation { margin-left: 18px; }
+.sidebar-store-navigation summary { cursor: pointer; padding: 7px; color: #c8ded5; font-size: .85rem; }
+.sidebar-store-navigation .sidebar-subnav { margin-left: 8px; overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .sidebar:not(.open) .sidebar-store-navigation { display: none; }
+  .sidebar-store-navigation summary { min-height: 44px; align-content: center; }
+}
 .sidebar :is(a, button):focus-visible { outline: 2px solid #a7ddc4; outline-offset: -2px; }
 .sidebar :is(.nav-item, .sidebar-subnav a) > svg { flex: none; }
 main [id] { scroll-margin-top: 96px; }

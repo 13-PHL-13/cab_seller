@@ -16,3 +16,13 @@ export function validateDeadline(date: unknown, time: unknown, now = new Date())
   if (!Number.isFinite(parsed.getTime()) || new Date(`${date}T00:00:00Z`).toISOString().slice(0,10) !== date || parsed <= now) throw new Error('Дата выполнения не должна быть в прошлом.');
   return { dueDate: date, dueTime };
 }
+
+export function validateTaskReminder(date: unknown, time: unknown, now = new Date()): Date {
+  try {
+    if (!time) throw new Error();
+    const { dueDate, dueTime } = validateDeadline(date, time, now);
+    return new Date(`${dueDate}T${dueTime}:00+05:00`);
+  } catch {
+    throw new Error('Укажите дату и время напоминания в будущем по Екатеринбургу.');
+  }
+}

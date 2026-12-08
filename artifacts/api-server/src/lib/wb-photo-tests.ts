@@ -4,7 +4,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { decryptCredentials } from './marketplace-credentials';
 import { reserveMarketplaceRequest, sharedDataset, sharedPlatformStock } from './marketplace-sync';
-import { orderUnitsByDay, type OrderSource } from './marketplace-orders';
+import { orderUnitsByDay, type OrderLine, type OrderSource } from './marketplace-orders';
 import { platformStockAmounts } from './marketplace-inventory';
 import { SyncDeferred } from './sync-context';
 import { logger } from './logger';
@@ -12,7 +12,7 @@ import { performanceHeaders } from './marketplace-promotion';
 import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat } from './ozon-photo-contract';
 import type { OzonStoreCredentials } from './ozon-performance';
 
-import { photoHash, photoPlan, photoStockCoverage, photoTestDay, photoType, PHOTO_BYTES, stockSupportedPhotoDays, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample,
+import { photoHash, photoPlan, photoRotation, photoStockCoverage, photoTestDay, photoType, PHOTO_BYTES, stockSupportedPhotoDays, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample,
   type Photo, type Variant, type FlatStat, type PhotoCoverage, type PhotoStockObservation } from './wb-photo-plan';
 
 type PhotoRow = {
@@ -27,6 +27,8 @@ type PhotoRow = {
   ozon_sku: string | null;
   ozon_stats: Record<string, FlatStat>;
   ozon_import_task: string | null;
+  interval_minutes: number | null;
+  rotation_at: Date | null;
 };
 
 const minute = 60_000;
@@ -215,6 +217,56 @@ async function recordOzonSample(connection: MarketplaceConnection, job: PhotoRow
 
 async function reportTest(connection: MarketplaceConnection, job: PhotoRow) {
   const dates = Object.keys(job.samples).sort();
+  if (job.interval_minutes) {
+    const {rows}=await pool.query<{variant:Photo;sent_at:Date|null;verified_at:Date}>(`
+      SELECT variant,sent_at,verified_at FROM marketplace_photo_activity
+      WHERE test_id=$1 ORDER BY verified_at,id
+    `,[job.id]);
+    const intervals=rows.flatMap((row,index)=>{
+      const next=rows[index+1]?.sent_at;
+      if(!next||row.variant==='original')return [];
+      const from=row.verified_at.getTime(),to=Math.min(next.getTime(),from+job.interval_minutes!*minute);
+      return to>from ? [{variant:row.variant,from,to}] : [];
+    });
+    const metrics={a:{units:0,hours:0},b:{units:0,hours:0}};
+    for(const interval of intervals)metrics[interval.variant].hours+=(interval.to-interval.from)/3_600_000;
+    const first=intervals[0],last=intervals.at(-1);
+    let complete=false;
+    if(first&&last){
+      const from=photoTestDay(first.from),to=photoTestDay(last.to);
+      const readyAt=Date.parse(photoTestDay(last.to+86_400_000)+'T06:00:00+03:00');
+      if(Date.now()<readyAt)throw new SyncDeferred(readyAt);
+      const ozon=connection.marketplace==='ozon';
+      const expected=ozon?['Ozon FBO','Ozon FBS']:['ВБ'];
+      const recent=Date.now()<readyAt+3*86_400_000;
+      const data=await sharedDataset<{sources:OrderSource[]}>(connection,'orders',
+        {from,to:ozon?photoTestDay(last.to+86_400_000):to,...(ozon?{sourceVersion:4}:{})}).catch(error=>{
+        if(recent)throw error;
+        return undefined;
+      });
+      const sources=data?.sources.filter(source=>expected.includes(source.source)&&!source.error)??[];
+      const fresh=Date.parse(data?.sync.updatedAt??'')>=readyAt;
+      complete=fresh&&expected.every(name=>sources.some(source=>source.source===name));
+      if(!complete&&recent)throw new SyncDeferred(Date.now()+30*minute);
+      const match=(line:OrderLine)=>ozon? (line.ozonSku ? line.ozonSku===job.ozon_sku : line.sku===job.sku) : line.wbItemId===job.nm_id;
+      const seen=new Set<string>();
+      if(complete)for(const source of sources)for(const line of source.lines){
+        const stamp=line.orderedAt;
+        const key=source.source+':'+line.id;
+        if(line.category!=='order'||line.date<from||line.date>to||seen.has(key)||!match(line))continue;
+        if(!stamp||!stamp.includes('T')){complete=false;continue;}
+        const at=Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(stamp)?stamp:stamp+'+03:00');
+        if(!Number.isFinite(at)){complete=false;continue;}
+        seen.add(key);
+        const interval=intervals.find(item=>item.from<=at&&at<item.to);
+        if(interval)metrics[interval.variant].units+=line.units;
+      }
+    }
+    const report={mode:'interval-orders',complete,higher:null,...metrics};
+    await pool.query("UPDATE wb_photo_tests SET state='done',report=$2,detail=NULL,finished_at=COALESCE(finished_at,now()) WHERE id=$1",
+      [job.id,JSON.stringify(report)]);
+    return;
+  }
   if (!job.campaign_id) {
     const first = dates[0], last = dates.at(-1);
     const ozon = connection.marketplace === 'ozon';
@@ -294,14 +346,17 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
           FOR UPDATE
         ), confirmed AS (
           UPDATE wb_photo_tests AS test SET state=$2,variant=target,target=NULL,attempt_at=NULL,attempt_confirmed=NULL,ozon_import_task=NULL,
-            before_hash=$3,stable_since=now(),verified_at=now(),stock_observation=NULL,next_at=now()+$4*interval '1 minute',detail=$5,
+            before_hash=$3,stable_since=now(),verified_at=now(),stock_observation=NULL,
+            rotation_at=CASE WHEN $2='running' THEN now()+interval_minutes*interval '1 minute' END,
+            next_at=now()+$4*interval '1 minute',detail=$5,
             finished_at=CASE WHEN $2 IN ('done','report') THEN COALESCE(finished_at,now()) ELSE finished_at END
           FROM pending WHERE test.id=pending.id
           RETURNING test.id,test.variant,test.verified_at,pending.attempt_at
         )
         INSERT INTO marketplace_photo_activity(test_id,variant,sent_at,verified_at)
         SELECT id,variant,attempt_at,verified_at FROM confirmed
-      `, [job.id, finished ? 'done' : restored ? 'report' : 'running', current.hash, restored && !finished && !ozon ? 24 * 60 : 20,
+      `, [job.id, finished ? 'done' : restored ? 'report' : 'running', current.hash,
+        restored && !finished && !ozon ? 24 * 60 : Math.min(20, job.interval_minutes ?? 20),
         finished ? job.target === 'original' ? 'Исходное фото возвращено.' : 'Выбранное фото опубликовано.' : null, job.target, job.attempt_at]);
       return;
     }
@@ -312,14 +367,14 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
     throw new PhotoTestNeedsReview('Площадка не подтвердила замену фото. Откройте карточку и сверьте её с резервной копией.');
   }
   if (current.hash !== job.before_hash) throw new PhotoTestNeedsReview('Главное фото изменилось вне теста. Проверьте карточку.');
-  const plan = photoPlan(job.start_day, now);
-  const target = job.requested_photo ?? (job.stop_requested ? 'original' : plan.target);
+  const planned = job.interval_minutes ? photoRotation(job.start_day, now, job.variant, job.rotation_at) : photoPlan(job.start_day, now).target;
+  const target = job.requested_photo ?? (job.stop_requested ? 'original' : planned);
   if (!job.campaign_id && !job.requested_photo && !job.stop_requested) {
     const stock = await sharedPlatformStock(connection, true).catch(() => undefined);
     const amounts = stock && platformStockAmounts(stock, connection.marketplace);
     const quantity = amounts?.get('sku:' + (job.ozon_sku ?? job.nm_id)) ?? amounts?.get('offer:' + job.sku);
     const confirmed = stock && !stock.more && !stock.sync.stale && quantity != null;
-    if (job.variant === 'a' || job.variant === 'b') {
+    if (!job.interval_minutes && (job.variant === 'a' || job.variant === 'b')) {
       const snapshotAt = Date.parse(stock?.sync.updatedAt ?? '');
       const observation: PhotoStockObservation | null = confirmed && stock && Number.isFinite(snapshotAt) && snapshotAt <= now
         ? { observedAt:now, snapshotAt, quantity:quantity!, aggregate:stock.aggregate, variant:job.variant } : null;
@@ -339,7 +394,7 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
       return;
     }
   }
-  const sample = verifiedPhotoSample(job.start_day, now, job.variant, job.stable_since, job.verified_at);
+  const sample = job.interval_minutes ? null : verifiedPhotoSample(job.start_day, now, job.variant, job.stable_since, job.verified_at);
   if (sample) await pool.query('UPDATE wb_photo_tests SET samples=samples || $2::jsonb WHERE id=$1',
     [job.id, JSON.stringify({ [sample.date]: sample.variant })]);
   if (ozon && job.campaign_id) {
@@ -356,17 +411,26 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
   }
   if (target && target !== 'original' && photoHash(target === 'a' ? job.image_a : job.image_b) === current.hash) {
     await pool.query(`
-      UPDATE wb_photo_tests SET state=$2,variant=$3,
-        stable_since=CASE WHEN variant=$3 AND verified_at>now()-interval '3 hours' THEN COALESCE(stable_since,now()) ELSE now() END,
-        verified_at=now(),next_at=now()+interval '1 hour',detail=NULL,
-        finished_at=CASE WHEN $2='done' THEN COALESCE(finished_at,now()) ELSE finished_at END WHERE id=$1
+      WITH prior AS (
+        SELECT id,variant FROM wb_photo_tests WHERE id=$1 FOR UPDATE
+      ), verified AS (
+        UPDATE wb_photo_tests AS test SET state=$2,variant=$3,
+          stable_since=CASE WHEN prior.variant=$3 AND verified_at>now()-interval '3 hours' THEN COALESCE(stable_since,now()) ELSE now() END,
+          verified_at=now(),rotation_at=CASE WHEN prior.variant=$3 AND rotation_at IS NOT NULL THEN rotation_at
+            WHEN $2='running' THEN now()+interval_minutes*interval '1 minute' END,
+          next_at=LEAST(now()+interval '1 hour',CASE WHEN prior.variant=$3 THEN rotation_at END,now()+interval_minutes*interval '1 minute'),
+          detail=NULL,finished_at=CASE WHEN $2='done' THEN COALESCE(finished_at,now()) ELSE finished_at END
+        FROM prior WHERE test.id=prior.id RETURNING test.id,test.variant,test.verified_at,prior.variant AS previous_variant
+      )
+      INSERT INTO marketplace_photo_activity(test_id,variant,verified_at)
+      SELECT id,variant,verified_at FROM verified WHERE variant IS DISTINCT FROM previous_variant
     `, [job.id, job.state === 'applying' ? 'done' : 'running', target]);
     return;
   }
   if (!target || target === job.variant) {
     await pool.query(`
       UPDATE wb_photo_tests SET stable_since=CASE WHEN verified_at > now()-interval '3 hours' THEN COALESCE(stable_since,now()) ELSE now() END,
-        verified_at=now(),next_at=now()+interval '1 hour',detail=NULL WHERE id=$1
+        verified_at=now(),next_at=LEAST(now()+interval '1 hour',rotation_at),detail=NULL WHERE id=$1
     `, [job.id]);
     return;
   }

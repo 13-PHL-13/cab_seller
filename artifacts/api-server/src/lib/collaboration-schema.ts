@@ -36,6 +36,15 @@ export async function ensureCollaborationSchema():Promise<void>{
    );
    CREATE INDEX IF NOT EXISTS company_tasks_active_source_idx ON company_tasks(company_id,(context->>'sourceKey'))
      WHERE status NOT IN ('completed','archived') AND context ? 'sourceKey';
+   CREATE TABLE IF NOT EXISTS company_task_reminders (
+     task_id uuid NOT NULL REFERENCES company_tasks(id) ON DELETE CASCADE,
+     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     remind_at timestamptz NOT NULL,
+     acknowledged_at timestamptz,
+     PRIMARY KEY(task_id,user_id)
+   );
+   CREATE INDEX IF NOT EXISTS company_task_reminders_due_idx ON company_task_reminders(user_id, remind_at)
+     WHERE acknowledged_at IS NULL;
    CREATE TABLE IF NOT EXISTS marketplace_event_reminders (
      company_id uuid NOT NULL,
      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -45,6 +54,8 @@ export async function ensureCollaborationSchema():Promise<void>{
      context jsonb NOT NULL,
      PRIMARY KEY(company_id,user_id,source_key)
    );
+   ALTER TABLE marketplace_event_reminders ADD COLUMN IF NOT EXISTS remind_at timestamptz;
+   ALTER TABLE marketplace_event_reminders ADD COLUMN IF NOT EXISTS acknowledged_at timestamptz;
    ALTER TABLE ai_conversations ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false;
    ALTER TABLE ai_conversations ADD COLUMN IF NOT EXISTS context_access jsonb;
    DO $$ BEGIN
@@ -121,6 +132,8 @@ export async function ensureCollaborationSchema():Promise<void>{
    ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS ozon_import_task text;
    ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS hourly_coverage jsonb NOT NULL DEFAULT '{}';
    ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS stock_observation jsonb;
+   ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS interval_minutes smallint;
+   ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS rotation_at timestamptz;
    CREATE TABLE IF NOT EXISTS ozon_campaign_schedules (
      connection_id integer NOT NULL REFERENCES marketplace_connections(id) ON DELETE CASCADE,
      campaign_id text NOT NULL,
