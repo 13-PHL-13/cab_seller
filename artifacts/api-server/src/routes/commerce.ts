@@ -86,12 +86,13 @@ router.get("/commerce/bootstrap", async (req, res, next) => {
         })
         .from(marketplaceConnectionsTable)
         .where(eq(marketplaceConnectionsTable.companyId, companyId)),
-      pool.query<{ productId: string; storeId: number; sellerSku: string; marketplace: string; externalProductId: string; marketplaceData: string | null; archived: boolean }>(`
+      pool.query<{ productId: string | null; storeId: number; sellerSku: string; marketplace: string; externalProductId: string;
+        name: string | null; marketplaceData: string | null; archived: boolean }>(`
         SELECT l.product_id AS "productId", l.connection_id AS "storeId", l.seller_sku AS "sellerSku", c.marketplace, l.external_id AS "externalProductId",
-          l.item->>'marketplaceData' AS "marketplaceData", l.item->>'archived' IS NOT DISTINCT FROM 'true' AS archived
+          l.item->>'productName' AS name, l.item->>'marketplaceData' AS "marketplaceData", l.item->>'archived' IS NOT DISTINCT FROM 'true' AS archived
         FROM marketplace_product_links l
         JOIN marketplace_connections c ON c.id=l.connection_id
-        WHERE c.company_id=$1 AND l.product_id IS NOT NULL
+        WHERE c.company_id=$1 AND c.marketplace IN ('ozon','wildberries')
       `, [companyId]),
     ]);
     const state = Object.fromEntries(
@@ -125,23 +126,36 @@ router.get("/commerce/bootstrap", async (req, res, next) => {
         platform: s.marketplace === "wildberries" ? "wb" : "ozon",
       }));
     const listings = [];
+    const ozonSku = (metadata: string | null) => {
+      if (!metadata) return "";
+      try { return String(JSON.parse(metadata).ozonSku ?? ""); }
+      catch { return ""; }
+    };
+    const storeCardsByProduct = new Map<string, typeof storeLinks.rows>();
+    for (const card of storeLinks.rows) {
+      if (!card.productId) continue;
+      const cards = storeCardsByProduct.get(card.productId) ?? [];
+      cards.push(card);
+      storeCardsByProduct.set(card.productId, cards);
+    }
     for (const p of products) {
       const identities = links.filter((l) => l.productId === p.id);
-      const markets = identities.length
+      const productCards = storeCardsByProduct.get(p.id) ?? [];
+      const declaredMarkets = identities.length
         ? identities.map((l) => l.marketplace)
         : p.marketplace === "both"
           ? ["ozon", "wildberries"]
           : [p.marketplace];
-      for (const market of new Set(markets)) {
+      for (const market of new Set([...declaredMarkets, ...productCards.map(card => card.marketplace)])) {
         const identity = identities.find((l) => l.marketplace === market);
-        const matchedCards = storeLinks.rows.filter(card => card.productId === p.id && card.marketplace === market);
+        const matchedCards = productCards.filter(card => card.marketplace === market);
         const candidates = stores.filter(s => s.platform === (market === "wildberries" ? "wb" : market));
-        const targets = matchedCards.length ? matchedCards.filter(card => !card.archived) : candidates.length === 1
+        const targets = matchedCards.length ? matchedCards : candidates.length === 1
           ? [{ storeId: Number(candidates[0]!.id), sellerSku: identity?.marketplaceSku || p.sellerSku,
-            externalProductId: String(identity?.externalProductId ?? ""), marketplaceData: null }]
+            externalProductId: String(identity?.externalProductId ?? ""), marketplaceData: null, archived: false }]
           : [];
         const targetCounts = new Map<number, number>();
-        for (const target of targets) targetCounts.set(target.storeId, (targetCounts.get(target.storeId) ?? 0) + 1);
+        for (const target of targets) if (!target.archived) targetCounts.set(target.storeId, (targetCounts.get(target.storeId) ?? 0) + 1);
         const costHistory = history
           .filter(
             (h) =>
@@ -159,30 +173,27 @@ router.get("/commerce/bootstrap", async (req, res, next) => {
           ]),
         );
         for (const target of targets) {
-          let ozonSku = "";
-          if (market === "ozon" && target.marketplaceData) {
-            try { ozonSku = String(JSON.parse(target.marketplaceData).ozonSku ?? ""); } catch { /* legacy record */ }
-          }
           listings.push({
-            id: (targetCounts.get(target.storeId) ?? 0) > 1 ? p.id + ":" + target.externalProductId : p.id,
+            id: target.archived ? "archive-" + target.sellerSku
+              : (targetCounts.get(target.storeId) ?? 0) > 1 ? p.id + ":" + target.externalProductId : p.id,
             storeId: String(target.storeId),
             sku: target.sellerSku,
-            externalProductId: market === "ozon" ? ozonSku : target.externalProductId,
+            externalProductId: market === "ozon" ? ozonSku(target.marketplaceData) : target.externalProductId,
             costSku: p.sellerSku,
             name: p.productName,
             costHistory: [...daily.values()],
+            historicalOnly: target.archived,
             fbo: null,
             fbs: null,
           });
         }
       }
     }
-    const storeCardsByProduct = new Map<string, typeof storeLinks.rows>();
-    for (const card of storeLinks.rows) {
-      const cards = storeCardsByProduct.get(card.productId) ?? [];
-      cards.push(card);
-      storeCardsByProduct.set(card.productId, cards);
-    }
+    const unlinked = storeLinks.rows.filter(card => !card.productId).map(card => ({
+      id: "marketplace-" + card.sellerSku, storeId: String(card.storeId), sku: card.sellerSku,
+      externalProductId: card.marketplace === "ozon" ? ozonSku(card.marketplaceData) : card.externalProductId,
+      name: card.name || card.sellerSku, unlinked: true, historicalOnly: true,
+    }));
     const catalog = products.filter((product) => product.publicationStatus !== "archived").flatMap((product) => {
       const storeCards = storeCardsByProduct.get(product.id) ?? [];
       const tracked = new Set(storeCards.map(card => card.marketplace));
@@ -205,6 +216,7 @@ router.get("/commerce/bootstrap", async (req, res, next) => {
       records,
       stores,
       listings,
+      unlinked,
       catalog,
       updatedAt: new Date().toISOString(),
       permissions: commercePermissions(req.companyRole, req.companyPermissions),

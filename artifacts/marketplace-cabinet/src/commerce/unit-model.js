@@ -6,7 +6,7 @@ export const UNIT_KEY='navigator-unit-economics-v1';
 export const moneyRound=n=>Math.round((n+Number.EPSILON)*100)/100;
 export const normalizeSku=s=>String(s??'').normalize('NFC').trim();
 export const listingKey=l=>JSON.stringify([l.storeId,l.id]);
-export const groupKey=(l,links={})=>links[listingKey(l)]||'sku:'+normalizeSku(l.sku);
+export const groupKey=(l,links={})=>links[listingKey(l)]||(l.unlinked?'listing:'+listingKey(l):'sku:'+normalizeSku(l.sku));
 const sum=(rows,k)=>rows.reduce((n,r)=>n+Math.round((r[k]||0)*100),0)/100;
 const fields=['orders','bought','cancellations','returns','revenue','commission','logistics','ads','other','tax','extra','cost'];
 export function summarize(rows,unavailable=false){
