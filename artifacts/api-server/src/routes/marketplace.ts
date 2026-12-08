@@ -656,9 +656,14 @@ router.route('/marketplace/promotion/:planning/:campaignId')
             { from:first, to:last, sku:ids.slice(index * 20, (index + 1) * 20).join(',') }));
         const results = await Promise.allSettled(jobs);
         const rows = results.flatMap(result => result.status === 'fulfilled' ? result.value.rows : []);
+        const nextAttempts = results.flatMap(result => {
+          if (result.status === 'rejected') return result.reason instanceof SyncDeferred ? [result.reason.retryAt] : [];
+          return result.value.sync.stale ? [Date.parse(result.value.sync.nextAttemptAt)] : [];
+        }).filter(at => Number.isFinite(at) && at > Date.now());
         res.json({ from:first, to:last, selected:ids.length, rows,
           waiting:results.some(result => result.status === 'rejected' && result.reason instanceof SyncDeferred ||
             result.status === 'fulfilled' && result.value.sync.stale),
+          nextAttemptAt:nextAttempts.length ? new Date(Math.min(...nextAttempts)).toISOString() : undefined,
           errors:results.flatMap(result => result.status === 'rejected' && !(result.reason instanceof SyncDeferred) ? [errorMessage(result.reason)] : []) });
         return;
       }

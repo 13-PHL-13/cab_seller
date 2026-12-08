@@ -26,7 +26,7 @@ const startChoices = [{ minutes: 0, label: "По расписанию", example:
 const moscowDateTime = new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short", timeZone: "Europe/Moscow" });
 type PlanningMetric = "orders" | "views" | "carts";
 const metricLabel = { orders:"Заказы", views:"Переходы в карточку", carts:"Добавления в корзину" };
-type DailyFunnel = { from?: string; to?: string; selected?: number; waiting?: boolean; pending?: boolean; detail?: string; errors?: string[];
+type DailyFunnel = { from?: string; to?: string; selected?: number; waiting?: boolean; pending?: boolean; detail?: string; nextAttemptAt?: string; errors?: string[];
   rows?: Array<{ id: number; date: string; views: number; carts: number }> };
 const dailyFunnelLoading = (report: DailyFunnel) => Boolean(report.waiting || report.pending);
 
@@ -70,12 +70,14 @@ function DailyActivity({ metric, report, byWeekday = false }: {
   const weekdayValues = weekdayLabels.map((_, day) => completeSum(dates.flatMap((date, index) =>
     (new Date(date).getUTCDay() + 6) % 7 === day ? [values[index]] : [])));
   const waiting = data && dailyFunnelLoading(data);
+  const retryAt = Date.parse(data?.nextAttemptAt ?? "");
+  const retry = Number.isFinite(retryAt) ? ` Следующая попытка · ${moscowDateTime.format(retryAt)} МСК.` : "";
   return <div className="prototype-dashboard campaign-daily-activity">
     <p className="card-sub">ВБ передаёт этот показатель по дням, включая органический трафик. Почасовая разбивка доступна для заказов.</p>
     {report?.error && <p role="alert">{report.error}</p>}
     {!report?.data && !report?.error && <p role="status">Загружаем дневную статистику ВБ…</p>}
     {waiting && <p role="status">{known.length ? "Загрузка продолжается. Показаны подтверждённые дни." :
-      data.detail ?? "ВБ ещё готовит дневную статистику выбранных товаров."}</p>}
+      data.detail ?? "Дневная статистика выбранных товаров ожидает загрузки."}{retry}</p>}
     {data?.errors?.map(message => <p className="card-sub" key={message}>{message}</p>)}
     {known.length ? <><p>{metricLabel[metric]} · <strong>{quantity(known.reduce((sum, value) => sum + value, 0))}</strong>
       {" · " + data!.from + " — " + data!.to + " · " + known.length + " из " + dates.length + " дн."}</p>
