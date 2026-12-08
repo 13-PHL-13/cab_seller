@@ -662,9 +662,9 @@ function CampaignDisclosure({ title, count, children, onToggle }: {
   </details>;
 }
 
-function CampaignList({ shop, previous, finance, dates, previousDates, period, canManage, todayShop }: {
+function CampaignList({ shop, previous, finance, dates, previousDates, period, canManage, todayReport }: {
   shop: Shop; previous?: Shop; finance: boolean; dates: string[]; previousDates: string[];
-  period: "current" | "previous"; canManage?: boolean; todayShop?: Shop;
+  period: "current" | "previous"; canManage?: boolean; todayReport?: Marketing;
 }) {
   const [allExpanded, setAllExpanded] = useState(false);
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
@@ -673,6 +673,14 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period, c
   const [query, setQuery] = useState(() => sessionStorage.getItem(listKey + ':query') ?? '');
   const [scheduledOnly, setScheduledOnly] = useState(() => sessionStorage.getItem(listKey + ':scheduled') === '1');
   const [openedGroups, setOpenedGroups] = useState<Set<string>>(new Set());
+  const today = moscowDate();
+  const yesterday = new Date(Date.parse(today) - 86_400_000).toISOString().slice(0, 10);
+  const todayShop = todayReport?.shops.find(item => item.id === shop.id);
+  const statisticsAt = Date.parse(todayShop?.orderComparisonSources?.attributed.updatedAt ?? "");
+  const reportThrough = todayReport && todayShop && Number.isFinite(statisticsAt)
+    && !todayShop.errors.some(reason => /^(Статистика|Кампании) —/.test(reason))
+    ? moscowDate(statisticsAt) : "";
+  const ozonHasOrderMetric = isOzon && (todayShop?.days.length === 0 || todayShop?.days.some(day => day.orders != null));
   const restored = useRef(false);
   useEffect(() => {
     if (restored.current || !shop.campaigns.length) return;
@@ -699,9 +707,16 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period, c
         drr: spend !== null && revenue !== null && revenue > 0 ? spend / revenue * 100 : null };
     };
     const values = metrics(current, dates), previousValues = metrics(prior, previousDates);
-    const today = moscowDate();
-    const yesterday = new Date(Date.parse(today) - 86_400_000).toISOString().slice(0, 10);
-    const [dayCount, priorDay] = series((todayShop?.days ?? []).filter(day => day.id === campaign.id), "orders", [today, yesterday]);
+    const latestCampaign = todayShop?.campaigns.find(item => item.id === campaign.id);
+    const dailyRows = todayShop?.days.filter(day => day.id === campaign.id) ?? [];
+    // A successful daily report may omit a campaign/day with no orders.
+    // A present row with a missing metric still represents unknown data.
+    const isCoveredCampaign = Boolean(latestCampaign && (isOzon ? ozonHasOrderMetric : ["7", "9", "11"].includes(latestCampaign.status)));
+    const [dayCount, priorDay] = [today, yesterday].map(date => {
+      const rows = dailyRows.filter(row => row.date === date);
+      if (rows.length > 0) return completeSum(rows.map(row => row.orders));
+      return todayReport && isCoveredCampaign && date >= todayReport.from && date <= todayReport.to && date <= reportThrough ? 0 : null;
+    });
     const dayDelta = change(dayCount, priorDay);
     const rows = [["orders", "Заказы"], ...(finance ? [["amount", "Сумма заказов"], ["expense", "Расходы"], ["drr", "ДРР"]] : [])] as [keyof typeof values, string][];
     return <article className="card campaign-overview" key={campaign.id}>
@@ -719,9 +734,10 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period, c
           return <div key={key}><dt>{title}</dt><dd>{value === null ? "—" : key === "orders" ? quantity(value) : key === "drr" ? quantity(value) + "%" : money(value)}
             {delta !== null && <> <MetricDelta value={delta} inverse={key === "expense" || key === "drr"} /></>}</dd></div>;
         })}</dl>
-        <p className="card-sub"><strong>Сегодня, МСК · {dayCount === null ? "ждём данные" : quantity(dayCount)}</strong>
-          {dayDelta !== null ? <> <MetricDelta value={dayDelta} /> к вчера</> :
-            priorDay === 0 && dayCount !== null ? " · вчера 0, изменение в процентах не рассчитывается" : ""}</p>
+        <p className="card-sub campaign-orders-today"><strong>Заказы сегодня, МСК · {dayCount === null ? "—" : quantity(dayCount)}</strong>
+          {dayCount === null ? " · ждём отчёт площадки" :
+            priorDay === null ? " · за вчера данных пока нет" :
+              <> · вчера {quantity(priorDay)}{dayDelta !== null && <> <MetricDelta value={dayDelta} /> к вчера</>}</>}</p>
         <button className="btn btn-outline" type="button" aria-expanded={open}
           onClick={() => setOverrides((state) => ({ ...state, [campaign.id]: !open }))}>{open ? "Свернуть графики" : "Развернуть графики"}</button>
         {open && <CampaignDetails shop={shop} previous={previous} campaign={campaign} full={false} embedded
@@ -1281,7 +1297,7 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
           finance={Boolean(data?.canSeeFinance)} canManage={data?.canManageCampaigns} dates={dates} previousDates={previousDates} period={period} /> : <p>Кампания недоступна.</p>
       : <CampaignList key={shops[0].id} shop={shops[0]} previous={previousShops.get(shops[0].id)} finance={Boolean(data?.canSeeFinance)}
           dates={dates} previousDates={previousDates} period={period} canManage={data?.canManageCampaigns}
-          todayShop={period === "current" ? shops[0] : currentOrders?.data?.shops.find(item => item.id === shops[0]!.id)} />)}
+          todayReport={period === "current" ? data : currentOrders?.data} />)}
     {view === "actions" && shops.map(shop => <article className="card" key={shop.id}>
       <div className="card-head"><h2>{shopLabel(shop)}</h2>
         {!storeId && <Link href={promotionLink(`/promotion/actions/${shop.id}`, period)}>Акции магазина →</Link>}
