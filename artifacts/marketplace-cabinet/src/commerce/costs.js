@@ -175,8 +175,8 @@ export function initCosts(root,runtime){
     : finance.pending || !finance.from?'Ожидаем выручку и выплаты.':finance.message||'Нет подтверждённой выручки и выплат.';
   const coverage=finance.coveredStoreDays>0&&finance.coveredStoreDays<finance.totalStoreDays
    ? ' · Подтверждено по магазинам и дням: '+finance.coveredStoreDays+' из '+finance.totalStoreDays:'';
-  return {valid,reason,detail:scope+' · '+finance.periodLabel+' · Выручка '+money(Number.isFinite(revenue)?revenue:null)+
-   ' · К перечислению '+money(Number.isFinite(payouts)?payouts:null)+coverage};
+  return {valid,reason,detail:scope+' · '+finance.periodLabel+' · Выручка '+(Number.isFinite(revenue)?money(revenue):'—')+
+   ' · К перечислению '+(Number.isFinite(payouts)?money(payouts):'—')+coverage};
  }
  function manualPriceControls(sku, market){
   const fast=!sku;
