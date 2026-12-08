@@ -184,7 +184,8 @@ export interface StoreCatalogCard {
 }
 
 export interface StoreCatalog {
-  shops: { id: number; name: string; marketplace: "ozon" | "wildberries"; error?: string; sync?: { updatedAt: string | null; stale: boolean } }[];
+  shops: { id: number; name: string; marketplace: "ozon" | "wildberries"; error?: string; stockPending?: boolean;
+    sync?: { updatedAt: string | null; stale: boolean } }[];
   cards: StoreCatalogCard[];
   products: { id: string; name: string; sku: string }[];
   canEdit: boolean;
@@ -192,12 +193,13 @@ export interface StoreCatalog {
   buyerStatus?: { storeId: number; detail: string }[];
 }
 
-export function getStoreCatalog(signal?: AbortSignal, withBuyerPrices = false, withStock = false, baseOnly = false, marketplace?: "wildberries"): Promise<StoreCatalog> {
+export function getStoreCatalog(signal?: AbortSignal, withBuyerPrices = false, withStock = false, baseOnly = false, marketplace?: "wildberries", storeId?: number): Promise<StoreCatalog> {
   const filters = new URLSearchParams({
     ...(withBuyerPrices ? { prices: "1" } : {}),
     ...(withStock ? { stock: "1" } : {}),
     ...(baseOnly ? { base: "1" } : {}),
     ...(marketplace ? { marketplace } : {}),
+    ...(storeId !== undefined ? { storeId: String(storeId) } : {}),
   });
   return request("/api/cogs/store-catalog" + (filters.size ? "?" + filters : ""), { signal }, false);
 }

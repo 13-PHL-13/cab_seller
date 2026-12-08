@@ -10,7 +10,7 @@ import ReportRefreshError from '@/components/ReportRefreshError';
 import { createSellerExpense, type SellerExpense } from '@/lib/marketplace-api';
 import { calendarDays, change, money } from '@/lib/dashboard-model';
 import { formatExactMoney, formatMoscowDateTime } from '@/lib/format';
-import { alignedFinanceResult, bankStatement, companyExpensePeriod, financeMarginComparison, financeMetric, financeWeeks, revenueContribution, shopExpenseComparison, sumAmounts, type AmountKey, type FinanceDay, type FinanceOverview, type Range } from '@/lib/finance-overview';
+import { alignedFinanceResult, bankStatement, companyExpensePeriod, financeCostCoverage, financeMarginComparison, financeMetric, financeWeeks, revenueContribution, shopExpenseComparison, sumAmounts, type AmountKey, type FinanceDay, type FinanceOverview, type Range } from '@/lib/finance-overview';
 import { readLocalCsv } from '@/lib/local-csv';
 import { useReportSpeed } from '@/lib/support-engagement';
 import './finance.css';
@@ -621,8 +621,7 @@ export default function Finance() {
         {revenue?.current !== null && !revenue?.completeCurrent && <p className="card-sub">Выручка показана по имеющимся начислениям.</p>}
         {profit !== null && result?.cost === null && <p className="finance-cost-warning">
           <Link href={overviewDetails('finance-cost')}>
-            {result.knownCost === null ? "Без учёта себестоимости товаров" : result.missingCosts
-              ? "Оценка · себестоимость загружена не для всех товаров" : "Оценка по доступной себестоимости"}
+            {financeCostCoverage(result)}
           </Link>
         </p>}
         {profit !== null && !result?.complete && <p className="card-sub">Результат рассчитан по датам и магазинам, где есть и выручка, и расходы площадок.</p>}

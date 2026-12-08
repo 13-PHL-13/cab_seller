@@ -14,10 +14,11 @@ export function summarize(rows,unavailable=false){
  const r=Object.fromEntries(fields.map(k=>[k,sum(rows,k)]));
  if(rows.some(row=>row.fromAccrual)){r.orders=null;r.cancellations=null;}
  r.missingCost=rows.reduce((n,x)=>n+(x.missingCost||0),0);r.missingTax=rows.reduce((n,x)=>n+(x.missingTax||0),0);
+ r.estimatedCost=rows.reduce((n,x)=>n+(x.estimatedCost||0),0);
  r.expenses=moneyRound(r.commission+r.logistics+r.ads+r.other+r.tax+r.extra);
  r.payout=moneyRound(r.revenue-r.commission-r.logistics-r.other);
  r.margin=moneyRound(r.revenue-(r.missingCost?0:r.cost)-r.commission-r.logistics-r.ads-r.other);
- r.profit=r.missingCost||r.missingTax?null:moneyRound(r.margin-r.tax-r.extra);
+ r.profit=r.missingCost||r.missingTax||r.estimatedCost?null:moneyRound(r.margin-r.tax-r.extra);
  r.unitProfit=r.bought&&r.profit!==null?moneyRound(r.profit/r.bought):null;
  r.unitCost=r.bought&&!r.missingCost?moneyRound(r.cost/r.bought):null;
  r.profitRate=r.revenue&&r.profit!==null?r.profit/r.revenue*100:null;
@@ -39,11 +40,16 @@ export function dateRange(from,to){
  return Array.from({length:(end-start)/86400000+1},(_,i)=>new Date(start+i*86400000).toISOString().slice(0,10));
 }
 export function unitCostFor(records, source, listing, market, date) {
- if(listing.unlinked)return null;
+ if(listing.unlinked)return {cost:null,estimated:false};
  const record=effectiveCost(records,listing.costSku||listing.sku,market);
- if(source!=='api')return record?.cost??listing.demoCost??null;
- const [latest]=(listing.costHistory||[]).filter(item=>item.from<=date).sort((a,b)=>b.from.localeCompare(a.from));
- return latest ? latest.cost : record?.at?.slice(0,10)<=date ? record.cost : null;
+ if(source!=='api')return {cost:record?.cost??listing.demoCost??null,estimated:false};
+ const history=(listing.costHistory||[]);
+ const [latest]=history.filter(item=>date&&item.from<=date).sort((a,b)=>b.from.localeCompare(a.from));
+ if(latest)return {cost:latest.cost,estimated:false};
+ const activeDate=record?.at ? new Date(Date.parse(record.at)+3*3600000) : null;
+ const recordDate=activeDate && Number.isFinite(activeDate.getTime()) ? activeDate.toISOString().slice(0,10) : null;
+ if(record&&date&&recordDate&&recordDate<=date)return {cost:record.cost,estimated:false};
+ return {cost:record?.cost??null,estimated:Boolean(record)};
 }
 export function unitRisks(total) {
  return [
@@ -74,11 +80,15 @@ export function unitRows({listings,operations,stores,links={},costFor,settings={
  for(const o of operations){const l=ls.get(listingKey({storeId:o.storeId,id:o.listingId}));if(!l)continue;
   const date=basis==='orders'?o.orderDate:(o.saleDate||o.orderDate);
   if(!date)continue;
-  const s=allowed.get(l.storeId),cost=o.fromAccrual&&o.bought<0&&!o.orderDate?null:costFor(l,s.platform,o.orderDate||date),config=settings[s.id]||{};
+  const s=allowed.get(l.storeId),config=settings[s.id]||{};
+  const costDate=o.fromAccrual&&o.bought<0&&!o.orderDate?null:o.orderDate||date;
+  const resolved=costFor(l,s.platform,costDate);
+  const evidence=resolved&&typeof resolved==='object'?resolved:{cost:costDate?resolved:null,estimated:false};
+  const {cost,estimated}=evidence;
   if(basis==='sales'&&o.orderDate>=from&&o.orderDate<=to)all.push({...Object.fromEntries(fields.map(k=>[k,0])),id:o.id+':order',date:o.orderDate,storeId:o.storeId,listing:l,store:s,groupId:productKey(l),orders:o.orders,missingCost:0,missingTax:0});
   if(date<from||date>to)continue;
   const taxRate=config.taxRate??(source==='demo'?6:null);
-  all.push({...o,orders:basis==='sales'?0:o.orders,date,listing:l,store:s,groupId:productKey(l),cost:cost===null?0:moneyRound(cost*o.bought),missingCost:cost===null?Math.abs(o.bought):0,missingTax:taxRate===null&&o.revenue?1:0,tax:moneyRound(o.revenue*Number(taxRate)/100),extra:allocatedExtra.get(o.id)||0});
+  all.push({...o,orders:basis==='sales'?0:o.orders,date,listing:l,store:s,groupId:productKey(l),cost:cost===null?0:moneyRound(cost*o.bought),missingCost:cost===null?Math.abs(o.bought):0,estimatedCost:estimated?Math.abs(o.bought):0,missingTax:taxRate===null&&o.revenue?1:0,tax:moneyRound(o.revenue*Number(taxRate)/100),extra:allocatedExtra.get(o.id)||0});
  }
  if(source==='api'&&!complete){
   const reported=new Set(all.map(row=>listingKey(row.listing)));
@@ -126,10 +136,11 @@ export function unitRowStatus(total, { availability, unit = false } = {}) {
  const reasons = [];
  if (total.partial) reasons.push('Показатели рассчитаны по карточкам с доступными начислениями.');
  if (total.missingCost) reasons.push('Не задана себестоимость части выкупленных товаров.');
+ if (total.estimatedCost) reasons.push('Себестоимость на дату покупки не подтверждена. Для оценки взято текущее сохранённое значение.');
  if (total.missingTax) reasons.push('Не задана налоговая ставка магазина.');
  if (!total.bought) reasons.push('Выкупов за период нет, показатели на единицу не рассчитываются.');
  if (!total.revenue && total.profit !== null) reasons.push('При нулевой выручке рентабельность не рассчитывается.');
- return { label: total.partial || total.missingCost || total.missingTax ? 'Неполный расчёт' : !total.bought && unit ? 'Нет выкупов' : 'Данные доступны',
+ return { label: total.partial || total.missingCost || total.missingTax || total.estimatedCost ? 'Неполный расчёт' : !total.bought && unit ? 'Нет выкупов' : 'Данные доступны',
   reason: reasons.join(' ') };
 }
 

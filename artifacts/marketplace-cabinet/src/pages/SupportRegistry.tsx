@@ -1,7 +1,7 @@
 import SortableTable from "@/components/SortableTable";
 import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { CalendarRange, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import DashboardChart, { Change } from '@/components/DashboardChart';
 import { type SupportShare, type SupportView, supportRequest, formatSupportDate } from '../lib/support-api';
 import { sectionNames } from '../lib/support-engagement';
@@ -160,19 +160,23 @@ function ActivityDateFilter({ period, range, onApply }: {
     setError('');
     onApply(mode ? { from, to: end } : undefined);
   }}>
-    <label className="form-field">Период активности<select value={mode} onChange={event => {
-      setMode(event.target.value); setError('');
-      if (!event.target.value) onApply(undefined);
-    }}>
-      <option value="">Как в сводке · {period} дн.</option><option value="day">Один день</option><option value="range">Выбрать даты</option>
-    </select></label>
+    <fieldset className="support-period-options">
+      <legend><CalendarRange size={16} aria-hidden="true" /> Период отчёта</legend>
+      <div>
+        {[['', 'Последние ' + period + ' дн.'], ['day', 'Один день'], ['range', 'Диапазон дат']].map(([key, label]) =>
+          <label key={key}><input type="radio" name="activityPeriod" value={key} checked={mode === key}
+            onChange={() => { setMode(key); setError(''); if (!key) onApply(undefined); }} />{label}</label>)}
+      </div>
+    </fieldset>
+    <div className="support-date-fields" hidden={!mode}>
     {mode && <><label className="form-field">{mode === 'day' ? 'Дата' : 'С даты'}
       <input type="date" value={from} max={today} onChange={event => { setFrom(event.target.value); setError(''); }} required /></label>
       {mode === 'range' && <label className="form-field">По дату<input type="date" value={to} min={from} max={today}
         onChange={event => { setTo(event.target.value); setError(''); }} required /></label>}
       <button type="submit" className="btn btn-primary">Показать</button>
     </>}
-    {error && <p role="alert">{error}</p>}
+    </div>
+    {error && <p role="alert" className="support-date-error">{error}</p>}
   </form>;
 }
 
@@ -193,8 +197,12 @@ function ActivityDetails({ period, initialRange, onClose }: { period: string; in
     return () => control.abort();
   }, [period, range, page, retry]);
   return <>
-    <div className="support-heading"><h2 id="support-activity-heading">Активность по пользователям</h2>
-      <button type="button" className="btn btn-outline" onClick={onClose}>Закрыть</button></div>
+    <header className="support-dialog-heading">
+      <h2 id="support-activity-heading">Активность по пользователям</h2>
+      <button type="button" className="support-dialog-close" aria-label="Закрыть активность" title="Закрыть" onClick={onClose}>
+        <X size={21} aria-hidden="true" />
+      </button>
+    </header>
     <ActivityDateFilter period={period} range={range} onApply={next => { setRange(next); setPage(0); }} />
     {error ? <p role="alert">{error} <button type="button" className="btn btn-outline" onClick={() => setRetry(i => i + 1)}>Повторить</button></p>
       : !data ? <p role="status">Загружаем активность…</p> : <>

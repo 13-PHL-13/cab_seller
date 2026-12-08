@@ -43,26 +43,6 @@ function PlanningChart({ title, labels, values }: { title: string; labels: strin
   </div>;
 }
 
-function WeekdayChart({ title, values }: { title: string; values: Array<number | null> }) {
-  const heading = useId();
-  const max = Math.max(1, ...values.map(value => value ?? 0));
-  return <section className="campaign-planning-chart" aria-labelledby={heading}>
-    <h4 id={heading}>{title}</h4>
-    <dl className="campaign-weekday-chart">
-      {weekdayLabels.map((label, index) => {
-        const value = values[index];
-        return <div className="campaign-weekday-row" key={label}>
-          <dt><abbr title={label}><span aria-hidden="true">{days[index]}</span><span className="sr-only">{label}</span></abbr></dt>
-          <dd>
-            <strong>{value == null ? <><span aria-hidden="true">—</span><span className="sr-only">Данные за день недоступны</span></> : quantity(value)}</strong>
-            <span className="campaign-weekday-bar" aria-hidden="true" style={{ width: (value ?? 0) / max * 100 + "%" }} />
-          </dd>
-        </div>;
-      })}
-    </dl>
-  </section>;
-}
-
 function MetricSelector({ metric, onChange, label }: {
   metric: PlanningMetric; onChange: (metric: PlanningMetric) => void; label: string;
 }) {
@@ -77,18 +57,22 @@ function MetricSelector({ metric, onChange, label }: {
   </fieldset>;
 }
 
-function DailyActivity({ metric, report, byWeekday = false }: {
-  metric: "views" | "carts"; report: ReturnType<typeof useSavedReport<DailyFunnel>>; byWeekday?: boolean;
-}) {
-  const data = report?.data;
+function dailyActivityValues(data: DailyFunnel | undefined, metric: "views" | "carts") {
   const dates = data?.from && data.to ? calendarDays(data.from, data.to) : [];
   const values = dates.map(date => {
     const rows = data?.rows?.filter(row => row.date === date) ?? [];
     return rows.length && rows.length === data?.selected ? completeSum(rows.map(row => row[metric])) : null;
   });
+  return { dates, values, weekdays: weekdayLabels.map((_, day) => completeSum(dates.flatMap((date, index) =>
+    (new Date(date).getUTCDay() + 6) % 7 === day && values[index] != null ? [values[index]!] : []))) };
+}
+
+function DailyActivity({ metric, report }: {
+  metric: "views" | "carts"; report: ReturnType<typeof useSavedReport<DailyFunnel>>;
+}) {
+  const data = report?.data;
+  const { dates, values, weekdays } = dailyActivityValues(data, metric);
   const known = values.filter((value): value is number => value !== null);
-  const weekdayValues = weekdayLabels.map((_, day) => completeSum(dates.flatMap((date, index) =>
-    (new Date(date).getUTCDay() + 6) % 7 === day ? [values[index]] : [])));
   const waiting = data && dailyFunnelLoading(data);
   const retryAt = Date.parse(data?.nextAttemptAt ?? "");
   const retry = Number.isFinite(retryAt) ? ` Следующая попытка · ${moscowDateTime.format(retryAt)} МСК.` : "";
@@ -101,9 +85,12 @@ function DailyActivity({ metric, report, byWeekday = false }: {
     {data?.errors?.map(message => <p className="card-sub" key={message}>{message}</p>)}
     {known.length ? <><p>{metricLabel[metric]} · <strong>{quantity(known.reduce((sum, value) => sum + value, 0))}</strong>
       {" · " + data!.from + " — " + data!.to + " · " + known.length + " из " + dates.length + " дн."}</p>
-      {byWeekday ? <WeekdayChart title={metricLabel[metric] + " по дням недели"} values={weekdayValues} /> :
+      <HeatGrid label={metricLabel[metric] + " · покрытие по дням"} dayTotals={weekdays}>
+        {(cell, day, hour) => <span key={cell} className="wb-heat-cell wb-heat-unavailable"
+          title={day + " " + timeLabel(hour) + " · ВБ не передаёт данные за час"}>—</span>}
+      </HeatGrid>
         <DashboardChart title={metricLabel[metric] + " по дням · ВБ"} dates={dates} metricOnly bar
-          series={[{ key:metric,label:metricLabel[metric],color:"#227c70",values }]} />}</> :
+          series={[{ key:metric,label:metricLabel[metric],color:"#227c70",values }]} /></> :
       data && !waiting && <p>По этому набору товаров пока нет подтверждённых дней.</p>}
   </div>;
 }
@@ -202,6 +189,9 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
   }, [path, check, productQuery]);
   const counts = ordersScope === productQuery ? plan?.hours : undefined;
   const totals = counts ? orderTotals(counts) : undefined;
+  const scheduleWeekdays = scheduleMetric === "orders" ? totals?.byDay.map((value, day) =>
+    value === 0 && plan?.coveredDays && !plan.coveredDays.slice(day * 24, (day + 1) * 24).some(Boolean) ? null : value)
+    : dailyActivityValues(daily?.data, scheduleMetric).weekdays;
   const hourEvidence = (slot: number) => {
     const coverage = plan?.coveredDays?.[slot];
     const ordered = plan?.daysWithOrders?.[slot];
@@ -298,7 +288,12 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
     <h3>Когда заказывают</h3>
     <p className="card-sub">{included?.length ? "Выбранные товары · " + included.length : "Все товары кампании"} · Московское время</p>
     {Boolean(plan?.items?.length) && <details className="section-data-action campaign-product-filter">
-      <summary>Показать продажи по товарам{included?.length ? " · " + included.length : " · все"}</summary>
+      <summary><strong>Выбрать товары для статистики</strong>
+        <span>{included?.length ? included.length + ' из ' + plan!.items!.length : 'Все ' + plan!.items!.length}</span></summary>
+      <div className="campaign-product-filter-actions">
+        <button type="button" className="btn btn-outline" onClick={() => setProductDraft(plan!.items!.map(card => card.id))}>Выбрать все</button>
+        <button type="button" className="btn btn-outline" onClick={() => setProductDraft([])}>Снять выбор</button>
+      </div>
       <ul>{plan!.items!.map(item => {
         const ids = productDraft ?? included ?? plan!.items!.map(card => card.id);
         return <li key={item.id}><label><input type="checkbox" checked={ids.includes(item.id)} onChange={event =>
@@ -384,23 +379,26 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
         <button type="button" className="btn btn-outline" onClick={() => setDraft([])}>Очистить</button>
       </div>}
       {!ozon && <MetricSelector metric={scheduleMetric} onChange={setScheduleMetric} label="Показатель для расписания" />}
-      {scheduleMetric !== "orders" ? <DailyActivity metric={scheduleMetric} report={daily} byWeekday /> : totals ? <>
-        <WeekdayChart title="Заказы по дням недели" values={totals.byDay.map((value, day) =>
-          value === 0 && plan.coveredDays && !plan.coveredDays.slice(day * 24, (day + 1) * 24).some(Boolean) ? null : value)} />
-        {!plan.coveredDays && <p className="card-sub">Итоги рассчитаны по доступным заказам. Полное покрытие периода пока не подтверждено.</p>}
-      </> : <p className="card-sub">Итоги по дням и часам появятся, когда загрузится история заказов выбранных товаров.</p>}
+      {scheduleMetric !== "orders" && <p className="card-sub">
+        ВБ передаёт {metricLabel[scheduleMetric].toLocaleLowerCase('ru')} по дням. Суммы видны справа, часы можно выбрать вручную.
+        {daily?.error ? ' ' + daily.error : daily?.data?.pending || daily?.data?.waiting ? ' Дневные данные догружаются.' : ''}
+      </p>}
+      {scheduleMetric === "orders" && totals && !plan.coveredDays &&
+        <p className="card-sub">Итоги по доступным заказам. Полное покрытие периода пока не подтверждено.</p>}
       <HeatGrid label={ozon ? "Дни и часы работы кампании Ozon" : "Дни и часы работы кампании ВБ"}
-        onGroupToggle={plan.editable && !busy ? toggleSlots : undefined} selected={selectedSet} counts={scheduleMetric === "orders" ? counts : undefined}>
+        onGroupToggle={plan.editable && !busy ? toggleSlots : undefined} selected={selectedSet}
+        counts={scheduleMetric === "orders" ? counts : undefined} dayTotals={scheduleWeekdays}>
         {(cell, day, hour) => {
           const hourly = scheduleMetric === "orders" ? counts : undefined;
           const count = hourly?.[cell] ?? 0;
           const isSelected = selectedSet.has(cell);
-          const label = day + " " + timeLabel(hour) + (hourly ? ", заказано " + count + " шт. · " + hourEvidence(cell) : "");
+          const label = day + " " + timeLabel(hour) + (hourly ? ", заказано " + count + " шт. · " + hourEvidence(cell)
+            : scheduleMetric !== "orders" ? " · данные за час недоступны" : "");
           return <button type="button" className="wb-heat-cell" key={cell} data-has-orders={count > 0 || undefined}
             aria-label={label} aria-pressed={isSelected} disabled={busy || !plan.editable} title={label}
             style={!isSelected && count ? { backgroundColor: `rgba(25, 161, 105, ${0.25 + 0.27 * count / max})` } : undefined}
             onClick={() => toggleSlots([cell])}>
-            {count || (!hourly && isSelected ? "✓" : null)}
+            {count || (!hourly && isSelected ? "✓" : scheduleMetric !== "orders" ? "—" : null)}
           </button>;
         }}
       </HeatGrid>
@@ -450,7 +448,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
       {feedback && <p className="campaign-schedule-feedback" role="status">{feedback}</p>}
       <div className="header-actions">
         {plan.editable && (enabled
-          ? <button type="button" className="btn btn-outline" disabled={busy} onClick={() => void save(false,true)}>Остановить показы по расписанию</button>
+          ? <button type="button" className="btn btn-primary campaign-schedule-stop" disabled={busy} onClick={() => void save(false,true)}>Остановить показы по расписанию</button>
           : <button type="button" className="btn btn-primary" disabled={busy || !selected.length || !plan.canEnable} onClick={() => void save(true)}>Запустить показы по расписанию</button>)}
         {plan.editable && hasChanges && <button type="button" className="btn btn-outline"
           disabled={busy || enabled && (!selected.length || !plan.canEnable)} onClick={() => void save(enabled)}>
@@ -471,27 +469,33 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
   </section>;
 }
 
-function HeatGrid({ label, children, onGroupToggle, selected, counts }: {
+function HeatGrid({ label, children, onGroupToggle, selected, counts, dayTotals }: {
   label: string; children: (cell: number, day: string, hour: number) => React.ReactNode;
-  onGroupToggle?: (slots: number[]) => void; selected?: ReadonlySet<number>; counts?: number[];
+  onGroupToggle?: (slots: number[]) => void; selected?: ReadonlySet<number>; counts?: number[]; dayTotals?: Array<number | null>;
 }) {
   const group = (key: string | number, title: string, slots: number[]) => onGroupToggle
     ? <button key={key} type="button" className="wb-heat-heading wb-heat-group" title={title} aria-label={title}
         aria-pressed={slots.every(slot => selected?.has(slot))} onClick={() => onGroupToggle(slots)}>{key}</button>
     : <strong key={key} className="wb-heat-heading">{key}</strong>;
   const { byHour, byDay } = counts ? orderTotals(counts) : { byHour: [], byDay: [] };
+  const daily = dayTotals ?? (counts ? byDay : undefined);
+  const dayMax = Math.max(1, ...(daily ?? []).map(value => value ?? 0));
   const bar = (total: number, max: number, key: string, title: string) => <span key={key} className="wb-heat-total-bar"
     aria-label={title + " · " + total + " шт."} title={title + " · " + total + " шт."}>
     <strong>{total}</strong><i aria-hidden="true" style={{ height: Math.round(total / Math.max(1,max) * 20) + "px" }} />
   </span>;
   return <div className="wb-heat-scroll" role="region" aria-label={label} tabIndex={0}>
-    <div className={"wb-heat-grid" + (counts ? " has-totals" : "")}>
+    <div className={"wb-heat-grid" + (daily ? " has-totals" : "")}>
       <span aria-hidden="true" />{hours.map(hour => group(hour, `Все дни в ${timeLabel(hour)}`, days.map((_, day) => day * 24 + hour)))}
-      {counts && <strong className="wb-heat-total">За день</strong>}
+      {daily && <strong className="wb-heat-total">За день</strong>}
       {days.flatMap((day, index) => [
         group(day, `Все часы · ${day}`, hours.map(hour => index * 24 + hour)),
         ...hours.map(hour => children(index * 24 + hour, day, hour)),
-        ...(counts ? [bar(byDay[index]!, Math.max(...byDay), "day-" + index, day + " · сумма за день")] : []),
+        ...(daily ? [<span key={"day-" + index} className="wb-heat-day-total"
+          title={day + " · " + (daily[index] == null ? "данные недоступны" : quantity(daily[index]!))}>
+          <strong>{daily[index] == null ? "—" : quantity(daily[index]!)}</strong>
+          <i aria-hidden="true" style={{ width: ((daily[index] ?? 0) / dayMax * 100) + "%" }} />
+        </span>] : []),
       ])}
       {counts && <>
         <strong className="wb-heat-total" title="Сумма заказов по всем дням для каждого часа">Итого</strong>

@@ -280,6 +280,15 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
       const content = <><Icon size={17} aria-hidden="true" /><span className="sidebar-label">{label}</span>{href === '/tasks' && collaboration.loaded && <span className="task-count">{receivedCount}</span>}</>;
       if (!href) return <span key={label} className="nav-item nav-item-unavailable" aria-disabled="true">{content}</span>;
       const onNavigate = () => setOpen(false);
+      const campaignStores = href === '/promotion' && stores.length > 0 && <ul className="sidebar-subnav sidebar-campaign-stores" aria-label="Кампании по магазинам">
+        {stores.map(store => {
+          const target = '/promotion/campaigns/' + store.id;
+          return <li key={store.id}><Link href={target + promotionPeriod} onClick={onNavigate}
+            aria-current={isSidebarPath(location, target) ? 'page' : undefined}>
+            {(store.marketplace === 'ozon' ? 'Ozon' : 'ВБ') + ' · ' + store.storeName}
+          </Link></li>;
+        })}
+      </ul>;
       return <div key={href} className="sidebar-branch">
         <Link href={href} className={`nav-item${active ? ' active' : ''}`} title={label}
           aria-label={href === '/tasks' && receivedCount ? label + ' · ' + receivedCount : label}
@@ -303,21 +312,11 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
               {anchor && (location === href || (href === '/' && location.startsWith('/dashboard/')))
                 ? <a href={to} {...linkProps}>{item}</a>
                 : <Link href={anchor ? href + to : target} {...linkProps}>{item}</Link>}
+              {to === '/promotion/campaigns' && campaignStores}
             </li>;
           })}
         </ul>}
-        {href === '/promotion' && stores.length > 0 && <details className="sidebar-store-navigation" open={active || stores.length <= 3}>
-          <summary>Кампании по магазинам</summary>
-          <ul className="sidebar-subnav" aria-label="Кампании по магазинам">
-            {stores.map(store => {
-              const target = '/promotion/campaigns/' + store.id;
-              return <li key={store.id}><Link href={target + promotionPeriod} onClick={onNavigate}
-                aria-current={isSidebarPath(location, target) ? 'page' : undefined}>
-                {(store.marketplace === 'ozon' ? 'Ozon' : 'ВБ') + ' · ' + store.storeName}
-              </Link></li>;
-            })}
-          </ul>
-        </details>}
+        {!active && campaignStores}
       </div>;
     });
   return (

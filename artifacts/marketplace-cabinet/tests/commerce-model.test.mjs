@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateImport,parseCsv,effectiveCost,mergeCosts,allocateDelivery,calculateAllocatedBatch,scenario,validApproval,demoCostState,COMPONENTS} from '../src/commerce/costs-model.js';
 import {validateManualImport,MANUAL_HEADERS,priceCosts} from '../src/commerce/costs-manual.js';
-import {unitRows,summarize,summarizeAvailable,groupKey,setMatch,detachMatch,dateRange,exportRows,unitReportStatus,unitRowStatus,unitWorkbookSheets,unitRisks} from '../src/commerce/unit-model.js';
+import {unitRows,summarize,summarizeAvailable,groupKey,setMatch,detachMatch,dateRange,exportRows,unitReportStatus,unitRowStatus,unitWorkbookSheets,unitRisks,unitCostFor} from '../src/commerce/unit-model.js';
 import {xlsxBytes,xlsxWorkbook} from '../src/commerce/unit-xlsx.js';
 import {costTemplateRows, validateCatalogCostImport} from '../src/commerce/costs-catalog.js';
 import {minimumPriceDates} from '../src/commerce/costs-controls.js';
@@ -97,6 +97,19 @@ test('negative realized payout remains visible and the modeled price covers unit
 const stores=[{id:'1',platform:'wb'},{id:'2',platform:'ozon'}],listings=stores.map(s=>({id:'p',storeId:s.id,sku:'001',name:'Product'}));
 const op=(id,rev)=>({id,storeId:id,listingId:'p',orderDate:'2026-11-01',saleDate:'2026-11-05',orders:2,bought:1,cancellations:0,returns:0,revenue:rev,commission:10,logistics:5,ads:5,other:0});
 const base={stores,listings,operations:[op('1',100),op('2',200)],from:'2026-11-01',to:'2026-11-30',costFor:()=>20,settings:{1:{taxRate:0},2:{taxRate:0}}};
+
+test('a current cost is distinctly labelled when the sale predates it, including intentional zero', () => {
+ const records = [{sku:'001',scope:'all',cost:0,at:'2026-11-21T22:00:00Z'}];
+ assert.deepEqual(unitCostFor(records,'api',listings[0],'ozon','2026-11-21'),{cost:0,estimated:true});
+ assert.deepEqual(unitCostFor(records,'api',listings[0],'ozon','2026-11-22'),{cost:0,estimated:false});
+ const [group] = unitRows({...base,source:'api',operations:[base.operations[0]],
+   costFor:(listing,market)=>unitCostFor(records,'api',listing,market,'2026-11-21')});
+ assert.equal(group.total.missingCost,0);
+ assert.equal(group.total.estimatedCost,1);
+ assert.equal(group.total.cost,0);
+ assert.equal(group.total.profit,null);
+ assert.match(unitRowStatus(group.total).reason,/текущее сохранённое значение/);
+});
 
 test('a missing counterpart never erases a confirmed SKU amount or becomes zero', () => {
  const [sku] = unitRows({ ...base, source: 'api', operations: [base.operations[0]] });

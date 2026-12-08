@@ -9,7 +9,7 @@ import {
 } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { savedFinanceWindows, savedOzonOrderSources, sharedDataset, sharedSalesOrders } from "../lib/marketplace-sync";
-import { completedFinanceWindows } from "../lib/dashboard-layout";
+import { completedFinanceWindows, moscowDate } from "../lib/dashboard-layout";
 import { SyncDeferred, SyncRejected } from "../lib/sync-context";
 import { minimumFinanceWindows } from "../lib/minimum-price-model";
 import type { WildberriesFinanceResult } from "../lib/marketplace-finance";
@@ -165,9 +165,9 @@ router.get("/commerce/bootstrap", async (req, res, next) => {
           .sort((a, b) => a.effectiveAt.getTime() - b.effectiveAt.getTime());
         const daily = new Map(
           costHistory.map((h) => [
-            h.effectiveAt.toISOString().slice(0, 10),
+            moscowDate(h.effectiveAt.getTime()),
             {
-              from: h.effectiveAt.toISOString().slice(0, 10),
+              from: moscowDate(h.effectiveAt.getTime()),
               cost: Number(h.unitCost),
             },
           ]),

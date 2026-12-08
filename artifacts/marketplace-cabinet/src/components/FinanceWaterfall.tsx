@@ -5,7 +5,8 @@ export function FinanceWaterfall({ revenue, expenses, cost, own, profit, estimat
   revenue: number | null; expenses: number | null; cost: number | null; own?: number | null; profit: number | null; estimatedCost: boolean;
 }) {
   const values = [['Выручка', revenue], ['Расходы площадок', expenses === null ? null : -expenses],
-    [estimatedCost ? 'Доступная себестоимость · оценка' : 'Себестоимость', cost === null ? null : -cost], ...(own === undefined ? [] : [['Собственные расходы', own === null ? null : -own] as const]), ['Результат', profit]] as const;
+    [estimatedCost ? 'Затраты на товар · оценка' : 'Затраты на товар', cost === null ? null : -cost],
+    ...(own === undefined ? [] : [['Собственные расходы', own === null ? null : -own] as const]), ['Результат', profit]] as const;
   let running = 0;
   let adjacent = true;
   const bars = values.map(([label, value], index) => {
@@ -26,12 +27,19 @@ export function FinanceWaterfall({ revenue, expenses, cost, own, profit, estimat
     <div className="finance-cascade" style={{ gridTemplateColumns: "repeat(" + bars.length + ", minmax(0, 1fr))" }}>
     {bars.map((bar, index) => <div className="finance-cascade-step" key={bar.label}>
       <span>{bar.label}</span>
-      <strong>{bar.value === null ? 'Нет суммы' : (index > 0 && !bar.total && bar.value > 0 ? '+' : '') + money(bar.value)}</strong>
+      <strong data-result={index === bars.length - 1} data-negative={bar.value !== null && bar.value < 0}>
+        {bar.value === null ? 'Нет суммы' : (index > 0 && !bar.total && bar.value > 0 ? '+' : '') + money(bar.value)}
+      </strong>
       <div className="finance-cascade-track" aria-hidden="true">
+        {[high, low].filter(value => value !== 0).map(value =>
+          <i key={value} className="finance-cascade-guide" style={{ bottom: position(value) + '%' }} />)}
         <i className="finance-cascade-zero" style={{ bottom: position(0) + '%' }} />
-        {bar.known && <span className="finance-cascade-bar" data-total={bar.total} data-loss={bar.to < bar.from}
+        {index === 0 && <span className="finance-cascade-axis-label" style={{ bottom: position(0) + '%' }}>0</span>}
+        {bar.known && <span className="finance-cascade-bar" data-kind={
+          index === 0 ? 'revenue' : bar.total ? bar.to < 0 ? 'loss' : 'result' : bar.to < bar.from ? 'expense' : 'credit'}
           style={{ bottom: position(Math.min(bar.from, bar.to)) + '%', height: Math.max(1, Math.abs(position(bar.to) - position(bar.from))) + '%' }} />}
-        {bar.known && index < bars.length - 2 && bars[index + 1]?.known &&
+        {bar.known && bars[index + 1]?.known &&
+          (index < bars.length - 2 || Math.abs(bar.to - bars[index + 1].to) < 0.01) &&
           <i className="finance-cascade-connector" style={{ bottom: position(bar.to) + '%' }} />}
       </div>
     </div>)}

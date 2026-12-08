@@ -25,12 +25,13 @@ export interface CommerceRuntime {
   persist: (kind: string, state: State) => void;
   persistConfirmed: (kind: string, state: State) => Promise<void>;
   refreshCostState: () => Promise<State>;
-  getPreviousDashboardFinance: (market: string) => State;
+  getPreviousDashboardFinance: (market: string, storeId?: string) => State;
+  minimumPriceSkus: (storeId: string) => Set<string>;
   getUnitSnapshot: () => State;
   loadUnitSnapshot?: (from: string, to: string, signal: AbortSignal, basis: "sales" | "orders",
     accrualLinks?: Record<string, string>, storeIds?: string[]) => Promise<State>;
   dispose: () => void;
-  loadFinance: (period?: { from: string; to: string }) => Promise<void>;
+  loadFinance: (period?: { from: string; to: string }, scope?: { market: string; storeId?: string }) => Promise<void>;
 }
 export function makeRuntime(
   boot: CommerceBootstrap,
@@ -128,8 +129,10 @@ export function makeRuntime(
       },
     ]),
   );
-  let financeRequest = 0;
-  let financeTimer: number | undefined;
+  const financeRequests = new Map<string, AbortController>();
+  const financeTimers = new Map<string, number>();
+  const financeKey = (market: string, storeId?: string) => storeId ? market + ':' + storeId : market;
+  const initialFinance = { ...finance.wb };
   return {
     scopedKey: (k) => k,
     readScoped: (k) =>
@@ -151,7 +154,9 @@ export function makeRuntime(
       failed = false;
       return structuredClone(values.costs);
     },
-    getPreviousDashboardFinance: (m) => finance[m],
+    getPreviousDashboardFinance: (m, storeId) => finance[financeKey(m, storeId)] ?? { ...initialFinance, storeId },
+    minimumPriceSkus: (storeId) => new Set(boot.listings.filter(card => card.storeId === storeId && !card.historicalOnly)
+      .map(card => String(card.costSku || card.sku))),
     getUnitSnapshot: () => ({
       listings: boot.listings.filter(item => !item.historicalOnly),
       operations: [],
@@ -250,17 +255,28 @@ export function makeRuntime(
     },
     dispose: () => {
       disposed = true;
-      window.clearTimeout(financeTimer);
+      for (const timer of financeTimers.values()) window.clearTimeout(timer);
+      for (const controller of financeRequests.values()) controller.abort();
     },
-    loadFinance: (period) => loadFinance(period),
+    loadFinance: (period, scope) => loadFinance(period, scope),
   };
 
-  async function loadFinance(period?: { from: string; to: string }, retries = 20): Promise<void> {
-      window.clearTimeout(financeTimer);
-      const requestId = ++financeRequest;
-      const selectedStore = new URLSearchParams(window.location.search).get("store") ??
-        localStorage.getItem("navigator-active-store-id") ?? "";
-      const storeId = boot.stores.some(store => String(store.id) === selectedStore) ? selectedStore : "";
+  async function loadFinance(period?: { from: string; to: string }, scope?: { market: string; storeId?: string }, retries = 20): Promise<void> {
+      const storeId = scope?.storeId;
+      const targets = [["wb", "wildberries"], ["ozon", "ozon"]].filter(([market]) => !scope || scope.market === market);
+      const requestKeys = targets.map(([market]) => financeKey(market, storeId));
+      const controller = new AbortController();
+      for (const key of requestKeys) {
+        window.clearTimeout(financeTimers.get(key));
+        const previous = finance[key];
+        if (period && previous && (period.from !== previous.from || period.to !== previous.to)) {
+          finance[key] = { ...initialFinance, storeId, message: "Загружаем финансы за выбранный период." };
+        }
+        financeRequests.set(key, controller);
+      }
+      if (scope && period) {
+        document.dispatchEvent(new CustomEvent("dashboard-finance-updated", { detail:scope }));
+      }
       const filters = new URLSearchParams({ ...period, ...(storeId ? { storeId } : {}) });
       try {
         const response = await request<{
@@ -273,18 +289,16 @@ export function makeRuntime(
               soldProducts?: Array<{ storeId: string; sellerSku: string; externalProductId: string }>;
               coveredStoreDays: number; totalStoreDays: number; pending: boolean; error?: string } | null
           >;
-        }>("/api/cogs/min-prices" + (filters.size ? "?" + filters : ""));
-        if (requestId !== financeRequest || disposed) return;
-        for (const [m, target] of [
-          ["wb", "wildberries"],
-          ["ozon", "ozon"],
-        ]) {
+        }>("/api/cogs/min-prices" + (filters.size ? "?" + filters : ""), { signal:controller.signal });
+        if (disposed) return;
+        for (const [m, target] of targets) {
+          const key = financeKey(m, storeId);
+          if (financeRequests.get(key) !== controller) continue;
           const s = response.sources[target];
           const ready = s?.payoutRate != null || Boolean(s?.projection);
           const partial = s && s.coveredStoreDays > 0 && s.coveredStoreDays < s.totalStoreDays;
           const coverage = partial ? "Данные по магазинам и дням периода · " + s.coveredStoreDays + " из " + s.totalStoreDays + "." : "";
-          finance[m] = {
-            ...finance[m],
+          finance[key] = {
             period: response.from + "/" + response.to,
             from: response.from,
             to: response.to,
@@ -310,13 +324,12 @@ export function makeRuntime(
               partial && ready ? "Цена рассчитана по доступной части периода." : "",
               s?.pending && ready ? "Выгрузка обновляется." : ""].filter(Boolean).join(" "),
           };
-        }
-        document.dispatchEvent(new CustomEvent("dashboard-finance-updated"));
-        if (retries > 0 && Object.values(response.sources).some(source => source?.pending)) {
-          financeTimer = window.setTimeout(() => void loadFinance(period, retries - 1), 60_000);
+          if (retries > 0 && s?.pending)
+            financeTimers.set(key, window.setTimeout(() => void loadFinance(period, { market:m, storeId }, retries - 1), 60_000));
+          document.dispatchEvent(new CustomEvent("dashboard-finance-updated", { detail:{ market:m, storeId } }));
         }
       } catch (e) {
-        if (!disposed && requestId === financeRequest) notify((e as Error).message, true);
+        if (!disposed && requestKeys.some(key => financeRequests.get(key) === controller)) notify((e as Error).message, true);
       }
   }
 }

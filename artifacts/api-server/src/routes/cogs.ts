@@ -1,5 +1,5 @@
 import { SyncDeferred, SyncRejected } from '../lib/sync-context';
-import { queueCatalogRefresh, reserveMarketplaceRequest, savedFinanceWindowSnapshots, sharedDataset } from '../lib/marketplace-sync';
+import { queueCatalogRefresh, reserveMarketplaceRequest, savedFinanceWindowSnapshots, sharedDataset, sharedPlatformStock } from '../lib/marketplace-sync';
 import { loadOzonPublication, loadWbPublicationErrors, wbPublicationIssue } from '../lib/product-publication-status';
 
 import { and, desc, eq, inArray, or } from "drizzle-orm";
@@ -887,10 +887,16 @@ router.get("/cogs/store-catalog", async (req, res): Promise<void> => {
   const roles = ["owner", "admin"];
   const canEdit = roles.includes(req.companyRole ?? "") || Boolean(req.companyPermissions?.canEditCogs);
   const canSeeFinance = roles.includes(req.companyRole ?? "") || Boolean(req.companyPermissions?.canSeeFinance);
+  const storeFilter = typeof req.query.storeId === "string" && /^\d+$/.test(req.query.storeId) ? Number(req.query.storeId) : undefined;
+  if (req.query.storeId !== undefined && (!storeFilter || storeFilter > 2147483647)) {
+    res.status(400).json({ error: "Выберите корректный магазин." });
+    return;
+  }
   const connections = Array.isArray(allowed) && !allowed.length ? [] : await db.select().from(marketplaceConnectionsTable).where(and(
     eq(marketplaceConnectionsTable.companyId, company),
     inArray(marketplaceConnectionsTable.marketplace, req.query.marketplace === "wildberries" ? ["wildberries"] : ["ozon", "wildberries"]),
     ...(Array.isArray(allowed) ? [inArray(marketplaceConnectionsTable.id, allowed.map(Number))] : []),
+    ...(storeFilter !== undefined ? [eq(marketplaceConnectionsTable.id, storeFilter)] : []),
   ));
   const shops = await Promise.all(connections.map(async connection => {
     const shop = { id: connection.id, name: connection.storeName, marketplace: connection.marketplace };
@@ -960,11 +966,14 @@ router.get("/cogs/store-catalog", async (req, res): Promise<void> => {
   const products = await db.select({ id: cogsProductsTable.id, name: cogsProductsTable.productName, sku: cogsProductsTable.sellerSku })
     .from(cogsProductsTable).where(eq(cogsProductsTable.companyId, company)).orderBy(cogsProductsTable.productName);
   const linkedIds = new Set(cards.map(card => card.productId));
-  const stocks = new Map<number, { byArticle: Map<string, number>; partial: boolean; marketplace: string }>();
+  const stocks = new Map<number, { byArticle: Map<string, number>; partial: boolean; marketplace: string;
+    pending: boolean }>();
   if (req.query.stock === "1") await Promise.all(connections.map(async connection => {
-    const reports = await Promise.allSettled((["platform-stock", "seller-stock"] as const).map(inventorySource =>
-      sharedDataset<{ rows: { article?: string; available?: number | null }[]; more?: boolean }>(
-        connection, "inventory", { inventorySource, sourceVersion: inventorySource === "platform-stock" ? 4 : 2 })));
+    type Stock = { rows: { article?: string; available?: number | null }[]; more?: boolean };
+    const warehouseStock = connection.marketplace === "wildberries" ? sharedPlatformStock(connection)
+      : sharedDataset<Stock>(connection, "inventory", { inventorySource: "platform-stock", sourceVersion: 4 });
+    const reports = await Promise.allSettled([warehouseStock,
+      sharedDataset<Stock>(connection, "inventory", { inventorySource: "seller-stock", sourceVersion: 2 })]);
     const byArticle = new Map<string, number>();
     for (const report of reports) {
       if (report.status !== "fulfilled") continue;
@@ -973,12 +982,14 @@ router.get("/cogs/store-catalog", async (req, res): Promise<void> => {
         byArticle.set(row.article, (byArticle.get(row.article) ?? 0) + row.available);
       }
     }
-    stocks.set(connection.id, { byArticle, marketplace: connection.marketplace, partial: reports.some(report =>
+    const pending = reports.some(report => report.status === "rejected" ? report.reason instanceof SyncDeferred :
+      ["queued", "running", "waiting"].includes(report.value.sync.state));
+    stocks.set(connection.id, { byArticle, marketplace: connection.marketplace, pending, partial: reports.some(report =>
       report.status !== "fulfilled" || report.value.more || report.value.sync.stale ||
       report.value.rows.some(row => !row.article || typeof row.available !== "number" || !Number.isFinite(row.available))) });
   }));
   res.setHeader("Cache-Control", "private, no-store");
-  res.json({ shops, cards: cards.map(card => {
+  res.json({ shops: shops.map(shop => ({ ...shop, stockPending: stocks.get(shop.id)?.pending })), cards: cards.map(card => {
     // Pricing inputs are returned only by the finance-gated price endpoint.
     if (typeof card.marketplaceData === "string") card.marketplaceData = publicMarketplaceData(card.marketplaceData);
     const prices = ozonPrices.get(card.storeId)?.get(card.sellerSku);

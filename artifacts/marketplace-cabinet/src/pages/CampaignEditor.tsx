@@ -111,13 +111,23 @@ function CampaignPicker({ shop, campaign, selected, onSelect }: {
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
-    const request = campaign
-      ? workspaceRequest<{ products: Candidate[] }>("/api/marketplace/promotion/campaign-candidates?" +
-        new URLSearchParams({ storeId: String(shop.id), campaignId: campaign.id }), { signal: controller.signal }).then(result => result.products)
-      : loadWbCampaignCatalog(shop.id, controller.signal);
-    void request.then(value => { if (!controller.signal.aborted) setCandidates(value); })
-      .catch((reason: Error) => { if (!controller.signal.aborted) setError(reason.message); });
-    return () => controller.abort();
+    let timer: number | undefined;
+    async function load() {
+      try {
+        const result = campaign
+          ? await workspaceRequest<{ products: Candidate[]; stockPending?: boolean }>("/api/marketplace/promotion/campaign-candidates?" +
+            new URLSearchParams({ storeId: String(shop.id), campaignId: campaign.id }), { signal: controller.signal })
+          : await loadWbCampaignCatalog(shop.id, controller.signal);
+        if (controller.signal.aborted) return;
+        setCandidates(result.products);
+        setError("");
+        if (result.stockPending) timer = window.setTimeout(load, 45_000);
+      } catch (reason) {
+        if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Каталог пока не загрузился.");
+      }
+    }
+    void load();
+    return () => { controller.abort(); window.clearTimeout(timer); };
   }, [open, shop.id, campaign?.id]);
   const visible = candidates?.filter(item => [item.title, item.sellerSku, item.id].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
   return <>
@@ -132,6 +142,7 @@ function CampaignPicker({ shop, campaign, selected, onSelect }: {
       {error ? <p role="alert">{error}</p> : !candidates ? <p role="status">Загружаем каталог магазина…</p> :
         !visible?.length ? <p>Подходящие товары не найдены.</p> : <ul>
           {visible.map(item => <li key={item.id}><label className="campaign-catalog-product"><input type="checkbox" checked={draft.includes(item.id)}
+            disabled={!campaign && !draft.includes(item.id) && item.availableStock === 0 && !item.stockPartial}
             onChange={event => { const checked = event.target.checked; setDraft(previous => checked ? [...previous, item.id] : previous.filter(id => id !== item.id)); }} />
             <CampaignProductLabel item={item} showStock={!campaign} /></label></li>)}
         </ul>}
@@ -148,20 +159,26 @@ function CampaignPicker({ shop, campaign, selected, onSelect }: {
 const wbArticle = /^[1-9]\d{0,15}$/;
 const templateTitle = "Товары для кампании ВБ";
 const templateArticle = "Артикул ВБ (nmID)";
-function loadWbCampaignCatalog(storeId: number, signal: AbortSignal): Promise<Candidate[]> {
-  return getStoreCatalog(signal, false, true, false, "wildberries").then(catalog => catalog.cards
-    .filter(card => card.storeId === storeId && !card.archived && wbArticle.test(card.externalId))
-    .map(card => ({ id:card.externalId, title:card.productName ?? card.cardName, sellerSku:card.sellerSku,
-      image:card.image, availableStock:card.availableStock, stockPartial:card.stockPartial })));
+function loadWbCampaignCatalog(storeId: number, signal: AbortSignal) {
+  return getStoreCatalog(signal, false, true, true, "wildberries", storeId).then(catalog => ({
+    stockPending:catalog.shops.find(shop=>shop.id===storeId)?.stockPending,
+    products:catalog.cards.filter(card => card.storeId === storeId && !card.archived && wbArticle.test(card.externalId))
+      .map(card => ({ id:card.externalId, title:card.productName ?? card.cardName, sellerSku:card.sellerSku,
+        image:card.image, availableStock:card.availableStock, stockPartial:card.stockPartial })),
+  }));
 }
 
 function CampaignProductLabel({ item, showStock }: { item: Candidate; showStock: boolean }) {
+  const stock = item.availableStock == null || (item.availableStock === 0 && item.stockPartial)
+    ? "Остаток пока не подтверждён" : item.availableStock === 0 ? "Нет в наличии · 0 шт."
+      : "Доступно · " + item.availableStock + " шт." + (item.stockPartial ? " по доступным складам" : "");
   return <>
     {item.image && <img className="campaign-catalog-image" src={item.image} alt="" loading="lazy" />}
     <span><strong>{item.title || item.sellerSku || item.id}</strong>
       <small className="card-sub">{[item.sellerSku, item.id, item.placementCost !== undefined ? "Платное размещение" : ""].filter(Boolean).join(" · ")}</small>
-      {showStock && <small className="card-sub">{item.availableStock == null ? "Остаток на складах ВБ уточняется" :
-        "На складах ВБ · " + item.availableStock + " шт." + (item.stockPartial ? " по доступной выгрузке" : "")}</small>}
+      {showStock && <small className="campaign-stock-label" data-in-stock={Boolean(item.availableStock && item.availableStock > 0)}>
+        {stock}
+      </small>}
     </span>
   </>;
 }
@@ -177,7 +194,7 @@ function WbManualCampaignProducts({ storeId }: { storeId: number }) {
     if (!open || items) return;
     const control = new AbortController();
     void loadWbCampaignCatalog(storeId, control.signal).then(value => {
-      if (!control.signal.aborted) setItems(value);
+      if (!control.signal.aborted) setItems(value.products);
     }).catch(() => { if (!control.signal.aborted) setError("Каталог и остатки пока не загрузились."); });
     return () => control.abort();
   }, [open, items, storeId]);
@@ -225,12 +242,14 @@ function WbManualCampaignProducts({ storeId }: { storeId: number }) {
       <button type="button" className="btn btn-outline" disabled={entries.length >= 50} onClick={() => setEntries(before => [...before,""])}>Добавить артикул</button>
       <button type="button" className="btn btn-outline" onClick={() =>
         downloadCostTemplate([[templateTitle],[templateArticle],[""]], "Товары для кампании ВБ.xlsx", false)}>Скачать шаблон Excel</button>
-      <label className="form-field">Загрузить по шаблону<input type="file" accept=".xlsx" onChange={event => {
+    </div>
+    <label className="campaign-file-picker"><strong>Загрузить заполненный шаблон</strong>
+      <span>Файл Excel (.xlsx) с артикулами ВБ</span>
+      <input type="file" accept=".xlsx" onChange={event => {
         const file = event.currentTarget.files?.[0];
         if (file) void importTemplate(file);
         event.currentTarget.value = "";
       }} /></label>
-    </div>
     {error && <p role="alert">{error}</p>}
     {fileStatus && <p role="status">{fileStatus}</p>}
   </details>;
@@ -340,7 +359,7 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline, hi
 
   return <form className="form-grid campaign-edit-form" onSubmit={submit} onChange={() => setReview(undefined)}>
       {campaign && !inline && <h4>{actionLabel}</h4>}
-      {(command === "create" || command === "rename") && <label className="form-field campaign-title-field">Название кампании
+      {(command === "create" || command === "rename") && <label className="form-field campaign-title-field"><strong>Название кампании</strong>
         <input className="input" name={command === "create" ? "campaignTitle" : "title"} autoComplete="off" maxLength={100}
           placeholder="Например, Чехлы · поиск · декабрь" defaultValue={campaign?.name}
           title="Укажите название, по которому вы найдёте кампанию в списке." required />
@@ -359,8 +378,8 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline, hi
         </>}</select></label>
       </>}
       {placements && <fieldset><legend>Места показов</legend>
-        <label><input type="checkbox" name="zones" value="search" defaultChecked={campaign?.placements?.includes("search") ?? true} /> Поиск</label>
-        <label><input type="checkbox" name="zones" value="recommendations" defaultChecked={campaign?.placements?.includes("recommendations") ?? true} /> Рекомендации</label>
+        <label><input type="checkbox" name="zones" value="search" defaultChecked={command === "create" || Boolean(campaign?.placements?.includes("search"))} /> Поиск</label>
+        <label><input type="checkbox" name="zones" value="recommendations" defaultChecked={command === "create" || Boolean(campaign?.placements?.includes("recommendations"))} /> Рекомендации</label>
       </fieldset>}
       {command === "add" && campaign && <CampaignPicker shop={shop} campaign={campaign} selected={selected} onSelect={chooseProducts} />}
       {command === "create" && wb && <>

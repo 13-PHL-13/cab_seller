@@ -61,9 +61,21 @@ export function alignedFinanceResult(data: FinanceOverview, own: number | null =
   const missingCosts = new Set(matched.flatMap(day => day.missingCost?.map(item => item.sku) ?? []).filter(Boolean)).size;
   const confirmedCostDays = data.shops.length ? [...dates].filter(date => data.shops.every(shop =>
     shop.current.days.some(day => day.date === date && day.revenue != null && day.expenses != null && day.cost != null))).length : 0;
-  return { revenue, expenses, cost, knownCost, missingCosts, complete, ownIncluded, margin, confirmedCostDays, totalDays: dates.size,
+  const referenceCost = matched.some(day => day.referenceCost);
+  const accrualCost = matched.some(day => day.estimatedCost != null);
+  return { revenue, expenses, cost, knownCost, missingCosts, referenceCost, accrualCost, complete, ownIncluded, margin, confirmedCostDays, totalDays: dates.size,
     days: new Set(matched.map(day => day.date)).size,
     profitability: margin !== null && revenue !== null && revenue > 0 ? margin / revenue * 100 : null };
+}
+
+export function financeCostCoverage(result: ReturnType<typeof alignedFinanceResult> | null) {
+  if (!result || result.revenue === null || result.cost !== null) return '';
+  if (result.missingCosts) return 'Есть продажи с неподтверждённой себестоимостью · ' + result.missingCosts + ' арт.';
+  if (result.referenceCost) return 'Для части продаж использована текущая себестоимость. Значения на дату покупки отсутствуют.';
+  if (result.accrualCost) return 'Ozon · себестоимость оценена по товарным начислениям.';
+  if (!result.complete) return 'Финансовые начисления за часть периода ещё не получены.';
+  return result.knownCost === null ? 'По этим начислениям пока нельзя сопоставить себестоимость с продажами.' :
+    'Себестоимость сопоставлена только с частью начислений.';
 }
 
 export function financeMarginComparison(data: FinanceOverview, includeOwn = false) {
