@@ -723,7 +723,7 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period, c
       if (rows.length > 0) return completeSum(rows.map(row => row.orders));
       return todayReport && isCoveredCampaign && date >= todayReport.from && date <= todayReport.to && date <= reportThrough ? 0 : null;
     });
-    const dayDelta = change(dayCount, priorDay);
+    const dayDelta = dayCount === 0 && priorDay === 0 ? 0 : change(dayCount, priorDay);
     const rows = [["orders", "Заказы"], ...(finance ? [["amount", "Сумма заказов"], ["expense", "Расходы"], ["drr", "ДРР"]] : [])] as [keyof typeof values, string][];
     return <article className="card campaign-overview" key={campaign.id}>
         <div className="card-head">
@@ -742,9 +742,12 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period, c
               {delta !== null && <> <MetricDelta value={delta} /></>}</span>
             <span className="campaign-orders-today">
               <span><strong>Сегодня, МСК · {dayCount === null ? "—" : quantity(dayCount)}</strong>
-                {dayDelta !== null && <> <MetricDelta value={dayDelta} /></>}</span>
+                {dayDelta !== null && <> <span className="campaign-daily-delta" title="Изменение к вчерашнему дню">
+                  <MetricDelta value={dayDelta} /><span className="sr-only"> к вчерашнему дню</span>
+                </span></>}</span>
               <span>{dayCount === null ? "Ждём отчёт площадки" :
-                priorDay === null ? "За вчера данных пока нет" : "Вчера " + quantity(priorDay)}</span>
+                priorDay === null ? "За вчера данных пока нет" : "Вчера " + quantity(priorDay) +
+                  (priorDay === 0 && dayCount > 0 ? " · рост с нуля" : "")}</span>
             </span>
           </dd></div>;
           return <div key={key}><dt>{title}</dt><dd>{value === null ? "—" : key === "drr" ? quantity(value) + "%" : money(value)}

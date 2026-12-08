@@ -57,6 +57,26 @@
 .support-activity-dialog { width: min(62rem, calc(100vw - 1.5rem)); max-height: 86dvh; overflow: auto;
   box-sizing: border-box; border: 1px solid #bad2c8; border-radius: 14px; padding: clamp(.85rem, 3vw, 1.5rem); color: inherit; }
 .support-activity-dialog::backdrop { background: #102a22a8; }
-.support-date-filter { display: flex; align-items: flex-end; flex-wrap: wrap; gap: .65rem; margin-block: .8rem; }
-.support-date-filter label { min-width: min(100%, 10rem); }
-.support-date-filter input, .support-date-filter select { min-height: 44px; }
+.support-date-filter { display:grid; gap:.75rem; margin-block:1rem; padding:.875rem; background:#f2f8f5;
+  border:1px solid #d5e5dd; border-radius:12px; }
+.support-period-options { min-width:0; margin:0; padding:0; border:0; }
+.support-period-options legend { display:flex; align-items:center; gap:.4rem; padding:0; margin:0 0 .5rem; font-weight:650; }
+.support-period-options > div { display:flex; flex-wrap:wrap; gap:.375rem; }
+.support-period-options label { display:inline-flex; align-items:center; gap:.38rem; background:white;
+  border:1px solid #d0e0d8; border-radius:8px; min-height:44px; padding:.375rem .65rem; cursor:pointer; }
+.support-period-options label:has(:checked) { color:#104f41; border-color:#4a9982; background:#e0f0e8; font-weight:650; }
+.support-period-options input { accent-color:#176b58; }
+.support-date-fields:not([hidden]) { display:flex; gap:.625rem; align-items:end; flex-wrap:wrap; }
+.support-date-fields label { flex:1 1 9.5rem; max-width:14rem; min-width:0; }
+.support-date-fields input, .support-date-fields button { min-height:44px; }
+.support-date-error { margin:0; color:#9d2a2a; }
+.support-dialog-heading { display:flex; align-items:center; justify-content:space-between; gap:.625rem;
+  position:sticky; top:0; z-index:1; padding:.375rem 0 .625rem; border-bottom:1px solid #d5e5dd; background:white; }
+.support-dialog-heading h2 { margin:0; font-size:clamp(1.1rem,3vw,1.35rem); }
+.support-dialog-close { display:grid; place-items:center; flex:none; width:44px; height:44px; background:#edf5f1;
+  border:1px solid #cedfd6; border-radius:9px; color:#175748; cursor:pointer; }
+.support-dialog-close:hover { background:#dceee4; }
+@media(max-width:540px) {
+  .support-date-fields button { width:100%; }
+  .support-date-fields label { max-width:none; }
+}

@@ -257,8 +257,9 @@ export async function sharedPlatformStock(connection: MarketplaceConnection, sal
     if (detailed.sync.stale) return await fallback().catch(() => ({ ...detailed, aggregate: false }));
     return { ...detailed, aggregate: false };
   } catch (error) {
-    if (!(error instanceof SyncRejected) || ![401, 402, 403].includes(error.status)) throw error;
-    return fallback();
+    if (error instanceof SyncDeferred) return fallback().catch(() => { throw error; });
+    if (error instanceof SyncRejected && [401, 402, 403].includes(error.status)) return fallback();
+    throw error;
   }
 }
 

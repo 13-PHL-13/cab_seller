@@ -73,11 +73,14 @@ export default function TasksPage() {
           <span>{task.title}</span><span className="task-mini-meta"><ReminderDate task={task}/><TaskBadge task={task}/></span>
         </button>)}</div> : <p className="task-empty">Задач себе в этом списке пока нет.</p>}
     </section>}
-    <nav className="header-actions" aria-label="Рабочие списки поручений">
+    <nav className="task-list-navigation" aria-label="Фильтры активных поручений">
+      <span>Показать поручения</span>
+      <div>
       {([['received', 'Мне'], ['issued', 'Выданные'], ['overdue', 'Просроченные']] as const).map(([id, label]) =>
         <Link key={id} href={'/tasks?view=active&scope=' + id}
           className={'btn ' + (view === 'active' && scope === id ? 'btn-primary' : 'btn-outline')}
           aria-current={view === 'active' && scope === id ? 'page' : undefined}>{label}</Link>)}
+      </div>
     </nav>
     {loaded && !current && sections.map(section => {
       const tasks = [...new Map([...section.groups.received, ...section.groups.issued].map(task => [task.id, task])).values()];

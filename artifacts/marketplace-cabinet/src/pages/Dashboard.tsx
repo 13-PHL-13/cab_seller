@@ -26,7 +26,7 @@ import { useInvitationCount } from "@/components/InvitationInbox";
 import SalesDetails from "./SalesDetails";
 import SalesAttention from "./SalesAttention";
 import {completedFinanceWindows,financeComparisonBaseline} from '@/lib/finance-comparison';
-import {alignedFinanceResult,companyExpensePeriod,financeMarginComparison,financeMarginForRange,financeMetric,shopExpenseComparison,shopRevenueAndSpend,sumAmounts,type FinanceOverview,type Range} from '@/lib/finance-overview';
+import {alignedFinanceResult,companyExpensePeriod,financeCostCoverage,financeMarginComparison,financeMarginForRange,financeMetric,shopExpenseComparison,shopRevenueAndSpend,sumAmounts,type FinanceOverview,type Range} from '@/lib/finance-overview';
 import {
   completeSum,
   change,
@@ -476,6 +476,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     [loading, setLoading] = useState(true),
     [errors, setErrors] = useState<string[]>([]);
   const [ordersExpanded, setOrdersExpanded] = useState(view !== "sales");
+  useEffect(() => setOrdersExpanded(view !== "sales"), [view]);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set()),
     [financeOpen, setFinanceOpen] = useState<Set<string>>(new Set(metricLabels.map((m) => m[0]))),
     [units, setUnits] = useState<Record<string, "count" | "money">>({});
@@ -901,7 +902,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
       ].find((el) => el.getBoundingClientRect().bottom > 96);
       destination = block?.dataset.primary ?? block?.id;
     }
-    setOrdersExpanded(next);
+    if (!next || view !== "sales") setOrdersExpanded(next);
     setCollapsed(new Set());
     setFinanceOpen(new Set(next ? metricLabels.map((m) => m[0]) : []));
     if (destination)
@@ -1601,9 +1602,8 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                       inverse={["expenses", "cost", "ads", "extra"].includes(key)}
                     />}
                   </div>
-                  {key === "cost" && totalMargin?.cost == null && (totalMargin?.knownCost == null
-                    ? <CostWarning />
-                    : <p className="cost-warning"><CostCoverage result={totalMargin} /></p>)}
+                  {key === "cost" && totalMargin?.cost == null &&
+                    <p className="card-sub"><CostCoverage result={totalMargin} /></p>}
                   {(key === "margin" || key === "profitability") && totalMargin?.margin != null && totalMargin.cost === null &&
                     <p className="cost-warning"><CostCoverage result={totalMargin} /></p>}
                   {(key === "margin" || key === "profitability") && <p className="card-sub">
@@ -1812,10 +1812,8 @@ function CostWarning() {
 }
 
 function CostCoverage({ result }: { result: ReturnType<typeof financeMarginForRange> }) {
-  return <Link href="/products/minimum?tab=upload">
-    {result?.knownCost == null ? "Без учёта себестоимости товаров" :
-      result.missingCosts ? "Оценка · себестоимость загружена не для всех товаров" : "Оценка по доступной себестоимости"}
-  </Link>;
+  const message = financeCostCoverage(result);
+  return message && (result?.missingCosts ? <Link href="/products/minimum?tab=upload">{message}</Link> : message);
 }
 
 type ExpenseDetailsResult = { from?: string; to?: string; rows?: { id?: string; name?: string; sku?: string; sellerSku?: string; amount: number }[];
