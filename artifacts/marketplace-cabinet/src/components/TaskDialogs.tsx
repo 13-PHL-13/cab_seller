@@ -95,7 +95,7 @@ function TaskContents({task,close,saved,context,reminder,scheduledAt}:{context:B
  {error&&<p className="task-error" role="alert">{error}</p>}
  <div className="task-compose-actions">
   {!self && <button className="task-primary" disabled={busy}>Направить поручение</button>}
-  {reminderEnabled && <button className={self ? 'task-primary' : 'task-secondary'} disabled={busy}>Установить напоминание</button>}
+  <button className={self ? 'task-primary' : 'task-secondary'} disabled={busy||!reminderEnabled}>Установить напоминание</button>
  </div></form>:<>
  <div className="task-dialog-tools"><span className={`task-status task-status-${task.status}`}>{taskStatuses[task.status]}</span>{working&&<button className="task-secondary" disabled={busy} onClick={()=>setDelegating(!delegating)}>Перепоручить</button>}{mine&&task.status==='open'&&<button className="task-secondary" disabled={busy} onClick={()=>void action('start')}>Взять в работу</button>}</div>
  {task.contextUnavailable&&<p className="task-help" role="status">Для вложенного отчёта нужны права на раздел и магазины. Запросите доступ у владельца компании.</p>}

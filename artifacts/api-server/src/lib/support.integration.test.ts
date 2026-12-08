@@ -199,10 +199,10 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       assert.equal(await queue('client-fixture'),undefined);
       await pool.query("UPDATE company_task_reminders SET remind_at=date_trunc('minutes',now()) WHERE task_id=$1",[personalId]);
       await ensureCollaborationSchema();
-      const reminder=await queue('agent-fixture');
-      assert.equal(reminder?.due,true);
+      const dueTaskReminder=await queue('agent-fixture');
+      assert.equal(dueTaskReminder?.due,true);
       const acknowledge=(token:string)=>request('/tasks/'+personalId+'/reminder/acknowledge',token,{
-        method:'POST',body:JSON.stringify({remindAt:reminder?.remindAt}),
+        method:'POST',body:JSON.stringify({remindAt:dueTaskReminder?.remindAt}),
       });
       assert.equal((await acknowledge('client-fixture')).status,204);
       assert.equal((await queue('agent-fixture'))?.due,true);
