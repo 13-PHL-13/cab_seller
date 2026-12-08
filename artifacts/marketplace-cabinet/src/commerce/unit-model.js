@@ -26,6 +26,11 @@ export function summarize(rows,unavailable=false){
  const finished=r.bought+r.cancellations+r.returns;r.buyoutRate=r.cancellations!==null&&finished?r.bought/finished*100:null;
  return r;
 }
+export function summarizeAvailable(rows,unavailable=false) {
+ const known=rows.filter(row=>!row.unknown);
+ const partial=known.length<rows.length;
+ return {...summarize(known,unavailable||partial),partial:partial&&known.length>0};
+}
 export function dateRange(from,to){
  if(!/^\d{4}-\d{2}-\d{2}$/.test(from)||!/^\d{4}-\d{2}-\d{2}$/.test(to))throw Error('Выберите начало и конец периода.');
  const start=Date.parse(from+'T00:00:00Z'),end=Date.parse(to+'T00:00:00Z');
@@ -92,9 +97,9 @@ export function unitRows({listings,operations,stores,links={},costFor,settings={
   groups.get(id).listings.push(l);
  }
  for(const o of all)groups.get(o.groupId)?.rows.push(o);
- return [...groups.values()].map(g=>({...g,total:summarize(g.rows),markets:[...new Set(g.listings.map(l=>allowed.get(l.storeId).platform))].map(platform=>{
+ return [...groups.values()].map(g=>({...g,total:summarizeAvailable(g.rows),markets:[...new Set(g.listings.map(l=>allowed.get(l.storeId).platform))].map(platform=>{
   const members=g.listings.filter(l=>allowed.get(l.storeId).platform===platform),rows=g.rows.filter(o=>o.store.platform===platform);
-  return {platform,total:summarize(rows),stores:[...new Set(members.map(l=>l.storeId))].map(id=>({store:allowed.get(id),listings:members.filter(l=>l.storeId===id),rows:rows.filter(o=>o.storeId===id),total:summarize(rows.filter(o=>o.storeId===id))}))};})}));
+  return {platform,total:summarizeAvailable(rows),stores:[...new Set(members.map(l=>l.storeId))].map(id=>({store:allowed.get(id),listings:members.filter(l=>l.storeId===id),rows:rows.filter(o=>o.storeId===id),total:summarizeAvailable(rows.filter(o=>o.storeId===id))}))};})}));
 }
 export function setMatch(links,listing,target){
  if(typeof target!=='string'||!target||target.length>500)throw Error('Выберите товар для объединения.');
@@ -107,8 +112,9 @@ export function unitReportStatus(dataset, { connected, selected, matched, filter
  if (!connected) return { label: 'Нет подключённых магазинов', reason: 'Подключите магазин, чтобы получить отчёт.' };
  if (!selected) return { label: 'Пустой отбор', reason: 'Выберите хотя бы один магазин.' };
  if (!matched && filtered && !filterNeedsOperations) return { label: 'Пустой отбор', reason: 'По выбранным фильтрам товары не найдены.' };
+ if (dataset.loading) return { label: 'Загружаем операции', reason: 'Таблица обновится автоматически.' };
  if (dataset.complete !== true && dataset.source !== 'demo') return {
-  label: dataset.operations.length ? 'Неполная выгрузка' : 'Операции недоступны',
+  label: dataset.operations.length ? 'Неполная выгрузка' : dataset.pending ? 'Загружаем операции' : 'Операции недоступны',
   reason: dataset.operationNotice || missingOperations,
  };
  if (!matched) return { label: 'Пустой отчёт', reason: 'За выбранный период товаров в отчёте нет.' };
@@ -118,11 +124,12 @@ export function unitReportStatus(dataset, { connected, selected, matched, filter
 export function unitRowStatus(total, { availability, unit = false } = {}) {
  if (total.bought === null) return availability?.reason ? availability : { label: 'Операции недоступны', reason: missingOperations };
  const reasons = [];
+ if (total.partial) reasons.push('Показатели рассчитаны по карточкам с доступными начислениями.');
  if (total.missingCost) reasons.push('Не задана себестоимость части выкупленных товаров.');
  if (total.missingTax) reasons.push('Не задана налоговая ставка магазина.');
  if (!total.bought) reasons.push('Выкупов за период нет, показатели на единицу не рассчитываются.');
  if (!total.revenue && total.profit !== null) reasons.push('При нулевой выручке рентабельность не рассчитывается.');
- return { label: total.missingCost || total.missingTax ? 'Неполный расчёт' : !total.bought && unit ? 'Нет выкупов' : 'Данные доступны',
+ return { label: total.partial || total.missingCost || total.missingTax ? 'Неполный расчёт' : !total.bought && unit ? 'Нет выкупов' : 'Данные доступны',
   reason: reasons.join(' ') };
 }
 

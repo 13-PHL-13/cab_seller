@@ -129,7 +129,7 @@ function useLossAttention(scope: LossScope | undefined) {
       const runtime=makeRuntime(boot,"",()=>undefined);
       try {
         const unit=boot.states.unit?.state;
-        const snapshot=await runtime.loadUnitSnapshot!(from,to,controller.signal,"sales",unit?.accrualLinks);
+        const snapshot=await runtime.loadUnitSnapshot!(from,to,controller.signal,"sales",unit?.accrualLinks,storeIds);
         if(controller.signal.aborted)return;
         setResult({key,count:lossSkuCount(runtime,snapshot,{from,to,storeIds,links:unit?.links,settings:unit?.settings})});
         if(snapshot.pending)timer=window.setTimeout(refresh,45_000);

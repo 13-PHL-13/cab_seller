@@ -98,13 +98,17 @@ router.get('/tasks', async(req,res,next)=>{
   const messages=ids.length?await db.select().from(companyTaskMessagesTable).where(inArray(companyTaskMessagesTable.taskId,ids)).orderBy(companyTaskMessagesTable.createdAt):[];
   const users=await db.select({id:usersTable.id,email:usersTable.email}).from(usersTable).innerJoin(companyMembershipsTable,eq(usersTable.id,companyMembershipsTable.userId)).where(eq(companyMembershipsTable.companyId,req.companyId!));
   const names=new Map(users.map(u=>[u.id,u.email]));
-  const reminders = await pool.query<{taskId:string; remindAt:Date; due:boolean}>(`
-    SELECT task_id AS "taskId", remind_at AS "remindAt", remind_at<=now() AS due
+  const reminders = await pool.query<{taskId:string; remindAt:Date; due:boolean; acknowledgedAt:Date|null}>(`
+    SELECT task_id AS "taskId", remind_at AS "remindAt", remind_at<=now() AS due, acknowledged_at AS "acknowledgedAt"
     FROM company_task_reminders
-    WHERE user_id=$1 AND task_id=ANY($2::uuid[]) AND acknowledged_at IS NULL
+    WHERE user_id=$1 AND task_id=ANY($2::uuid[])
     ORDER BY remind_at,task_id
-  `, [req.userId, rows.filter(task=>!['completed','archived'].includes(task.status)).map(task=>task.id)]);
-  res.json({reminders:reminders.rows,tasks:rows.map(t=>({...t,...visibleTaskContext(req.companyPermissions,t.context),creatorEmail:names.get(t.createdBy),assigneeEmail:names.get(t.assigneeUserId??''),messages:messages.filter(m=>m.taskId===t.id).map(m=>({...m,authorEmail:names.get(m.authorUserId)}))}))});
+  `, [req.userId, ids]);
+  const byTask = new Map(reminders.rows.map(row => [row.taskId,row]));
+  const active = new Set(rows.filter(task=>!['completed','archived'].includes(task.status)).map(task=>task.id));
+  const pending = reminders.rows.flatMap(({taskId,remindAt,due,acknowledgedAt})=>
+    !acknowledgedAt && active.has(taskId) ? [{taskId,remindAt,due}] : []);
+  res.json({reminders:pending,tasks:rows.map(t=>({...t,...visibleTaskContext(req.companyPermissions,t.context),creatorEmail:names.get(t.createdBy),assigneeEmail:names.get(t.assigneeUserId??''),remindAt:byTask.get(t.id)?.remindAt,messages:messages.filter(m=>m.taskId===t.id).map(m=>({...m,authorEmail:names.get(m.authorUserId)}))}))});
  }catch(error){next(error);}
 });
 router.post('/tasks',async(req,res,next)=>{

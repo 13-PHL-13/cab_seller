@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateImport,parseCsv,effectiveCost,mergeCosts,allocateDelivery,calculateAllocatedBatch,scenario,validApproval,demoCostState,COMPONENTS} from '../src/commerce/costs-model.js';
 import {validateManualImport,MANUAL_HEADERS,priceCosts} from '../src/commerce/costs-manual.js';
-import {unitRows,summarize,groupKey,setMatch,detachMatch,dateRange,exportRows,unitReportStatus,unitRowStatus,unitWorkbookSheets,unitRisks} from '../src/commerce/unit-model.js';
+import {unitRows,summarize,summarizeAvailable,groupKey,setMatch,detachMatch,dateRange,exportRows,unitReportStatus,unitRowStatus,unitWorkbookSheets,unitRisks} from '../src/commerce/unit-model.js';
 import {xlsxBytes,xlsxWorkbook} from '../src/commerce/unit-xlsx.js';
 import {costTemplateRows, validateCatalogCostImport} from '../src/commerce/costs-catalog.js';
 import {minimumPriceDates} from '../src/commerce/costs-controls.js';
@@ -97,6 +97,16 @@ test('negative realized payout remains visible and the modeled price covers unit
 const stores=[{id:'1',platform:'wb'},{id:'2',platform:'ozon'}],listings=stores.map(s=>({id:'p',storeId:s.id,sku:'001',name:'Product'}));
 const op=(id,rev)=>({id,storeId:id,listingId:'p',orderDate:'2026-11-01',saleDate:'2026-11-05',orders:2,bought:1,cancellations:0,returns:0,revenue:rev,commission:10,logistics:5,ads:5,other:0});
 const base={stores,listings,operations:[op('1',100),op('2',200)],from:'2026-11-01',to:'2026-11-30',costFor:()=>20,settings:{1:{taxRate:0},2:{taxRate:0}}};
+
+test('a missing counterpart never erases a confirmed SKU amount or becomes zero', () => {
+ const [sku] = unitRows({ ...base, source: 'api', operations: [base.operations[0]] });
+ assert.equal(sku.total.revenue, 100);
+ assert.equal(sku.total.bought, 1);
+ assert.equal(sku.total.partial, true);
+ assert.deepEqual(sku.markets.map(market => market.total.revenue), [100, null]);
+ assert.equal(summarizeAvailable(sku.rows, true).revenue, 100);
+ assert.equal(summarizeAvailable(sku.rows.filter(row => row.unknown), true).revenue, null);
+});
 
 test('unit workbook preserves each amount once per level and recalculates filtered weighted totals', () => {
  const groups = unitRows(base);

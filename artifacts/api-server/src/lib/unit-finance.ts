@@ -1,4 +1,5 @@
-import { moscowDate } from "./dashboard-layout.ts";
+import { completedFinanceWindows, moscowDate } from "./dashboard-layout.ts";
+import { minimumFinanceWindows } from "./minimum-price-model.ts";
 import type { OrderSource } from "./marketplace-orders.ts";
 
 export type UnitAccrual = {
@@ -20,6 +21,25 @@ export type UnitAccrual = {
 const rubles = (value: number) => Math.round(value * 100) / 100;
 
 export type UnitFinanceDay = { date: string; operations: UnitAccrual[]; totalExpenses: number | null; revenue: number | null };
+
+export function unitFinanceWindows(from: string, to: string, now = new Date()) {
+  const { current, previous } = completedFinanceWindows(now);
+  const end = to < current.to ? to : current.to;
+  if (from > end) return [];
+  const historical = from < previous.from
+    ? minimumFinanceWindows(from.slice(0,7) + "-01",
+      new Date(Math.min(Date.parse(end),Date.parse(previous.from)-86_400_000)).toISOString().slice(0,10))
+       .map(range => {
+         // Historical jobs are shared with the monthly backfill, even if
+         // the opening or closing month is only partly selected.
+         const start = new Date(range.from + "T00:00:00Z");
+         const monthEnd = new Date(Date.UTC(start.getUTCFullYear(),start.getUTCMonth()+1,0)).toISOString().slice(0,10);
+         return {from:range.from, to:monthEnd};
+       })
+    : [];
+  return [...[current,previous].filter(range => range.from <= end && range.to >= from),
+    ...historical.reverse()];
+}
 
 export function recordOzonPostingDates(dates: Map<string, string | null>, sources: readonly OrderSource[], requested: ReadonlySet<string>) {
   for (const source of sources) {

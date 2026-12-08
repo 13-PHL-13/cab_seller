@@ -10,11 +10,11 @@ import {
 import { eq } from "drizzle-orm";
 import { savedFinanceWindows, savedOzonOrderSources, sharedDataset, sharedSalesOrders } from "../lib/marketplace-sync";
 import { completedFinanceWindows } from "../lib/dashboard-layout";
-import { SyncDeferred } from "../lib/sync-context";
+import { SyncDeferred, SyncRejected } from "../lib/sync-context";
 import { minimumFinanceWindows } from "../lib/minimum-price-model";
 import type { WildberriesFinanceResult } from "../lib/marketplace-finance";
 import { ozonFinanceDashboardVersion, type OzonFinanceResult } from "../lib/marketplace-finance-ozon";
-import { recordOzonPostingDates, unitOperationsByOrder, type UnitFinanceDay } from "../lib/unit-finance";
+import { recordOzonPostingDates, unitFinanceWindows, unitOperationsByOrder, type UnitFinanceDay } from "../lib/unit-finance";
 import { requireUser } from "../middlewares/requireUser";
 import {
   requireCompanyFinance,
@@ -245,19 +245,38 @@ router.get("/commerce/unit-operations", async (req, res, next) => {
     return;
   }
   const from = fromQuery;
+  const storeIds = req.query.stores;
+  if (storeIds !== undefined && (typeof storeIds !== "string" || !/^\d+(,\d+)*$/.test(storeIds))) {
+    res.status(400).json({error:"Проверьте выбор магазинов."});
+    return;
+  }
   try {
-    const closedThrough = completedFinanceWindows().current.to;
+    const now = new Date();
+    const closedThrough = completedFinanceWindows(now).current.to;
     const end = to < closedThrough ? to : closedThrough;
     const cutoff = basis === "orders" ? closedThrough : end;
     const stores = await db.select().from(marketplaceConnectionsTable).where(eq(marketplaceConnectionsTable.companyId, req.companyId!));
-    const results = await Promise.all(stores.filter(store => store.marketplace === "wildberries" || store.marketplace === "ozon").map(async store => {
+    const selected = storeIds === undefined ? null : new Set(storeIds.split(","));
+    const results = await Promise.all(stores.filter(store => (!selected || selected.has(String(store.id))) &&
+      (store.marketplace === "wildberries" || store.marketplace === "ozon")).map(async store => {
       type FinanceReport = WildberriesFinanceResult | OzonFinanceResult;
-      const reports = from <= end
-        ? await savedFinanceWindows<FinanceReport>(store, from, cutoff, true)
-        : [];
       const days = new Map<string, UnitFinanceDay & { currentShape: boolean }>();
       let pending = false;
       let sourceError = Boolean(store.pausedAt);
+      let nextAttempt: number | undefined;
+      const details = new Set<string>();
+      if (store.pausedAt) details.add("Загрузка магазина на паузе.");
+      function scheduled(time: number) {
+        pending = true;
+        if (Number.isFinite(time)) nextAttempt = Math.min(nextAttempt ?? Infinity,time);
+      }
+      function sourceFailure(error: unknown) {
+        if (error instanceof SyncDeferred) scheduled(error.retryAt);
+        else {
+          sourceError = true;
+          details.add(error instanceof SyncRejected ? error.message : "Не удалось прочитать отчёт. Проверим его при следующем обновлении.");
+        }
+      }
       function ingest(report: FinanceReport) {
         if (report.currency && !["RUB", "RUR", "643", "₽"].includes(report.currency.toUpperCase())) return;
         const recorded = report.marketplace === "ozon" ? report.dailyDashboard : report.dashboardDaily;
@@ -286,26 +305,28 @@ router.get("/commerce/unit-operations", async (req, res, next) => {
           }
         }
       }
-      reports.forEach(ingest);
-      const windows = from <= end ? minimumFinanceWindows(from, end) : [];
+      if (from <= end) {
+        try { (await savedFinanceWindows<FinanceReport>(store, from, cutoff, true)).forEach(ingest); }
+        catch (error) { sourceFailure(error); }
+      }
+      const windows = from <= end ? unitFinanceWindows(from,cutoff,now) : [];
       if (!store.pausedAt) {
         const missingWindows = windows.filter(range => {
-          for (let stamp = Date.parse(range.from); stamp <= Date.parse(range.to); stamp += 86_400_000) {
-            if (!days.get(new Date(stamp).toISOString().slice(0, 10))?.currentShape) return true;
-          }
+          const first = Date.parse(range.from > from ? range.from : from);
+          const last = Date.parse(range.to < cutoff ? range.to : cutoff);
+          for (let stamp = first; stamp <= last; stamp += 86_400_000)
+            if (!days.get(new Date(stamp).toISOString().slice(0,10))?.currentShape) return true;
           return false;
         });
         await Promise.all(missingWindows.map(async range => {
           try {
             const report = await sharedDataset<FinanceReport>(store, "finance",
               store.marketplace === "wildberries" ? { ...range, sourceVersion: 2 } : range);
-            pending ||= ["queued", "running", "waiting"].includes(report.sync.state);
+            if (["queued", "running", "waiting"].includes(report.sync.state)) scheduled(Date.parse(report.sync.nextAttemptAt));
             sourceError ||= report.sync.state === "blocked";
+            if (report.sync.state === "blocked" && report.sync.issue) details.add(report.sync.issue);
             ingest(report);
-          } catch (error) {
-            if (error instanceof SyncDeferred) pending = true;
-            else sourceError = true;
-          }
+          } catch (error) { sourceFailure(error); }
         }));
       }
       const postings = basis === "orders" && store.marketplace === "ozon"
@@ -314,18 +335,16 @@ router.get("/commerce/unit-operations", async (req, res, next) => {
         : new Set<string>();
       if (postings.size) {
         const postingDates = new Map<string, string | null>();
-        recordOzonPostingDates(postingDates, await savedOzonOrderSources(store, from, end), postings);
+        try { recordOzonPostingDates(postingDates, await savedOzonOrderSources(store, from, end), postings); }
+        catch (error) { sourceFailure(error); }
         if (!store.pausedAt && [...postings].some(posting => !postingDates.has(posting))) {
-          await Promise.all(windows.map(async range => {
+          await Promise.all(minimumFinanceWindows(from,end).map(async range => {
             try {
               const result = await sharedSalesOrders(store, range.from, range.to);
-              pending ||= ["queued", "running", "waiting"].includes(result.sync.state);
+              if (["queued", "running", "waiting"].includes(result.sync.state)) scheduled(Date.parse(result.sync.nextAttemptAt));
               sourceError ||= result.sources.some(source => source.source !== "Возвраты Ozon" && Boolean(source.error));
               recordOzonPostingDates(postingDates, result.sources, postings);
-            } catch (error) {
-              if (error instanceof SyncDeferred) pending = true;
-              else sourceError = true;
-            }
+            } catch (error) { sourceFailure(error); }
           }));
         }
         for (const day of days.values()) day.operations = day.operations.map(operation => {
@@ -338,8 +357,10 @@ router.get("/commerce/unit-operations", async (req, res, next) => {
       const rows = Array.from(days.values(), ({ date, operations, totalExpenses, revenue }) => ({
         date, operations: operations.map(({ postingNumber, ...operation }) => operation), totalExpenses, revenue,
       })).sort((a, b) => a.date.localeCompare(b.date));
-      return basis === "orders" ? { storeId, pending, sourceError, ...unitOperationsByOrder(rows, from, to) }
-        : { storeId, pending, sourceError, days: rows };
+      const freshness = {storeId,pending,sourceError,
+        detail:[...details].join(" "),nextAttemptAt:nextAttempt===undefined ? null : new Date(nextAttempt).toISOString()};
+      return basis === "orders" ? { ...freshness, ...unitOperationsByOrder(rows, from, to) }
+        : { ...freshness, days: rows };
     }));
     res.setHeader("Cache-Control", "private, no-store");
     res.json({ from, to, end, basis, stores: results });

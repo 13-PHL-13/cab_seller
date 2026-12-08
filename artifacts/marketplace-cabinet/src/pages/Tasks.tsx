@@ -4,7 +4,18 @@ import { ClipboardPen,ChevronDown } from 'lucide-react';
 import { useCollaboration } from '@/components/CollaborationProvider';
 import { finished,deadline,overdue,taskStatuses,type Task } from '@/lib/collaboration-api';
 export function TaskBadge({task}:{task:Task}){return <span className={`task-status task-status-${task.status}`}>{taskStatuses[task.status]}</span>;}
-function useGroups(archive=false){const {tasks,workspace}=useCollaboration(),user=workspace?.currentUserId;const shown=tasks.filter(t=>finished(t)===archive).sort((a,b)=>(`${a.dueDate??'9999'} ${a.dueTime??'23:59'}`).localeCompare(`${b.dueDate??'9999'} ${b.dueTime??'23:59'}`));return {received:shown.filter(t=>t.assigneeUserId===user),issued:shown.filter(t=>t.createdBy===user||t.delegators.includes(user??''))};}
+function useGroups(archive=false){
+  const {tasks,workspace}=useCollaboration(),user=workspace?.currentUserId;
+  const shown=tasks.filter(t=>finished(t)===archive).sort((a,b)=>(`${a.dueDate??'9999'} ${a.dueTime??'23:59'}`).localeCompare(`${b.dueDate??'9999'} ${b.dueTime??'23:59'}`));
+  const isPersonal=(task:Task)=>task.createdBy===user&&task.assigneeUserId===user;
+  const personal=shown.filter(isPersonal).sort((a,b)=>(a.remindAt??'9999').localeCompare(b.remindAt??'9999'));
+  return {personal,received:shown.filter(t=>t.assigneeUserId===user&&!isPersonal(t)),
+    issued:shown.filter(t=>!isPersonal(t)&&(t.createdBy===user||t.delegators.includes(user??'')))};
+}
+const reminderTime=new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Yekaterinburg'});
+function ReminderDate({task}:{task:Task}){
+  return task.remindAt ? <time dateTime={task.remindAt}>{reminderTime.format(new Date(task.remindAt))} по Екатеринбургу</time> : <span>Срок · {deadline(task)}</span>;
+}
 function TaskLoadStatus() {
   const { loaded, loading, error, refresh } = useCollaboration();
   return error ? <div className="task-error">
@@ -21,13 +32,14 @@ export function TasksDock() {
   return <section className="tasks-dock" aria-label="Поручения">
     <div className="tasks-dock-head"><h2>Поручения</h2><Link href="/tasks" className="tasks-dock-all">Все поручения →</Link></div>
     <div className="tasks-compact"><TaskLoadStatus />
-      {loaded && ([['received', 'Мне поручили'], ['issued', 'Я поручил']] as const).map(([key, title]) =>
+      {loaded && ([['personal', 'Мои напоминания'], ['received', 'Мне поручили'], ['issued', 'Я поручил']] as const).map(([key, title]) =>
         <details className="task-dock-group" open key={key}>
           <summary><span>{title} <span className="task-count">{groups[key].length}</span></span><ChevronDown size={18} /></summary>
           <div className="task-dock-list">{groups[key].length ? groups[key].map(task =>
             <button className="task-mini" key={task.id} onClick={() => openTask(task.id)}>
-              <span>{task.title}</span><span className="task-mini-meta"><time className={overdue(task) ? 'task-overdue' : ''}>{deadline(task)}</time><TaskBadge task={task} /></span>
-            </button>) : <p className="task-empty">Активных поручений нет</p>}</div>
+              <span>{task.title}</span><span className="task-mini-meta">{key==='personal' ? <ReminderDate task={task}/> :
+                <time className={overdue(task) ? 'task-overdue' : ''}>{deadline(task)}</time>}<TaskBadge task={task} /></span>
+            </button>) : <p className="task-empty">{key==='personal' ? 'Активных напоминаний нет' : 'Активных поручений нет'}</p>}</div>
         </details>)}
       <Link className="task-archive-link" href="/tasks?view=archive">Показать архив</Link>
     </div>
@@ -46,6 +58,7 @@ export default function TasksPage() {
     { id: 'archive', label: 'Архив', groups: archive },
   ];
   const current = sections.find(item => item.id === view);
+  const personal = current ? current.groups.personal.filter(task=>scope!=='overdue'||overdue(task)) : [...active.personal,...archive.personal];
   return <div className="page prototype-tasks">
     <header className="task-page-heading">
       <h1>{current ? 'Поручения · ' + current.label : 'Поручения'}</h1>
@@ -53,6 +66,13 @@ export default function TasksPage() {
       {canCreate && <button type="button" className="btn btn-primary" onClick={() => createTask()}>Новое поручение</button>}
     </header>
     <TaskLoadStatus />
+    {loaded && <section className="card task-table-section" id="my-reminders">
+      <div className="task-table-heading"><h2>Мои напоминания <span className="task-count">{personal.length}</span></h2></div>
+      {personal.length ? <div className="task-dock-list">{personal.map(task=>
+        <button type="button" className="task-mini" key={task.id} onClick={()=>openTask(task.id)}>
+          <span>{task.title}</span><span className="task-mini-meta"><ReminderDate task={task}/><TaskBadge task={task}/></span>
+        </button>)}</div> : <p className="task-empty">Задач себе в этом списке пока нет.</p>}
+    </section>}
     <nav className="header-actions" aria-label="Рабочие списки поручений">
       {([['received', 'Мне'], ['issued', 'Выданные'], ['overdue', 'Просроченные']] as const).map(([id, label]) =>
         <Link key={id} href={'/tasks?view=active&scope=' + id}
