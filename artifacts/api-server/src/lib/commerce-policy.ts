@@ -128,13 +128,15 @@ export function validateCommerceState(kind: string, value: unknown): Obj {
           throw Error("Проверьте сумму и период действия минимальной цены.");
         continue;
       }
+      const payoutValid = nonnegative(a.payouts) && a.payouts > 0 && a.payouts <= a.revenue;
+      const projectionValid = Number.isFinite(a.payouts) && a.payouts <= 0 && object(a.projection) &&
+        Number.isFinite(a.projection.retainedRate) && a.projection.retainedRate > 0 && a.projection.retainedRate <= 1 &&
+        nonnegative(a.projection.expensesPerUnit);
       if (
         ![5, 8, 10, 15, 20, 25, 30, 35, 40].includes(a.markup) ||
-        !nonnegative(a.payouts) ||
         !nonnegative(a.revenue) ||
         a.revenue <= 0 ||
-        a.payouts <= 0 ||
-        a.payouts > a.revenue ||
+        (!payoutValid && !projectionValid) ||
         !text(a.period, 50)
       )
         throw Error("Проверьте выбранную минимальную цену.");

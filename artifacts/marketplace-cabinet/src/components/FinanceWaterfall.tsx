@@ -7,23 +7,35 @@ export function FinanceWaterfall({ revenue, expenses, cost, own, profit, estimat
   const values = [['Выручка', revenue], ['Расходы площадок', expenses === null ? null : -expenses],
     [estimatedCost ? 'Доступная себестоимость · оценка' : 'Себестоимость', cost === null ? null : -cost], ...(own === undefined ? [] : [['Собственные расходы', own === null ? null : -own] as const]), ['Результат', profit]] as const;
   let running = 0;
-  let confirmed = true;
+  let adjacent = true;
   const bars = values.map(([label, value], index) => {
-    const from = index === values.length - 1 ? 0 : running;
-    confirmed = index === values.length - 1 ? value !== null : index < 2 ? confirmed && value !== null : confirmed;
+    const total = index === 0 || index === values.length - 1;
+    const from = total ? 0 : running;
+    const known = value !== null && (total || adjacent);
     const to = value === null ? from : from + value;
     running = to;
-    return { label, value, from, to, known: confirmed };
+    if (value === null) adjacent = false;
+    return { label, value, from, to, known, total };
   });
-  const limit = Math.max(1, ...bars.flatMap(bar => bar.known ? [Math.abs(bar.from), Math.abs(bar.to)] : []));
-  return <figure className="finance-cascade" style={{ gridTemplateColumns: "repeat(" + values.length + ", minmax(0, 1fr))" }} aria-label="Как сформировался финансовый результат">
-    {bars.map(bar => <div key={bar.label}>
-      <strong>{money(bar.value)}</strong>
-      <div className="finance-cascade-track" aria-hidden="true">
-        {bar.known && bar.from !== bar.to && <span data-loss={bar.to < bar.from}
-          style={{ bottom: 50 + 50 * Math.min(bar.from, bar.to) / limit + '%', height: 50 * Math.abs(bar.to - bar.from) / limit + '%' }} />}
-      </div>
+  const all = bars.flatMap(bar => bar.known ? [bar.from, bar.to] : []);
+  const low = Math.min(0, ...all), high = Math.max(0, ...all);
+  const margin = Math.max(1, (high - low) * .08);
+  const position = (value: number) => (value - low + margin) / (high - low + margin * 2) * 100;
+  return <figure className="finance-waterfall" aria-label="Как сформировался финансовый результат">
+    <figcaption>От выручки к результату · ₽</figcaption>
+    <div className="finance-cascade" style={{ gridTemplateColumns: "repeat(" + bars.length + ", minmax(0, 1fr))" }}>
+    {bars.map((bar, index) => <div className="finance-cascade-step" key={bar.label}>
       <span>{bar.label}</span>
+      <strong>{bar.value === null ? 'Нет суммы' : (index > 0 && !bar.total && bar.value > 0 ? '+' : '') + money(bar.value)}</strong>
+      <div className="finance-cascade-track" aria-hidden="true">
+        <i className="finance-cascade-zero" style={{ bottom: position(0) + '%' }} />
+        {bar.known && <span className="finance-cascade-bar" data-total={bar.total} data-loss={bar.to < bar.from}
+          style={{ bottom: position(Math.min(bar.from, bar.to)) + '%', height: Math.max(1, Math.abs(position(bar.to) - position(bar.from))) + '%' }} />}
+        {bar.known && index < bars.length - 2 && bars[index + 1]?.known &&
+          <i className="finance-cascade-connector" style={{ bottom: position(bar.to) + '%' }} />}
+      </div>
     </div>)}
+    </div>
+    {!adjacent && <small className="card-sub">Для пропущенной суммы столбец не строится. Итог показан в пределах подтверждённого расчёта.</small>}
   </figure>;
 }

@@ -367,6 +367,16 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     assert.equal(engagement.total, 33);
     assert.equal(engagement.users, 2);
     assert.deepEqual(engagement.sections.map(({ section, seconds }) => [section, seconds]), [['sales', 28], ['finance', 5]]);
+    const activityDetails = '/users/activity/details?' + new URLSearchParams({ from: activity.today, to: activity.today });
+    assert.equal((await request(activityDetails, 'client-fixture')).status, 403);
+    const expanded = await (await request(activityDetails, 'operator-fixture')).json() as {
+      from: string; to: string; users: { id: string; seconds: number; days: number; sections: string[] }[];
+    };
+    assert.equal(expanded.from, activity.today);
+    assert.equal(expanded.to, activity.today);
+    const reporterDetails = expanded.users.find(user => user.id === reporter);
+    assert.deepEqual([reporterDetails?.seconds, reporterDetails?.days, reporterDetails?.sections], [25, 1, ['finance', 'sales']]);
+    assert.equal((await request('/users/activity/details?from=2026-02-31&to=2026-03-01', 'operator-fixture')).status, 400);
     const person = await (await request('/users/engagement?period=7&user=' + reporter, 'operator-fixture')).json() as { total: number };
     assert.equal(person.total, 25);
     const visitsPath = `/users/${reporter}/visits?period=7`;

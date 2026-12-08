@@ -3,6 +3,9 @@ import { workspaceRequest } from "@/lib/collaboration-api";
 import { trackSupportAction, useSupportOperation } from "@/lib/support-engagement";
 import { calendarDays, money, quantity, moscowDate } from "@/lib/dashboard-model";
 import MarketplaceActivity, { ScheduleWindows, type MarketplaceActivityEvent } from "./MarketplaceActivity";
+import CampaignScheduleTemplates from "./CampaignScheduleTemplates";
+import { useSavedReport } from "@/lib/use-saved-report";
+import DashboardChart from "@/components/DashboardChart";
 import { campaignEarlyMinutes, campaignScheduleTiming, campaignTimingWithSkip, nextCampaignInterval,
   type CampaignScheduleSkip } from "../../../api-server/src/lib/campaign-schedule-timing";
 import "./wb-tools.css";
@@ -11,7 +14,8 @@ type Plan = { from?: string; to?: string; schedule?: number[] | null; hours?: nu
   skip?: CampaignScheduleSkip | null;
   enabled?: boolean; earlyMinutes?: number; earlyStart?: boolean; canEnable?: boolean; history?: MarketplaceActivityEvent[]; scheduleDetail?: string | null; lastCheckedAt?: string; nextCheckAt?: string;
   stale?: boolean; pending?: boolean; detail?: string; missingHours?: number; editable?: boolean; products?: number | null;
-  nextOrdersAttemptAt?: string; savedWindow?: { from: string; to: string }; daysWithOrders?: number[]; coveredDays?: number[] | null };
+  nextOrdersAttemptAt?: string; savedWindow?: { from: string; to: string }; daysWithOrders?: number[]; coveredDays?: number[] | null;
+  items?: Array<{ id: string; title: string; sellerSku?: string }> };
 const days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const hours = Array.from({ length: 24 }, (_, index) => index);
 const everyHour = Array.from({ length: 168 }, (_, index) => index);
@@ -19,10 +23,41 @@ const timeLabel = (hour: number) => String(hour).padStart(2, "0") + ":00";
 const startChoices = [{ minutes: 0, label: "По расписанию", example: "08:00" }, { minutes: 15, label: "За 15 минут", example: "07:45" },
   { minutes: 30, label: "За 30 минут", example: "07:30" }, { minutes: 45, label: "За 45 минут", example: "07:15" }];
 const moscowDateTime = new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short", timeZone: "Europe/Moscow" });
-const moscowWeekHour = new Intl.DateTimeFormat("ru-RU", {
-  weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Europe/Moscow",
-});
-const moscowMonday = Date.parse("2026-01-05T00:00:00+03:00");
+type PlanningMetric = "orders" | "views" | "carts";
+const metricLabel = { orders:"Заказы", views:"Переходы в карточку", carts:"Добавления в корзину" };
+type DailyFunnel = { from: string; to: string; selected: number; waiting: boolean; errors: string[];
+  rows: Array<{ id: number; date: string; views: number; carts: number }> };
+const dailyFunnelLoading = (report: DailyFunnel) => report.waiting;
+
+function MetricSelector({ metric, onChange, label }: {
+  metric: PlanningMetric; onChange: (metric: PlanningMetric) => void; label: string;
+}) {
+  return <label className="form-field">{label}<select value={metric} onChange={event => onChange(event.target.value as PlanningMetric)}>
+    {Object.entries(metricLabel).map(([value, title]) => <option key={value} value={value}>{title}</option>)}
+  </select></label>;
+}
+
+function DailyActivity({ metric, report }: { metric: "views" | "carts"; report: ReturnType<typeof useSavedReport<DailyFunnel>> }) {
+  const data = report?.data;
+  const dates = data ? calendarDays(data.from, data.to) : [];
+  const values = dates.map(date => {
+    const rows = data!.rows.filter(row => row.date === date);
+    return rows.length && rows.length === data!.selected ? rows.reduce((sum, row) => sum + row[metric], 0) : null;
+  });
+  const known = values.filter((value): value is number => value !== null);
+  return <div className="prototype-dashboard campaign-daily-activity">
+    <p className="card-sub">ВБ передаёт этот показатель по дням, с органическими переходами. Часовой разбивки в API нет.</p>
+    {report?.error && <p role="alert">{report.error}</p>}
+    {!report?.data && !report?.error && <p role="status">Загружаем дневную статистику ВБ…</p>}
+    {data?.waiting && <p role="status">Загрузка продолжается. Показаны подтверждённые дни.</p>}
+    {data?.errors.map(message => <p className="card-sub" key={message}>{message}</p>)}
+    {known.length ? <><p>{metricLabel[metric]} · <strong>{quantity(known.reduce((sum, value) => sum + value, 0))}</strong>
+      {" · " + data!.from + " — " + data!.to + " · " + known.length + " из " + dates.length + " дн."}</p>
+      <DashboardChart title={metricLabel[metric] + " по дням · ВБ"} dates={dates} metricOnly bar
+        series={[{ key:metric,label:metricLabel[metric],color:"#227c70",values }]} /></> :
+      data && !data.waiting && <p>По этому набору товаров пока нет подтверждённых дней.</p>}
+  </div>;
+}
 
 type ComparisonDay = { date: string; orders: number | null; expense: number | null };
 
@@ -66,8 +101,12 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
 }) {
   const path = `/api/marketplace/promotion/${ozon ? "ozon" : "wb"}-planning/${encodeURIComponent(campaignId)}?storeId=${storeId}`;
   const [plan, setPlan] = useState<Plan>();
+  const [ordersScope, setOrdersScope] = useState("");
+  const [productDraft, setProductDraft] = useState<string[]>();
+  const [included, setIncluded] = useState<string[]>();
+  const [historyMetric, setHistoryMetric] = useState<PlanningMetric>("orders");
+  const [scheduleMetric, setScheduleMetric] = useState<PlanningMetric>("orders");
   const [draft, setDraft] = useState<number[]>();
-  const [autoDraft, setAutoDraft] = useState<boolean>();
   const [earlyDraft, setEarlyDraft] = useState<number>();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -82,18 +121,26 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [check, setCheck] = useState(0);
-  const [weekView, setWeekView] = useState(() => !window.matchMedia("(max-width: 640px)").matches);
   const [selectedDay, setSelectedDay] = useState(0);
   const [historyDay, setHistoryDay] = useState("");
   const beginSave = useSupportOperation("ad-schedule");
+  const productQuery = included?.length ? "&" + new URLSearchParams({ products:included.join(",") }) : "";
+  const daily = useSavedReport<DailyFunnel>(!ozon && (historyMetric !== "orders" || scheduleMetric !== "orders")
+    ? path + productQuery + "&analytics=1" : "", dailyFunnelLoading);
+  useEffect(() => {
+    const refresh = () => setCheck(value => value + 1);
+    window.addEventListener("navigator:campaign-changed", refresh);
+    return () => window.removeEventListener("navigator:campaign-changed", refresh);
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     let timer: number;
     const refresh = async () => {
       try {
-        const result = await workspaceRequest<Plan>(path, { signal: controller.signal });
+        const result = await workspaceRequest<Plan>(path + productQuery, { signal: controller.signal });
         if (controller.signal.aborted) return;
         setPlan(result);
+        setOrdersScope(productQuery);
         setLoadError("");
       } catch (reason) {
         if (!controller.signal.aborted) setLoadError(reason instanceof Error ? reason.message : "Данные кампании недоступны.");
@@ -103,8 +150,8 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
     };
     void refresh();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [path, check]);
-  const counts = plan?.hours;
+  }, [path, check, productQuery]);
+  const counts = ordersScope === productQuery ? plan?.hours : undefined;
   const hourEvidence = (slot: number) => {
     const coverage = plan?.coveredDays?.[slot];
     const ordered = plan?.daysWithOrders?.[slot];
@@ -112,18 +159,12 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
   };
   const max = Math.max(1, ...counts ?? []);
   const selected = draft ?? plan?.schedule ?? [];
-  const enabled = autoDraft ?? plan?.enabled ?? false;
+  const enabled = plan?.enabled ?? false;
   const earlyMinutes = earlyDraft ?? plan?.earlyMinutes ?? (plan?.earlyStart ? 15 : 0);
   const exampleStart = startChoices.find(choice => choice.minutes === earlyMinutes)?.example ?? "08:00";
   const selectedSet = new Set(selected);
   const dayHours = hours.map(hour => hour + selectedDay * 24);
-  const intervals = new Map<number, number>();
-  for (const slot of dayHours) {
-    if (!selectedSet.has(slot)) continue;
-    const interval = campaignScheduleTiming(selected, campaignEarlyMinutes(earlyMinutes) ?? 0, moscowMonday + 3_600_000 * slot);
-    if (interval.since !== null) intervals.set(interval.since, interval.nextAt);
-  }
-  const hasChanges = !!draft || autoDraft !== undefined || earlyDraft !== undefined;
+  const hasChanges = !!draft || earlyDraft !== undefined;
   const historyAnchor = Date.parse(historyDay + "T00:00:00+03:00");
   const historyWindows = new Map<number, number>();
   if (Number.isFinite(historyAnchor) && selected.length > 0 && selected.length < 168) {
@@ -160,24 +201,26 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
     setDraft([...next]);
   };
 
-  async function save() {
+  async function save(nextEnabled: boolean, stopOnly = false) {
+    if (busy) return;
     const finish = beginSave();
     setBusy(true);
     setFeedback("");
     setError("");
     try {
-      const result = await workspaceRequest<Plan>(path, { method: "PUT", body: JSON.stringify({ hours: selected, enabled, earlyMinutes }) });
+      const result = await workspaceRequest<Plan>(path, { method: "PUT", body: JSON.stringify({
+        hours: stopOnly ? savedHours : selected, enabled: nextEnabled, earlyMinutes: stopOnly ? savedEarly : earlyMinutes,
+      }) });
       if (!result.schedule) throw new Error(result.detail ?? "Не удалось подтвердить сохранение расписания.");
       finish("sent");
       trackSupportAction("schedule-saved");
       setPlan(previous => ({ ...previous, schedule: result.schedule, updatedAt: result.updatedAt, earlyMinutes: result.earlyMinutes,
         enabled: result.enabled, earlyStart: result.earlyStart, scheduleDetail: result.scheduleDetail, skip: result.skip }));
       setCheck(value => value + 1);
-      setDraft(undefined);
-      setAutoDraft(undefined);
-      setEarlyDraft(undefined);
+      if (!stopOnly) { setDraft(undefined); setEarlyDraft(undefined); }
       setFeedback(result.enabled ? "Расписание сохранено. Автоуправление включено. Фактическое состояние кампании появится после сверки с площадкой." :
         "Расписание сохранено. Автоуправление выключено.");
+      window.dispatchEvent(new Event("navigator:campaign-changed"));
     } catch (reason) {
       finish("failed", "request");
       setError(reason instanceof Error ? reason.message : "Не удалось сохранить расписание.");
@@ -203,9 +246,27 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
 
   return <section className="wb-planning">
     <h3>Когда заказывают</h3>
-    <p className="card-sub">Все заказы товаров кампании, включая органические · Московское время</p>
-    <p className="card-sub">{ozon ? "FBO — время создания отправления. FBS — время перехода в обработку."
-      : "ВБ — время заказа из статистики магазина. Заказы учитываются без отмен."}</p>
+    <p className="card-sub">{included?.length ? "Выбранные товары · " + included.length : "Все товары кампании"} · Московское время</p>
+    {Boolean(plan?.items?.length) && <details className="section-data-action campaign-product-filter">
+      <summary>Показать продажи по товарам{included?.length ? " · " + included.length : " · все"}</summary>
+      <ul>{plan!.items!.map(item => {
+        const ids = productDraft ?? included ?? plan!.items!.map(card => card.id);
+        return <li key={item.id}><label><input type="checkbox" checked={ids.includes(item.id)} onChange={event =>
+          setProductDraft(event.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id))} />
+          {item.title}{item.sellerSku && item.sellerSku !== item.title ? " · " + item.sellerSku : ""}</label></li>;
+      })}</ul>
+      <div className="header-actions">
+        <button type="button" className="btn btn-outline" onClick={() => { setProductDraft(undefined); setIncluded(undefined); }}>Показать все товары</button>
+        <button type="button" className="btn btn-primary" disabled={!productDraft?.length} onClick={() => {
+          setIncluded(productDraft?.length === plan?.items?.length ? undefined : productDraft); setProductDraft(undefined);
+        }}>Применить выбор</button>
+      </div>
+    </details>}
+    {!ozon && <MetricSelector metric={historyMetric} onChange={setHistoryMetric} label="Показатель истории товаров" />}
+    {historyMetric === "orders" && <>
+    <p className="card-sub">Учитываются все заказы выбранных товаров, включая заказы без рекламы. {ozon
+      ? "FBO — время создания отправления. FBS — время перехода в обработку."
+      : "Время заказа берём из статистики ВБ. Отмены исключены."}</p>
     {plan?.from && <p className="card-sub">{plan.from} — {plan.to}
       {plan.products == null ? " · Состав кампании не подтверждён" : ` · Товаров в кампании ${plan.products}`}
     </p>}
@@ -231,6 +292,9 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
       <ul>{dayHours.map((slot, hour) => <li key={slot}>{timeLabel(hour)} · {hourEvidence(slot)}</li>)}</ul>
     </details>}
     {!!plan?.missingHours && <p className="card-sub">Без указанного часа заказа · {plan.missingHours} шт.</p>}
+    {ordersScope !== productQuery && !loadError && <p role="status">Уточняем заказы выбранных товаров…</p>}
+    </>}
+    {historyMetric !== "orders" && <DailyActivity metric={historyMetric} report={daily} />}
     {plan && Object.hasOwn(plan, "schedule") && <>
       <h3>Расписание показов</h3>
       {plan.editable && copiedDraft && <div className="info-banner">
@@ -244,14 +308,15 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
         ? "Московское время. Сервис запускает и приостанавливает кампанию по расписанию. Ручной запуск или пауза в Навигаторе выключает автоуправление."
         : "Московское время · Для этой кампании расписание сейчас доступно как план."}</p>
       <div className="campaign-schedule-status" data-enabled={Boolean(plan.enabled)}>
-        <strong>{plan.enabled ? "Показы по времени включены" : "Автоуправление выключено"}</strong>
+        <strong>{plan.enabled ? "Показы по расписанию запущены" : "Показы по расписанию остановлены"}</strong>
         {plan.scheduleDetail && <span>{plan.scheduleDetail}</span>}
         {plan.updatedAt && <small>Расписание сохранено · {moscowDateTime.format(new Date(plan.updatedAt))} МСК</small>}
       </div>
       {plan.lastCheckedAt && <p className="card-sub">Последняя сверка · {moscowDateTime.format(new Date(plan.lastCheckedAt))} МСК</p>}
       {plan.enabled && plan.nextCheckAt && <p className="card-sub">Следующая проверка · {moscowDateTime.format(new Date(plan.nextCheckAt))} МСК</p>}
-      {plan.editable && <label className="wb-photo-check"><input type="checkbox" checked={enabled}
-        disabled={busy || (!plan.canEnable && !enabled)} onChange={event => setAutoDraft(event.target.checked)} /> Автоматически запускать и приостанавливать кампанию</label>}
+      {plan.editable && <CampaignScheduleTemplates exclude={{ storeId, id:campaignId }} onCopy={copied => {
+        setDraft(copied.hours); setEarlyDraft(copied.earlyMinutes);
+      }} />}
       {(plan.canEnable || earlyMinutes > 0) && <div className="campaign-start-option">
         <label className="wb-photo-check"><span>Время запуска</span>
           <select aria-label="Время запуска" value={earlyMinutes} disabled={busy || !plan.editable || !plan.canEnable}
@@ -268,48 +333,23 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
         <button type="button" className="btn btn-outline" onClick={() => setDraft(everyHour)}>Все часы</button>
         <button type="button" className="btn btn-outline" onClick={() => setDraft([])}>Очистить</button>
       </div>}
-      <div className="header-actions" role="group" aria-label="Вид расписания">
-        <button type="button" className="btn btn-outline" aria-pressed={!weekView} onClick={() => setWeekView(false)}>Один день</button>
-        <button type="button" className="btn btn-outline" aria-pressed={weekView} onClick={() => setWeekView(true)}>Вся неделя</button>
-      </div>
-      {!weekView && <div className="campaign-day-editor">
-        <div className="header-actions">
-          <label className="form-field">День недели
-            <select className="select" value={selectedDay} onChange={event => setSelectedDay(Number(event.target.value))}>
-              {days.map((day, index) => <option key={day} value={index}>{day}</option>)}
-            </select>
-          </label>
-          {plan.editable && <button type="button" className="btn btn-outline" disabled={busy}
-            onClick={() => toggleSlots(dayHours)}>{dayHours.every(slot => selectedSet.has(slot)) ? "Очистить день" : "Выбрать весь день"}</button>}
-        </div>
-        <div className="campaign-day-hours" role="group" aria-label={days[selectedDay] + " · часы по Москве"}>
-          {dayHours.map((slot, hour) => <button type="button" key={slot} className="btn btn-outline"
-            aria-label={timeLabel(hour) + (counts ? ` · заказано ${counts[slot] ?? 0} шт. · ${hourEvidence(slot)}` : "")}
-            aria-pressed={selectedSet.has(slot)} disabled={busy || !plan.editable} onClick={() => toggleSlots([slot])}>
-            {timeLabel(hour)}{(counts?.[slot] ?? 0) > 0 && <small>{counts![slot]} шт.</small>}
-          </button>)}
-        </div>
-        <div className="campaign-schedule-status" aria-live="polite">
-          <strong>{days[selectedDay]} · интервалы по Москве</strong>
-          {selected.length === 168 ? <span>Показы без плановой паузы</span>
-            : !intervals.size ? <span>Часы в этот день не выбраны</span>
-            : Array.from(intervals, ([from, until]) => <span key={from}>Запуск {moscowWeekHour.format(from)} · пауза {moscowWeekHour.format(until)}</span>)}
-        </div>
-      </div>}
-      {weekView && <HeatGrid label={ozon ? "Дни и часы работы кампании Ozon" : "Дни и часы работы кампании ВБ"}
-        onGroupToggle={plan.editable && !busy ? toggleSlots : undefined} selected={selectedSet} counts={counts}>
+      {!ozon && <MetricSelector metric={scheduleMetric} onChange={setScheduleMetric} label="Показатель рядом с расписанием" />}
+      {scheduleMetric !== "orders" && <DailyActivity metric={scheduleMetric} report={daily} />}
+      <HeatGrid label={ozon ? "Дни и часы работы кампании Ozon" : "Дни и часы работы кампании ВБ"}
+        onGroupToggle={plan.editable && !busy ? toggleSlots : undefined} selected={selectedSet} counts={scheduleMetric === "orders" ? counts : undefined}>
         {(cell, day, hour) => {
-          const count = counts?.[cell] ?? 0;
+          const hourly = scheduleMetric === "orders" ? counts : undefined;
+          const count = hourly?.[cell] ?? 0;
           const isSelected = selectedSet.has(cell);
-          const label = day + " " + timeLabel(hour) + (counts ? ", заказано " + count + " шт. · " + hourEvidence(cell) : "");
+          const label = day + " " + timeLabel(hour) + (hourly ? ", заказано " + count + " шт. · " + hourEvidence(cell) : "");
           return <button type="button" className="wb-heat-cell" key={cell} data-has-orders={count > 0 || undefined}
             aria-label={label} aria-pressed={isSelected} disabled={busy || !plan.editable} title={label}
             style={!isSelected && count ? { backgroundColor: `rgba(25, 161, 105, ${0.25 + 0.27 * count / max})` } : undefined}
             onClick={() => toggleSlots([cell])}>
-            {count || (!counts && isSelected ? "✓" : null)}
+            {count || (!hourly && isSelected ? "✓" : null)}
           </button>;
         }}
-      </HeatGrid>}
+      </HeatGrid>
       {hasChanges && <div className="campaign-schedule-status" aria-label="Сохранённое расписание">
         <strong>Сейчас сохранено</strong>
         {!plan.enabled || !savedHours.length ? <span>Автоуправление выключено</span> : savedHours.length === 168
@@ -318,8 +358,8 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
           </span>}
       </div>}
       {!!selected.length && <div className="campaign-schedule-status" aria-label="Расчёт расписания">
-        <strong>{enabled ? (hasChanges ? "После сохранения" : "Ближайший интервал по расписанию")
-          : (hasChanges ? "После сохранения автоуправление будет выключено" : "Предпросмотр. Автоуправление выключено")}</strong>
+        <strong>{enabled ? (hasChanges ? "После сохранения изменений" : "Ближайший интервал по расписанию")
+          : "Предпросмотр запуска по расписанию"}</strong>
         {selected.length === 168 ? <span>Показы все часы недели, без запланированной паузы.</span>
           : nextStart !== null && <span>{nextSchedule.scheduled ? "Текущий интервал с " : "Ближайший запуск "}
             {moscowDateTime.format(nextStart)} · пауза {moscowDateTime.format(nextWindow.nextAt)} МСК</span>}
@@ -354,8 +394,13 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
       {lastConfirmation && <p className="card-sub">Последнее подтверждённое состояние площадки · {moscowDateTime.format(new Date(lastConfirmation.at))} МСК. Подробности в журнале кампании.</p>}
       {feedback && <p className="campaign-schedule-feedback" role="status">{feedback}</p>}
       <div className="header-actions">
-        {plan.editable && <button type="button" className="btn btn-primary" onClick={() => void save()}
-          disabled={!hasChanges || busy || (enabled && (!selected.length || !plan.canEnable))}>Сохранить расписание</button>}
+        {plan.editable && (enabled
+          ? <button type="button" className="btn btn-outline" disabled={busy} onClick={() => void save(false,true)}>Остановить показы по расписанию</button>
+          : <button type="button" className="btn btn-primary" disabled={busy || !selected.length || !plan.canEnable} onClick={() => void save(true)}>Запустить показы по расписанию</button>)}
+        {plan.editable && hasChanges && <button type="button" className="btn btn-outline"
+          disabled={busy || enabled && (!selected.length || !plan.canEnable)} onClick={() => void save(enabled)}>
+          {enabled ? "Сохранить изменения" : "Сохранить часы без запуска"}</button>}
+        {enabled && <small className="card-sub">Остановка расписания отключит автоматические переключения. Паузу кампании можно поставить отдельно.</small>}
         <span className="card-sub">Выбрано {selected.length} ч. из 168</span>
         {counts && <span className="card-sub">
           В выбранные часы · {selected.reduce((sum, cell) => sum + (counts[cell] ?? 0), 0)} из {counts.reduce((sum, value) => sum + value, 0)} заказано, шт.
@@ -379,20 +424,25 @@ function HeatGrid({ label, children, onGroupToggle, selected, counts }: {
     ? <button key={key} type="button" className="wb-heat-heading wb-heat-group" title={title} aria-label={title}
         aria-pressed={slots.every(slot => selected?.has(slot))} onClick={() => onGroupToggle(slots)}>{key}</button>
     : <strong key={key} className="wb-heat-heading">{key}</strong>;
+  const byHour = hours.map(hour => days.reduce((sum, _, day) => sum + (counts?.[day * 24 + hour] ?? 0), 0));
+  const byDay = days.map((_, day) => hours.reduce((sum, hour) => sum + (counts?.[day * 24 + hour] ?? 0), 0));
+  const bar = (total: number, max: number, key: string, title: string) => <span key={key} className="wb-heat-total-bar"
+    aria-label={title + " · " + total + " шт."} title={title + " · " + total + " шт."}>
+    <strong>{total}</strong><i aria-hidden="true" style={{ height: Math.round(total / Math.max(1,max) * 20) + "px" }} />
+  </span>;
   return <div className="wb-heat-scroll" role="region" aria-label={label} tabIndex={0}>
-    <div className="wb-heat-grid">
+    <div className={"wb-heat-grid" + (counts ? " has-totals" : "")}>
       <span aria-hidden="true" />{hours.map(hour => group(hour, `Все дни в ${timeLabel(hour)}`, days.map((_, day) => day * 24 + hour)))}
+      {counts && <strong className="wb-heat-total">За день</strong>}
       {days.flatMap((day, index) => [
         group(day, `Все часы · ${day}`, hours.map(hour => index * 24 + hour)),
         ...hours.map(hour => children(index * 24 + hour, day, hour)),
+        ...(counts ? [bar(byDay[index]!, Math.max(...byDay), "day-" + index, day + " · сумма за день")] : []),
       ])}
       {counts && <>
         <strong className="wb-heat-total" title="Сумма заказов по всем дням для каждого часа">Итого</strong>
-        {hours.map(hour => {
-          const total = days.reduce((sum, _, day) => sum + (counts[day * 24 + hour] ?? 0), 0);
-          return <span key={"total-" + hour} className="wb-heat-total"
-            title={timeLabel(hour) + " · всего " + total + " шт."}>{total}</span>;
-        })}
+        {hours.map(hour => bar(byHour[hour]!, Math.max(...byHour), "hour-" + hour, timeLabel(hour) + " · сумма за все дни"))}
+        <strong className="wb-heat-total" title="За всю неделю">{byDay.reduce((sum, value) => sum + value, 0)}</strong>
       </>}
     </div>
   </div>;

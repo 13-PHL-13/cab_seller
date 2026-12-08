@@ -509,7 +509,15 @@ router.get('/marketplace/dashboard/campaign-expenses', requireCompanyFinance, as
     findConnections(companyIdFromRequest(req), platform, storeId, allowedStoreIds(req))
   ))).flatMap(group => group ?? []);
   if (!connection) { res.status(404).json({ error: 'Магазин недоступен.' }); return; }
-  const { from, to } = completedFinanceWindows().current;
+  const current = completedFinanceWindows().current;
+  const from = typeof req.query.from === 'string' ? req.query.from : current.from;
+  const to = typeof req.query.to === 'string' ? req.query.to : current.to;
+  const epoch = (day: string) => /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day))
+    && new Date(day).toISOString().slice(0, 10) === day ? Date.parse(day) : NaN;
+  const distance = epoch(to) - epoch(from);
+  if (!Number.isFinite(distance) || distance < 0 || distance >= 90 * 86_400_000 || to > current.to) {
+    res.status(400).json({ error: 'Выберите до 90 завершённых дней для сравнения рекламы.' }); return;
+  }
   res.setHeader('Cache-Control', 'private, no-store');
   try {
     const report = await sharedPromotion(connection, from, to);
@@ -630,13 +638,33 @@ router.route('/marketplace/promotion/:planning/:campaignId')
       const details = ozon ? await visibleCampaignDetails(connection, campaign, false) : null;
       const campaignItems = !ozon ? campaign.items : details?.itemKind === 'products' ? details.items : undefined;
       const sku = req.query.sku;
-      if (sku !== undefined && (typeof sku !== 'string' || !campaignItems?.some(item => item.id === sku))) {
+      const chosen = req.query.products;
+      const ids = typeof chosen === 'string' ? [...new Set(chosen.split(','))] : undefined;
+      const permittedItems = new Set(campaignItems?.map(item => item.id));
+      if (sku !== undefined && (typeof sku !== 'string' || !permittedItems.has(sku)) ||
+          chosen !== undefined && (!ids?.length || ids.length > 500 || ids.some(id => !permittedItems.has(id)))) {
         res.status(404).json({ error: 'Площадка пока не подтвердила, что этот товар входит в выбранную кампанию магазина.' }); return;
       }
-      const items = new Set(sku === undefined ? campaignItems?.map(item => item.id) : [sku]);
-      const products = campaignItems ? items.size : null;
+      const items = new Set(sku !== undefined ? [sku as string] : ids ?? permittedItems);
+      const products = campaignItems ? permittedItems.size : null;
+      if (!ozon && req.query.analytics === '1') {
+        const last = moscowDate();
+        const first = new Date(Date.parse(last) - 6 * 86_400_000).toISOString().slice(0,10);
+        const ids = [...items].filter(id => Number.isSafeInteger(Number(id)) && Number(id) > 0).sort();
+        const jobs = Array.from({ length: Math.ceil(ids.length / 20) }, (_, index) =>
+          sharedDataset<Awaited<ReturnType<typeof import('../lib/marketplace-data').loadWbCampaignFunnel>>>(connection, 'wb-campaign-funnel',
+            { from:first, to:last, sku:ids.slice(index * 20, (index + 1) * 20).join(',') }));
+        const results = await Promise.allSettled(jobs);
+        const rows = results.flatMap(result => result.status === 'fulfilled' ? result.value.rows : []);
+        res.json({ from:first, to:last, selected:ids.length, rows,
+          waiting:results.some(result => result.status === 'rejected' && result.reason instanceof SyncDeferred ||
+            result.status === 'fulfilled' && result.value.sync.stale),
+          errors:results.flatMap(result => result.status === 'rejected' && !(result.reason instanceof SyncDeferred) ? [errorMessage(result.reason)] : []) });
+        return;
+      }
       const base = { from, to, sku, schedule: saved?.hours ?? null, updatedAt: saved?.updated_at ?? null,
         editable: photoCanEdit(req), products, history,
+        items: campaignItems?.map(item => ({ id:item.id, title:item.title ?? item.id })),
         enabled: saved?.enabled ?? false, earlyMinutes: saved?.early_minutes ?? 0, earlyStart: Boolean(saved?.early_minutes),
         skip: saved?.skip_from && saved.skip_until && saved.skip_until.getTime() > Date.now()
           ? { from: saved.skip_from.getTime(), until: saved.skip_until.getTime() } : null,
@@ -1990,6 +2018,37 @@ router.route('/marketplace/promotion/wb-clusters/:campaignId')
     } catch (error) { res.status(error instanceof SyncDeferred ? 429 : 502).json({ error: errorMessage(error) }); }
   });
 
+router.get('/marketplace/promotion/schedule-templates', requireCompanyFinance, async (req, res): Promise<void> => {
+  if (!photoCanEdit(req)) { res.sendStatus(403); return; }
+  const allowed = allowedStoreIds(req);
+  const platforms = ['ozon', 'wildberries'] as const;
+  const window = dashboardWindow('current');
+  const stores = (await Promise.all(platforms.map(platform => findConnections(companyIdFromRequest(req), platform, null, allowed)))).flatMap(group => group ?? []);
+  const items = (await Promise.all(platforms.map(async platform => {
+    const sources = stores.filter(store => store.marketplace === platform);
+    if (!sources.length) return [];
+    const { rows } = await pool.query<{ storeId: number; id: string; hours: number[]; enabled: boolean; earlyMinutes: CampaignEarlyMinutes }>(`
+      SELECT connection_id AS "storeId", campaign_id AS id,hours,enabled,${campaignEarlyMinutesSql(platform)} AS "earlyMinutes"
+      FROM ${campaignScheduleTable(platform)} schedule
+      WHERE connection_id=ANY($1::integer[]) AND cardinality(hours)>0 AND (
+        schedule.enabled OR schedule.ever_enabled OR EXISTS (
+          SELECT 1 FROM marketplace_campaign_activity activity WHERE activity.connection_id=schedule.connection_id
+          AND activity.campaign_id=schedule.campaign_id AND activity.kind='campaign-command' AND activity.source='schedule' AND activity.accepted
+        )
+      ) ORDER BY enabled DESC,updated_at DESC`, [sources.map(store => store.id)]);
+    const names = new Map(await Promise.all(sources.filter(store => rows.some(row => row.storeId === store.id)).map(async store =>
+      [store.id, await sharedPromotion(store, window.from, window.to).then(result => result.campaigns, () => [])] as const)));
+    return rows.flatMap(row => {
+      const campaign = names.get(row.storeId)?.find(item => item.id === row.id);
+      if (campaign && ['-1','7','8','CAMPAIGN_STATE_FINISHED','CAMPAIGN_STATE_ARCHIVED'].includes(campaign.status)) return [];
+      return [{ ...row, name: campaign?.name || 'Кампания №' + row.id,
+        shop: sources.find(store => store.id === row.storeId)!.storeName, marketplace: platform }];
+    });
+  }))).flat();
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ items });
+});
+
 router.post('/marketplace/promotion/campaign-command', requireCompanyFinance, async (req, res): Promise<void> => {
   if (!['owner', 'admin'].includes(req.companyRole ?? '')) {
     res.status(403).json({ error: 'Менять кампании могут владелец и администратор магазина.' }); return;
@@ -2016,6 +2075,13 @@ router.post('/marketplace/promotion/campaign-command', requireCompanyFinance, as
       const status = latestCampaignStatus(platform, campaign.status, campaign.observedAt, observed);
       if (status !== campaign.status && observed) campaign = { ...campaign, status, observedAt: observed.at.toISOString() };
     }
+    if (body.command === 'disable-schedule' && campaign) {
+      if (['9', 'CAMPAIGN_STATE_RUNNING'].includes(campaign.status)) {
+        res.status(409).json({ error: 'Кампания активна. Обновите состояние и отправьте запрос на паузу.' }); return;
+      }
+      await withCampaignScheduleLock(platform, store.id, campaign.id, () => disableCampaignSchedule(platform, store.id, campaign!.id));
+      res.json({ accepted: true, message: 'Автоматические запуски отключены. Выбранные часы сохранены.' }); return;
+    }
     const operation = campaignCommand(platform, body, campaign);
     if (!operation) { res.status(400).json({ error: 'Проверьте параметры. Это действие может быть недоступно для выбранной кампании.' }); return; }
     const submit = async () => {
@@ -2033,8 +2099,9 @@ router.post('/marketplace/promotion/campaign-command', requireCompanyFinance, as
         return submit();
       }) : await submit();
     await queueCampaignRefresh(store).catch(() => undefined);
-    res.json({ ...result, message: result.accepted ? 'Площадка приняла запрос. Настройки обновятся после сверки.'
-      : 'Площадка не подтвердила результат. Проверьте состояние кампании перед повторной отправкой.' });
+    const scheduleDetail = campaign && isCampaignTimeCommand(body.command) ? ' Автоматические запуски отключены, часы сохранены.' : '';
+    res.json({ ...result, message: (result.accepted ? 'Площадка приняла запрос. Настройки обновятся после сверки.'
+      : 'Площадка не подтвердила результат. Проверьте состояние кампании перед повторной отправкой.') + scheduleDetail });
   } catch (error) {
     if (error instanceof SyncRejected && [401, 403].includes(error.status)) {
       res.status(409).json({ error: 'Площадка отклонила доступ. Проверьте ключ и права на управление рекламой в подключениях API.' });

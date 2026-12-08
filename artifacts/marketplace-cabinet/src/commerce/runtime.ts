@@ -164,6 +164,7 @@ export function makeRuntime(
       type Accrual = { id: string; date: string; orderDate?: string; sellerSku?: string; externalProductId?: string;
         revenue: number; bought: number; returns: number; commission: number; logistics: number; ads: number; other: number };
       const result = await request<{ end: string; stores: Array<{ storeId: string; accrualThrough?: string | null;
+        pending?: boolean; sourceError?: boolean;
         unlinkedOperations?: number; unlinkedRevenue?: number; unlinkedExpenses?: number;
         days: Array<{ date: string; totalExpenses: number | null; revenue: number | null; operations: Accrual[] }> }> }>(
         "/api/commerce/unit-operations?" + new URLSearchParams({ from, to, basis }), { signal });
@@ -231,11 +232,15 @@ export function makeRuntime(
           unmatchedArticles: [...articles.values()].map(article => ({ ...article, amount: article.amount / 100 })),
           accrualThrough: shop.accrualThrough, unlinkedOperations: shop.unlinkedOperations, unlinkedRevenue: shop.unlinkedRevenue, unlinkedExpenses: shop.unlinkedExpenses });
       }
-      return { listings, operations, source: "api", complete: false, coverage, end: result.end,
+      const pending = result.stores.some(shop => shop.pending);
+      const sourceError = result.stores.some(shop => shop.sourceError);
+      return { listings, operations, source: "api", complete: false, coverage, end: result.end, pending,
         notice: boot.notice, operationNotice: operations.length
           ? basis === "orders" ? "Подтверждённые начисления отнесены к дате заказа. Поздние начисления учитываются по мере поступления."
             : "Показаны подтверждённые товарные начисления. Даты заказов доступны только для связанных операций."
-          : "В сохранённых отчётах пока нет сопоставленных товарных операций за выбранный период." };
+          : pending ? "Загружаем начисления и заказы в фоне. Таблица обновится автоматически."
+            : sourceError ? "По части магазинов площадка пока не передала данные. Проверьте подключение в «Состоянии интеграций»."
+              : "Площадки пока не передали сопоставленные товарные начисления за выбранный период." };
     },
     dispose: () => {
       disposed = true;
@@ -258,6 +263,8 @@ export function makeRuntime(
           sources: Record<
             string,
             { revenue: number | null; payout: number | null; payoutRate: number | null;
+              projection?: { retainedRate: number; expensesPerUnit: number; netUnits: number } | null;
+              soldProducts?: Array<{ storeId: string; sellerSku: string; externalProductId: string }>;
               coveredStoreDays: number; totalStoreDays: number; pending: boolean; error?: string } | null
           >;
         }>("/api/cogs/min-prices" + (filters.size ? "?" + filters : ""));
@@ -267,7 +274,7 @@ export function makeRuntime(
           ["ozon", "ozon"],
         ]) {
           const s = response.sources[target];
-          const ready = s?.payoutRate != null;
+          const ready = s?.payoutRate != null || Boolean(s?.projection);
           const partial = s && s.coveredStoreDays > 0 && s.coveredStoreDays < s.totalStoreDays;
           const coverage = partial ? "Данные по магазинам и дням периода · " + s.coveredStoreDays + " из " + s.totalStoreDays + "." : "";
           finance[m] = {
@@ -280,8 +287,19 @@ export function makeRuntime(
             ready,
             payouts: s?.payout ?? null,
             revenue: s?.revenue ?? null,
+            projection: s?.projection ?? null,
+            soldProducts: s?.soldProducts?.map(item => {
+              const cards = boot.listings.filter(card => card.storeId === item.storeId);
+              const byId = cards.filter(card => item.externalProductId && card.externalProductId === item.externalProductId);
+              const bySku = cards.filter(card => item.sellerSku && card.sku === item.sellerSku);
+              const identity = byId.length ? byId : bySku;
+              return identity.length === 1 ? String(identity[0].costSku || identity[0].sku) : null;
+            }) ?? [],
             pending: Boolean(s?.pending),
-            message: [s?.error ?? (ready ? "Расчёт по начислениям после расходов площадки." :
+            coveredStoreDays: s?.coveredStoreDays,
+            totalStoreDays: s?.totalStoreDays,
+            message: [s?.error ?? (s?.projection ? "Прогноз по доле комиссии и другим расходам на единицу." :
+              ready ? "Расчёт по начислениям после расходов площадки." :
               "За этот период нет данных для расчёта цены."), coverage,
               partial && ready ? "Цена рассчитана по доступной части периода." : "",
               s?.pending && ready ? "Выгрузка обновляется." : ""].filter(Boolean).join(" "),

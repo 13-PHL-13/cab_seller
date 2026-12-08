@@ -77,6 +77,13 @@ test('price uses markup on cost, rounds upward, and invalidates the selection af
  assert.equal(scenario(100,25,0,100),null);assert.equal(scenario(100,25,110,100),null);
  assert.equal(validApproval({cost:100,payouts:33,revenue:100,period:'2026-10'},100,{payouts:33,revenue:100,period:'2026-11'}),false);
 });
+test('negative realized payout remains visible and the modeled price covers unit costs',()=>{
+ const projection={retainedRate:0.75,expensesPerUnit:475,netUnits:2};
+ const price=scenario(300,20,-200,1000,projection);
+ assert.equal(price.price,1113.34);
+ assert.equal(price.profit,60.01);
+ assert.equal(scenario(300,20,-200,1000),null);
+});
 const stores=[{id:'1',platform:'wb'},{id:'2',platform:'ozon'}],listings=stores.map(s=>({id:'p',storeId:s.id,sku:'001',name:'Product'}));
 const op=(id,rev)=>({id,storeId:id,listingId:'p',orderDate:'2026-11-01',saleDate:'2026-11-05',orders:2,bought:1,cancellations:0,returns:0,revenue:rev,commission:10,logistics:5,ads:5,other:0});
 const base={stores,listings,operations:[op('1',100),op('2',200)],from:'2026-11-01',to:'2026-11-30',costFor:()=>20,settings:{1:{taxRate:0},2:{taxRate:0}}};

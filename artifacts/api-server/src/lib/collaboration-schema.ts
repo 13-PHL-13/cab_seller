@@ -135,6 +135,8 @@ export async function ensureCollaborationSchema():Promise<void>{
    ALTER TABLE ozon_campaign_schedules ADD COLUMN IF NOT EXISTS early_start boolean NOT NULL DEFAULT false;
    ALTER TABLE ozon_campaign_schedules ADD COLUMN IF NOT EXISTS early_start_minutes smallint CHECK (early_start_minutes IN (0,15,30,45));
    ALTER TABLE wb_campaign_schedules ADD COLUMN IF NOT EXISTS enabled boolean NOT NULL DEFAULT false;
+   ALTER TABLE wb_campaign_schedules ADD COLUMN IF NOT EXISTS ever_enabled boolean NOT NULL DEFAULT false;
+   ALTER TABLE ozon_campaign_schedules ADD COLUMN IF NOT EXISTS ever_enabled boolean NOT NULL DEFAULT false;
    ALTER TABLE wb_campaign_schedules ADD COLUMN IF NOT EXISTS early_start_minutes smallint NOT NULL DEFAULT 0 CHECK (early_start_minutes IN (0,15,30,45));
    ALTER TABLE wb_campaign_schedules ADD COLUMN IF NOT EXISTS next_at timestamptz NOT NULL DEFAULT now();
    ALTER TABLE wb_campaign_schedules ADD COLUMN IF NOT EXISTS last_checked_at timestamptz;

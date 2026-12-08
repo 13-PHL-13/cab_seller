@@ -133,7 +133,7 @@ export default function SupportPage() {
   const active = remaining > 0;
   return <div className="support-page">
     <header className="support-heading"><div><h1>Поддержка</h1><p>Отправьте снимок раздела, в котором возникла ошибка.</p></div>
-      {data?.canViewUsers && <Link href="/support/users" className="btn">Пользователи</Link>}
+      {data?.canViewUsers && <Link href="/support/users" className="btn btn-primary support-users-link">Реестр пользователей и активность →</Link>}
     </header>
     {error && <p role="alert" className="support-error">{error}</p>}
     {notice && <p role="status" className="support-notice">{notice}</p>}

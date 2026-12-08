@@ -8,7 +8,8 @@ import { sectionNames } from '../lib/support-engagement';
 import { datasetName, sourceName, integrationProblemLabel } from '@/lib/integration-labels';
 import './support.css';
 
-type SupportUser = { id: string; email: string; status: string; createdAt: string; verifiedAt: string | null; lastLoginAt: string | null };
+type SupportUser = { id: string; email: string; status: string; createdAt: string; verifiedAt: string | null; lastLoginAt: string | null;
+  lastActiveAt?: string | null; totalSeconds?: number | null };
 type Registry = { totals: { total: number; registered: number; confirmed: number }; matching: number; users: SupportUser[]; pageSize: number };
 type Activity = {
   online: number;
@@ -40,9 +41,14 @@ function offsetDay(day: string, offset: number) {
   return date.toISOString().slice(0, 10);
 }
 
-function SupportActivity({ period }: { period: number }) {
+function SupportActivity({ period, initialRange }: { period: number; initialRange?: ActivityRange }) {
   const [activity, setActivity] = useState<Activity | null>(null);
   const [error, setError] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [details, setDetails] = useState(Boolean(initialRange));
+  useEffect(() => {
+    if (initialRange && !dialog.current?.open) dialog.current?.showModal();
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -98,10 +104,15 @@ function SupportActivity({ period }: { period: number }) {
           ...(previous.some(value => value !== null) ? [{ key: 'previous', label: 'Предыдущий период', color: '#92a49f', values: previous, previous: true }] : []),
         ]} /></div>
     </>}
+    <button type="button" className="btn btn-card-action" onClick={() => { setDetails(true); dialog.current?.showModal(); }}>Открыть активность по пользователям →</button>
+    <dialog ref={dialog} className="support-activity-dialog" aria-labelledby="support-activity-heading" onClose={() => setDetails(false)}>
+      {details && <ActivityDetails period={String(period)} initialRange={initialRange} onClose={() => dialog.current?.close()} />}
+    </dialog>
   </section>;
 }
 
 type Engagement = {
+  from?: string; to?: string;
   today: string; startedOn: string | null; total: number; previous: number; users: number; activeDays: number;
   sections: Array<{ section: string; seconds: number; previous: number; users: number }>;
   days: Array<{ date: string; seconds: number }>;
@@ -123,6 +134,86 @@ function duration(seconds: number) {
   const minutes = Math.round(seconds / 60);
   return minutes < 60 ? counts.format(minutes) + ' мин' :
     counts.format(Math.floor(minutes / 60)) + ' ч' + (minutes % 60 ? ' ' + minutes % 60 + ' мин' : '');
+}
+
+type ActivityRange = { from: string; to: string };
+const localToday = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Yekaterinburg' }).format(new Date());
+function linkedActivityRange(search: string) {
+  const query = new URLSearchParams(search);
+  const from = query.get('activityFrom'), to = query.get('activityTo');
+  return from && to && /^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to) ? { from, to } : undefined;
+}
+function ActivityDateFilter({ period, range, onApply }: {
+  period: string; range?: ActivityRange; onApply: (range?: ActivityRange) => void;
+}) {
+  const [mode, setMode] = useState(range ? range.from === range.to ? 'day' : 'range' : '');
+  const [from, setFrom] = useState(range?.from ?? localToday);
+  const [to, setTo] = useState(range?.to ?? localToday);
+  const [error, setError] = useState('');
+  const today = localToday();
+  return <form className="support-date-filter" onSubmit={event => {
+    event.preventDefault();
+    const end = mode === 'day' ? from : to;
+    if (mode && (!from || !end || from > end || end > today || Date.parse(end) - Date.parse(from) >= 90 * 86_400_000)) {
+      setError('Выберите период до 90 дней, не позднее сегодня.'); return;
+    }
+    setError('');
+    onApply(mode ? { from, to: end } : undefined);
+  }}>
+    <label className="form-field">Период активности<select value={mode} onChange={event => {
+      setMode(event.target.value); setError('');
+      if (!event.target.value) onApply(undefined);
+    }}>
+      <option value="">Как в сводке · {period} дн.</option><option value="day">Один день</option><option value="range">Выбрать даты</option>
+    </select></label>
+    {mode && <><label className="form-field">{mode === 'day' ? 'Дата' : 'С даты'}
+      <input type="date" value={from} max={today} onChange={event => { setFrom(event.target.value); setError(''); }} required /></label>
+      {mode === 'range' && <label className="form-field">По дату<input type="date" value={to} min={from} max={today}
+        onChange={event => { setTo(event.target.value); setError(''); }} required /></label>}
+      <button type="submit" className="btn btn-primary">Показать</button>
+    </>}
+    {error && <p role="alert">{error}</p>}
+  </form>;
+}
+
+function ActivityDetails({ period, initialRange, onClose }: { period: string; initialRange?: ActivityRange; onClose: () => void }) {
+  type Row = { id: string; email: string; lastActiveAt: string; days: number; seconds: number; sections: string[] };
+  const [range, setRange] = useState(initialRange);
+  const [page, setPage] = useState(0);
+  const [data, setData] = useState<(ActivityRange & { users: Row[]; pageSize: number; total: number })>();
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const control = new AbortController();
+    setData(undefined); setError('');
+    const params = new URLSearchParams({ period, page: String(page), ...range });
+    void supportRequest<NonNullable<typeof data>>('/users/activity/details?' + params, { signal: control.signal })
+      .then(value => { if (!control.signal.aborted) setData(value); })
+      .catch(reason => { if (!control.signal.aborted) setError(reason instanceof Error ? reason.message : 'Не удалось получить активность.'); });
+    return () => control.abort();
+  }, [period, range, page, retry]);
+  return <>
+    <div className="support-heading"><h2 id="support-activity-heading">Активность по пользователям</h2>
+      <button type="button" className="btn btn-outline" onClick={onClose}>Закрыть</button></div>
+    <ActivityDateFilter period={period} range={range} onApply={next => { setRange(next); setPage(0); }} />
+    {error ? <p role="alert">{error} <button type="button" className="btn btn-outline" onClick={() => setRetry(i => i + 1)}>Повторить</button></p>
+      : !data ? <p role="status">Загружаем активность…</p> : <>
+        <p className="support-muted">{data.from} — {data.to} · {counts.format(data.total)} активных аккаунтов · время Екатеринбурга</p>
+        {data.users.length ? <SortableTable label="Активность в выбранные даты" rows={data.users} rowKey={row => row.id} columns={[
+          { key:'user', title:'Пользователь', value:row => row.email, render:row => <Link href={'/support/users/' + row.id + '?' +
+            new URLSearchParams({ period, activityFrom: data.from, activityTo: data.to })} onClick={onClose}>{row.email}</Link> },
+          { key:'last', title:'Последняя активность', value:row => row.lastActiveAt, render:row => formatSupportDate(row.lastActiveAt) },
+          { key:'days', title:'Дни с визитом', value:row => row.days, numeric:true },
+          { key:'time', title:'Активное время', value:row => row.seconds, numeric:true, render:row => duration(row.seconds) },
+          { key:'sections', title:'Посещённые разделы', value:row => row.sections.map(key => sectionNames[key] ?? key).join(' · ') || 'Время по разделам не зафиксировано' },
+        ]} /> : <p>За выбранные даты посещений нет.</p>}
+        {(page > 0 || data.total > data.pageSize) && <div className="support-pagination">
+          <button type="button" className="btn btn-outline" disabled={!page} onClick={() => setPage(value => value - 1)}>Назад</button>
+          <span>Страница {page + 1}</span>
+          <button type="button" className="btn btn-outline" disabled={(page + 1) * data.pageSize >= data.total} onClick={() => setPage(value => value + 1)}>Дальше</button>
+        </div>}
+      </>}
+  </>;
 }
 
 function SupportActivation({ period, userId }: { period: string; userId?: string }) {
@@ -185,12 +276,15 @@ function SupportActivation({ period, userId }: { period: string; userId?: string
   </section>;
 }
 
-function SupportEngagement({ period, userId }: { period: string; userId?: string }) {
+function SupportEngagement({ period, userId, initialRange }: { period: string; userId?: string; initialRange?: ActivityRange }) {
   const [data, setData] = useState<Engagement>();
   const [error, setError] = useState(false);
+  const [range, setRange] = useState(initialRange);
   useEffect(() => {
     const controller = new AbortController();
-    const params = new URLSearchParams({ period, ...(userId ? { user: userId } : {}) });
+    setData(undefined);
+    setError(false);
+    const params = new URLSearchParams({ period, ...(userId ? { user: userId } : {}), ...range });
     const refresh = () => {
       if (document.visibilityState !== 'visible') return;
       void supportRequest<Engagement>('/users/engagement?' + params, { signal: controller.signal })
@@ -205,11 +299,13 @@ function SupportEngagement({ period, userId }: { period: string; userId?: string
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [period, userId]);
+  }, [period, userId, range]);
 
-  const length = Number(period);
-  const dates = data ? Array.from({ length }, (_, index) => offsetDay(data.today, index + 1 - length)) : [];
-  const comparable = !!(data?.startedOn && dates.length && data.startedOn < offsetDay(dates[0], -length));
+  const first = data?.from ?? range?.from ?? (data ? offsetDay(data.today, 1 - Number(period)) : '');
+  const last = data?.to ?? range?.to ?? data?.today ?? '';
+  const length = first && last ? Math.round((Date.parse(last) - Date.parse(first)) / 86_400_000) + 1 : 0;
+  const dates = data ? Array.from({ length }, (_, index) => offsetDay(first, index)) : [];
+  const comparable = !!(data?.startedOn && dates.length && data.startedOn <= offsetDay(dates[0], -length));
   const byDate = new Map(data?.days.map(day => [day.date, day.seconds]));
   const secondsOn = (date: string) => data?.startedOn && date >= data.startedOn ? byDate.get(date) ?? 0 : null;
   const roundedSeconds = (date: string) => {
@@ -218,6 +314,7 @@ function SupportEngagement({ period, userId }: { period: string; userId?: string
   };
   return <section className="card support-card support-activity">
     <h2>{userId ? 'Время пользователя в кабинете' : 'Время в кабинете по разделам'}</h2>
+    <ActivityDateFilter period={period} range={range} onApply={setRange} />
     <p className="support-muted">Считаем время во вкладке в фокусе до минуты без действий. Одновременная работа в нескольких вкладках учитывается один раз. Время Екатеринбурга.</p>
     {error && <p role="status" className="support-muted">Не удалось обновить время в кабинете.</p>}
     {!data && !error && <p role="status">Загружаем время в кабинете…</p>}
@@ -225,7 +322,7 @@ function SupportEngagement({ period, userId }: { period: string; userId?: string
     {data?.startedOn && <p className="support-muted">Сбор с {formatSupportDate(data.startedOn + 'T12:00:00+05:00').split(',')[0]}.</p>}
     {data && data.total > 0 && <>
       <div className="support-engagement-totals">
-        <p><small>Активное время · {period} дн.</small><strong>{duration(data.total)}</strong>
+        <p><small>Активное время · {length} дн.</small><strong>{duration(data.total)}</strong>
           {comparable && data.previous > 0 && <Change value={data.total} previous={data.previous} />}</p>
         {userId ? <p><small>Дни с активностью</small><strong>{counts.format(data.activeDays)}</strong></p> : <>
           <p><small>Аккаунты с учтённым временем</small><strong>{counts.format(data.users)}</strong></p>
@@ -268,6 +365,8 @@ export function SupportRegistry() {
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [period, setPeriod] = useSupportPeriod();
+  const searchParams = useSearch();
+  const reopenActivity = new URLSearchParams(searchParams).get('activity') === '1' ? linkedActivityRange(searchParams) : undefined;
   const [page, setPage] = useState(0);
   const [today, setToday] = useState(false);
   const [error, setError] = useState('');
@@ -306,8 +405,8 @@ export function SupportRegistry() {
         </p>}
       </section>
     </div>
-    <SupportActivity key={'activity:' + period} period={Number(period)} />
-    <SupportEngagement key={'engagement:' + period} period={period} />
+    <SupportActivity key={'activity:' + period} period={Number(period)} initialRange={reopenActivity} />
+    <SupportEngagement period={period} />
     <SupportActivation key={'activation:' + period} period={period} />
     <section className="card support-card">
       <div className="support-filters">
@@ -328,6 +427,9 @@ export function SupportRegistry() {
               { key: 'registered', title: 'Регистрация', value: user => user.createdAt, render: user => formatSupportDate(user.createdAt) },
               { key: 'verified', title: 'Почта', value: user => user.verifiedAt ? 'Подтверждена' : 'Ждёт подтверждения' },
               { key: 'lastLogin', title: 'Последний вход', value: user => user.lastLoginAt, render: user => formatSupportDate(user.lastLoginAt) },
+              { key: 'lastActive', title: 'Последняя активность на сайте', value: user => user.lastActiveAt ?? null, render: user => formatSupportDate(user.lastActiveAt ?? null) },
+              { key: 'totalTime', title: 'Общая активность', value: user => user.totalSeconds ?? null, numeric: true,
+                render: user => user.totalSeconds == null ? 'Пока не измерено' : duration(user.totalSeconds) },
             ]} />}
         {(page > 0 || data.matching > data.pageSize) && <div className="support-pagination">
           <button className="btn" aria-label="Предыдущая страница" disabled={page === 0} onClick={() => setPage(page - 1)}><ChevronLeft size={18} /></button>
@@ -582,6 +684,8 @@ export function SupportHealth() {
 export function SupportUserPage({ userId }: { userId: string }) {
   const [data, setData] = useState<UserDiagnosis | null>(null);
   const [period, setPeriod] = useSupportPeriod();
+  const activityRange = linkedActivityRange(useSearch());
+  const registry = new URLSearchParams({ period, ...(activityRange ? { activity:'1', activityFrom:activityRange.from, activityTo:activityRange.to } : {}) });
   const [image, setImage] = useState<{ blob: Blob; screenshot: ActiveScreenshot } | null>(null);
   const [visibleImage, setVisibleImage] = useState<string | null>(null);
   const [loadingImage, setLoadingImage] = useState(false);
@@ -617,7 +721,7 @@ export function SupportUserPage({ userId }: { userId: string }) {
 
   const company = (id: string) => data?.companies.find(item => item.id === id)?.name ?? 'Компания';
   return <div className="support-page">
-    <header className="support-heading"><h1>{data?.user.email ?? 'Карточка пользователя'}</h1><Link href={'/support/users?period=' + period} className="btn">К пользователям</Link></header>
+    <header className="support-heading"><h1>{data?.user.email ?? 'Карточка пользователя'}</h1><Link href={'/support/users?' + registry} className="btn btn-outline">{activityRange ? 'К активности пользователей' : 'К пользователям'}</Link></header>
     {error && <p className="support-error" role="alert">{error}</p>}
     {!data && !error && <p role="status" className="support-muted">Загружаем карточку…</p>}
     {data && <>
@@ -646,7 +750,7 @@ export function SupportUserPage({ userId }: { userId: string }) {
       <label className="support-engagement-period">Период активности <select className="input" value={period} onChange={event => setPeriod(event.target.value)}>
         {periodOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select></label>
-      <SupportEngagement key={'engagement:' + userId + ':' + period} period={period} userId={userId} />
+      <SupportEngagement key={userId} period={period} userId={userId} initialRange={activityRange} />
       <SupportVisits key={'visits:' + userId + ':' + period} userId={userId} period={period} />
       <SupportActivation key={'activation:' + userId + ':' + period} period={period} userId={userId} />
       <section className="card support-card"><h2>Подключения магазинов</h2>

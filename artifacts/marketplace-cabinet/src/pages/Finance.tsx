@@ -492,9 +492,9 @@ export default function Finance() {
     ? '/api/marketplace/finance/expenses/' + encodeURIComponent(expenseId) : '');
   const dailyExpenses = useSavedReport<{ expenses: SellerExpense[]; total: number }>(section === 'finance-cost' && /^\d{4}-\d{2}-\d{2}$/.test(expenseDay)
     ? '/api/marketplace/finance/expenses?' + new URLSearchParams({ from: expenseDay, to: expenseDay }) : '');
-  const details = (id: string, selected = store) => {
+  const details = (id: string, selected = store, selectedPlatform = platform) => {
     const filters = new URLSearchParams(query);
-    filters.set('platform', platform);
+    filters.set('platform', selectedPlatform);
     filters.set('store', selected);
     filters.set('section', id.slice(8));
     filters.delete('date');
@@ -523,40 +523,28 @@ export default function Finance() {
     return () => controller.abort();
   }, []);
   const needsOverview = !section || section === 'finance-overview' || section === 'finance-accruals' || section === 'finance-cost';
-  const report = useSavedReport<FinanceOverview>(needsOverview ? '/api/marketplace/finance/overview?' +
-    new URLSearchParams({ marketplace: platform, ...(store ? { storeId: store } : {}),
-      ...(from && to ? { from, to } : {}) }) : '', overviewLoading, refresh);
+  const overviewPath = (marketplace: string, storeId: string) => '/api/marketplace/finance/overview?' +
+    new URLSearchParams({ marketplace, ...(storeId ? { storeId } : {}), ...(from && to ? { from, to } : {}) });
+  const report = useSavedReport<FinanceOverview>(needsOverview ? overviewPath(platform, store) : '', overviewLoading, refresh);
+  const [localScope, setLocalScope] = useState<{ parent: string; platform: string; store: string }>();
+  const parentScope = platform + ':' + store;
+  const overviewScope = localScope?.parent === parentScope ? localScope : { parent: parentScope, platform, store };
+  const differentOverview = overviewScope.platform !== platform || overviewScope.store !== store;
+  const localReport = useSavedReport<FinanceOverview>(differentOverview && (!section || section === 'finance-overview')
+    ? overviewPath(overviewScope.platform, overviewScope.store) : '', overviewLoading, refresh);
+  const overviewReport = differentOverview ? localReport : report;
   const balanceShops = stores.filter(item => (platform === 'all' || item.marketplace === platform) && (!store || String(item.id) === store))
     .map(item => ({ id: item.id, name: item.storeName, marketplace: item.marketplace }));
   const data = report?.data;
   useReportSpeed('finance', [platform, store, section].join(':'),
     data?.shops.some(shop => shop.current.days.some(day => day.revenue !== null || day.expenses !== null)) ?? false,
     Boolean(data && !report?.error && !overviewLoading(data)));
-  const revenue = data ? financeMetric(data, 'revenue') : null;
   const expenses = data ? financeMetric(data, 'expenses') : null;
   const companyExpenses = companyExpensePeriod(data, "current");
   const lastCompanyExpenses = companyExpensePeriod(data, "previous");
   const own = companyExpenses?.total ?? null;
   const result = data ? alignedFinanceResult(data, own) : null;
-  const storeResult = data ? alignedFinanceResult(data) : null;
-  const profitChange = data ? financeMarginComparison(data, data.includeOwn) : null;
-  const contribution = data ? revenueContribution(data) : null;
-  const profit = result?.margin ?? null;
-  const expenseGap = result?.revenue != null && result.expenses != null ? sumAmounts([result.expenses, -result.revenue]) : null;
-  const margin = result?.profitability ?? null;
-  const estimated = profit !== null && (!result?.complete || result.cost === null || data?.includeOwn && result.ownIncluded === null);
   const estimatedCost = result?.cost == null && result?.knownCost != null;
-  const weeks = data ? financeWeeks(data) : [];
-  const chartRevenue = weeks.some(week => week.revenue !== null) ? sumAmounts(weeks.flatMap(week => week.revenue === null ? [] : [week.revenue])) : null;
-  const chartPrevious = weeks.some(week => week.revenue !== null) && weeks.every(week => week.revenue === null || week.previous !== null)
-    ? sumAmounts(weeks.flatMap(week => week.previous === null ? [] : [week.previous])) : null;
-  const chartChange = change(chartRevenue, chartPrevious);
-  const days = revenue?.currentDates ?? [];
-  const readiness = data?.shops.map(shop => ({
-    shop,
-    result: alignedFinanceResult({ ...data, shops: [shop] }),
-    hasMissingSource: Boolean(shop.current.waiting || shop.current.sync?.stale || shop.current.detail),
-  }));
   function changeFilter(key: 'platform' | 'store', value: string) {
     query.set(key, value);
     query.delete('date');
@@ -564,26 +552,30 @@ export default function Finance() {
     if (key === 'platform') query.delete('store');
     navigate('/finance?' + query);
   }
-  return <div className="finance-page">
-    <header className="page-header">
-      <div><h1>Финансы</h1>{data && <p className="card-sub">{from && to ? 'Период сверки' : 'Последние 30 завершённых дней'} · {windowLabel(data.current)}</p>}</div>
-      <div className="header-actions">
-        <label className="form-field">Площадка<select value={platform} onChange={event => changeFilter('platform', event.target.value)}>
-          <option value="all">Все площадки</option><option value="ozon">Ozon</option><option value="wildberries">ВБ</option>
-        </select></label>
-        <label className="form-field">Магазин<select value={store} onChange={event => changeFilter('store', event.target.value)}>
-          <option value="">Все магазины</option>
-          {store && !stores.some(item => String(item.id) === store) && <option value={store}>Выбранный магазин</option>}
-          {stores.filter(item => platform === 'all' || item.marketplace === platform).map(item =>
-            <option key={item.id} value={item.id}>{shopName({ ...item, name: item.storeName })}</option>)}
-        </select></label>
-      </div>
-    </header>
-    {needsOverview && !report && <p role="status">Загружаем финансовые данные…</p>}
-    <ReportRefreshError report={report} />
-    {(!section || section === 'finance-overview') && <section className="card" id="finance-overview">
-      <h2>Обзор и прибыль</h2>
-      {data && <>
+  function renderOverview(data: FinanceOverview) {
+    const revenue = financeMetric(data, 'revenue');
+    const ownExpenses = companyExpensePeriod(data, 'current')?.total ?? null;
+    const result = alignedFinanceResult(data, ownExpenses);
+    const storeResult = alignedFinanceResult(data);
+    const profitChange = financeMarginComparison(data, data.includeOwn);
+    const contribution = revenueContribution(data);
+    const profit = result.margin;
+    const expenseGap = result.revenue != null && result.expenses != null ? sumAmounts([result.expenses, -result.revenue]) : null;
+    const margin = result.profitability;
+    const estimated = profit !== null && (!result.complete || result.cost === null || data.includeOwn && result.ownIncluded === null);
+    const estimatedCost = result.cost == null && result.knownCost != null;
+    const weeks = financeWeeks(data);
+    const chartRevenue = weeks.some(week => week.revenue !== null) ? sumAmounts(weeks.flatMap(week => week.revenue === null ? [] : [week.revenue])) : null;
+    const chartPrevious = chartRevenue !== null && weeks.every(week => week.revenue === null || week.previous !== null)
+      ? sumAmounts(weeks.flatMap(week => week.previous === null ? [] : [week.previous])) : null;
+    const chartChange = change(chartRevenue, chartPrevious);
+    const days = revenue.currentDates;
+    const readiness = data.shops.map(shop => ({
+      shop, result: alignedFinanceResult({ ...data, shops: [shop] }),
+      hasMissingSource: Boolean(shop.current.waiting || shop.current.sync?.stale || shop.current.detail),
+    }));
+    const overviewDetails = (id: string, selected = overviewScope.store) => details(id, selected, overviewScope.platform);
+    return <>
         {expenseGap !== null && expenseGap > 0 && <p className="finance-cost-warning" role="note">
           <strong>Расходы площадок выше выручки на {money(expenseGap)}.</strong>
           {' '}До учёта себестоимости и собственных расходов · {result?.days} дн. с сопоставимыми начислениями.
@@ -598,7 +590,7 @@ export default function Finance() {
               {new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format(profitChange.points)} п. п.</dd>}</div>
         </dl>
         <p className="card-sub">Предыдущий период {windowLabel(data.previous)}.
-          {profitChange?.reason && <> {profitChange.reason}{' '}<Link href={details('finance-cost')}>Проверить покрытие данных →</Link></>}
+          {profitChange?.reason && <> {profitChange.reason}{' '}<Link href={overviewDetails('finance-cost')}>Проверить покрытие данных →</Link></>}
           {!profitChange?.reason && profitChange?.points === null && ' Для сравнения рентабельности нужна положительная выручка в обоих периодах.'}
         </p>
         {result && result.margin !== null && <>
@@ -619,7 +611,7 @@ export default function Finance() {
             return [<div key={marketplace}><dt>{marketplace === 'ozon' ? 'Ozon' : 'ВБ'}</dt>
               <dd>{amounts.length ? contributionLabel(sumAmounts(amounts), contribution.total) : 'Сравнение недоступно'}</dd></div>,
               ...rows.map(({ shop, amount, days, sales, returns }) => <div key={shop.id}>
-                <dt><Link href={details('finance-accruals', String(shop.id))}>{shopName(shop)} · Продажи и возвраты →</Link></dt>
+                <dt><Link href={overviewDetails('finance-accruals', String(shop.id))}>{shopName(shop)} · Продажи и возвраты →</Link></dt>
                 <dd>{amount === null ? 'Сравнение недоступно' : <>{contributionLabel(amount, contribution.total)} · {days} дн.
                   <small> · Продажи {signedMoney(sales)} · Возвраты {signedMoney(returns)}</small></>}</dd>
               </div>)];
@@ -628,7 +620,7 @@ export default function Finance() {
         {days.length > 0 && <p className="card-sub">Даты с выручкой · {dateLabel(days[0])} — {dateLabel(days.at(-1)!)} · {days.length} из {calendarDays(data.current.from, data.current.to).length} дн.</p>}
         {revenue?.current !== null && !revenue?.completeCurrent && <p className="card-sub">Выручка показана по имеющимся начислениям.</p>}
         {profit !== null && result?.cost === null && <p className="finance-cost-warning">
-          <Link href={details('finance-cost')}>
+          <Link href={overviewDetails('finance-cost')}>
             {result.knownCost === null ? "Без учёта себестоимости товаров" : result.missingCosts
               ? "Оценка · себестоимость загружена не для всех товаров" : "Оценка по доступной себестоимости"}
           </Link>
@@ -660,7 +652,7 @@ export default function Finance() {
                 <summary>Артикулы без себестоимости · {missingSkus.length}</summary>
                 <p className="card-sub">{missingSkus.join(' · ')}</p>
               </details>}
-              {!storeResult.complete || hasMissingSource ? <Link className="btn btn-card-action" href={details('finance-accruals', String(shop.id))}>
+              {!storeResult.complete || hasMissingSource ? <Link className="btn btn-card-action" href={overviewDetails('finance-accruals', String(shop.id))}>
                 Проверить начисления магазина →
               </Link> : null}
               {storeResult.missingCosts > 0 ? <Link className="btn btn-card-action" href={"/products/minimum?" + scope}>
@@ -710,8 +702,36 @@ export default function Finance() {
             { key: 'previous', label: 'Предыдущий период', color: '#9baaa6', values: weeks.map(week => week.previous), previous: true },
           ]} /></div>
         </>}
-        <Link className="btn btn-card-action" href={details(section ? 'finance-accruals' : 'finance-overview')}>{section ? 'Открыть расшифровку →' : 'Подробнее →'}</Link>
-      </>}
+        <Link className="btn btn-card-action" href={overviewDetails(section ? 'finance-accruals' : 'finance-overview')}>{section ? 'Открыть расшифровку →' : 'Подробнее →'}</Link>
+    </>;
+  }
+  const platformChoices = <><option value="all">Все площадки</option><option value="ozon">Ozon</option><option value="wildberries">ВБ</option></>;
+  const storeChoices = (marketplace: string, selected: string) => <><option value="">Все магазины</option>
+    {selected && !stores.some(item => String(item.id) === selected) && <option value={selected}>Выбранный магазин</option>}
+    {stores.filter(item => marketplace === 'all' || item.marketplace === marketplace).map(item =>
+      <option key={item.id} value={item.id}>{shopName({ ...item, name: item.storeName })}</option>)}
+  </>;
+  return <div className="finance-page">
+    <header className="page-header">
+      <div><h1>Финансы</h1>{data && <p className="card-sub">{from && to ? 'Период сверки' : 'Последние 30 завершённых дней'} · {windowLabel(data.current)}</p>}</div>
+      <div className="header-actions">
+        <label className="form-field">Площадка<select value={platform} onChange={event => changeFilter('platform', event.target.value)}>{platformChoices}</select></label>
+        <label className="form-field">Магазин<select value={store} onChange={event => changeFilter('store', event.target.value)}>{storeChoices(platform, store)}</select></label>
+      </div>
+    </header>
+    {needsOverview && !report && <p role="status">Загружаем финансовые данные…</p>}
+    <ReportRefreshError report={report} />
+    {(!section || section === 'finance-overview') && <section className="card" id="finance-overview">
+      <h2>Обзор и прибыль</h2>
+      <div className="header-actions" role="group" aria-label="Фильтры обзора прибыли">
+        <label className="form-field">Площадка в обзоре<select value={overviewScope.platform} onChange={event =>
+          setLocalScope({ parent: parentScope, platform: event.target.value, store: '' })}>{platformChoices}</select></label>
+        <label className="form-field">Магазин в обзоре<select value={overviewScope.store} onChange={event =>
+          setLocalScope({ ...overviewScope, store: event.target.value })}>{storeChoices(overviewScope.platform, overviewScope.store)}</select></label>
+      </div>
+      {differentOverview && <ReportRefreshError report={overviewReport} />}
+      {differentOverview && !overviewReport && <p role="status">Загружаем прибыль по выбранному магазину.</p>}
+      {overviewReport?.data && renderOverview(overviewReport.data)}
     </section>}
     {!section && sections.slice(1).map(([id, title]) => <section className="card" key={id}>
       <h2>{title}</h2>

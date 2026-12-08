@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
-import { ArrowUp } from "lucide-react";
 import DashboardChart from "@/components/DashboardChart";
 import DataNotice from "@/components/DataNotice";
 import ReportRefreshError from "@/components/ReportRefreshError";
@@ -16,7 +15,7 @@ import { workspaceRequest } from "@/lib/collaboration-api";
 import { formatMoscowDateTime } from "@/lib/format";
 import { useSavedReport } from "@/lib/use-saved-report";
 import type { CogsMinPriceResult, StoreCatalog } from "@/lib/cogs-api";
-import { calendarDays, change, completeSum, coveredChartDates, money, quantity } from "@/lib/dashboard-model";
+import { calendarDays, change, completeSum, coveredChartDates, money, moscowDate, quantity } from "@/lib/dashboard-model";
 import "./section-data.css";
 import "./dashboard-prototype.css";
 
@@ -111,6 +110,55 @@ const isPastCampaign = ({ status }: Campaign) => ["-1", "7", "8", "CAMPAIGN_STAT
 const isOzonReferralCampaign = ({ name }: Campaign) => /^REF_(VK|BLOGGER)(?:$|[\s_.\d-])/i.test(name.trim());
 const isOzonUntitledCampaign = ({ name }: Campaign) => /^(?:кампания\s+)?\d+$/iu.test(name.trim());
 const campaignOrder = (campaign: Campaign) => isActiveCampaign(campaign) ? 0 : isPastCampaign(campaign) ? 2 : 1;
+const isOrderPayment = (campaign: Campaign) => [campaign.payment, campaign.type]
+  .some(value => value && /^(cpo|search_promo)$|оплата за заказ/i.test(value));
+const isPausedOzon = (campaign: Campaign) => ["CAMPAIGN_STATE_INACTIVE", "CAMPAIGN_STATE_STOPPED"].includes(campaign.status);
+
+function PauseCampaign({ shop, campaign }: { shop: Shop; campaign: Campaign }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [receipts, setReceipts] = useState<{ accepted: boolean; message: string }>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const pause = campaign.commands?.includes("pause");
+  const disableSchedule = campaign.scheduleEnabled && !isActiveCampaign(campaign);
+  useEffect(() => {
+    setReceipts(undefined);
+    setError("");
+  }, [shop.id, campaign.id, campaign.status, campaign.scheduleEnabled]);
+  if (!pause && !disableSchedule && !receipts && !error) return null;
+  async function confirm() {
+    if (busy) return;
+    setBusy(true); setError("");
+    try {
+      const result = await workspaceRequest<{ accepted: boolean; message: string }>(
+        "/api/marketplace/promotion/campaign-command?" + new URLSearchParams({ storeId: String(shop.id) }), {
+          method:"POST", body: JSON.stringify({ command:pause ? "pause" : "disable-schedule", campaignId:campaign.id, confirmed:true }),
+        });
+      setReceipts(result);
+      dialog.current?.close();
+      window.dispatchEvent(new Event("navigator:campaign-changed"));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Не удалось проверить состояние кампании.");
+      window.dispatchEvent(new Event("navigator:campaign-changed"));
+    } finally { setBusy(false); }
+  }
+  return <div className="campaign-pause-control">
+    {(pause || disableSchedule) && <button type="button" className="btn btn-outline" disabled={busy || Boolean(receipts?.accepted)}
+      onClick={() => { setError(""); dialog.current?.showModal(); }}>{pause ? "Приостановить кампанию" : "Отключить расписание"}</button>}
+    {receipts && <p role="status" className="card-sub">{receipts.message}</p>}
+    <dialog ref={dialog} className="campaign-picker" aria-label={pause ? "Приостановить кампанию" : "Отключить расписание"}
+      onCancel={event => { if (busy) event.preventDefault(); }}>
+      <h3>{campaign.name}</h3>
+      <p>{shopLabel(shop)}. {pause ? "Отправим запрос на паузу. Автоматические запуски будут отключены, часы сохранятся."
+        : "Отключим автоматические запуски этой кампании. Выбранные часы сохранятся."}</p>
+      {error && <p role="alert">{error}</p>}
+      <div className="header-actions">
+        <button type="button" className="btn btn-outline" disabled={busy} onClick={() => dialog.current?.close()}>Отмена</button>
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void confirm()}>{busy ? "Отправляем…" : "Подтвердить"}</button>
+      </div>
+    </dialog>
+  </div>;
+}
 
 function series(rows: Day[], metric: "orders" | "orderAmount" | "expense" | "drr" | "views", dates: string[]) {
   const byDay = new Map<string, Day[]>();
@@ -595,23 +643,28 @@ function CampaignDetails({ shop, previous, campaign, full, finance, canManage, d
     </details>}
     {full ? <><WbCampaignPlanning key={shop.id + ":" + campaign.id} storeId={shop.id} campaignId={campaign.id} ozon={shop.marketplace === "ozon"}
       comparison={comparison} shop={shopLabel(shop) + " · " + campaign.name} conflicts={shop.actions} />
+      {canManage && <PauseCampaign shop={shop} campaign={campaign} />}
       <CampaignSettings shop={shop} campaign={campaign} finance={finance} canManage={canManage} />
     </> : !embedded &&
       <Link className="btn btn-card-action" href={promotionLink(`/promotion/campaigns/${shop.id}/${campaign.id}`, period)}>Открыть настройки кампании →</Link>}
   </article>;
 }
 
-function CampaignDisclosure({ title, count, children }: { title: string; count: number; children: ReactNode }) {
+function CampaignDisclosure({ title, count, children, onToggle }: {
+  title: string; count: number; children: ReactNode; onToggle: (open: boolean) => void;
+}) {
   const [open, setOpen] = useState(false);
-  return <details className="campaign-disclosure" onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details className="campaign-disclosure" onToggle={event => {
+    setOpen(event.currentTarget.open); onToggle(event.currentTarget.open);
+  }}>
     <summary className="card campaign-disclosure-summary">{title} <span className="campaign-disclosure-count">({quantity(count)})</span></summary>
     {open && <div className="section-data-page">{children}</div>}
   </details>;
 }
 
-function CampaignList({ shop, previous, finance, dates, previousDates, period }: {
+function CampaignList({ shop, previous, finance, dates, previousDates, period, canManage, todayShop }: {
   shop: Shop; previous?: Shop; finance: boolean; dates: string[]; previousDates: string[];
-  period: "current" | "previous";
+  period: "current" | "previous"; canManage?: boolean; todayShop?: Shop;
 }) {
   const [allExpanded, setAllExpanded] = useState(false);
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
@@ -619,6 +672,7 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
   const listKey = 'navigator-campaigns:' + shop.id;
   const [query, setQuery] = useState(() => sessionStorage.getItem(listKey + ':query') ?? '');
   const [scheduledOnly, setScheduledOnly] = useState(() => sessionStorage.getItem(listKey + ':scheduled') === '1');
+  const [openedGroups, setOpenedGroups] = useState<Set<string>>(new Set());
   const restored = useRef(false);
   useEffect(() => {
     if (restored.current || !shop.campaigns.length) return;
@@ -645,6 +699,10 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
         drr: spend !== null && revenue !== null && revenue > 0 ? spend / revenue * 100 : null };
     };
     const values = metrics(current, dates), previousValues = metrics(prior, previousDates);
+    const today = moscowDate();
+    const yesterday = new Date(Date.parse(today) - 86_400_000).toISOString().slice(0, 10);
+    const [dayCount, priorDay] = series((todayShop?.days ?? []).filter(day => day.id === campaign.id), "orders", [today, yesterday]);
+    const dayDelta = change(dayCount, priorDay);
     const rows = [["orders", "Заказы"], ...(finance ? [["amount", "Сумма заказов"], ["expense", "Расходы"], ["drr", "ДРР"]] : [])] as [keyof typeof values, string][];
     return <article className="card campaign-overview" key={campaign.id}>
         <div className="card-head">
@@ -652,6 +710,7 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
           <div className="campaign-statuses">
             <span>{states[campaign.status] ?? "Статус " + campaign.status}</span>
             {campaign.scheduleEnabled && <span className="campaign-schedule-badge">Показы по времени</span>}
+            {canManage && <PauseCampaign shop={shop} campaign={campaign} />}
           </div>
         </div>
         <p className="card-sub">Период {dates[0] && shortDate(dates[0])} — {dates.at(-1) && shortDate(dates.at(-1)!)} · {dates.length} дн.</p>
@@ -660,6 +719,9 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
           return <div key={key}><dt>{title}</dt><dd>{value === null ? "—" : key === "orders" ? quantity(value) : key === "drr" ? quantity(value) + "%" : money(value)}
             {delta !== null && <> <MetricDelta value={delta} inverse={key === "expense" || key === "drr"} /></>}</dd></div>;
         })}</dl>
+        <p className="card-sub"><strong>Сегодня, МСК · {dayCount === null ? "ждём данные" : quantity(dayCount)}</strong>
+          {dayDelta !== null ? <> <MetricDelta value={dayDelta} /> к вчера</> :
+            priorDay === 0 && dayCount !== null ? " · вчера 0, изменение в процентах не рассчитывается" : ""}</p>
         <button className="btn btn-outline" type="button" aria-expanded={open}
           onClick={() => setOverrides((state) => ({ ...state, [campaign.id]: !open }))}>{open ? "Свернуть графики" : "Развернуть графики"}</button>
         {open && <CampaignDetails shop={shop} previous={previous} campaign={campaign} full={false} embedded
@@ -688,11 +750,25 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
     && (!search || [campaign.name, campaign.id, ...(campaign.details?.items ?? []).flatMap(item => [item.sellerSku ?? "", item.id])]
       .some(value => value.toLocaleLowerCase("ru-RU").includes(search))));
   const archived = matching.filter(isPastCampaign);
-  const active = matching.filter(campaign => !isPastCampaign(campaign));
+  const live = matching.filter(campaign => !isPastCampaign(campaign));
+  const scheduled = live.filter(campaign => campaign.scheduleEnabled && !isOrderPayment(campaign));
+  const paidForOrders = live.filter(isOrderPayment);
+  const stopped = live.filter(campaign => isOzon && isPausedOzon(campaign) && !campaign.scheduleEnabled && !isOrderPayment(campaign));
+  const active = live.filter(campaign => !scheduled.includes(campaign) && !paidForOrders.includes(campaign) && !stopped.includes(campaign));
   const userCampaigns = active.filter(campaign => !isOzonReferralCampaign(campaign) && !isOzonUntitledCampaign(campaign))
     .sort((first, second) => campaignOrder(first) - campaignOrder(second));
   const referralCampaigns = active.filter(isOzonReferralCampaign);
   const untitledCampaigns = active.filter(campaign => !isOzonReferralCampaign(campaign) && isOzonUntitledCampaign(campaign));
+  const closedGroups: Array<[string, Campaign[]]> = [
+    ["orders", paidForOrders], ["stopped", stopped], ["ref", referralCampaigns], ["untitled", untitledCampaigns], ["archive", archived],
+  ];
+  const visible = [...scheduled, ...(isOzon ? userCampaigns : active),
+    ...closedGroups.flatMap(([key, items]) => openedGroups.has(key) ? items : [])];
+  const graphsOpen = visible.some(campaign => overrides[campaign.id] ?? allExpanded);
+  const disclosure = (key: string, title: string, items: Campaign[]) => items.length > 0 &&
+    <CampaignDisclosure title={title} count={items.length} onToggle={open => setOpenedGroups(before => {
+      const next = new Set(before); if (open) next.add(key); else next.delete(key); return next;
+    })}>{items.map(renderCampaign)}</CampaignDisclosure>;
 
   return <>
     <div className="header-actions">
@@ -709,23 +785,24 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period }:
       }} /> Только с расписанием</label>
     </div>
     {!matching.length && <p className="card-sub">По этому фильтру кампаний нет.</p>}
-    <button className="btn btn-outline section-data-collapse" aria-expanded={allExpanded}
-      onClick={() => { setAllExpanded(value => !value); setOverrides({}); }}>{allExpanded ? "Свернуть всё" : "Развернуть всё"}</button>
+    {matching.length > 0 && <div className={"campaign-graph-controls" + (graphsOpen ? " is-sticky" : "")}>
+      <button type="button" className="btn btn-primary" aria-expanded={graphsOpen}
+        onClick={() => { setAllExpanded(!graphsOpen); setOverrides({}); }}>{graphsOpen ? "Свернуть графики" : "Развернуть графики"}</button>
+    </div>}
+    {scheduled.length > 0 && <section className="section-data-page"><h2 className="campaign-status-heading">Показы по времени</h2>
+      {scheduled.sort((first, second) => campaignOrder(first) - campaignOrder(second)).map(renderCampaign)}
+    </section>}
     {isOzon ? <>
       <section className="section-data-page">
         <h2 className="campaign-status-heading">Ваши кампании</h2>
         {userCampaigns.length ? userCampaigns.map(renderCampaign) : <p className="card-sub">Нет пользовательских кампаний.</p>}
       </section>
-      {referralCampaigns.length > 0 && <CampaignDisclosure title="Кампании Ozon · REF_VK и REF_Blogger" count={referralCampaigns.length}>
-        {referralCampaigns.map(renderCampaign)}
-      </CampaignDisclosure>}
-      {untitledCampaigns.length > 0 && <CampaignDisclosure title="Кампании Ozon без названия" count={untitledCampaigns.length}>
-        {untitledCampaigns.map(renderCampaign)}
-      </CampaignDisclosure>}
+      {disclosure("ref", "Кампании Ozon · REF_VK и REF_Blogger", referralCampaigns)}
+      {disclosure("untitled", "Кампании Ozon без названия", untitledCampaigns)}
     </> : renderTypes(active.sort((first, second) => campaignOrder(first) - campaignOrder(second)))}
-    {archived.length > 0 && <CampaignDisclosure title="Архивные кампании" count={archived.length}>
-      {archived.map(renderCampaign)}
-    </CampaignDisclosure>}
+    {disclosure("orders", "Оплата за заказ", paidForOrders)}
+    {disclosure("stopped", "Остановленные кампании", stopped)}
+    {disclosure("archive", "Архивные кампании", archived)}
   </>;
 }
 
@@ -1064,18 +1141,6 @@ function ActionBatchPicker({ dialog, shop, products, url, readUrl, onSaved, load
 
 export default function Promotion({ view = "overview", storeId, campaignId, actionId }: { view?: View; storeId?: string; campaignId?: string; actionId?: string }) {
   const root = useRef<HTMLDivElement>(null);
-  const [showTop, setShowTop] = useState(false);
-  useEffect(() => {
-    const pane = root.current?.closest("main");
-    const update = () => setShowTop(Math.max(pane?.scrollTop ?? 0, window.scrollY) > 500);
-    pane?.addEventListener("scroll", update, { passive: true });
-    window.addEventListener("scroll", update, { passive: true });
-    update();
-    return () => {
-      pane?.removeEventListener("scroll", update);
-      window.removeEventListener("scroll", update);
-    };
-  }, []);
   const [loaded, setLoaded] = useState<{ period: "current" | "previous"; data: Marketing }>();
   const [comparison, setComparison] = useState<Marketing>();
   const [error, setError] = useState("");
@@ -1107,8 +1172,11 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     };
     refresh();
     const timer = window.setInterval(refresh, 30_000);
-    return () => { controller.abort(); window.clearInterval(timer); };
+    window.addEventListener("navigator:campaign-changed", refresh);
+    return () => { controller.abort(); window.clearInterval(timer); window.removeEventListener("navigator:campaign-changed", refresh); };
   }, [activeStore, storeId, campaignId, period, placement, compare, view]);
+  const currentOrders = useSavedReport<Marketing>(period === "previous" && view === "campaigns" && storeId && !campaignId
+    ? "/api/marketplace/promotion?" + new URLSearchParams({ period:"current", storeId }) : "");
   const title = view === "overview" ? "Продвижение и акции" : SECTIONS.find(item => item[0] === view)?.[1];
   const shops = data?.shops ?? [];
   const dates = data ? calendarDays(data.from, data.to) : [];
@@ -1167,8 +1235,10 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
       const actionShops = id === "actions" ? shops.filter(shop => shop.actions.length > 0 || (shop.sync && !shop.errors.some(note => note.startsWith("Акции")))) : [];
       return <article className="card" id={"promotion-" + id} key={id}><h2>{label}</h2>
         {id === "campaigns" && shops.length > 0 && <nav className="header-actions" aria-label="Кампании магазинов">
-          {shops.map(shop => <Link className="btn btn-outline" key={shop.id}
-            href={promotionLink(`/promotion/campaigns/${shop.id}`, period)}>{shopLabel(shop)}</Link>)}
+          {shops.map(shop => <div className="header-actions" key={shop.id}>
+            <Link className="btn btn-outline" href={promotionLink(`/promotion/campaigns/${shop.id}`, period)}>{shopLabel(shop)}</Link>
+            <Link className="btn btn-outline" href={promotionLink(`/promotion/actions/${shop.id}`, period)}>Акции · {shopLabel(shop)} →</Link>
+          </div>)}
         </nav>}
         {id === "search" ? shops.map(shop => <div key={shop.id}><p className="card-sub">{shopLabel(shop)}</p>{impressions(shop)}</div>)
           : id === "campaigns" && overviewOrders ? <>
@@ -1198,7 +1268,8 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
         <Link className="btn btn-card-action" href={promotionLink(`/promotion/${id}`, period)}>Открыть «{label}» →</Link></article>;
     })}
     {view === "campaigns" && !campaignId && shops.map(shop => <article className="card" key={shop.id}>
-      <div className="card-head"><h2>{shopLabel(shop)}</h2></div>
+      <div className="card-head"><h2>{shopLabel(shop)}</h2>
+        <Link className="btn btn-outline" href={promotionLink(`/promotion/actions/${shop.id}`, period)}>Акции магазина →</Link></div>
       <AdOrdersChart finance={Boolean(data?.canSeeFinance)} storeOrders={orderBase(shop, dates)}
         counts={{ dates, current: series(shop.days, "orders", dates), comparison: series(previousShops.get(shop.id)?.days ?? [], "orders", previousDates) }}
         amounts={{ dates, current: series(shop.days, "orderAmount", dates), comparison: series(previousShops.get(shop.id)?.days ?? [], "orderAmount", previousDates) }} />
@@ -1215,7 +1286,8 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
       ? campaign ? <CampaignDetails key={campaign.id} shop={shops[0]} previous={previousShops.get(shops[0].id)} campaign={campaign} full
           finance={Boolean(data?.canSeeFinance)} canManage={data?.canManageCampaigns} dates={dates} previousDates={previousDates} period={period} /> : <p>Кампания недоступна.</p>
       : <CampaignList key={shops[0].id} shop={shops[0]} previous={previousShops.get(shops[0].id)} finance={Boolean(data?.canSeeFinance)}
-          dates={dates} previousDates={previousDates} period={period} />)}
+          dates={dates} previousDates={previousDates} period={period} canManage={data?.canManageCampaigns}
+          todayShop={period === "current" ? shops[0] : currentOrders?.data?.shops.find(item => item.id === shops[0]!.id)} />)}
     {view === "actions" && shops.map(shop => <article className="card" key={shop.id}>
       <div className="card-head"><h2>{shopLabel(shop)}</h2>
         {!storeId && <Link href={promotionLink(`/promotion/actions/${shop.id}`, period)}>Акции магазина →</Link>}
@@ -1276,7 +1348,5 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
         onSelectSku={sku => setSearchSkus(previous => ({ ...previous, [shop.id]: sku }))} />
       <details className="section-data-action"><summary>Статистика рекламных показов</summary>{impressions(shop)}</details>
     </article>)}
-    {view === "campaigns" && showTop && <button type="button" className="btn btn-primary promotion-back-top" aria-label="Вернуться в начало"
-      onClick={() => { root.current?.closest("main")?.scrollTo({ top: 0 }); window.scrollTo({ top: 0 }); }}><ArrowUp aria-hidden="true" size={19} /></button>}
   </div>;
 }

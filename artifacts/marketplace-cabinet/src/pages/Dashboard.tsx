@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useSearch } from "wouter";
-import { ArrowUp, ChevronDown, CircleAlert, ClipboardPen, Sparkles } from "lucide-react";
+import { ChevronDown, CircleAlert, ClipboardPen, Sparkles } from "lucide-react";
 import {
   getMarketplaceStores,
   type MarketplaceStore,
@@ -58,7 +58,6 @@ import DashboardChart, {
   Change,
   type ChartSeries,
 } from "@/components/DashboardChart";
-import { storeFinanceBars } from "@/lib/store-finance-model";
 import { trackFirstReportCoverage, trackSupportAction, useReportSpeed } from "@/lib/support-engagement";
 import "./dashboard-prototype.css";
 const platformName = (platform: string) =>
@@ -476,7 +475,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     }>({}),
     [loading, setLoading] = useState(true),
     [errors, setErrors] = useState<string[]>([]);
-  const [ordersExpanded, setOrdersExpanded] = useState(true);
+  const [ordersExpanded, setOrdersExpanded] = useState(view !== "sales");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set()),
     [financeOpen, setFinanceOpen] = useState<Set<string>>(new Set(metricLabels.map((m) => m[0]))),
     [units, setUnits] = useState<Record<string, "count" | "money">>({});
@@ -485,9 +484,8 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
     [previousOzonReports,setPreviousOzonReports]=useState<Record<number,OzonFinanceReport>>({}),
     [financeErrors, setFinanceErrors] = useState<string[]>([]),
     [financeRefreshing, setFinanceRefreshing] = useState(false),
-    [topVisible, setTopVisible] = useState(false),
     [fixed, setFixed] = useState(false),
-    [controlRight, setControlRight] = useState(20);
+    [controlLeft, setControlLeft] = useState(20);
   const [storesLoaded, setStoresLoaded] = useState(false);
   const root = useRef<HTMLDivElement>(null),
     anchor = useRef<HTMLDivElement>(null),
@@ -820,15 +818,8 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
           button.offsetHeight + "px",
         );
       }
-      setTopVisible(Math.max(window.scrollY, scrollArea?.scrollTop ?? 0) > 300);
       setFixed((anchor.current?.getBoundingClientRect().top ?? 0) < 12);
-      setControlRight(
-        Math.max(
-          12,
-          window.innerWidth -
-            (root.current?.getBoundingClientRect().right ?? window.innerWidth),
-        ),
-      );
+      setControlLeft(Math.max(12, root.current?.getBoundingClientRect().left ?? 12));
     };
     scrollArea?.addEventListener("scroll", update, { passive: true });
     window.addEventListener("scroll", update, { passive: true });
@@ -1202,7 +1193,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
       tabIndex={-1}
       style={
         {
-          "--dashboard-control-right": controlRight + "px",
+          "--dashboard-control-left": controlLeft + "px",
         } as React.CSSProperties
       }
     >
@@ -1374,6 +1365,11 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         </div>
       )}
       {view === "dashboard" && selected.length > 0 && <SalesAttention dashboard platform={platform} store={store}
+        soldWithoutCost={canFinance ? (financeOverview?.shops ?? []).flatMap(shop => {
+          const count = new Set(shop.current.days.flatMap(day => (day.missingCost ?? [])
+            .filter(item => item.quantity > 0 && item.sku).map(item => item.sku))).size;
+          return count ? [{ id:shop.id, name:platformName(shop.marketplace) + " · " + shop.name, platform:shop.marketplace, count }] : [];
+        }) : []}
         financeAlerts={canFinance ? selected.flatMap(shop => {
           const result = shopExpenseComparison(financeOverview, financeOverview?.shops.find(item => item.id === shop.id));
           if (result.revenue === null || result.expenses === null || result.expenses <= result.revenue) return [];
@@ -1719,7 +1715,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                           Оценка маржи по дате начисления · {money(comparison.costEstimate.margin)}.
                           Себестоимость {money(comparison.costEstimate.cost)} · учтено {comparison.costEstimate.days} из {comparison.totalDays} дн.
                         </p>}
-                        <Waterfall finance={{ ...finance, cost: costValue, margin: marginValue }} name={s.storeName} isOzon={isOzon} breakdown={ozonBreakdown}
+                        <ExactFinanceAmounts finance={{ ...finance, cost: costValue, margin: marginValue }} isOzon={isOzon} breakdown={ozonBreakdown}
                           pairedExpenses={storeMargin?.expenses ?? null} completeCost={storeMargin?.cost != null} />
                         </details>
                         {isOzon && marginValue === null && finance.revenue !== null && <p className="store-finance-note">
@@ -1731,6 +1727,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                           {storeMargin?.profitability == null && finance.profitability === null ? <strong>Не рассчитана</strong> : <FinanceValue value={storeMargin?.profitability ?? finance.profitability} percent />}
                         </div>
                         {marginValue !== null && storeMargin?.cost == null && <p className="cost-warning"><CostCoverage result={storeMargin} /></p>}
+                        {storeMargin?.cost != null && storeMargin.cost > 0 && <p className="store-finance-note">В расчёте учтена себестоимость всех товаров с подтверждёнными продажами за период.</p>}
                       </Block>
                       <Block
                         id={"store-" + s.id + "-expenses"}
@@ -1789,7 +1786,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                             </Line>
                           );
                           return isAdvertising ? <DeferredExpenseDetail key={key} disclosureKey={'ads:' + s.id} summary={line}>
-                            <ExpenseSource storeId={s.id} kind="campaigns" ledger={{ amount: value, ...financeCurrent }} />
+                            <ExpenseSource storeId={s.id} kind="campaigns" ledger={{ amount: value, ...financeCurrent }} separateCampaigns />
                           </DeferredExpenseDetail> : <div className="expense-item" key={key}>{line}</div>;
                         })}
                         </>}
@@ -1803,27 +1800,6 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
             </div>
           </section>
         </>
-      )}
-      {topVisible && (
-        <button
-          className="dashboard-back-top"
-          style={{ right: controlRight }}
-          aria-label="Вернуться в начало страницы"
-          onClick={() => {
-            root.current?.focus({ preventScroll: true });
-            const scrollArea = root.current?.closest("main");
-            const target = scrollArea && getComputedStyle(scrollArea).overflowY === "auto" ? scrollArea : window;
-            target.scrollTo({
-              top: 0,
-              behavior: window.matchMedia("(prefers-reduced-motion: reduce)")
-                .matches
-                ? "instant"
-                : "smooth",
-            });
-          }}
-        >
-          <ArrowUp size={22} />
-        </button>
       )}
     </div></DashboardReference.Provider>
   );
@@ -1856,15 +1832,18 @@ function DeferredExpenseDetail({ title, summary, disclosureKey, children }: {
   </details>;
 }
 
-function ExpenseSource({ storeId, kind, ledger }: { storeId: number; kind: "campaigns" | "placement"; ledger?: Range & { amount: number } }) {
+function ExpenseSource({ storeId, kind, ledger, separateCampaigns }: {
+  storeId: number; kind: "campaigns" | "placement"; ledger?: Range & { amount: number }; separateCampaigns?: boolean;
+}) {
   const [data, setData] = useState<ExpenseDetailsResult>();
   const showAllKey = 'navigator-expense-rows:' + storeId + ':' + kind;
   const [showAll, setShowAll] = useState(() => sessionStorage.getItem(showAllKey) === '1');
   useEffect(() => {
     const controller = new AbortController();
     let timer: number | undefined;
+    const params = new URLSearchParams({ storeId: String(storeId), ...(kind === "campaigns" && ledger ? { from: ledger.from, to: ledger.to } : {}) });
     const load = () => void request<ExpenseDetailsResult>(
-      "/api/marketplace/dashboard/" + (kind === "campaigns" ? "campaign-expenses" : "placement") + "?storeId=" + storeId,
+      "/api/marketplace/dashboard/" + (kind === "campaigns" ? "campaign-expenses" : "placement") + "?" + params,
       { signal: controller.signal },
     ).then(result => {
       if (controller.signal.aborted) return;
@@ -1874,17 +1853,17 @@ function ExpenseSource({ storeId, kind, ledger }: { storeId: number; kind: "camp
     setData(undefined);
     load();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [storeId, kind]);
+  }, [storeId, kind, ledger?.from, ledger?.to]);
   const rows = data?.rows?.slice().sort((a, b) => b.amount - a.amount);
   const statsTotal = rows ? sumAmounts(rows.map(row => row.amount)) : null;
   const comparison = ledger && statsTotal !== null && data?.from === ledger.from && data?.to === ledger.to && !data.partial && !data.sync?.stale
     ? sumAmounts([ledger.amount, -statsTotal]) : null;
-  return <>
+  const breakdown = <>
     <p role="status" className="store-finance-note">{!data ? "Загружаем расшифровку…" : data.status ??
       [data.from && data.to ? dateLabel(data.from) + " — " + dateLabel(data.to) : "",
         data.partial || data.sync?.stale ? "Показаны доступные данные" : "",
         kind === "campaigns" ? "По статистике рекламного кабинета. Сумма может отличаться от начислений." : "По отчёту Ozon о размещении товаров."].filter(Boolean).join(" · ")}</p>
-    {kind === "campaigns" && ledger && <p className="store-finance-note">Начислено по финансовому отчёту · {formatExactMoney(ledger.amount)} · {dateLabel(ledger.from)} — {dateLabel(ledger.to)}</p>}
+    {kind === "campaigns" && ledger && !separateCampaigns && <p className="store-finance-note">Начислено по финансовому отчёту · {formatExactMoney(ledger.amount)} · {dateLabel(ledger.from)} — {dateLabel(ledger.to)}</p>}
     {kind === "campaigns" && statsTotal !== null && <p className="store-finance-note">Сумма строк рекламного отчёта · {formatExactMoney(statsTotal)} · {rows?.length ?? 0} кампаний.
       {comparison !== null && <> Разница между начислениями и рекламным отчётом · {formatExactMoney(comparison)}.</>}
     </p>}
@@ -1903,6 +1882,16 @@ function ExpenseSource({ storeId, kind, ledger }: { storeId: number; kind: "camp
       {kind === "campaigns" ? "Перейти к настройкам кампаний" : "Открыть все расходы на размещение по товарам"} →
     </Link>
   </>;
+  if (!separateCampaigns || !ledger) return breakdown;
+  return <div className="section-data-action">
+    <p><strong>Удержано ВБ за рекламу · {formatExactMoney(ledger.amount)}</strong></p>
+    <p className="card-sub">Входит в расходы магазина за {dateLabel(ledger.from)} — {dateLabel(ledger.to)}. Источник — финансовый отчёт ВБ.</p>
+    <p className="card-sub">ВБ передаёт начисления и расходы кампаний в разных отчётах. Источник начислений в этом отчёте не связывает сумму с конкретной кампанией.</p>
+    <details>
+      <summary>Посмотреть расходы по статистике кампаний{statsTotal === null ? "" : " · " + formatExactMoney(statsTotal)}</summary>
+      {breakdown}
+    </details>
+  </div>;
 }
 
 function OzonExpenseDetails({ breakdown, current, previous, from, to, comparisonTitle, storeId }: {
@@ -2083,8 +2072,8 @@ function StoreBalanceSummary({ result }: { result: ReturnType<typeof shopExpense
   </div>;
 }
 
-function Waterfall({ finance, name, isOzon, breakdown, pairedExpenses, completeCost }: {
-  finance: Finance; name: string; isOzon: boolean; breakdown?: OzonExpenseBreakdown;
+function ExactFinanceAmounts({ finance, isOzon, breakdown, pairedExpenses, completeCost }: {
+  finance: Finance; isOzon: boolean; breakdown?: OzonExpenseBreakdown;
   pairedExpenses: number | null; completeCost: boolean;
 }) {
   const wbSplit = !isOzon && finance.expenses !== null && finance.ads !== null;
@@ -2102,53 +2091,7 @@ function Waterfall({ finance, name, isOzon, breakdown, pairedExpenses, completeC
     { label: isOzon ? ["Услуги", "FBO"] : ["Доп.", "расходы"], amount: isOzon ? breakdown?.fbo ?? null : finance.extra, tone: "expense" },
     { label: ["Расходы", "итого"], amount: total, tone: "total" },
     { label: ["Маржа"], amount: finance.margin, tone: "margin" },
-  ].map(({ label, tone, amount }) => ({ label, tone, ...storeFinanceBars([amount])[0] }));
-  const low = Math.min(0, ...rows.map(bar => bar.to));
-  const high = Math.max(0, ...rows.map(bar => bar.to));
-  const span = high - low || 1;
-  const middle = low + span / 2;
-  const ticks = high === low ? [0]
-    : low === 0 || high === 0 ? [low, middle, high]
-    : -low < span / 8 ? [0, high / 2, high]
-    : high < span / 8 ? [low, low / 2, 0] : [low, 0, high];
-  const y = (value: number) => 190 - (value - low) / span * 150;
-  const fill = (tone: string, value: number | null) => tone === "revenue" ? "#2f7a6a" :
-    tone === "margin" ? (value !== null && value < 0 ? "#ad4141" : "#83af99") :
-    tone === "total" ? "#80543b" : tone === "expense" ? "#e3b598" : "#c4d9cd";
-  const chart = (compact: boolean) => {
-    const width = compact ? 320 : 640;
-    const left = compact ? 6 : 72;
-    const right = width - 7;
-    const step = (right - left) / rows.length;
-    const barWidth = Math.min(50, step * 0.62);
-    const shortMoney = new Intl.NumberFormat("ru-RU", { notation: "compact", maximumFractionDigits: 0 });
-    return <svg className={"waterfall" + (compact ? " waterfall-compact" : " waterfall-wide")}
-      viewBox={`0 0 ${width} 245`} role="img" aria-label={"Финансовые показатели магазина " + name}>
-      <title>Суммы в рублях. Расходы итого включают доступную себестоимость.</title>
-      {ticks.map(tick =>
-        <g key={tick}>
-          <line x1={left} x2={right} y1={y(tick)} y2={y(tick)} className="grid-line" />
-          {!compact && <text x={left - 6} y={y(tick) + 4} textAnchor="end" className="waterfall-axis">{quantity(tick)}</text>}
-        </g>)}
-      {rows.map((bar, column) => {
-        const x = left + step * (column + 0.5);
-        const caption = bar.tone === "cost" ? "Себестоимость" : bar.label.join(" ");
-        const color = fill(bar.tone, bar.value);
-        return <g key={caption}>
-          <title>{caption + " · " + (bar.value === null ? "сумма неизвестна" : money(bar.value))}</title>
-          {bar.value !== null && (bar.tone === "total" ?
-            <line className="waterfall-total" x1={x - barWidth / 2} x2={x + barWidth / 2} y1={y(bar.to)} y2={y(bar.to)}
-              stroke={color} strokeWidth={2} vectorEffect="non-scaling-stroke" /> :
-            <rect x={x - barWidth / 2} y={Math.min(y(0), y(bar.to))} width={barWidth}
-              height={Math.abs(y(0) - y(bar.to))} rx={4} fill={color} />)}
-          <text x={x} y={bar.to < 0 ? y(bar.to) + 14 : y(bar.to) - 8} textAnchor="middle" className="waterfall-value">
-            {bar.value === null ? "—" : compact ? shortMoney.format(bar.value) : money(bar.value)}
-          </text>
-          {bar.label.map((line, index) => <text key={line} x={x} y={217 + index * 12} textAnchor="middle" className="waterfall-label">{line}</text>)}
-        </g>;
-      })}
-    </svg>;
-  };
+  ];
   return <>
     {total !== null && <p className="store-finance-note">{reportedExpenses === null ? "Итого по доступным статьям начислений и себестоимости." :
       completeCost ? "Итого включена себестоимость товаров." :
@@ -2156,12 +2099,10 @@ function Waterfall({ finance, name, isOzon, breakdown, pairedExpenses, completeC
       "Итого включена доступная себестоимость. По части товаров или дней расчёт предварительный."}</p>}
     {isOzon && breakdown && !breakdown.complete && <p className="store-finance-note">Показаны доступные статьи начислений Ozon.</p>}
     <div className="store-finance-chart">
-      {chart(false)}
-      {chart(true)}
       <details className="store-finance-exact">
         <summary>Точные суммы</summary>
-        <dl>{rows.map(({ label, value, tone }) => <div key={tone + label.join(" ")}>
-          <dt>{tone === "cost" ? "Себестоимость" : label.join(" ")}</dt><dd>{formatExactMoney(value)}</dd>
+        <dl>{rows.map(({ label, amount, tone }) => <div key={tone + label.join(" ")}>
+          <dt>{tone === "cost" ? "Себестоимость" : label.join(" ")}</dt><dd>{formatExactMoney(amount)}</dd>
         </div>)}</dl>
       </details>
     </div>

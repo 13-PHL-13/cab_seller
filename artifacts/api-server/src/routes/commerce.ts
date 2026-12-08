@@ -8,10 +8,12 @@ import {
   marketplaceConnectionsTable,
 } from "@workspace/db";
 import { eq } from "drizzle-orm";
-import { savedFinanceWindows } from "../lib/marketplace-sync";
-import { completedFinanceWindows } from "../lib/dashboard-layout";
+import { savedFinanceWindows, sharedDataset, sharedSalesOrders } from "../lib/marketplace-sync";
+import { completedFinanceWindows, moscowDate } from "../lib/dashboard-layout";
+import { SyncDeferred } from "../lib/sync-context";
+import { minimumFinanceWindows } from "../lib/minimum-price-model";
 import type { WildberriesFinanceResult } from "../lib/marketplace-finance";
-import type { OzonFinanceResult } from "../lib/marketplace-finance-ozon";
+import { ozonFinanceDashboardVersion, type OzonFinanceResult } from "../lib/marketplace-finance-ozon";
 import { unitOperationsByOrder, type UnitFinanceDay } from "../lib/unit-finance";
 import { requireUser } from "../middlewares/requireUser";
 import {
@@ -214,7 +216,7 @@ router.get("/commerce/bootstrap", async (req, res, next) => {
   }
 });
 router.get("/commerce/unit-operations", async (req, res, next) => {
-  const from = req.query.from;
+  const fromQuery = req.query.from;
   const to = req.query.to;
   const basis = req.query.basis ?? "sales";
   if (basis !== "sales" && basis !== "orders") {
@@ -226,26 +228,40 @@ router.get("/commerce/unit-operations", async (req, res, next) => {
     const stamp = Date.parse(value);
     return Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0, 10) === value;
   };
-  if (!valid(from) || !valid(to) || from > to || Date.parse(to) - Date.parse(from) > 365 * 86_400_000) {
+  if (!valid(fromQuery) || !valid(to) || fromQuery > to || Date.parse(to) - Date.parse(fromQuery) > 365 * 86_400_000) {
     res.status(400).json({ error: "Выберите корректный период не длиннее года." });
     return;
   }
+  const from = fromQuery;
   try {
     const closedThrough = completedFinanceWindows().current.to;
     const end = to < closedThrough ? to : closedThrough;
     const cutoff = basis === "orders" ? closedThrough : end;
     const stores = await db.select().from(marketplaceConnectionsTable).where(eq(marketplaceConnectionsTable.companyId, req.companyId!));
     const results = await Promise.all(stores.filter(store => store.marketplace === "wildberries" || store.marketplace === "ozon").map(async store => {
+      type FinanceReport = WildberriesFinanceResult | OzonFinanceResult;
       const reports = from <= end
-        ? await savedFinanceWindows<WildberriesFinanceResult | OzonFinanceResult>(store, from, cutoff, basis === "orders")
+        ? await savedFinanceWindows<FinanceReport>(store, from, cutoff, true)
         : [];
-      const days = new Map<string, UnitFinanceDay>();
-      for (const report of reports) {
-        if (report.currency && !["RUB", "RUR", "643"].includes(report.currency.toUpperCase())) continue;
+      const days = new Map<string, UnitFinanceDay & { currentShape: boolean }>();
+      let pending = false;
+      let sourceError = Boolean(store.pausedAt);
+      function ingest(report: FinanceReport) {
+        if (report.currency && !["RUB", "RUR", "643", "₽"].includes(report.currency.toUpperCase())) return;
         const recorded = report.marketplace === "ozon" ? report.dailyDashboard : report.dashboardDaily;
+        const currentShape = report.marketplace === "ozon" ? report.dashboardVersion === ozonFinanceDashboardVersion : report.unitAccrualsVersion === 1;
         for (const day of recorded ?? []) {
-          if (day.date >= from && day.date <= cutoff && day.unitAccruals && !days.has(day.date)) {
-            days.set(day.date, { date: day.date, operations: day.unitAccruals, totalExpenses: day.expenses, revenue: day.revenue });
+          const existing = days.get(day.date);
+          if (day.date >= from && day.date <= cutoff && day.unitAccruals && (!existing || (currentShape && !existing.currentShape))) {
+            const ledger = report.marketplace === "ozon" && "operations" in day
+              ? new Map((day.operations as NonNullable<OzonFinanceResult["dailyDashboard"]>[number]["operations"] | undefined ?? [])
+                .flatMap(item => item.id && item.posting ? [[item.id, item.posting] as const] : []))
+              : undefined;
+            const operations = day.unitAccruals.map(operation => {
+              const postingNumber = operation.postingNumber ?? ledger?.get(operation.id);
+              return postingNumber ? { ...operation, postingNumber } : operation;
+            });
+            days.set(day.date, { date: day.date, operations, totalExpenses: day.expenses, revenue: day.revenue, currentShape });
           }
         }
         if (report.marketplace === "wildberries" && report.unitAccrualsVersion === 1 && !report.incomplete && recorded) {
@@ -254,13 +270,68 @@ router.get("/commerce/unit-operations", async (req, res, next) => {
           const final = Date.parse(report.to < cutoff ? report.to : cutoff);
           for (let stamp = start; stamp <= final; stamp += 86_400_000) {
             const date = new Date(stamp).toISOString().slice(0, 10);
-            if (!existing.has(date) && !days.has(date)) days.set(date, { date, operations: [], totalExpenses: 0, revenue: 0 });
+            if (!existing.has(date) && !days.has(date)) days.set(date, { date, operations: [], totalExpenses: 0, revenue: 0, currentShape });
           }
         }
       }
+      reports.forEach(ingest);
+      const windows = from <= end ? minimumFinanceWindows(from, end) : [];
+      if (!store.pausedAt) {
+        const missingWindows = windows.filter(range => {
+          for (let stamp = Date.parse(range.from); stamp <= Date.parse(range.to); stamp += 86_400_000) {
+            if (!days.get(new Date(stamp).toISOString().slice(0, 10))?.currentShape) return true;
+          }
+          return false;
+        });
+        await Promise.all(missingWindows.map(async range => {
+          try {
+            const report = await sharedDataset<FinanceReport>(store, "finance",
+              store.marketplace === "wildberries" ? { ...range, sourceVersion: 2 } : range);
+            pending ||= ["queued", "running", "waiting"].includes(report.sync.state);
+            sourceError ||= report.sync.state === "blocked";
+            ingest(report);
+          } catch (error) {
+            if (error instanceof SyncDeferred) pending = true;
+            else sourceError = true;
+          }
+        }));
+      }
+      if (!store.pausedAt && basis === "orders" && store.marketplace === "ozon" &&
+        [...days.values()].some(day => day.operations.some(operation => operation.postingNumber && !operation.orderDate))) {
+        const postingDates = new Map<string, string | null>();
+        await Promise.all(windows.map(async range => {
+          try {
+            const result = await sharedSalesOrders(store, range.from, range.to);
+            pending ||= ["queued", "running", "waiting"].includes(result.sync.state);
+            for (const source of result.sources) {
+              if (source.source !== "Ozon FBO" && source.source !== "Ozon FBS") continue;
+              sourceError ||= Boolean(source.error);
+              for (const order of source.lines) {
+                const timestamp = order.orderedAt ? Date.parse(order.orderedAt) : NaN;
+                if (!Number.isFinite(timestamp)) continue;
+                const date = moscowDate(timestamp);
+                if (date < from || date > to) continue;
+                if (!postingDates.has(order.orderNumber)) postingDates.set(order.orderNumber, date);
+                else if (postingDates.get(order.orderNumber) !== date) postingDates.set(order.orderNumber, null);
+              }
+            }
+          } catch (error) {
+            if (error instanceof SyncDeferred) pending = true;
+            else sourceError = true;
+          }
+        }));
+        for (const day of days.values()) day.operations = day.operations.map(operation => {
+          if (operation.orderDate || !operation.postingNumber) return operation;
+          const orderDate = postingDates.get(operation.postingNumber);
+          return orderDate ? { ...operation, orderDate } : operation;
+        });
+      }
       const storeId = String(store.id);
-      return basis === "orders" ? { storeId, ...unitOperationsByOrder([...days.values()], from, to) }
-        : { storeId, days: [...days.values()] };
+      const rows = Array.from(days.values(), ({ date, operations, totalExpenses, revenue }) => ({
+        date, operations: operations.map(({ postingNumber, ...operation }) => operation), totalExpenses, revenue,
+      })).sort((a, b) => a.date.localeCompare(b.date));
+      return basis === "orders" ? { storeId, pending, sourceError, ...unitOperationsByOrder(rows, from, to) }
+        : { storeId, pending, sourceError, days: rows };
     }));
     res.setHeader("Cache-Control", "private, no-store");
     res.json({ from, to, end, basis, stores: results });

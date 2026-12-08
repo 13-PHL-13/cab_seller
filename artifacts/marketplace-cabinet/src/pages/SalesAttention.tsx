@@ -106,9 +106,10 @@ function PlacementLine({ shop }: { shop: Shop }) {
   </div>;
 }
 
-export default function SalesAttention({ dashboard, platform, store, financeAlerts = [] }: {
+export default function SalesAttention({ dashboard, platform, store, financeAlerts = [], soldWithoutCost = [] }: {
   dashboard?: boolean; platform: string; store: string;
   financeAlerts?: { id: number; name: string; amount: number; period: string; href: string }[];
+  soldWithoutCost?: { id: number; name: string; platform: string; count: number }[];
 }) {
   const [shops, setShops] = useState<Shop[] | null>(null);
   const [error, setError] = useState("");
@@ -143,10 +144,14 @@ export default function SalesAttention({ dashboard, platform, store, financeAler
       <DashboardQueue shops={shops} store={store} saved={Boolean(error)} />
       {error && <p className="card-sub" role="status">{error}</p>}
       {!shops && !error && <p className="card-sub" role="status">Проверяем заявки магазинов…</p>}
-      {shops && !error && !alerts.length && !financeAlerts.length && <p className="card-sub">По доступным данным срочных действий нет.</p>}
+      {shops && !error && !alerts.length && !financeAlerts.length && !soldWithoutCost.length && <p className="card-sub">По доступным данным срочных действий нет.</p>}
       {financeAlerts.map(item => <div className="attention-line" key={item.id}>
         <Link href={item.href}>{item.name} · расходы выше выручки →</Link>
         <span>{money(item.amount)} · {item.period}</span>
+      </div>)}
+      {soldWithoutCost.map(item => <div className="attention-line" key={"sold-" + item.id}>
+        <Link href={"/products/minimum?tab=upload&scope=" + (item.platform === "wildberries" ? "wb" : "ozon")}>{item.name} · заполнить себестоимость →</Link>
+        <span>Артикулов с продажами без себестоимости за период · {item.count}</span>
       </div>)}
       {alerts.map(({ shop, requests, saved }) => <div className="attention-shop" key={shop.id}>
         <h3>{shopName(shop)}</h3>
@@ -154,7 +159,7 @@ export default function SalesAttention({ dashboard, platform, store, financeAler
         {saved && requests.some(group => !group.error) && <p className="card-sub">{savedRequests}</p>}
         {!!shop.missingCosts && <div className="attention-line">
           <Link href={"/products/minimum?tab=upload&scope=" + (shop.marketplace === "wildberries" ? "wb" : "ozon")}>Укажите себестоимость товаров →</Link>
-          <span>Без себестоимости · {shop.missingCosts}</span>
+          <span>В каталоге без себестоимости · {shop.missingCosts}</span>
         </div>}
         {!!shop.belowMinimum && <div className="attention-line">
           <Link href="/products/minimum">Цена продавца ниже заданного минимума →</Link><span>Товаров · {shop.belowMinimum}</span>

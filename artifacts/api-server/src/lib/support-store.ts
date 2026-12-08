@@ -471,15 +471,18 @@ export async function recordSupportEngagement(userId: string, section: string, f
   } finally { client.release(); }
 }
 
-export async function loadSupportEngagement(period: number, userId?: string) {
+export async function loadSupportEngagement(period: number, userId?: string, range?: { from: string; to: string }) {
   const { rows: [data] } = await pool.query(`
-    WITH limits AS (
+    WITH current_day AS (
       SELECT (now() AT TIME ZONE $2)::date AS today,
         (SELECT min(activity_day) FROM support_engagement_sections) AS started
+    ), limits AS (
+      SELECT today, started, coalesce($4::date,today-$1::int+1) AS first,
+        coalesce($5::date,today) AS last FROM current_day
     ), observations AS (
-      SELECT s.*, s.activity_day > today - $1::int AS current_period
+      SELECT s.*, s.activity_day >= first AS current_period
       FROM support_engagement_sections s, limits
-      WHERE s.activity_day > today - 2*$1::int AND s.activity_day <= today
+      WHERE s.activity_day >= first-(last-first+1) AND s.activity_day <= last
         AND ($3::uuid IS NULL OR s.user_id=$3::uuid)
     ), sections AS (
       SELECT section, coalesce(sum(seconds) FILTER (WHERE current_period),0)::float8 AS seconds,
@@ -489,15 +492,42 @@ export async function loadSupportEngagement(period: number, userId?: string) {
     ), days AS (
       SELECT activity_day::text AS date, sum(seconds)::float8 AS seconds FROM observations GROUP BY activity_day
     )
-    SELECT today::text, started::text AS "startedOn",
+    SELECT today::text, started::text AS "startedOn", first::text AS "from", last::text AS "to",
       coalesce(sum(seconds) FILTER (WHERE current_period),0)::float8 AS total,
       coalesce(sum(seconds) FILTER (WHERE NOT current_period),0)::float8 AS previous,
       count(DISTINCT user_id) FILTER (WHERE current_period)::int AS users,
       count(DISTINCT activity_day) FILTER (WHERE current_period)::int AS "activeDays",
       coalesce((SELECT json_agg(sections ORDER BY seconds DESC, section) FROM sections),'[]'::json) AS sections,
       coalesce((SELECT json_agg(days ORDER BY date) FROM days),'[]'::json) AS days
-    FROM limits LEFT JOIN observations ON true GROUP BY today, started`, [period, supportActivityTimezone, userId ?? null]);
+    FROM limits LEFT JOIN observations ON true GROUP BY today, started, first, last`,
+  [period, supportActivityTimezone, userId ?? null, range?.from ?? null, range?.to ?? null]);
   return data;
+}
+
+export async function loadSupportActivityDetails(period: number, page: number, size: number, range?: { from: string; to: string }) {
+  const { rows: [data] } = await pool.query(`
+    WITH latest AS (
+      SELECT (now() AT TIME ZONE $2)::date AS today
+    ), limits AS (
+      SELECT coalesce($5::date,today-$1::int+1) AS first, coalesce($6::date,today) AS last FROM latest
+    ), visits AS (
+      SELECT user_id, max(last_seen_at) AS last_seen, count(*)::int AS days
+      FROM support_user_activity_days, limits WHERE activity_day BETWEEN first AND last GROUP BY user_id
+    ), active AS (
+      SELECT u.id, u.email, v.days, v.last_seen AS "lastActiveAt"
+      FROM visits v JOIN users u ON u.id=v.user_id ORDER BY v.last_seen DESC,u.id LIMIT $3 OFFSET $4
+    ), by_user AS (
+      SELECT s.user_id, sum(s.seconds)::float8 AS seconds, array_agg(DISTINCT s.section ORDER BY s.section) AS sections
+      FROM support_engagement_sections s JOIN active a ON a.id=s.user_id CROSS JOIN limits
+      WHERE s.activity_day BETWEEN first AND last GROUP BY s.user_id
+    ), reports AS (
+      SELECT a.*, coalesce(b.seconds,0) AS seconds, coalesce(b.sections,'{}'::text[]) AS sections
+      FROM active a LEFT JOIN by_user b ON b.user_id=a.id
+    )
+    SELECT first::text AS "from", last::text AS "to", (SELECT count(*)::int FROM visits) AS total,
+      coalesce((SELECT json_agg(reports ORDER BY reports."lastActiveAt" DESC, reports.id) FROM reports),'[]'::json) AS users
+    FROM limits`, [period, supportActivityTimezone, size, page * size, range?.from ?? null, range?.to ?? null]);
+  return { ...data, pageSize: size };
 }
 
 export function recordSupportError(req: Request, status: number): Promise<unknown> | undefined {
