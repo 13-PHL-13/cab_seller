@@ -965,9 +965,18 @@ function SeasonExperiment({ filters }: { filters: Filters }) {
     } finally { setReading(false); }
   }
   const monthDates = months.map(row => row.month + "-01");
-  return <details className="card sales-seasonal" onToggle={event => { if (event.currentTarget.open) setCatalogOpen(true); }}>
+  return <details id="sales-seasonality" className="card sales-seasonal" onToggle={event => { if (event.currentTarget.open) setCatalogOpen(true); }}>
     <summary>Сезонность по заказам и поисковому интересу · эксперимент</summary>
-    <p className="card-sub">Выгрузите в Вордстате выбранную фразу и регион. CSV остаётся в браузере. Сравнение берёт до трёх последних закрытых месяцев и заказы выбранного магазина или площадки по введённому товару.</p>
+    <ol className="season-steps" aria-label="Порядок сравнения">
+      <li><strong>Выберите товар и магазин</strong><span>По ним возьмём заказы.</span></li>
+      <li><strong>Выгрузите запросы из Вордстата</strong><span>Укажите фразу и регион.</span></li>
+      <li><strong>Добавьте CSV</strong><span>Сверим месяцы и покажем, где есть оба показателя.</span></li>
+      <li><strong>Сравните динамику</strong><span>Посмотрите, растёт ли интерес вместе с заказами.</span></li>
+    </ol>
+    <details className="section-data-action"><summary>Как пользоваться сравнением</summary>
+      <p>Откройте <a href="https://wordstat.yandex.ru/" target="_blank" rel="noreferrer">Вордстат</a>, введите поисковую фразу, выберите регион и выгрузите помесячную динамику. Добавьте полученный CSV или заполните шаблон ниже.</p>
+      <p>Сравнение охватывает до трёх последних закрытых месяцев. Заказы идут из выбранного магазина. Поисковый интерес — из Вордстата по выбранному региону. Если одного показателя нет, месяц остаётся в таблице с пояснением. CSV обрабатывается в браузере.</p>
+    </details>
     <div className="form-grid">
       <label className="form-field">Название или артикул товара<input className="input" value={keyword} onChange={event => {
         setKeyword(event.target.value); setSelected(""); setCompare(false);
@@ -1127,6 +1136,10 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
     ? '/quality?' + new URLSearchParams({ source: 'postings', store: filters.store })
     : null;
   const reportLink = (name: SalesReport) => '/sales/report/' + name + '?' + new URLSearchParams({ ...filters, period });
+  const orderList = <section className="card" id="all-orders">{!detail && <h2>{salesReports.orders}</h2>}
+    <OrdersTable items={all} finance={Boolean(value?.finance)} preview={!detail} full={chartPeriod.full} />
+    {!detail && <Link className="btn btn-card-action" href={reportLink("orders")}>Открыть все заказы →</Link>}
+  </section>;
   return <div className="sales-details">
     {detail && <header className="page-header"><div>
       {qualityReport && <Link className="btn btn-outline btn-sm" href={qualityReport}>К отчёту качества</Link>}
@@ -1138,6 +1151,8 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
       {qualityReport && <p className="card-sub">Отправление {posting} · {filters.from} — {filters.to}</p>}
     </div></header>}
     <Coverage data={value} error={error} from={filters.from} />
+    {(!detail || detail === "orders") && orderList}
+    {!detail && <AbcXyz filters={filters} salesPeriod={period} />}
     {!detail && <>
     <section className="card" aria-labelledby="sales-top-products">
       <h2 id="sales-top-products">Самые продаваемые товары</h2>
@@ -1172,7 +1187,6 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
         text={returnCoverage ? "В полученных отчётах записей за этот период нет." : "Сведения об отменах, невыкупах и возвратах ещё не подтверждены."} />}
       {!detail && <Link className="btn btn-card-action" href={reportLink("returns")}>Открыть отчёт по возвратам и отменам →</Link>}
     </section>}
-    {!detail && <AbcXyz filters={filters} salesPeriod={period} />}
     {(!detail || detail === "geography") && <section className="card" id="sales-geography">
       {!detail && <h2>{salesReports.geography}</h2>}
       <Geography items={orders} period={chartPeriod} shops={value?.shops ?? []} />
@@ -1191,9 +1205,5 @@ export default function SalesDetails({ period = "current", detail, ...filters }:
     </section>}
     {!detail && <SeasonExperiment key={filters.platform + ":" + filters.store} filters={filters} />}
     {!detail && <SalesChangeReport filters={filters} />}
-    {(!detail || detail === "orders") && <section className="card" id="all-orders">{!detail && <h2>{salesReports.orders}</h2>}
-      <OrdersTable items={all} finance={Boolean(value?.finance)} preview={!detail} full={chartPeriod.full} />
-      {!detail && <Link className="btn btn-card-action" href={reportLink("orders")}>Открыть все заказы →</Link>}
-    </section>}
   </div>;
 }

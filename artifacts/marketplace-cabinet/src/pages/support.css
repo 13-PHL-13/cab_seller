@@ -53,3 +53,10 @@
   .support-columns, .support-stats { grid-template-columns: minmax(0, 1fr); }
   .support-history li { flex-wrap: wrap; }
 }
+.support-users-link.btn { min-height: 44px; padding-inline: 1rem; align-self: center; text-align: center; }
+.support-activity-dialog { width: min(62rem, calc(100vw - 1.5rem)); max-height: 86dvh; overflow: auto;
+  box-sizing: border-box; border: 1px solid #bad2c8; border-radius: 14px; padding: clamp(.85rem, 3vw, 1.5rem); color: inherit; }
+.support-activity-dialog::backdrop { background: #102a22a8; }
+.support-date-filter { display: flex; align-items: flex-end; flex-wrap: wrap; gap: .65rem; margin-block: .8rem; }
+.support-date-filter label { min-width: min(100%, 10rem); }
+.support-date-filter input, .support-date-filter select { min-height: 44px; }

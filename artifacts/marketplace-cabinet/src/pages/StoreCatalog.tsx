@@ -496,8 +496,13 @@ export default function StoreCatalog({ view = "catalog", storeId, sellerSku }: {
           const first = ordered[0]!;
           const image = ordered.find(card => card.image)?.image;
           return <details key={key} className="section-data-action" open={wbCard || ozonSku ? true : undefined}>
-            <summary><CatalogPhoto image={image} />{first.productName ?? first.cardName} · {first.productSku ?? first.sellerSku} · {cards.length} {cards.length === 1 ? "карточка" : cards.length < 5 ? "карточки" : "карточек"}
-              {withStock && <strong> · {stock === null ? "Остатки уточняются" : "Доступно " + stock + " шт." + (cards.some(card => card.stockPartial || card.availableStock == null) ? " по доступным данным" : "")}</strong>}</summary>
+            <summary className="catalog-group-summary">
+              <span className="catalog-summary-photo"><CatalogPhoto image={image} /></span>
+              <span className="catalog-summary-title"><strong>{first.productName ?? first.cardName}</strong>
+                <small className="card-sub">{first.productSku ?? first.sellerSku} · {cards.length} {cards.length === 1 ? "карточка" : cards.length < 5 ? "карточки" : "карточек"}</small></span>
+              {withStock && <strong className="catalog-summary-stock">{stock === null ? "Остатки уточняются" : "Доступно " + stock + " шт."}
+                {stock !== null && cards.some(card => card.stockPartial || card.availableStock == null) && <small>по доступным данным</small>}</strong>}
+            </summary>
             {first.productId && <Link href={`/products/card/${first.productId}`}>Открыть товар</Link>}
             {first.productId && ordered.length > 1 && <details className="section-data-action">
               <summary>Сравнить связанные карточки по магазинам</summary>

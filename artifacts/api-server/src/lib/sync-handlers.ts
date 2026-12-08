@@ -1,5 +1,5 @@
 import { decryptCredentials } from './marketplace-credentials';
-import { getOzonSnapshot, getWildberriesFunnelDay, getWildberriesFunnelWeek, getWildberriesSnapshot } from './marketplace-data';
+import { getOzonSnapshot, getWildberriesFunnelDay, getWildberriesFunnelWeek, getWildberriesSnapshot, loadWbCampaignFunnel } from './marketplace-data';
 import { getOzonFinanceReport } from './marketplace-finance-ozon';
 import { getWildberriesFinanceReport } from './marketplace-finance';
 import { loadOzonCatalogPrices, loadOzonPhotoCategories, loadProductsForImport, loadWbCatalogPrices } from './marketplace-catalog';
@@ -57,6 +57,12 @@ export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
   'wb-funnel-week': (connection, params) => {
     if (connection.marketplace !== 'wildberries' || !params.from || !params.to) throw new Error('ВБ: не задана неделя воронки.');
     return getWildberriesFunnelWeek(decryptCredentials(connection.credentialsCiphertext), params.from, params.to);
+  },
+  'wb-campaign-funnel': (connection, { from, to, sku }) => {
+    const ids = sku?.split(',').map(Number) ?? [];
+    if (connection.marketplace !== 'wildberries' || !from || !to || !ids.length || ids.length > 20 ||
+        ids.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error('ВБ: выберите до 20 карточек для дневной статистики.');
+    return loadWbCampaignFunnel(decryptCredentials(connection.credentialsCiphertext), from, to, ids);
   },
   'wb-cluster-settings': (connection, { campaignId, sku }) => {
     if (connection.marketplace !== 'wildberries' || !campaignId || !sku) throw new Error('ВБ: выберите кампанию и товар.');

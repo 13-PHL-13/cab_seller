@@ -17,10 +17,11 @@ export const SUB_NAV: Record<string, readonly Subsection[]> = {
   '/sales': [
     ['#orders-chart', 'Динамика заказов', ChartLine], ['#orders-breakdown', 'Заказы по магазинам', Store],
     ['#bought-chart', 'Выкупы ВБ', Package],
+    ['#all-orders', 'Все заказы', ClipboardList], ['#sales-abc-xyz', 'ABC/XYZ-анализ', BarChart3],
     ['#sales-top-products', 'Самые продаваемые товары', Star], ['#sales-products', 'Продажи по товарам', Package],
-    ['#returns', 'Отмены и возвраты', Repeat2], ['#sales-abc-xyz', 'ABC/XYZ-анализ', BarChart3],
+    ['#returns', 'Отмены и возвраты', Repeat2],
     ['#sales-geography', 'География продаж', MapPin], ['#sales-delivery', 'Доставка и самовывоз', Truck],
-    ['#all-orders', 'Все заказы', ClipboardList],
+    ['#sales-seasonality', 'Сезонность по заказам', ChartLine],
   ],
   '/promotion': [
     ['/promotion/campaigns', 'Продвижение', Megaphone], ['/promotion/actions', 'Акции', TicketPercent],

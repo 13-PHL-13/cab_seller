@@ -15,6 +15,7 @@ import NotFoundPage from '@/pages/NotFound';
 import TasksPage from '@/pages/Tasks';
 import { switchCompany } from '@/lib/workspace-api';
 import { getMarketplaceStores } from '@/lib/marketplace-api';
+import PageControls from '@/components/PageControls';
 
 import { ErrorBoundary } from '@/components/error-boundary';
 import { parentPage } from '@/lib/parent-page';
@@ -381,6 +382,8 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
             <AccountMenu onLogout={onLogout} />
           </div>
         </div>
+        <PageControls key={pageKey} hasDashboardToggle={location === '/' || /^\/dashboard\/\d+$/.test(location) ||
+          location === '/sales' || location === '/promotion/funnel'} />
         {location === "/" && <ReceivedInvitations compact />}
         <Fragment key={showGlobalStore ? displayedStoreId : ''}><PageSpeedContext.Provider value={pageSpeed}>
           {children}

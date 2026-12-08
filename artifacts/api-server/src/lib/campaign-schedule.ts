@@ -57,9 +57,10 @@ export async function saveCampaignSchedule(platform: SchedulePlatform, connectio
   const table = campaignScheduleTable(platform);
   const ozon = platform === 'ozon';
   const { rows: [saved] } = await pool.query<{ hours: number[]; enabled: boolean; early_start_minutes: CampaignEarlyMinutes; updated_at: Date }>(`
-    INSERT INTO ${table}(connection_id,campaign_id,hours,enabled,early_start_minutes${ozon ? ',early_start' : ''})
-    VALUES($1,$2,$3,$4,$5::smallint${ozon ? ',$5::smallint > 0' : ''})
+    INSERT INTO ${table}(connection_id,campaign_id,hours,enabled,ever_enabled,early_start_minutes${ozon ? ',early_start' : ''})
+    VALUES($1,$2,$3,$4,$4,$5::smallint${ozon ? ',$5::smallint > 0' : ''})
     ON CONFLICT(connection_id,campaign_id) DO UPDATE SET hours=EXCLUDED.hours,enabled=EXCLUDED.enabled,
+      ever_enabled=${table}.ever_enabled OR ${table}.enabled OR EXCLUDED.enabled,
       early_start_minutes=EXCLUDED.early_start_minutes,updated_at=now(),next_at=now(),detail=NULL,
       skip_from=NULL,skip_until=NULL
       ${ozon ? ',early_start=EXCLUDED.early_start' : ''}
@@ -69,7 +70,7 @@ export async function saveCampaignSchedule(platform: SchedulePlatform, connectio
 }
 
 export async function disableCampaignSchedule(platform: SchedulePlatform, connectionId: number, campaignId: string) {
-  await pool.query(`UPDATE ${campaignScheduleTable(platform)} SET enabled=false,updated_at=now(),skip_from=NULL,skip_until=NULL,
+  await pool.query(`UPDATE ${campaignScheduleTable(platform)} SET ever_enabled=true,enabled=false,updated_at=now(),skip_from=NULL,skip_until=NULL,
     detail='Автоуправление выключено ручной командой.' WHERE connection_id=$1 AND campaign_id=$2 AND enabled`, [connectionId, campaignId]);
 }
 

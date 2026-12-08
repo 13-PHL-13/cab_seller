@@ -1,5 +1,5 @@
 import { SyncDeferred, SyncRejected } from '../lib/sync-context';
-import { queueCatalogRefresh, reserveMarketplaceRequest, sharedDataset } from '../lib/marketplace-sync';
+import { queueCatalogRefresh, reserveMarketplaceRequest, savedFinanceWindowSnapshots, sharedDataset } from '../lib/marketplace-sync';
 import { loadOzonPublication, loadWbPublicationErrors, wbPublicationIssue } from '../lib/product-publication-status';
 
 import { and, desc, eq, inArray, or } from "drizzle-orm";
@@ -10,7 +10,8 @@ import path from "node:path";
 import { db, pool, cogsCostHistoryTable, cogsProductsTable, marketplaceConnectionsTable } from "@workspace/db";
 import { cogsProductMarketplacesTable } from "@workspace/db/schema";
 import { getWildberriesFinanceReport, matchedFinanceAmounts } from "../lib/marketplace-finance";
-import { getOzonFinanceReport } from "../lib/marketplace-finance-ozon";
+import { estimateNegativePayout, minimumFinanceWindows, pricingObservations, type PriceProjection } from "../lib/minimum-price-model";
+import { getOzonFinanceReport, ozonFinanceDashboardVersion } from "../lib/marketplace-finance-ozon";
 import { requireUser } from "../middlewares/requireUser";
 import { requireSameOrigin } from "./auth";
 import { canApproveCompanyPrices, requireCompanySection, requireCogsEditor, requireCompanyFinance } from "../middlewares/requireCompanyAccess";
@@ -446,8 +447,11 @@ async function marketplaceJson(url: string, credentials: Record<string, string>,
 }
 
 const ozonCategoryCache = new Map<string, { expiresAt: number; categories: Array<Record<string, unknown>> }>();
+type MinPriceProduct = { storeId: string; sellerSku: string; externalProductId: string };
 type MinPriceSource = {
   revenue: number | null; payout: number | null; payoutRate: number | null;
+  projection: PriceProjection | null;
+  soldProducts: MinPriceProduct[];
   coveredStoreDays: number; totalStoreDays: number; pending: boolean; error?: string;
 } | null;
 
@@ -508,21 +512,49 @@ async function getMinPriceSource(req: import("express").Request, marketplace: "o
   ));
   if (!connections.length) return null;
   const totals = { revenueCents: 0, payoutCents: 0 };
+  const projectionTotals = { commission: 0, rest: 0, netUnits: 0, incomplete: false };
+  const soldProducts = new Map<string, MinPriceProduct>();
   let coveredStoreDays = 0;
   let pending = false;
   const errors: string[] = [];
+  const ranges = Date.parse(to) - Date.parse(from) >= 30 * 86_400_000 ? minimumFinanceWindows(from, to) : [{ from, to }];
   for (const connection of connections) {
-    try {
-      const report = marketplace === "wildberries"
-        ? await sharedDataset<Awaited<ReturnType<typeof getWildberriesFinanceReport>>>(connection, "finance", { from, to, sourceVersion: 2 })
-        : await sharedDataset<Awaited<ReturnType<typeof getOzonFinanceReport>>>(connection, "finance", { from, to });
+    type FinanceReport = Awaited<ReturnType<typeof getOzonFinanceReport | typeof getWildberriesFinanceReport>>;
+    const saved = await savedFinanceWindowSnapshots<FinanceReport>(connection, from, to);
+    for (const range of ranges) try {
+      const span = 1 + (Date.parse(range.to) - Date.parse(range.from)) / 86_400_000;
+      const cached = saved.find(({ data, updatedAt }) => {
+        if (!updatedAt || data.from > range.from || data.to < range.to) return false;
+        const recentRange = range.to >= completedFinanceWindows().current.from;
+        if (recentRange && Date.now() - Date.parse(updatedAt) >= 12 * 3600_000) return false;
+        const days = data.marketplace === "ozon" && data.dashboardVersion === ozonFinanceDashboardVersion ? data.dailyDashboard
+          : data.marketplace === "wildberries" && data.unitAccrualsVersion === 1 && !data.incomplete ? data.dashboardDaily : undefined;
+        return days && matchedFinanceAmounts(days.filter(day => day.date >= range.from && day.date <= range.to)).coveredDays === span;
+      })?.data;
+      const loaded = cached ? undefined : await sharedDataset<FinanceReport>(connection, "finance",
+        marketplace === "wildberries" ? { ...range, sourceVersion: 2 } : range);
+      const report = cached ?? loaded!;
       if (report.currency && !["RUB", "RUR", "643", "₽"].includes(report.currency.toUpperCase())) {
         errors.push(connection.storeName + " · отчёт в другой валюте");
         continue;
       }
-      pending ||= ["queued", "running", "waiting"].includes(report.sync.state);
+      pending ||= Boolean(loaded && ["queued", "running", "waiting"].includes(loaded.sync.state));
       const days = report.marketplace === "wildberries" ? report.dashboardDaily : report.dailyDashboard;
-      const amounts = matchedFinanceAmounts((days ?? []).filter(day => day.date >= from && day.date <= to));
+      const matched = (days ?? []).filter(day => day.date >= range.from && day.date <= range.to);
+      const amounts = matchedFinanceAmounts(matched);
+      for (const day of matched) {
+        const items = "items" in day ? day.items : day.accruedSales?.items ?? [];
+        for (const item of items) {
+          if (item.quantity <= 0 || (!item.externalProductId && !item.sellerSku)) continue;
+          const identity = { storeId: String(connection.id), sellerSku: item.sellerSku, externalProductId: item.externalProductId };
+          soldProducts.set(JSON.stringify([identity.storeId, identity.externalProductId || identity.sellerSku]), identity);
+        }
+      }
+      const projection = pricingObservations(matched);
+      projectionTotals.commission += projection.commission;
+      projectionTotals.rest += projection.rest;
+      projectionTotals.netUnits += projection.netUnits;
+      projectionTotals.incomplete ||= projection.incomplete;
       totals.revenueCents += amounts.revenueCents;
       totals.payoutCents += amounts.payoutCents;
       coveredStoreDays += amounts.coveredDays;
@@ -535,14 +567,15 @@ async function getMinPriceSource(req: import("express").Request, marketplace: "o
   const revenue = coveredStoreDays ? totals.revenueCents / 100 : null;
   const payout = coveredStoreDays ? totals.payoutCents / 100 : null;
   const payoutRate = revenue !== null && payout !== null && revenue > 0 && payout > 0 && payout <= revenue ? payout / revenue : null;
-  const error = payoutRate === null ? [
+  const projection = revenue !== null && payout !== null && payout <= 0 ? estimateNegativePayout(revenue, projectionTotals) : null;
+  const error = payoutRate === null && !projection ? [
     coveredStoreDays ? revenue === null || revenue <= 0 ? "Выручка после возвратов должна быть больше нуля."
-      : payout === null || payout <= 0 ? "Сумма к перечислению должна быть больше нуля."
+      : payout === null || payout <= 0 ? "Перечисление неположительное. Для оценки новой цены пока не хватает подтверждённых удержаний и количества продаж."
         : "Сумма к перечислению превышает выручку. Проверьте начисления и период."
       : pending ? "Финансовый отчёт загружается в фоне." : "Нет дат с подтверждёнными начислениями.",
     ...errors,
   ].join(" ") : undefined;
-  return { revenue, payout, payoutRate, coveredStoreDays, totalStoreDays, pending, error };
+  return { revenue, payout, payoutRate, projection, coveredStoreDays, totalStoreDays, soldProducts: [...soldProducts.values()], pending, error };
 }
 
 router.get("/cogs/min-prices", requireCompanyFinance, async (req, res): Promise<void> => {
@@ -555,8 +588,8 @@ router.get("/cogs/min-prices", requireCompanyFinance, async (req, res): Promise<
     return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
   };
   if (!validDate(from) || !validDate(to) || from > to || to > defaults.to ||
-      Date.parse(to) - Date.parse(from) >= 30 * 86_400_000) {
-    res.status(400).json({ error: "Выберите до 30 завершённых дней включительно." });
+      Date.parse(to) - Date.parse(from) >= 93 * 86_400_000) {
+    res.status(400).json({ error: "Выберите до 93 завершённых дней включительно." });
     return;
   }
   const targetMarginPercent = typeof req.query.targetMarginPercent === "string" ? Number(req.query.targetMarginPercent) : 0;
@@ -590,10 +623,14 @@ router.get("/cogs/min-prices", requireCompanyFinance, async (req, res): Promise<
         marketplaces: [...new Set(marketplaces)].map((marketplace) => {
           const source = sourceByMarketplace.get(marketplace);
           if (!source) return { marketplace, payoutRate: null, minimumPrice: null, error: "За выбранный период нет данных о реализации." };
-          if (source.payoutRate === null) return { marketplace, payoutRate: null, minimumPrice: null, error: source.error };
+          const retained = source.payoutRate ?? source.projection?.retainedRate ?? null;
+          if (retained === null) return { marketplace, payoutRate: null, minimumPrice: null, error: source.error };
           if (Number(product.unitCost) <= 0) return { marketplace, payoutRate: source.payoutRate, minimumPrice: null, error: "Укажите себестоимость товара." };
-          const effectiveRate = source.payoutRate - targetMargin;
-          return { marketplace, payoutRate: source.payoutRate, minimumPrice: effectiveRate > 0 ? Math.ceil((Number(product.unitCost) / effectiveRate) * 100) / 100 : null, error: effectiveRate > 0 ? null : "Целевая маржа должна быть меньше доли к перечислению." };
+          const effectiveRate = retained - targetMargin;
+          const costs = Number(product.unitCost) + (source.projection?.expensesPerUnit ?? 0);
+          return { marketplace, payoutRate: source.payoutRate, projection:source.projection,
+            minimumPrice: effectiveRate > 0 ? Math.ceil(costs / effectiveRate * 100) / 100 : null,
+            error: effectiveRate > 0 ? null : "Целевая маржа должна быть ниже расчётной доли после комиссии." };
         }),
       };
     });

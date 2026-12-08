@@ -4,13 +4,16 @@ import { getStoreCatalog, type StoreCatalog } from "@/lib/cogs-api";
 import { useSavedReport } from "@/lib/use-saved-report";
 import { campaignEarlyMinutes, campaignScheduleTiming, nextCampaignInterval } from "../../../api-server/src/lib/campaign-schedule-timing";
 import { formatMoscowDateTime } from "@/lib/format";
+import CampaignScheduleTemplates, { useCampaignScheduleTemplates } from "./CampaignScheduleTemplates";
+import { downloadCostTemplate } from "@/commerce/costs-controls.js";
 
 type EditableCampaign = {
   id: string; name: string; type?: string; payment?: string; strategy?: string; commands?: CampaignAction[]; placements?: string[]; budgetMode?: "daily" | "weekly";
   details?: { items?: { id: string; title?: string; sellerSku?: string }[] };
 };
 type Result = { accepted: boolean; campaignId: string | null; message: string };
-type Candidate = { id: string; title?: string; sellerSku?: string; placementCost?: number };
+type Candidate = { id: string; title?: string; sellerSku?: string; placementCost?: number; image?: string | null;
+  availableStock?: number | null; stockPartial?: boolean };
 const actions = {
   rename: "Переименовать",
   dates: "Изменить даты",
@@ -43,6 +46,8 @@ function DraftScheduleHistory({ shop, campaigns, onCopy }: { shop: EditorProps["
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const ozon = shop.marketplace === "ozon";
+  const past = useCampaignScheduleTemplates(open);
+  const schedules = new Set(past?.data?.items.filter(item => item.storeId === shop.id).map(item => item.id));
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
@@ -78,7 +83,7 @@ function DraftScheduleHistory({ shop, campaigns, onCopy }: { shop: EditorProps["
     </select></label>
     <label>Предыдущая кампания <select value={campaignId} onChange={event => { setCampaign(event.target.value); reset(); }}>
       <option value="">Выберите кампанию для проверки товара</option>
-      {campaigns.map(campaign => <option key={campaign.id} value={campaign.id}>{campaign.name}</option>)}
+      {campaigns.filter(campaign => schedules.has(campaign.id)).map(campaign => <option key={campaign.id} value={campaign.id}>{campaign.name}</option>)}
     </select></label>
     <label>Начало показа <select value={early} onChange={event => { setEarly(Number(event.target.value)); reset(); }}>
       {[0,15,30,45].map(minutes => <option key={minutes} value={minutes}>{minutes ? "За " + minutes + " мин." : "По расписанию"}</option>)}
@@ -109,9 +114,7 @@ function CampaignPicker({ shop, campaign, selected, onSelect }: {
     const request = campaign
       ? workspaceRequest<{ products: Candidate[] }>("/api/marketplace/promotion/campaign-candidates?" +
         new URLSearchParams({ storeId: String(shop.id), campaignId: campaign.id }), { signal: controller.signal }).then(result => result.products)
-      : getStoreCatalog(controller.signal).then(catalog => catalog.cards
-        .filter(card => card.storeId === shop.id && !card.archived && /^[1-9]\d{0,15}$/.test(card.externalId))
-        .map(card => ({ id: card.externalId, title: card.productName ?? card.cardName, sellerSku: card.sellerSku })));
+      : loadWbCampaignCatalog(shop.id, controller.signal);
     void request.then(value => { if (!controller.signal.aborted) setCandidates(value); })
       .catch((reason: Error) => { if (!controller.signal.aborted) setError(reason.message); });
     return () => controller.abort();
@@ -128,9 +131,9 @@ function CampaignPicker({ shop, campaign, selected, onSelect }: {
       <input className="input" type="search" aria-label="Название или артикул товара" placeholder="Название или артикул товара" value={search} onChange={event => setSearch(event.target.value)} />
       {error ? <p role="alert">{error}</p> : !candidates ? <p role="status">Загружаем каталог магазина…</p> :
         !visible?.length ? <p>Подходящие товары не найдены.</p> : <ul>
-          {visible.map(item => <li key={item.id}><label><input type="checkbox" checked={draft.includes(item.id)}
+          {visible.map(item => <li key={item.id}><label className="campaign-catalog-product"><input type="checkbox" checked={draft.includes(item.id)}
             onChange={event => { const checked = event.target.checked; setDraft(previous => checked ? [...previous, item.id] : previous.filter(id => id !== item.id)); }} />
-            {[item.title, item.sellerSku, item.id, item.placementCost !== undefined ? "Платное размещение" : ""].filter(Boolean).join(" · ")}</label></li>)}
+            <CampaignProductLabel item={item} showStock={!campaign} /></label></li>)}
         </ul>}
       <div className="header-actions">
         <button type="button" className="btn btn-outline" onClick={() => dialog.current?.close()}>Закрыть</button>
@@ -142,9 +145,100 @@ function CampaignPicker({ shop, campaign, selected, onSelect }: {
   </>;
 }
 
+const wbArticle = /^[1-9]\d{0,15}$/;
+const templateTitle = "Товары для кампании ВБ";
+const templateArticle = "Артикул ВБ (nmID)";
+function loadWbCampaignCatalog(storeId: number, signal: AbortSignal): Promise<Candidate[]> {
+  return getStoreCatalog(signal, false, true, false, "wildberries").then(catalog => catalog.cards
+    .filter(card => card.storeId === storeId && !card.archived && wbArticle.test(card.externalId))
+    .map(card => ({ id:card.externalId, title:card.productName ?? card.cardName, sellerSku:card.sellerSku,
+      image:card.image, availableStock:card.availableStock, stockPartial:card.stockPartial })));
+}
+
+function CampaignProductLabel({ item, showStock }: { item: Candidate; showStock: boolean }) {
+  return <>
+    {item.image && <img className="campaign-catalog-image" src={item.image} alt="" loading="lazy" />}
+    <span><strong>{item.title || item.sellerSku || item.id}</strong>
+      <small className="card-sub">{[item.sellerSku, item.id, item.placementCost !== undefined ? "Платное размещение" : ""].filter(Boolean).join(" · ")}</small>
+      {showStock && <small className="card-sub">{item.availableStock == null ? "Остаток на складах ВБ уточняется" :
+        "На складах ВБ · " + item.availableStock + " шт." + (item.stockPartial ? " по доступной выгрузке" : "")}</small>}
+    </span>
+  </>;
+}
+
+function WbManualCampaignProducts({ storeId }: { storeId: number }) {
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<Candidate[]>();
+  const [entries, setEntries] = useState([""]);
+  const [error, setError] = useState("");
+  const [fileStatus, setFileStatus] = useState("");
+  const fileVersion = useRef(0);
+  useEffect(() => {
+    if (!open || items) return;
+    const control = new AbortController();
+    void loadWbCampaignCatalog(storeId, control.signal).then(value => {
+      if (!control.signal.aborted) setItems(value);
+    }).catch(() => { if (!control.signal.aborted) setError("Каталог и остатки пока не загрузились."); });
+    return () => control.abort();
+  }, [open, items, storeId]);
+  useEffect(() => () => { fileVersion.current++; }, []);
+  async function importTemplate(file: File) {
+    setError(""); setFileStatus("");
+    const version = ++fileVersion.current;
+    try {
+      if (!/\.xlsx$/i.test(file.name)) throw new Error("Выберите файл XLSX по нашему шаблону.");
+      const { readTabularFile } = await import("@/commerce/costs-file.js");
+      const rows = await readTabularFile(file) as string[][];
+      if (version !== fileVersion.current) return;
+      if (rows[0]?.[0] !== templateTitle || rows[1]?.[0] !== templateArticle ||
+          rows.some(row => row.slice(1).some(cell => String(cell ?? "").trim()))) {
+        throw new Error("Файл не соответствует шаблону. Скачайте шаблон и заполните столбец «Артикул ВБ (nmID)».");
+      }
+      const articles = rows.slice(2).map(row => String(row[0] ?? "").trim()).filter(Boolean);
+      if (!articles.length || articles.length > 50 || articles.some(id => !wbArticle.test(id) || !Number.isSafeInteger(Number(id)))) {
+        throw new Error("В шаблоне должно быть от 1 до 50 числовых артикулов ВБ.");
+      }
+      setEntries([...new Set(articles)]);
+      setFileStatus("Проверены артикулы из шаблона · " + new Set(articles).size + ".");
+    } catch (reason) {
+      if (version === fileVersion.current) setError(reason instanceof Error ? reason.message : "Не удалось открыть XLSX.");
+    }
+  }
+  return <details className="section-data-action" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Ввести артикулы ВБ вручную или из Excel</summary>
+    <p className="card-sub">Впишите номер карточки ВБ. Для найденных в каталоге товаров покажем название и остаток.</p>
+    {entries.map((entry, index) => {
+      const id = entry.trim(), article = items?.find(item => item.id === id);
+      return <div className="campaign-manual-product" key={index}>
+        <label className="form-field">Артикул ВБ {index + 1}<input name="wbProduct" className="input"
+          inputMode="numeric" maxLength={16} autoComplete="off" value={entry} onChange={event => {
+            const value = event.target.value; setEntries(before => before.map((text, i) => i === index ? value : text));
+          }} /></label>
+        {article ? <span className="campaign-catalog-product"><CampaignProductLabel item={article} showStock /></span>
+          : id && <small className="card-sub">{!wbArticle.test(id) ? "Введите числовой артикул ВБ." :
+            items ? "Артикул пока не найден в каталоге этого магазина." : "Загружаем каталог."}</small>}
+        {entries.length > 1 && <button type="button" className="btn btn-outline" onClick={() => setEntries(before => before.filter((_, i) => i !== index))}>
+          Убрать строку {index + 1}</button>}
+      </div>;
+    })}
+    <div className="header-actions">
+      <button type="button" className="btn btn-outline" disabled={entries.length >= 50} onClick={() => setEntries(before => [...before,""])}>Добавить артикул</button>
+      <button type="button" className="btn btn-outline" onClick={() =>
+        downloadCostTemplate([[templateTitle],[templateArticle],[""]], "Товары для кампании ВБ.xlsx", false)}>Скачать шаблон Excel</button>
+      <label className="form-field">Загрузить по шаблону<input type="file" accept=".xlsx" onChange={event => {
+        const file = event.currentTarget.files?.[0];
+        if (file) void importTemplate(file);
+        event.currentTarget.value = "";
+      }} /></label>
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {fileStatus && <p role="status">{fileStatus}</p>}
+  </details>;
+}
+
 export default function CampaignEditor(props: EditorProps) {
   if (!props.campaign) return <details className="section-data-action campaign-editor">
-    <summary className="btn btn-card-action">Новая рекламная кампания</summary>
+    <summary className="btn btn-primary">Новая рекламная кампания</summary>
     <CampaignForm {...props} command="create" />
   </details>;
   const commands = props.campaign.commands ?? [];
@@ -204,8 +298,17 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline, hi
     event.preventDefault();
     if (busy || (result && !result.accepted)) return;
     const form = new FormData(event.currentTarget);
-    const productIds = [...new Set([...selected, ...form.getAll("selectedProduct").map(String),
+    if (command === "create") {
+      form.set("title", String(form.get("campaignTitle") ?? "").trim());
+      form.delete("campaignTitle");
+      if (!form.get("title")) { setError("Введите название кампании."); return; }
+    }
+    const manualIds = form.getAll("wbProduct").map(value => String(value).trim()).filter(Boolean);
+    if (manualIds.some(id => !wbArticle.test(id) || !Number.isSafeInteger(Number(id)))) { setError("Проверьте артикулы ВБ в отдельных полях."); return; }
+    form.delete("wbProduct");
+    const productIds = [...new Set([...selected, ...manualIds, ...form.getAll("selectedProduct").map(String),
       ...String(form.get("products") ?? "").split(/[\s,;]+/).filter(Boolean)])];
+    if (command === "create" && wb && productIds.length > 50) { setError("В одну кампанию можно выбрать до 50 товаров."); return; }
     if (products && !productIds.length) { setError("Выберите хотя бы один товар."); return; }
     if (placements && !form.getAll("zones").length) { setError("Выберите место показов."); return; }
     if (command === "dates" && !form.get("from") && !form.get("to")) { setError("Укажите новую дату начала или окончания."); return; }
@@ -237,7 +340,12 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline, hi
 
   return <form className="form-grid campaign-edit-form" onSubmit={submit} onChange={() => setReview(undefined)}>
       {campaign && !inline && <h4>{actionLabel}</h4>}
-      {(command === "create" || command === "rename") && <label>Название <input name="title" maxLength={100} defaultValue={campaign?.name} required /></label>}
+      {(command === "create" || command === "rename") && <label className="form-field campaign-title-field">Название кампании
+        <input className="input" name={command === "create" ? "campaignTitle" : "title"} autoComplete="off" maxLength={100}
+          placeholder="Например, Чехлы · поиск · декабрь" defaultValue={campaign?.name}
+          title="Укажите название, по которому вы найдёте кампанию в списке." required />
+        <small>По названию вы сможете найти кампанию в списке.</small>
+      </label>}
       {command === "create" && wb && <label>Оплата <select name="payment"><option value="cpc">За клик</option><option value="cpm">За показы</option></select></label>}
       {command === "create" && !wb && <>
         <label>Места показов <select name="placement" value={zone} onChange={event => setZone(event.target.value)}>
@@ -252,14 +360,12 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline, hi
       </>}
       {placements && <fieldset><legend>Места показов</legend>
         <label><input type="checkbox" name="zones" value="search" defaultChecked={campaign?.placements?.includes("search") ?? true} /> Поиск</label>
-        <label><input type="checkbox" name="zones" value="recommendations" defaultChecked={campaign?.placements?.includes("recommendations") ?? false} /> Рекомендации</label>
+        <label><input type="checkbox" name="zones" value="recommendations" defaultChecked={campaign?.placements?.includes("recommendations") ?? true} /> Рекомендации</label>
       </fieldset>}
       {command === "add" && campaign && <CampaignPicker shop={shop} campaign={campaign} selected={selected} onSelect={chooseProducts} />}
       {command === "create" && wb && <>
         <CampaignPicker shop={shop} selected={selected} onSelect={chooseProducts} />
-        <details><summary>Указать артикулы ВБ вручную</summary><label>Артикулы ВБ (nmID)
-          <textarea name="products" placeholder="Через пробел или с новой строки" rows={3} />
-        </label></details>
+        <WbManualCampaignProducts storeId={shop.id} />
       </>}
       {products && command !== "add" && command !== "create" && !defaults?.product && (productChoices?.length ? <fieldset className="campaign-product-options">
         <legend>Товары кампании</legend>
@@ -304,7 +410,12 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline, hi
       </section> : <button type="submit" className="btn btn-primary" disabled={busy || Boolean(result)}>
         {inline && !["start", "pause", "stop", "add", "remove"].includes(command) ? "Проверить изменения" : actionLabel}
       </button>}
-      {command === "create" && !result && !!historyCampaigns?.length && <DraftScheduleHistory shop={shop} campaigns={historyCampaigns} onCopy={setScheduleDraft} />}
+      {command === "create" && !result && <>
+        <CampaignScheduleTemplates onCopy={setScheduleDraft} />
+        {!!historyCampaigns?.length && <DraftScheduleHistory shop={shop} campaigns={historyCampaigns} onCopy={draft => {
+          if (draft) setScheduleDraft(draft);
+        }} />}
+      </>}
       {result?.accepted && result.campaignId && onCreated && <button type="button" className="btn btn-outline" onClick={() => {
         if (scheduleDraft) sessionStorage.setItem(`campaign-draft:${shop.id}:${result.campaignId}`, JSON.stringify(scheduleDraft));
         onCreated(result.campaignId!);

@@ -76,12 +76,22 @@ export function calculateAllocatedBatch(rows,columns,pools){
   return {id:r.row.id,sku:r.row.sku.trim(),qty:r.qty,purchase:r.purchase,shares,unitShares,expenses,unitCost,batchCost:round(r.purchase*r.qty+expenses)};
  });
 }
-export function scenario(cost,markup,payouts,revenue){
- if(![cost,markup,payouts,revenue].every(Number.isFinite)||cost<0||markup<0||revenue<=0||payouts<=0||payouts>revenue)return null;
- const ratio=payouts/revenue,price=Math.max(0,Math.ceil(cost*(1+markup/100)/ratio*100-1e-8)/100);
- return {price,profit:round(price*ratio-cost),payout:round(price*ratio),ratio,breakeven:Math.max(0,Math.ceil(cost/ratio*100-1e-8)/100)};
+export function scenario(cost,markup,payouts,revenue,projection){
+ if(![cost,markup,payouts,revenue].every(Number.isFinite)||cost<0||markup<0||revenue<=0||payouts>revenue)return null;
+ const estimated=payouts<=0;
+ const ratio=estimated?projection?.retainedRate:payouts/revenue;
+ const costs=estimated?projection?.expensesPerUnit:0;
+ if(!Number.isFinite(ratio)||ratio<=0||ratio>1||!Number.isFinite(costs)||costs<0)return null;
+ const ceiling=value=>Math.max(0,Math.ceil(value*100-1e-8)/100);
+ const price=ceiling((cost*(1+markup/100)+costs)/ratio);
+ const payout=Math.round(Math.round(price*100)*ratio-Math.round(costs*100))/100;
+ return {price,profit:round(payout-cost),payout,ratio,breakeven:ceiling((cost+costs)/ratio)};
 }
-export function validApproval(record,cost,finance){return !!record&&record.cost===cost&&record.payouts===finance.payouts&&record.revenue===finance.revenue&&record.period===finance.period;}
+export function validApproval(record,cost,finance){
+ return !!record&&record.cost===cost&&record.payouts===finance.payouts&&record.revenue===finance.revenue&&record.period===finance.period
+  &&(!record.projection || record.projection.retainedRate===finance.projection?.retainedRate
+    &&record.projection.expensesPerUnit===finance.projection?.expensesPerUnit);
+}
 export function demoCostState(){return {version:2,records:[],customColumns:[],rows:[],costPools:Object.fromEntries(COMPONENTS.filter(c=>c.id!=='purchase').map(c=>[c.id,{total:0,mode:'quantity'}])),scope:'all',finance:{wb:{payouts:null,revenue:null,period:'',source:'API'},ozon:{payouts:null,revenue:null,period:'',source:'API'}},approvals:[]};}
 export function loadCostState(raw){
  const fallback=demoCostState();if(!raw)return fallback;

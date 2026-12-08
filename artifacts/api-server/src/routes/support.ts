@@ -3,7 +3,7 @@ import { pool } from '@workspace/db';
 import { json, Router, type IRouter, type Request } from 'express';
 import { requireUser } from '../middlewares/requireUser';
 import { isSupportId, isSupportOperator, readSupportScreenshot, SUPPORT_SCREENSHOT_HOURS } from '../lib/support-policy';
-import { engagementSections, listSignupSubmissions, loadSupportActivation, loadSupportActivity, loadSupportEngagement, loadSupportVisits, recordPageSpeed, recordSupportActivity,
+import { engagementSections, listSignupSubmissions, loadSupportActivation, loadSupportActivity, loadSupportActivityDetails, loadSupportEngagement, loadSupportVisits, recordPageSpeed, recordSupportActivity,
   loadSupportOperations, loadSupportOperationVisits, loadSupportOperationWeeks, recordSupportEngagement, recordSupportEvent, recordSupportOperation, supportActivityTimezone, supportEventSections } from '../lib/support-store';
 import { requireSameOrigin } from './auth';
 import { loadFirstReportCoverage, recordFirstReportCoverage } from '../lib/support-store';
@@ -152,15 +152,33 @@ router.use('/support/users', (req, res, next) => {
 function registryPeriod(value: unknown) {
   return value === '7' ? 7 : value === '90' ? 90 : 30;
 }
+function customRegistryRange(query: Request['query']) {
+  const { from, to } = query;
+  if (from === undefined && to === undefined) return undefined;
+  const isDay = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: supportActivityTimezone }).format(new Date());
+  if (!isDay(from) || !isDay(to) || to > today || from > to || Date.parse(to) - Date.parse(from) >= 90 * 86_400_000) return null;
+  return { from, to };
+}
 
 router.get('/support/users/activity', async (req, res) => {
   res.json(await loadSupportActivity(registryPeriod(req.query.period)));
 });
 
+router.get('/support/users/activity/details', async (req, res) => {
+  const range = customRegistryRange(req.query);
+  if (range === null) { res.status(400).json({ error: 'Выберите день или период до 90 дней, не позднее сегодня.' }); return; }
+  const page = typeof req.query.page === 'string' && /^\d{1,4}$/.test(req.query.page) ? Number(req.query.page) : 0;
+  res.json(await loadSupportActivityDetails(registryPeriod(req.query.period), page, pageSize, range));
+});
+
 router.get('/support/users/engagement', async (req, res) => {
   const user = req.query.user;
   if (user !== undefined && !isSupportId(user)) { res.sendStatus(404); return; }
-  res.json(await loadSupportEngagement(registryPeriod(req.query.period), typeof user === 'string' ? user : undefined));
+  const range = customRegistryRange(req.query);
+  if (range === null) { res.status(400).json({ error: 'Выберите день или период до 90 дней, не позднее сегодня.' }); return; }
+  res.json(await loadSupportEngagement(registryPeriod(req.query.period), typeof user === 'string' ? user : undefined, range));
 });
 
 router.get('/support/users/activation', async (req, res) => {
@@ -246,10 +264,14 @@ router.get('/support/users', async (req, res) => {
       FROM users`, [period]),
     pool.query(`SELECT count(*)::integer AS total FROM users WHERE (strpos(lower(email),lower($1))>0 OR $1='')
       AND (NOT $2::boolean OR (last_login_at AT TIME ZONE $3)::date=(now() AT TIME ZONE $3)::date)`, [search, today, supportActivityTimezone]),
-    pool.query(`SELECT id, email, status, created_at AS "createdAt", email_verified_at AS "verifiedAt",
-      last_login_at AS "lastLoginAt" FROM users WHERE (strpos(lower(email),lower($1))>0 OR $1='')
-      AND (NOT $4::boolean OR (last_login_at AT TIME ZONE $5)::date=(now() AT TIME ZONE $5)::date)
-      ORDER BY created_at DESC, id LIMIT $2 OFFSET $3`, [search, pageSize, page * pageSize, today, supportActivityTimezone]),
+    pool.query(`WITH selected AS (
+      SELECT id, email, status, created_at AS "createdAt", email_verified_at AS "verifiedAt", last_login_at AS "lastLoginAt"
+      FROM users WHERE (strpos(lower(email),lower($1))>0 OR $1='')
+        AND (NOT $4::boolean OR (last_login_at AT TIME ZONE $5)::date=(now() AT TIME ZONE $5)::date)
+      ORDER BY created_at DESC, id LIMIT $2 OFFSET $3
+    ) SELECT s.*, (SELECT max(last_seen_at) FROM support_user_activity_days WHERE user_id=s.id) AS "lastActiveAt",
+      (SELECT sum(seconds)::float8 FROM support_engagement_sections WHERE user_id=s.id) AS "totalSeconds"
+      FROM selected s ORDER BY s."createdAt" DESC,s.id`, [search, pageSize, page * pageSize, today, supportActivityTimezone]),
   ]);
   res.json({ totals: totals.rows[0], matching: matching.rows[0].total, users: users.rows, pageSize });
 });

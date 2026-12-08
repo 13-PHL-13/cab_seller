@@ -510,6 +510,33 @@ export async function getWildberriesFunnelWeek(credentials: WildberriesCredentia
   return { days: [...totals.entries()] };
 }
 
+export async function loadWbCampaignFunnel(credentials: WildberriesCredentials, from: string, to: string, ids: number[]) {
+  const raw = await requestJson('https://seller-analytics-api.wildberries.ru/api/analytics/v3/sales-funnel/products/history', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: credentials.apiKey },
+    body: JSON.stringify({ selectedPeriod: { start: from, end: to }, nmIds: ids, skipDeletedNm: false, aggregationLevel: 'day' }),
+  });
+  const records = Array.isArray(raw) ? raw : raw.data;
+  if (!Array.isArray(records)) throw new Error('ВБ: не получена дневная статистика товаров.');
+  const seen = new Set<string>();
+  const permitted = new Set(ids);
+  return { rows: records.flatMap(source => {
+    const row = asRecord(source);
+    const id = Number(asRecord(row.product).nmId);
+    if (!permitted.has(id) || !Array.isArray(row.history)) throw new Error('ВБ: не подтверждён состав дневной статистики.');
+    return row.history.flatMap(value => {
+      const day = asRecord(value);
+      const date = dateKey(day.date);
+      if (!date || date < from || date > to) return [];
+      const key = id + ':' + date;
+      if (seen.has(key) || ![day.openCount, day.cartCount].every(metric => typeof metric === 'number' && Number.isFinite(metric) && metric >= 0)) {
+        throw new Error('ВБ: неполные или повторяющиеся показатели дневной статистики.');
+      }
+      seen.add(key);
+      return [{ id, date, views: Number(day.openCount), carts: Number(day.cartCount) }];
+    });
+  }) };
+}
+
 export function periodDates(period: "7d" | "30d" | "90d"): {
   from: string;
   to: string;

@@ -20,15 +20,19 @@ export function initUnitEconomics(root,runtime){
  function status(text,error=false){message=text;const s=$('#ue-status');if(s){s.textContent=text;s.classList.toggle('ue-error',error);}}
  function persist(){try{runtime.persist('unit',saved);return true;}catch{status('Не удалось сохранить изменения на сервере.',true);return false;}}
  function costFor(l,market,date){const record=effectiveCost(costState.records,l.costSku||l.sku,market);if(dataset.source==='api'){const history=(l.costHistory||[]).filter(x=>x.from<=date).sort((a,b)=>b.from.localeCompare(a.from));return history.length?history[0].cost:record?.at?.slice(0,10)<=date?record.cost:null;}return record?.cost??l.demoCost??null;}
- let loadedUnit=null, unitRequest, requestedUnit='';
+ let loadedUnit=null, unitRequest, requestedUnit='', unitTimer, unitRetries=0;
  function loadUnit(){
   if(!runtime.loadUnitSnapshot)return;
   const {from,to,basis}=filters,key=[from,to,basis].join(':');
   if(requestedUnit===key)return;
-  requestedUnit=key;unitRequest?.abort();
+  if(loadedUnit?.key!==key)unitRetries=0;
+  requestedUnit=key;unitRequest?.abort();clearTimeout(unitTimer);
   const controller=new AbortController();unitRequest=controller;
   runtime.loadUnitSnapshot(from,to,controller.signal,basis,saved.accrualLinks).then(value=>{
-   if(!controller.signal.aborted&&!abort.signal.aborted){loadedUnit={key,value};refresh();}
+   if(!controller.signal.aborted&&!abort.signal.aborted){
+    loadedUnit={key,value};refresh();
+    if(value.pending&&unitRetries++<20)unitTimer=setTimeout(()=>{requestedUnit='';loadUnit();},30_000);
+   }
   }).catch(error=>{
    if(!controller.signal.aborted&&!abort.signal.aborted){requestedUnit='';status(error.message||'Не удалось прочитать операции.',true);}
   });
@@ -212,5 +216,5 @@ const d=unit?(t.bought||null):1,value=k=>k==='cost'&&t.missingCost||t[k]===null|
  root.unitContext=()=>({section:'Юнит-экономика',demo:dataset?.source==='demo',stores:stores().filter(s=>(filters.stores===null||filters.stores.includes(s.id))&&(filters.platform==='all'||s.platform===filters.platform)).map(s=>s.name).join(', '),period:filters.from+' — '+filters.to,reference:{kind:'unit',filters:{...filters},product:chartProduct},data:{companyId:currentCompany()?.id,filters:{...filters},source:dataset?.source,products:groups.filter(g=>!chartProduct||g.id===chartProduct).map(g=>({sku:g.sku,name:g.name,total:g.total,markets:g.markets.map(m=>({platform:m.platform,total:m.total,stores:m.stores.map(s=>({id:s.store.id,name:s.store.name,total:s.total}))}))}))}});
  listen(document,'unit-source-open',e=>{if(!permitted('unit')||!hasFinance())return;const ref=e.detail;if(ref?.filters){Object.assign(filters,ref.filters);filters.stores=Array.isArray(filters.stores)?filters.stores.filter(id=>stores().some(s=>s.id===id)):null;}chartProduct=ref?.product||null;shell();});
  listen(document,'unit-data-updated',e=>{if(e.detail.companyId===currentCompany()?.id)shell();});listen(window,'hashchange',()=>{if(location.hash==='#unit')shell();});let observedWidth=0;const resize=new ResizeObserver(entries=>{const width=entries[0].contentRect.width;if(Math.abs(width-observedWidth)>1){observedWidth=width;if(!root.hidden&&$('#ue-chart'))drawChart();}});resize.observe(root);shell();
- return ()=>{abort.abort();unitRequest?.abort();resize.disconnect();root.replaceChildren();};
+ return ()=>{abort.abort();unitRequest?.abort();clearTimeout(unitTimer);resize.disconnect();root.replaceChildren();};
 }

@@ -99,7 +99,7 @@ const expenseLabels = {
 } as const;
 type ExpenseGroup = keyof typeof expenseLabels;
 type AccrualType = { name: string; description: string };
-export const ozonFinanceDashboardVersion = 11;
+export const ozonFinanceDashboardVersion = 12;
 const accrualCategoryLabel: Record<string, string> = {
   POSTING: "Операция по отправлению",
   ITEM: "Услуга по товару",
@@ -437,6 +437,46 @@ export function ozonAccrualShape(rows:unknown[]){
   return {postingRows,emptyPostings,products,commissions,saleAmounts,scalarSaleAmounts,salePrices,deliveryAmounts};
 }
 
+function ozonUnitAccruals(raw: unknown, date: string) {
+  const row = asRecord(raw), posting = asRecord(row.posting);
+  const products = asArray(posting.products).map(asRecord);
+  const id = row.accrual_id ?? row.operation_id ?? row.id;
+  const net = amount(asRecord(row.total_amount).amount);
+  if (row.accrued_category !== 'POSTING' || !products.length || net === null ||
+      (typeof id !== 'string' && !Number.isSafeInteger(id)) || !String(id).trim()) return [];
+  const summary = ozonDashboardFinance([row]);
+  if (summary.revenue === null) return [];
+  const orderDate = typeof posting.order_date === 'string' ? posting.order_date.slice(0, 10) : '';
+  const postingNumber = posting.posting_number ?? row.posting_number;
+  const items = products.map(product => {
+    const commission = asRecord(product.commission), delivery = asRecord(product.delivery);
+    const deliveryOnly = !Object.keys(commission).length;
+    const revenue = deliveryOnly ? 0 : amount(asRecord(commission.sale_amount).amount);
+    const fee = deliveryOnly ? 0 : amount(asRecord(commission.commission).amount);
+    const logistics = Object.keys(delivery).length ? amount(asRecord(delivery.total_accrued).amount) : 0;
+    const quantity = amount(product.quantity);
+    const sku = String(product.sku ?? '');
+    const sellerSku = typeof product.offer_id === 'string' ? product.offer_id.trim() : '';
+    return { revenue, fee, logistics, quantity, sku, sellerSku };
+  });
+  const split = items.length > 1;
+  if (items.some(item => item.revenue === null || (!/^[1-9]\d*$/.test(item.sku) && !item.sellerSku) ||
+      (item.revenue !== 0 && (!Number.isSafeInteger(item.quantity) || Number(item.quantity) <= 0)))) return [];
+  const knownNet = items.reduce((sum, item) => sum + (item.revenue ?? 0) + (item.fee ?? 0) + (item.logistics ?? 0), 0);
+  if (split && (items.some(item => item.fee === null || item.logistics === null) || round(knownNet) !== round(net))) return [];
+  return items.flatMap((item, index) => {
+    const revenue = item.revenue ?? 0;
+    const operation = unitAccrual(split ? JSON.stringify([String(id), index]) : String(id), date, {
+      externalProductId: /^[1-9]\d*$/.test(item.sku) ? item.sku : undefined,
+      sellerSku: item.sellerSku || undefined,
+      orderDate: /^\d{4}-\d{2}-\d{2}$/.test(orderDate) ? orderDate : undefined,
+      postingNumber: typeof postingNumber === 'string' && postingNumber.trim() ? postingNumber.trim() : undefined,
+    }, revenue, split ? round(revenue + (item.fee ?? 0) + (item.logistics ?? 0)) : net,
+    Math.sign(revenue) * (item.quantity ?? 0), 0 - (item.fee ?? 0), 0 - (item.logistics ?? 0));
+    return operation ? [operation] : [];
+  });
+}
+
 export function ozonDailyDashboard(rows:unknown[],from:string,to:string,types?:ReadonlyMap<number,AccrualType>){
   // Do not silently lose undated or out-of-period accruals in a comparison.
   if(rows.some(raw=>{const date=asRecord(raw).date;return typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date)||date<from||date>to;}))return undefined;
@@ -445,27 +485,7 @@ export function ozonDailyDashboard(rows:unknown[],from:string,to:string,types?:R
     const summary = ozonDashboardFinance(dailyRows);
     return { date, ...summary, ...(summary.revenue === null ? { sales: null, returns: null } : realizedParts(dailyRows)),
       operationsTotal: dailyRows.length,
-      unitAccruals: dailyRows.flatMap(raw => {
-        const row = asRecord(raw);
-        const posting = asRecord(row.posting);
-        const [product, ...others] = asArray(posting.products).map(asRecord);
-        if (row.accrued_category !== 'POSTING' || !product || others.length) return [];
-        const id = row.accrual_id ?? row.operation_id ?? row.id;
-        const sku = String(product.sku ?? '');
-        const quantity = amount(product.quantity);
-        const net = amount(asRecord(row.total_amount).amount);
-        const revenue = ozonDashboardFinance([row]).revenue;
-        const commission = asRecord(product.commission);
-        const delivery = asRecord(product.delivery);
-        if ((typeof id !== 'string' && !Number.isSafeInteger(id)) || !/^[1-9]\d*$/.test(sku) ||
-          net === null || revenue === null || (revenue !== 0 && (quantity === null || !Number.isSafeInteger(quantity) || quantity <= 0))) return [];
-        const orderDate = typeof posting.order_date === 'string' ? posting.order_date.slice(0, 10) : undefined;
-        const accrual = unitAccrual(String(id), date, { externalProductId: sku,
-          orderDate: orderDate && /^\d{4}-\d{2}-\d{2}$/.test(orderDate) ? orderDate : undefined },
-        revenue, net, Math.sign(revenue) * (quantity ?? 0),
-        -(amount(asRecord(commission.commission).amount) ?? 0), -(amount(asRecord(delivery.total_accrued).amount) ?? 0));
-        return accrual ? [accrual] : [];
-      }),
+      unitAccruals: dailyRows.flatMap(raw => ozonUnitAccruals(raw, date)),
       operations: dailyRows.map(raw => {
         const row = asRecord(raw);
         const rawId = row.accrual_id ?? row.operation_id ?? row.id;

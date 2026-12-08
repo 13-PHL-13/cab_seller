@@ -2,6 +2,7 @@ export type UnitAccrual = {
   id: string;
   date: string;
   orderDate?: string;
+  postingNumber?: string;
   sellerSku?: string;
   externalProductId?: string;
   revenue: number;
@@ -47,7 +48,7 @@ export function unitOperationsByOrder(days: readonly UnitFinanceDay[], from: str
 }
 
 export function unitAccrual(
-  id: string, date: string, identity: Pick<UnitAccrual, 'sellerSku' | 'externalProductId' | 'orderDate'>,
+  id: string, date: string, identity: Pick<UnitAccrual, 'sellerSku' | 'externalProductId' | 'orderDate' | 'postingNumber'>,
   revenue: number, net: number, quantity: number, commission = 0, logistics = 0,
 ): UnitAccrual | undefined {
   if (!identity.sellerSku && !identity.externalProductId) return undefined;

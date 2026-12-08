@@ -34,15 +34,23 @@
 .finance-rows > dl { grid-template-columns: 1.3fr repeat(3, 1fr); margin: 0; padding: 10px 0; border-bottom: 1px solid #dbe7e1; }
 .finance-article-list > div { display: flex; gap: 12px; justify-content: space-between; }
 .finance-expense-form { display: grid; gap: 9px; max-width: 520px; }
-.finance-cascade { display: grid; gap: 8px; grid-template-columns: repeat(5, minmax(0, 1fr)); text-align: center; margin: 10px 0 20px; }
-.finance-cascade > div { font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
-.finance-cascade-track { position: relative; height: 100px; background: linear-gradient(transparent 49.5%, #dae7e1 49.5%, #dae7e1 50.5%, transparent 50.5%); }
-.finance-cascade-track > span { position: absolute; inset-inline: 20%; background: #2f7a6a; border-radius: 5px; }
-.finance-cascade-track > span[data-loss="true"] { background: #b77367; }
+.finance-waterfall { margin: 1rem 0; padding: .8rem; background: #f5f9f7; border: 1px solid #d7e6de; border-radius: 12px; }
+.finance-waterfall figcaption { margin: 0 0 .45rem; font-weight: 700; }
+.finance-cascade { display: grid; text-align: center; margin-block: .55rem; }
+.finance-cascade-step { display: grid; grid-template-rows: minmax(2.65em, auto) auto auto; align-items: end;
+  min-width: 0; font-size: .84rem; overflow-wrap: anywhere; }
+.finance-cascade-step > span, .finance-cascade-step > strong { padding-inline: .15rem; }
+.finance-cascade-step > strong { display: block; font-variant-numeric: tabular-nums; }
+.finance-cascade-track { position: relative; height: clamp(6.75rem, 15vw, 11rem); }
+.finance-cascade-zero { position: absolute; inset-inline: 0; border-top: 1px solid #8fa8a0; }
+.finance-cascade-bar { position: absolute; inset-inline: 20%; background: #46836c; border-radius: 4px; }
+.finance-cascade-bar[data-total="true"] { background: #155d4c; }
+.finance-cascade-bar[data-loss="true"] { background: #a85247; }
+.finance-cascade-connector { position: absolute; inset-inline-start: 80%; width: 40%; border-top: 1px dashed #647c74; }
 @media (max-width: 650px) {
   .finance-rows > dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .finance-cascade { gap: 5px; }
-  .finance-cascade > div { font-size: 11px; }
+  .finance-waterfall { padding: .55rem; }
+  .finance-cascade-step { font-size: .71rem; grid-template-rows: minmax(3.6em, auto) auto auto; }
 }
 
 .finance-cost-warning, .finance-cost-warning a { color:#a62620; font-weight:650; }

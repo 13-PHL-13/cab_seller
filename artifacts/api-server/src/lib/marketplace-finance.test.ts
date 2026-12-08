@@ -127,6 +127,7 @@ test("projects WB Finance API fields, subtracts returns and uses cost on the ori
 
 
 import { aggregateOzonAccruals,ozonDashboardFinance,ozonDailyDashboard,ozonExpenseBreakdown } from "./marketplace-finance-ozon.ts";
+import { estimateNegativePayout, minimumFinanceWindows, pricingObservations } from "./minimum-price-model.ts";
 
 test('Ozon uses the posted SKU and quantity for an accrual-date cost estimate, with gaps for refunds', () => {
   const date = '2026-12-01';
@@ -165,6 +166,37 @@ test('product accruals retain returns and leave a multi-item Ozon charge unassig
     posting: { products: [product] } }, { accrual_id: 'many', date, accrued_category: 'POSTING', total_amount: money(100),
     posting: { products: [product, { ...product, sku: 43 }] } }], date, date);
   assert.deepEqual(ozon?.[0]?.unitAccruals.map(row => [row.id, row.externalProductId, row.revenue]), [['one', '42', 210]]);
+});
+
+test('Ozon splits a posting only when the products reconcile to its signed net amount', () => {
+  const date = '2026-12-04';
+  const money = (amount: number) => ({ amount, currency: 'RUB' });
+  const products = [
+    { sku: 11, quantity: 2, commission: { sale_amount: money(600), commission: money(-120) },
+      delivery: { total_accrued: money(-44) } },
+    { sku: 12, quantity: 1, commission: { sale_amount: money(-100), commission: money(20) } },
+  ];
+  const operation = (net: number) => ({ accrual_id: 'test', date, accrued_category: 'POSTING', total_amount: money(net),
+    posting: { posting_number: '111-222-1', products } });
+  const [matched] = ozonDailyDashboard([operation(356)], date, date) ?? [];
+  assert.deepEqual(matched?.unitAccruals.map(item => [item.externalProductId, item.postingNumber,
+    item.revenue, item.bought, item.returns, item.commission, item.logistics, item.other]),
+    [['11', '111-222-1', 600, 2, 0, 120, 44, 0], ['12', '111-222-1', -100, -1, 1, -20, 0, 0]]);
+  assert.equal(new Set(matched?.unitAccruals.map(item => item.id)).size, 2);
+  assert.deepEqual(ozonDailyDashboard([operation(355.99)], date, date)?.[0]?.unitAccruals, []);
+});
+
+test('a negative historical payout can yield a price from known expenses and confirmed units', () => {
+  const entry = { id: 'test', date: '2026-11-28', revenue: 1000, bought: 2, returns: 0, commission: 250,
+    logistics: 0, ads: 0, other: 0 };
+  const day = { revenue: 1000, expenses: 1200, commission: 250, unitAccruals: [entry] };
+  const observed = pricingObservations([day]);
+  const projection = estimateNegativePayout(1000, observed);
+  assert.deepEqual(projection, { retainedRate: 0.75, expensesPerUnit: 475, netUnits: 2 });
+  assert.equal(estimateNegativePayout(1000, pricingObservations([{ ...day, unitAccruals: [] }])), null);
+  assert.deepEqual(minimumFinanceWindows('2026-09-27', '2026-11-30'), [
+    { from: '2026-09-27', to: '2026-09-30' }, { from: '2026-10-01', to: '2026-10-31' }, { from: '2026-11-01', to: '2026-11-30' },
+  ]);
 });
 
 test("Ozon breaks down nested fees without adding ledger rows or changing totals", () => {

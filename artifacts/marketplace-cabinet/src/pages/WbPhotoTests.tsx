@@ -300,14 +300,17 @@ function PhotoInput({ title, formats, file, onChoose, children, requireWbSize = 
     }
   }
   return <div className="photo-test-variant">
-    <label className="photo-test-drop" onDragOver={event => event.preventDefault()}
+    <label className={"photo-test-drop" + (file ? " has-photo" : "")} onDragOver={event => event.preventDefault()}
       onDrop={event => {
         event.preventDefault();
         const candidate = event.dataTransfer.files[0];
         if (candidate) void choose(candidate);
       }}>
       <strong>{title}</strong>
-      <span>Перетащите фото сюда или выберите файл</span>
+      <span className="photo-test-stage">{file
+        ? <FilePreview file={file} title={"Предпросмотр " + title} />
+        : <span>Перетащите фото сюда</span>}</span>
+      <span className="photo-test-file-link">{file ? "Заменить фото файлом" : "Выбрать файл"}</span>
       <input aria-label={title} aria-describedby={error || checking ? id : undefined} aria-invalid={Boolean(error)}
         type="file" accept={formats}
         onChange={event => {
@@ -318,7 +321,6 @@ function PhotoInput({ title, formats, file, onChoose, children, requireWbSize = 
     {checking && <p id={id} role="status">Проверяем фото…</p>}
     {error && <p id={id} role="alert">{error}</p>}
     {children}
-    <FilePreview file={file} title={"Предпросмотр " + title} />
   </div>;
 }
 
@@ -468,6 +470,18 @@ function PhotoTestsScreen({ search }: { search: string }) {
   const [primaryState, setPrimaryState] = useState<"loading" | "failed">();
   const [primaryRetry, setPrimaryRetry] = useState(0);
   const selectedA = a?.file ?? primary?.file;
+  const [matchesPrimary, setMatchesPrimary] = useState<boolean>();
+  useEffect(() => {
+    setMatchesPrimary(undefined);
+    if (!a || !primary) return;
+    if (a.file.size !== primary.file.size) { setMatchesPrimary(false); return; }
+    let current = true;
+    void Promise.all([a.file.arrayBuffer(), primary.file.arrayBuffer()]).then(([next, original]) => {
+      const bytes = new Uint8Array(original);
+      if (current) setMatchesPrimary(new Uint8Array(next).every((byte, index) => byte === bytes[index]));
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [a, primary]);
   const ozon = data?.marketplace === "ozon";
   const ozonApparel = data?.card?.ozonApparel;
   const issues = ozon ? [a, b].flatMap((photo, index) => {
@@ -596,6 +610,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
                 <button className="btn btn-outline btn-sm" type="button" onClick={() => setPrimaryRetry(value => value + 1)}>Проверить ещё раз</button>
               </div>}
               {!a && primary && <p className="card-sub">Текущее главное фото этой карточки</p>}
+              {a && matchesPrimary === false && <p className="card-sub" role="status">Для варианта А выбрано другое фото. Сейчас на карточке стоит прежнее.</p>}
               {a && primary && <button className="btn btn-outline btn-sm" type="button" onClick={() => { setA(undefined); setReady(false); }}>
                 Вернуть текущее фото в вариант А
               </button>}
