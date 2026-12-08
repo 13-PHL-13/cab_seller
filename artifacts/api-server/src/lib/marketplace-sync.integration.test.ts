@@ -67,6 +67,28 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     finance: async () => ({ value: 1 }), catalog: async () => [], buyouts:async()=>({daily:new Map()}),subscription:async()=>({type:"UNKNOWN",isPremium:null,advancedAnalytics:null,label:"Unknown",checkedAt:null}),
   };
   try {
+    await t.test('the WB campaign funnel returns to the queue once when the read endpoint becomes available', async () => {
+      const { moscowDate } = await import('./dashboard-layout.ts');
+      const day = moscowDate();
+      const params = { from: day, to: day, sku: '123' };
+      const fromFixture = "connection_id=$1 AND kind='wb-campaign-funnel'";
+      const reason = 'Не удалось обработать ответ площадки.';
+      const block = () => pool.query(`UPDATE marketplace_sync_jobs SET state='blocked',last_error=$2,
+        next_attempt_at=now()+interval '1 hour',failures=1 WHERE ${fromFixture}`, [connection.id, reason]);
+      try {
+        await assert.rejects(sharedDataset(connection, 'wb-campaign-funnel', params), SyncDeferred);
+        await block();
+        await ensureMarketplaceSyncSchema();
+        const { rows: [repaired] } = await pool.query(`SELECT state, params->>'sourceVersion' AS version, failures
+          FROM marketplace_sync_jobs WHERE ${fromFixture}`, [connection.id]);
+        assert.deepEqual(repaired, { state: 'queued', version: '2', failures: 0 });
+        await block();
+        await ensureMarketplaceSyncSchema();
+        await assert.rejects(sharedDataset(connection, 'wb-campaign-funnel', params), new RegExp(reason));
+      } finally {
+        await pool.query(`DELETE FROM marketplace_sync_jobs WHERE ${fromFixture}`, [connection.id]);
+      }
+    });
     await t.test('store pause survives schema restart and Performance credentials keep Seller orders', async () => {
       const seller = encryptCredentials({ apiKey: 'test-key', clientId: '91' });
       const { rows: [saved] } = await pool.query(`

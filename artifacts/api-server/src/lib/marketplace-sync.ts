@@ -636,6 +636,16 @@ export async function ensureMarketplaceSyncSchema(): Promise<void> {
   await pool.query(`UPDATE marketplace_sync_jobs SET state='queued',next_attempt_at=now(),generation=now(),last_error=NULL,failures=0
     WHERE kind='inventory' AND params->>'inventorySource'='wb-pvz-returns' AND state='blocked'
       AND last_error='Не удалось обработать ответ площадки.'`);
+  // The previous worker rejected this read endpoint before sending the request.
+  // Requeue only current, previously blocked reports without resetting the WB budget.
+  await pool.query(`UPDATE marketplace_sync_jobs j
+    SET state='queued',next_attempt_at=now(),generation=now(),last_error=NULL,last_problem=NULL,failures=0,
+        params=j.params||'{"sourceVersion":2}'::jsonb
+    FROM marketplace_connections c WHERE j.connection_id=c.id AND c.marketplace='wildberries' AND c.paused_at IS NULL
+      AND j.kind='wb-campaign-funnel' AND j.state='blocked' AND j.result IS NULL
+      AND j.last_error='Не удалось обработать ответ площадки.'
+      AND j.params->>'to'=to_char(now() AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD')
+      AND (j.params->>'sourceVersion') IS DISTINCT FROM '2'`);
   // Shorten waits caused by the old network retry policy for this read-only view.
   await pool.query(`UPDATE marketplace_sync_jobs SET next_attempt_at=LEAST(next_attempt_at, now()+interval '1 minute')
     WHERE kind='inventory' AND params->>'inventorySource'='ozon-pvz-returns' AND state='waiting'

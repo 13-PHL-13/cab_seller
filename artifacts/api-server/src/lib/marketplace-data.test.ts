@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getWildberriesSnapshot, getOzonSnapshot } from './marketplace-data.ts';
+import { getWildberriesSnapshot, getOzonSnapshot, loadWbCampaignFunnel } from './marketplace-data.ts';
+import { assertReplaySafe, syncContext } from './sync-context.ts';
 import { dashboardStoreData } from './dashboard-layout.ts';
 import { loadProductsForImport, ozonCatalogImages } from './marketplace-catalog.ts';
 
@@ -27,6 +28,18 @@ const today=new Date().toISOString().slice(0,10);
 const yesterday=new Date(Date.now()-86400000).toISOString().slice(0,10);
 // Official ItemsResponse uses singular `statistic`, not `statistics`.
 const funnel={data:{products:[{statistic:{selected:{openCount:20,cartCount:8,orderCount:5,buyoutCount:3,orderSum:500}}}]}};
+
+test('WB campaign funnel reads exact product dates and preserves zero values in the worker', async () => {
+  const date = '2026-12-08';
+  const result = await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
+    assert.equal(url, 'https://seller-analytics-api.wildberries.ru/api/analytics/v3/sales-funnel/products/history');
+    assertReplaySafe(url, init.method ?? 'GET');
+    assert.deepEqual(JSON.parse(String(init.body)), { selectedPeriod: { start: date, end: date },
+      nmIds: [123], skipDeletedNm: false, aggregationLevel: 'day' });
+    return Response.json([{ product: { nmId: 123 }, history: [{ date, openCount: 12, cartCount: 0 }] }]);
+  } }, () => loadWbCampaignFunnel({ apiKey: 'fixture' }, date, date, [123]));
+  assert.deepEqual(result.rows, [{ id: 123, date, views: 12, carts: 0 }]);
+});
 
 test('WB funnel continues after the first 1000 products',async(t)=>{
   const offsets:number[]=[];

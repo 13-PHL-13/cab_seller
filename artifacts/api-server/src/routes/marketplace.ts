@@ -1927,12 +1927,13 @@ router.get('/marketplace/promotion', async (req, res): Promise<void> => {
         campaigns: await Promise.all(data.campaigns.map(async listed => {
           const status = latestCampaignStatus(platform, listed.status, listed.observedAt, observedStates?.get(listed.id));
           const campaign = { ...listed, status };
+          const commands = canManageCampaigns ? campaignActions(platform, campaign) : undefined;
           const base = { id: campaign.id, name: campaign.name, type: campaign.type, status, settings: campaign.settings,
-            strategy: campaign.strategy, payment: campaign.payment, searchPlacement: campaign.searchPlacement, scheduleEnabled: scheduledIds.has(campaign.id) };
+            strategy: campaign.strategy, payment: campaign.payment, searchPlacement: campaign.searchPlacement, scheduleEnabled: scheduledIds.has(campaign.id),
+            commands: campaign.id === campaignId ? commands : commands?.filter(command => command === 'pause') };
           if (campaign.id !== campaignId) return base;
           return { ...base, settings: [...campaign.settings, ...(canSeeFinance ? campaign.financeSettings ?? [] : [])],
             ...(canManageCampaigns ? {
-              commands: campaignActions(platform, campaign),
               placements: campaign.placements,
               budgetMode: platform === 'ozon' ? ozonBudgetMode(campaign) : undefined,
             } : {}),
