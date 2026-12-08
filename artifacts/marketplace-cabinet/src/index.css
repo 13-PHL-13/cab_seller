@@ -108,6 +108,9 @@ main [id] { scroll-margin-top: 96px; }
 .page-controls { position: sticky; top: 8px; z-index: 7; width: fit-content; }
 .page-fold-control.btn { width: auto; margin-block: 0 .65rem; display: inline-flex; align-items: center; gap: .4rem; }
 .page-fold-control[aria-expanded="true"] svg { transform: rotate(180deg); }
+.promotion-store-links { display: flex; flex-wrap: wrap; gap: .5rem .875rem; margin-bottom: .875rem; }
+.promotion-store-links-item { display: flex; flex-wrap: wrap; gap: .375rem; min-width: 0; }
+.promotion-store-links-item .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .page-back-top { position: fixed; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); width: 44px; height: 44px;
   display: grid; place-items: center; border: 1px solid #a7ccbc; border-radius: 10px; background: #176b58;
   color: #fff; box-shadow: 0 3px 12px #173d3126; cursor: pointer; }

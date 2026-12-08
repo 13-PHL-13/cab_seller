@@ -1234,12 +1234,6 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     {view === "overview" && data && SECTIONS.map(([id, label, graphTitle]) => {
       const actionShops = id === "actions" ? shops.filter(shop => shop.actions.length > 0 || (shop.sync && !shop.errors.some(note => note.startsWith("Акции")))) : [];
       return <article className="card" id={"promotion-" + id} key={id}><h2>{label}</h2>
-        {id === "campaigns" && shops.length > 0 && <nav className="header-actions" aria-label="Кампании магазинов">
-          {shops.map(shop => <div className="header-actions" key={shop.id}>
-            <Link className="btn btn-outline" href={promotionLink(`/promotion/campaigns/${shop.id}`, period)}>{shopLabel(shop)}</Link>
-            <Link className="btn btn-outline" href={promotionLink(`/promotion/actions/${shop.id}`, period)}>Акции · {shopLabel(shop)} →</Link>
-          </div>)}
-        </nav>}
         {id === "search" ? shops.map(shop => <div key={shop.id}><p className="card-sub">{shopLabel(shop)}</p>{impressions(shop)}</div>)
           : id === "campaigns" && overviewOrders ? <>
             {overviewOrders.dates.length > 0 && overviewOrders.dates.length < dates.length && <p className="card-sub">Показаны данные за {overviewOrders.dates[0].slice(5).split("-").reverse().join(".")} — {overviewOrders.dates.at(-1)?.slice(5).split("-").reverse().join(".")}. Последние дни ещё загружаются.</p>}

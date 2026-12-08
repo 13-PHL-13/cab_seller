@@ -155,7 +155,10 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   const [stores, setStores] = useState<Array<{ id: number; marketplace: string; storeName: string }>>([]);
   const [activeStoreId, setActiveStoreId] = useState(() => localStorage.getItem('navigator-active-store-id') ?? '');
   const storeInQuery = /^\/(?:finance|inventory|promotion\/search|sales\/(?:products|abc-xyz|report\/[^/]+)|products(?:\/(?:catalog|prices|archive|minimum|documents(?:\/brands)?))?)$/.test(location);
-  const displayedStoreId = storeInQuery ? pageParams.get('store') ?? activeStoreId : activeStoreId;
+  const promotionStoreView = location === '/promotion' || location === '/promotion/campaigns' ? '/promotion/campaigns'
+    : location === '/promotion/actions' ? location : undefined;
+  const promotionPeriod = pageParams.get('period') === 'previous' ? '?period=previous' : '';
+  const displayedStoreId = promotionStoreView ? '' : storeInQuery ? pageParams.get('store') ?? activeStoreId : activeStoreId;
   const pinnedRoute = /^\/(dashboard|promotion\/(?:campaigns|actions)|inventory\/ozon-placement|products\/(?:prices|minimum))\/(\d+)(?:\/|$)/.exec(location);
   const pinnedStore = pinnedRoute ? stores.find(store => String(store.id) === pinnedRoute[2]) : undefined;
   const pinnedParent = pinnedRoute?.[1] === 'dashboard' ? '/' : pinnedRoute ? '/' + pinnedRoute[1] : '';
@@ -366,7 +369,9 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
               if (id) localStorage.setItem('navigator-active-store-id', id);
               else localStorage.removeItem('navigator-active-store-id');
               setActiveStoreId(id);
-              if (storeInQuery) {
+              if (promotionStoreView && id) {
+                navigate(promotionStoreView + '/' + id + promotionPeriod);
+              } else if (storeInQuery) {
                 const filters = new URLSearchParams(search);
                 for (const key of ['order', 'posting', 'wbCard', 'ozonSku', 'article', 'sku', 'term']) filters.delete(key);
                 filters.set('store', id);
@@ -384,6 +389,15 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
         </div>
         <PageControls key={pageKey} hasDashboardToggle={location === '/' || /^\/dashboard\/\d+$/.test(location) ||
           location === '/sales' || location === '/promotion/funnel'} />
+        {promotionStoreView && stores.length > 0 && <nav className="promotion-store-links" aria-label="Продвижение по магазинам">
+          {stores.map(store => {
+            const label = (store.marketplace === 'ozon' ? 'Ozon' : 'ВБ') + ' · ' + store.storeName;
+            return <div className="promotion-store-links-item" key={store.id}>
+              <Link className="btn btn-outline" href={`/promotion/campaigns/${store.id}${promotionPeriod}`}>Кампании · {label}</Link>
+              <Link className="btn btn-outline" href={`/promotion/actions/${store.id}${promotionPeriod}`}>Акции · {label}</Link>
+            </div>;
+          })}
+        </nav>}
         {location === "/" && <ReceivedInvitations compact />}
         <Fragment key={showGlobalStore ? displayedStoreId : ''}><PageSpeedContext.Provider value={pageSpeed}>
           {children}
