@@ -3,11 +3,12 @@ import { Link, useSearch } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { getStoreCatalog, type StoreCatalog } from "@/lib/cogs-api";
 import { trackSupportAction, useSupportOperation } from "@/lib/support-engagement";
-import MarketplaceActivity, { type MarketplaceActivityEvent } from "./MarketplaceActivity";
+import MarketplaceActivity, { PhotoWindows, type MarketplaceActivityEvent } from "./MarketplaceActivity";
 import "./wb-tools.css";
 
 type Metrics = { dates: string[]; views: number; clicks: number; ctr: number | null };
 type OrderMetrics = { dates: string[]; units: number };
+type IntervalMetrics = { units: number; hours: number };
 type Test = {
   history?: MarketplaceActivityEvent[];
   hourly_coverage?: Record<string, { variant: "a" | "b"; stock: "available" | "empty" | "unknown"; seconds: number; bounded?: true }>;
@@ -15,8 +16,11 @@ type Test = {
   marketplace?: "ozon" | "wildberries";
   variant: "a" | "b" | "original" | null; start_day: string; detail: string | null; has_original: boolean;
   priceChanged?: boolean | null;
+  interval_minutes?: number | null;
+  rotation_at?: string | null;
   report: ({ a: Metrics; b: Metrics; higher: "a" | "b" | null; mode?: undefined } |
-    { a: OrderMetrics; b: OrderMetrics; higher: "a" | "b" | null; mode: "orders" }) | null; samples: Record<string, "a" | "b">;
+    { a: OrderMetrics; b: OrderMetrics; higher: "a" | "b" | null; mode: "orders" } |
+    { a: IntervalMetrics; b: IntervalMetrics; higher: null; complete: boolean; mode: "interval-orders" }) | null; samples: Record<string, "a" | "b">;
 };
 type Screen = { tests: Test[]; card: { name: string; sellerSku: string; storeName: string; quantity: number | null; confirmed: boolean; sale: boolean | null;
   updatedAt?: string | null; ozonApparel?: boolean } | null;
@@ -31,6 +35,15 @@ const sourceLabels: Record<StockSource["state"], string> = {
 };
 type Action = "stop" | "apply" | "restore" | "close";
 const path = "/api/marketplace/wb-photo-tests";
+const intervalLabels: Record<number,string> = {30:"30 минут",60:"1 час",120:"2 часа",1440:"1 день"};
+
+function PhotoInterval({value,onChange}:{value:number;onChange:(value:number)=>void}) {
+  return <label>Интервал смены фото
+    <select value={value} onChange={event=>onChange(Number(event.target.value))}>
+      {Object.entries(intervalLabels).map(([minutes,label])=><option key={minutes} value={minutes}>Раз в {label}</option>)}
+    </select>
+  </label>;
+}
 const hoursFromSamples = (test: Test, variant: "a" | "b") =>
   24 * Object.values(test.samples ?? {}).filter(value => value === variant).length;
 const status: Record<string, string> = { queued: "Ожидает запуска", running: "Идёт тест", restoring: "Возвращаем исходное фото",
@@ -336,6 +349,7 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
   const [received, setReceived] = useState<Record<string, { file: File; hash: string }>>();
   const [outcomes, setOutcomes] = useState<Record<string, string>>({});
   const [allowed, setAllowed] = useState(false);
+  const [interval,setIntervalMinutes]=useState(60);
   const [busy, setBusy] = useState(false);
   const selected = products.filter(item => checked.includes(keyOf(item)));
   const formats = "image/jpeg,image/png";
@@ -386,6 +400,7 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
         if (!file) continue;
         const body = new FormData();
         body.append("nmId", item.card.externalId);
+        body.append("intervalMinutes", String(interval));
         body.append("a", file);
         body.append("b", photoB.file);
         if (!photoA && primary) body.append("originalHash", primary.hash);
@@ -434,6 +449,7 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
           onChoose={(file, dimensions) => { setPhotoB(file && dimensions ? { file, dimensions } : undefined); setAllowed(false); }} />
       </div>
       {photoRestrictions.length > 0 && <ul role="status">{photoRestrictions.map((message, index) => <li key={index}>{message}</li>)}</ul>}
+      <PhotoInterval value={interval} onChange={setIntervalMinutes} />
       <label className="wb-photo-check"><input type="checkbox" checked={allowed} onChange={event => setAllowed(event.target.checked)} />
         Разрешаю менять первое фото в выбранных карточках</label>
     </fieldset>
@@ -466,6 +482,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
   const [feedback, setFeedback] = useState("");
   const [confirm, setConfirm] = useState<{ id: string; action: Action }>();
   const [ready, setReady] = useState(false);
+  const [interval,setIntervalMinutes]=useState(60);
   const [primary, setPrimary] = useState<{ file: File; hash: string }>();
   const [primaryState, setPrimaryState] = useState<"loading" | "failed">();
   const [primaryRetry, setPrimaryRetry] = useState(0);
@@ -547,6 +564,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
       form.append("a", selectedA);
       form.append("b", b.file);
       form.append("nmId", nmId);
+      form.append("intervalMinutes", String(interval));
       if (!a && primary) form.append("originalHash", primary.hash);
       const response = await fetch(url, { method: "POST", credentials: "include", body: form });
       const reply = await response.json().catch(() => null);
@@ -598,7 +616,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
       <h2>{data.card.name} · {data.card.sellerSku}</h2>
       <p>{platform} · {data.card.storeName} · {data.card.quantity === null ? "Остаток неизвестен" : number.format(data.card.quantity) + " шт. на складах площадки"}{!data.card.confirmed && data.card.quantity !== null && " по последней выгрузке"}</p>
       {data.card.updatedAt && <p className="card-sub">Данные об остатке получены · {moscowTime.format(new Date(data.card.updatedAt))} МСК</p>}
-      <p className="card-sub">Варианты чередуются каждые два дня по Москве. Для сравнения берём полные дни с подтверждённым фото и одинаковыми днями недели.</p>
+      <p className="card-sub">Интервал отсчитывается после подтверждения фото площадкой. В журнале показано московское время.</p>
       {active ? <p>У этой карточки уже идёт тест.</p>
         : data.editable && (data.card.sale && data.card.confirmed && (data.card.quantity ?? 0) > 0 ? <form className="wb-photo-form" onSubmit={submit}>
           <div className="wb-photo-grid">
@@ -623,6 +641,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
             ? "От 900 × 1200 пикселей для одежды, обуви и аксессуаров." : ozonApparel === false
               ? "От 200 × 200 до 4320 × 7680 пикселей." : "Проверяем общие требования Ozon. Если категория уточнится, проверим файлы повторно."))
             : "JPG, PNG или WebP, от 700 × 900 пикселей, до 10 МБ на файл."} Тест длится 28 дней. По завершении вернём исходное фото.</p>
+          <PhotoInterval value={interval} onChange={setIntervalMinutes} />
           <label className="wb-photo-check"><input type="checkbox" checked={ready} onChange={event => {
             setReady(event.target.checked);
             if (event.target.checked && selectedA && b) trackSupportAction("photo-ready");
@@ -639,18 +658,23 @@ function PhotoTestsScreen({ search }: { search: string }) {
     {tests.map(test => <details className="card wb-photo-test" key={test.id}>
       <summary><strong>{test.title} · {test.sku}</strong><span>{status[test.state] ?? test.state}</span></summary>
       <p>{test.marketplace === "ozon" ? "Ozon" : "ВБ"} · {test.campaign_name} · Старт {test.start_day}</p>
-      <p className="card-sub">Метрика теста · {test.by_orders || test.report?.mode === "orders" ? "Заказанные штуки" : "CTR рекламы"}</p>
-      <p className="card-sub">В расчёт входят только полные дни с подтверждённым фото.
+      <p className="card-sub">Метрика теста · {test.by_orders || test.interval_minutes || test.report?.mode === "orders" ? "Заказанные штуки" : "CTR рекламы"}</p>
+      <p className="card-sub">{test.interval_minutes ? "Сопоставляем время заказов с подтверждёнными интервалами показа фото." : "В расчёт входят только полные дни с подтверждённым фото."}
         {test.history?.some(event => event.kind === "campaign-state" && event.at.slice(0, 10) >= test.start_day)
           && " Во время теста менялось состояние рекламы. Учитывайте это при сравнении."}</p>
       {test.priceChanged && <p className="card-sub">Во время теста в журнале зафиксированы разные цены продавца. Результат зависит и от условий продажи.</p>}
       {test.variant && <p>Последнее подтверждённое фото · {label[test.variant]}</p>}
+      {test.interval_minutes && <p>Интервал смены · {intervalLabels[test.interval_minutes]}</p>}
       {test.detail && <p role="status">{test.detail}</p>}
       <div className="wb-photo-grid">{(["a", "b"] as const).map(variant => <figure key={variant}>
         <img src={path + "/" + test.id + "/image/" + variant} alt={label[variant]} loading="lazy" />
         <figcaption>{label[variant]}</figcaption>
-        <p className="card-sub">Подтверждено для сравнения · {number.format(hoursFromSamples(test, variant))} ч.</p>
-        {test.report && <dl>
+        {!test.interval_minutes && <p className="card-sub">Подтверждено для сравнения · {number.format(hoursFromSamples(test, variant))} ч.</p>}
+        {test.report?.mode === "interval-orders" && <dl>
+          <dt>Учтённое время</dt><dd>{number.format(test.report[variant].hours)} ч.</dd>
+          <dt>Заказано, шт.</dt><dd>{test.report.complete && test.report[variant].hours>0 ? number.format(test.report[variant].units) : "—"}</dd>
+        </dl>}
+        {test.report && test.report.mode !== "interval-orders" && <dl>
           <dt>Сопоставимых дней</dt><dd>{test.report[variant].dates.length}</dd>
           {test.report.mode === "orders" ? <><dt>Заказано, шт.</dt><dd>{number.format(test.report[variant].units)}</dd></> : <>
             <dt>Показы</dt><dd>{number.format(test.report[variant].views)}</dd>
@@ -658,13 +682,14 @@ function PhotoTestsScreen({ search }: { search: string }) {
             <dt>CTR</dt><dd>{test.report[variant].ctr === null ? "—" : number.format(test.report[variant].ctr) + "%"}</dd>
           </>}
         </dl>}
-        {!!test.report?.[variant].dates.length && <details>
+        {test.report && test.report.mode !== "interval-orders" && !!test.report[variant].dates.length && <details>
           <summary>Даты в расчёте</summary>
           <ul>{test.report[variant].dates.map(date => <li key={date}>{date.split("-").reverse().join(".")}</li>)}</ul>
         </details>}
       </figure>)}</div>
-      {test.history && <MarketplaceActivity events={test.history} photoTest />}
-      <details className="section-data-action">
+      {test.history && <PhotoWindows events={test.history} nextChange={test.state==="running" ? test.rotation_at : null} issue={test.detail} />}
+      {test.history && <MarketplaceActivity events={test.history.filter(event=>event.kind!=="photo")} />}
+      {!test.interval_minutes && <details className="section-data-action">
         <summary>Покрытие по часам и остаткам</summary>
         <p className="card-sub">Остаток учитывается, когда два свежих снимка на границах интервала совпадают. Часы с изменившимся, устаревшим или неизвестным остатком исключаем из сравнения.</p>
         {(["a", "b"] as const).map(variant => {
@@ -691,13 +716,17 @@ function PhotoTestsScreen({ search }: { search: string }) {
           </div>;
         })}
         {test.by_orders && <p className="card-sub">Метрика показов для этого теста отсутствует. Сравниваем заказы по полным сопоставимым дням.</p>}
-      </details>
-      {!test.report && <p className="card-sub">Результат пока недоступен · подтверждённых полных дней {Object.keys(test.samples ?? {}).length}.</p>}
-      {test.report && <p>{test.report.mode === "orders" ? test.report.higher ? "Заказано больше за сопоставимые дни · " + label[test.report.higher]
+      </details>}
+      {!test.report && <p className="card-sub">{test.interval_minutes ? "Сводка заказов появится после завершения теста и загрузки заказов." :
+        "Результат пока недоступен · подтверждённых полных дней " + Object.keys(test.samples ?? {}).length + "."}</p>}
+      {test.report?.mode === "interval-orders" && <p className="card-sub">{test.report.complete
+        ? "Заказы по подтверждённым интервалам. На результат влияют время суток, остатки и условия продажи."
+        : "Для сравнения пока недостаточно интервалов или заказов с точным временем."}</p>}
+      {test.report && test.report.mode !== "interval-orders" && <p>{test.report.mode === "orders" ? test.report.higher ? "Заказано больше за сопоставимые дни · " + label[test.report.higher]
         : !test.report.a.dates.length ? "Пока недостаточно сопоставимых дней." : test.report.a.units === test.report.b.units ? "Количество заказанных штук совпало." : "Для вывода не хватает подтверждённых заказов."
         : test.report.higher ? "Выше CTR за сопоставимые дни · " + label[test.report.higher]
         : test.report.a.ctr === null ? "Пока недостаточно сопоставимых показов." : "CTR вариантов совпал."}</p>}
-      {!!test.report?.a.dates.length && test.report.a.dates.length < 7 && <p className="card-sub">
+      {test.report && test.report.mode !== "interval-orders" && !!test.report.a.dates.length && test.report.a.dates.length < 7 && <p className="card-sub">
         Сопоставили {test.report.a.dates.length} из 7 пар дней недели. Пока результат предварительный.
       </p>}
       <div className="header-actions">
@@ -711,7 +740,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
       </div>
       {confirm?.id === test.id && <div className="wb-photo-confirm" role="group" aria-label="Подтверждение действия">
         <strong>{actionLabels[confirm.action]}?</strong>
-        {confirm.action === "apply" && test.report && <p>
+        {confirm.action === "apply" && test.report && test.report.mode !== "interval-orders" && <p>
           Сопоставлено {Math.min(test.report.a.dates.length, test.report.b.dates.length)} из 7 пар дней.
           {Math.min(test.report.a.dates.length, test.report.b.dates.length) < 7 && " Результат предварительный. Можно подождать и собрать больше наблюдений в следующем тесте."}
         </p>}

@@ -22,7 +22,7 @@ import { campaignEarlyMinutes, campaignOrderCoverage, campaignOrderHours, campai
 import { campaignEarlyMinutesSql, campaignScheduleTable, canScheduleCampaign, disableCampaignSchedule, saveCampaignSchedule, withCampaignScheduleLock, type SchedulePlatform } from '../lib/campaign-schedule';
 import { nextCampaignInterval } from '../lib/campaign-schedule-timing';
 import { campaignActivity, isCampaignTimeCommand, latestCampaignStates, observeCampaignActivity, observedCampaignChanges, recordCampaignCommand } from '../lib/campaign-activity';
-import { PHOTO_BYTES, photoCatalogCard, photoHash, photoSize, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
+import { PHOTO_BYTES, PHOTO_ROTATION_MINUTES, photoCatalogCard, photoHash, photoSize, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
 import type { loadOzonPhotoCategories } from '../lib/marketplace-catalog';
 import { loadPhotoTestPrimary, ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
 import type { loadAttention } from '../lib/marketplace-attention';
@@ -772,7 +772,7 @@ router.route('/marketplace/promotion/:planning/:campaignId')
 
 const photoForm = multer({ limits: { files: 2, fileSize: PHOTO_BYTES, fields: 3, fieldSize: 256 } })
   .fields([{ name: 'a', maxCount: 1 }, { name: 'b', maxCount: 1 }]);
-const photoTestFields = 'id,connection_id,nm_id,sku,title,campaign_name,(campaign_id IS NULL) AS by_orders,state,variant,start_day,created_at,detail,report,samples,hourly_coverage,' +
+const photoTestFields = 'id,connection_id,nm_id,sku,title,campaign_name,(campaign_id IS NULL) AS by_orders,state,variant,start_day,created_at,detail,report,samples,hourly_coverage,interval_minutes,rotation_at,' +
   "CASE WHEN ozon_sku IS NULL THEN 'wildberries' ELSE 'ozon' END AS marketplace,original IS NOT NULL AS has_original";
 const photoTestId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const photoCanEdit = (req: Express.Request) => req.companyRole === 'owner' || req.companyRole === 'admin';
@@ -881,7 +881,10 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
       FROM (
         SELECT 'photo' AS kind, p.variant AS value, p.verified_at AS at, p.sent_at AS "sentAt",
           NULL::text AS source, NULL::boolean AS accepted
-        FROM marketplace_photo_activity p WHERE p.test_id=wb_photo_tests.id
+        FROM (
+          SELECT * FROM marketplace_photo_activity WHERE test_id=wb_photo_tests.id
+          ORDER BY verified_at DESC,id DESC LIMIT (CASE WHEN $2::text IS NULL THEN 80 ELSE 1500 END)
+        ) p
         UNION ALL
         (
           SELECT a.kind,a.value,a.occurred_at,NULL,a.source,a.accepted
@@ -934,6 +937,10 @@ router.post('/marketplace/wb-photo-tests', requireSameOrigin, async (req, res, n
     if (error) { res.status(400).json({ error: 'Загрузите ровно два файла ' + formats + ' размером до 10 МБ каждый.' }); return; }
     void (async () => {
       const { nmId, originalHash } = req.body ?? {};
+      const interval = req.body?.intervalMinutes === undefined ? 60 : Number(req.body.intervalMinutes);
+      if (!PHOTO_ROTATION_MINUTES.some(minutes=>minutes===interval)) {
+        res.status(400).json({ error: 'Выберите интервал смены фото.' }); return;
+      }
       const files = req.files as Record<string, Express.Multer.File[]> | undefined;
       const a = files?.a?.[0]?.buffer, b = files?.b?.[0]?.buffer;
       if (!validWbPhotoId(nmId) || !a || !b || !photoType(a) || !photoType(b) ||
@@ -978,9 +985,9 @@ router.post('/marketplace/wb-photo-tests', requireSameOrigin, async (req, res, n
         }
         const id = randomUUID();
         const result = await pool.query(`
-          INSERT INTO wb_photo_tests(id,connection_id,nm_id,sku,title,campaign_id,campaign_name,start_day,image_a,image_b,ozon_sku,before_hash)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING
-        `, [id, store.id, productId, card.sellerSku, card.name, null, store.storeName, photoTestDay(), a, b, ozon ? campaignItemId : null, originalHash ?? null]);
+          INSERT INTO wb_photo_tests(id,connection_id,nm_id,sku,title,campaign_id,campaign_name,start_day,image_a,image_b,ozon_sku,before_hash,interval_minutes)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING
+        `, [id, store.id, productId, card.sellerSku, card.name, null, store.storeName, photoTestDay(), a, b, ozon ? campaignItemId : null, originalHash ?? null, interval]);
         if (!result.rowCount) { res.status(409).json({ error: 'Для этой карточки уже есть незавершённый тест.' }); return; }
         res.status(201).json({ id });
       } catch (error) {

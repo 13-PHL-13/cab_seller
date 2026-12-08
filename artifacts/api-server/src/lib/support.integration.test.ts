@@ -186,6 +186,29 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       assert.deepEqual(creates.map(response=>response.status),[201,201]);
       const tasks = await Promise.all(creates.map(response=>response.json() as Promise<{ id: string }>));
       assert.equal(tasks[0].id,tasks[1].id);
+      const personal={title:'Личное напоминание',assigneeUserId:agent,dueDate:'2099-12-30'};
+      const createReminder=(data:object)=>request('/tasks','agent-fixture',{method:'POST',body:JSON.stringify(data)});
+      assert.equal((await createReminder(personal)).status,400);
+      const created=await createReminder({...personal,reminderDate:'2099-12-30',reminderTime:'08:15'});
+      assert.equal(created.status,201);
+      const {id:personalId}=await created.json() as {id:string};
+      const queue=async(token:string)=>(await (await request('/tasks',token)).json() as {
+        reminders:{taskId:string;remindAt:string;due:boolean}[];
+      }).reminders.find(row=>row.taskId===personalId);
+      assert.deepEqual(await queue('agent-fixture'),{taskId:personalId,remindAt:'2099-12-30T03:15:00.000Z',due:false});
+      assert.equal(await queue('client-fixture'),undefined);
+      await pool.query("UPDATE company_task_reminders SET remind_at=date_trunc('minutes',now()) WHERE task_id=$1",[personalId]);
+      await ensureCollaborationSchema();
+      const dueTaskReminder=await queue('agent-fixture');
+      assert.equal(dueTaskReminder?.due,true);
+      const acknowledge=(token:string)=>request('/tasks/'+personalId+'/reminder/acknowledge',token,{
+        method:'POST',body:JSON.stringify({remindAt:dueTaskReminder?.remindAt}),
+      });
+      assert.equal((await acknowledge('client-fixture')).status,204);
+      assert.equal((await queue('agent-fixture'))?.due,true);
+      assert.equal((await acknowledge('agent-fixture')).status,204);
+      assert.equal(await queue('agent-fixture'),undefined);
+      await pool.query("DELETE FROM company_tasks WHERE id=$1",[personalId]);
       const source = '/tasks/source-links?' + new URLSearchParams({keys:key});
       const linked = async () => ((await (await request(source,'agent-fixture')).json()) as { links: { id: string | null }[] }).links;
       assert.equal((await linked())[0]?.id,tasks[0].id);

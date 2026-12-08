@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { taskTransition, validateDeadline } from './task-policy.ts';
+import { taskTransition, validateDeadline, validateTaskReminder } from './task-policy.ts';
 const task = {status:'in_progress' as const,createdBy:'owner',assigneeUserId:'employee'};
+test('task reminders require minutes and store the chosen local time as an instant',()=>{
+ const now=new Date('2026-12-08T04:59:00Z');
+ assert.equal(validateTaskReminder('2026-12-08','10:00',now).toISOString(),'2026-12-08T05:00:00.000Z');
+ for(const time of [undefined,'','10:00:00','09:59'])assert.throws(()=>validateTaskReminder('2026-12-08',time,now));
+});
 test('only assignee submits a result, only creator accepts it',()=>{
  assert.throws(()=>taskTransition(task,'owner','submit','готово'));
  assert.throws(()=>taskTransition(task,'employee','submit',''));

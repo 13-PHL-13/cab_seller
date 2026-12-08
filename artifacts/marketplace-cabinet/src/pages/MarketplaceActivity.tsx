@@ -18,6 +18,30 @@ const commandLabels: Record<string, string> = { start: "Команда запу�
 const stateLabels: Record<string, string> = { running: "Кампания активна", paused: "Кампания на паузе",
   ended: "Кампания завершена", budget: "Кампания остановлена по бюджету", ready: "Кампания готова к запуску" };
 
+export function PhotoWindows({ events, nextChange, issue }: {
+  events: MarketplaceActivityEvent[]; nextChange?: string | null; issue?: string | null;
+}) {
+  const [limit,setLimit]=useState(20);
+  const photos=events.filter(event=>event.kind==="photo").sort((a,b)=>b.at.localeCompare(a.at));
+  return <details className="marketplace-activity">
+    <summary>Интервалы показа фото</summary>
+    <p className="card-sub">Московское время. Интервал начинается с первой проверки, которая подтвердила фото. После отправки следующей замены площадке нужно время на обновление карточки.</p>
+    {nextChange && <p>Следующая смена по плану · {time.format(new Date(nextChange))} МСК</p>}
+    {issue && <p>{issue}</p>}
+    {!photos.length && <p>Подтверждения появятся после первой проверки фото на площадке.</p>}
+    <ol>{photos.slice(0,limit).map((photo,index)=>{
+      const following=photos[index-1];
+      return <li key={photo.at+photo.value}><div>
+        <strong>{photoLabels[photo.value]}</strong>
+        <p>Подтверждено · {time.format(new Date(photo.at))}</p>
+        {photo.sentAt && <p>Отправлено · {time.format(new Date(photo.sentAt))}</p>}
+        {following && <p>{following.sentAt ? "Следующая замена отправлена" : "Следующее фото подтверждено"} · {time.format(new Date(following.sentAt ?? following.at))}</p>}
+      </div></li>;
+    })}</ol>
+    {photos.length>limit && <button type="button" className="btn btn-outline btn-sm" onClick={()=>setLimit(value=>value+20)}>Показать более ранние записи</button>}
+  </details>;
+}
+
 export function ScheduleWindows({ events, currentIssue, nextCheckAt }: {
   events: MarketplaceActivityEvent[]; currentIssue?: string | null; nextCheckAt?: string | null;
 }) {
@@ -86,4 +110,6 @@ export default function MarketplaceActivity({ events, photoTest = false }: { eve
     </ol>}
   </details>;
 }
+
+import { useState } from "react";
 

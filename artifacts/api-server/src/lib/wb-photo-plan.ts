@@ -12,6 +12,7 @@ const day = 86_400_000;
 const minute = 60_000;
 export const PHOTO_TEST_DAYS = 28;
 export const PHOTO_BYTES = 10 * 1024 * 1024;
+export const PHOTO_ROTATION_MINUTES = [30, 60, 120, 1440] as const;
 const isoDay = (time: number) => new Date(time).toISOString().slice(0, 10);
 export const photoTestDay = (time = Date.now()) => isoDay(time + 3 * 60 * minute);
 export const validWbPhotoId = (value: unknown): value is string => typeof value === 'string' && /^[1-9]\d{0,15}$/.test(value);
@@ -60,6 +61,13 @@ export function photoPlan(start: string, now: number) {
     sample: offset > 1 && offset <= PHOTO_TEST_DAYS && offset % 2 === 0
       ? { date: photoTestDay(now - day), variant: Math.floor((offset - 1) / 2) % 2 ? 'b' as const : 'a' as const } : null,
   };
+}
+
+export function photoRotation(start: string, now: number, variant: Photo | null, rotationAt: Date | null) {
+  if (now >= midnight(start) + PHOTO_TEST_DAYS * day) return 'original';
+  if (!variant || variant === 'original') return 'a';
+  if (rotationAt && now >= rotationAt.getTime()) return variant === 'a' ? 'b' : 'a';
+  return variant;
 }
 
 export function verifiedPhotoSample(start: string, now: number, variant: Photo | null, since: Date | null, checked: Date | null) {

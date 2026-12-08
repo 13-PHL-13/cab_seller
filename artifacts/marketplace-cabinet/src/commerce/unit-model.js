@@ -1,7 +1,7 @@
 // Preserved from the approved Dashboard-node-v1 prototype.
 // Денежные входы — рубли; суммы складываются в копейках. API-адаптер передаёт
 // операции со стабильными id и датами. Демо-генератор не является API площадки.
-import {allocateDelivery} from './costs-model.js';
+import {allocateDelivery,effectiveCost} from './costs-model.js';
 export const UNIT_KEY='navigator-unit-economics-v1';
 export const moneyRound=n=>Math.round((n+Number.EPSILON)*100)/100;
 export const normalizeSku=s=>String(s??'').normalize('NFC').trim();
@@ -33,10 +33,25 @@ export function dateRange(from,to){
  if((end-start)/86400000>365)throw Error('Выберите период не длиннее года.');
  return Array.from({length:(end-start)/86400000+1},(_,i)=>new Date(start+i*86400000).toISOString().slice(0,10));
 }
-export function unitRows({listings,operations,stores,links={},costFor,settings={},from,to,basis='sales',storeIds,platform='all',source='demo',complete=false}){
+export function unitCostFor(records, source, listing, market, date) {
+ if(listing.unlinked)return null;
+ const record=effectiveCost(records,listing.costSku||listing.sku,market);
+ if(source!=='api')return record?.cost??listing.demoCost??null;
+ const [latest]=(listing.costHistory||[]).filter(item=>item.from<=date).sort((a,b)=>b.from.localeCompare(a.from));
+ return latest ? latest.cost : record?.at?.slice(0,10)<=date ? record.cost : null;
+}
+export function unitRisks(total) {
+ return [
+  ...(total.profit !== null && total.profit < 0 ? ['Убыток'] : []),
+  ...(total.revenue > 0 && total.drr >= 30 ? ['ДРР от 30%'] : []),
+  ...(total.revenue > 0 && total.profitRate !== null && total.profitRate >= 0 && total.profitRate < 5 ? ['Маржа ниже 5%'] : []),
+ ];
+}
+export function unitRows({listings,operations,stores,links={},costFor,settings={},from,to,basis='sales',storeIds,platform='all',source='demo',complete=false,byStore=false}){
  dateRange(from,to);
  const allowed=new Map(stores.filter(s=>(platform==='all'||s.platform===platform)&&(!storeIds||storeIds.includes(s.id))).map(s=>[s.id,s]));
  const ls=new Map(listings.filter(l=>allowed.has(l.storeId)).map(l=>[listingKey(l),l]));
+ const productKey=l=>byStore?JSON.stringify([l.storeId,groupKey(l,links)]):groupKey(l,links);
  // Дополнительные расходы распределяются по выручке полного месяца магазина,
  // до фильтра по товару/дню. Поэтому поиск не меняет прибыль единицы.
  const monthOps=new Map(),allocatedExtra=new Map();
@@ -55,10 +70,10 @@ export function unitRows({listings,operations,stores,links={},costFor,settings={
   const date=basis==='orders'?o.orderDate:(o.saleDate||o.orderDate);
   if(!date)continue;
   const s=allowed.get(l.storeId),cost=o.fromAccrual&&o.bought<0&&!o.orderDate?null:costFor(l,s.platform,o.orderDate||date),config=settings[s.id]||{};
-  if(basis==='sales'&&o.orderDate>=from&&o.orderDate<=to)all.push({...Object.fromEntries(fields.map(k=>[k,0])),id:o.id+':order',date:o.orderDate,storeId:o.storeId,listing:l,store:s,groupId:groupKey(l,links),orders:o.orders,missingCost:0,missingTax:0});
+  if(basis==='sales'&&o.orderDate>=from&&o.orderDate<=to)all.push({...Object.fromEntries(fields.map(k=>[k,0])),id:o.id+':order',date:o.orderDate,storeId:o.storeId,listing:l,store:s,groupId:productKey(l),orders:o.orders,missingCost:0,missingTax:0});
   if(date<from||date>to)continue;
   const taxRate=config.taxRate??(source==='demo'?6:null);
-  all.push({...o,orders:basis==='sales'?0:o.orders,date,listing:l,store:s,groupId:groupKey(l,links),cost:cost===null?0:moneyRound(cost*o.bought),missingCost:cost===null?Math.abs(o.bought):0,missingTax:taxRate===null&&o.revenue?1:0,tax:moneyRound(o.revenue*Number(taxRate)/100),extra:allocatedExtra.get(o.id)||0});
+  all.push({...o,orders:basis==='sales'?0:o.orders,date,listing:l,store:s,groupId:productKey(l),cost:cost===null?0:moneyRound(cost*o.bought),missingCost:cost===null?Math.abs(o.bought):0,missingTax:taxRate===null&&o.revenue?1:0,tax:moneyRound(o.revenue*Number(taxRate)/100),extra:allocatedExtra.get(o.id)||0});
  }
  if(source==='api'&&!complete){
   const reported=new Set(all.map(row=>listingKey(row.listing)));
@@ -66,12 +81,16 @@ export function unitRows({listings,operations,stores,links={},costFor,settings={
    const key=listingKey(l);
    if(reported.has(key))continue;
    all.push({...Object.fromEntries(fields.map(k=>[k,null])),id:'missing:'+key,date:from,listing:l,
-    store:allowed.get(l.storeId),storeId:l.storeId,groupId:groupKey(l,links),unknown:true,missingCost:0});
+    store:allowed.get(l.storeId),storeId:l.storeId,groupId:productKey(l),unknown:true,missingCost:0});
   }
  }
  // Даже товары без операций в периоде остаются в таблице.
  const groups=new Map();
- for(const l of ls.values()){const id=groupKey(l,links);if(!groups.has(id))groups.set(id,{id,sku:id.startsWith('sku:')?id.slice(4):l.sku,name:l.name,listings:[],rows:[]});groups.get(id).listings.push(l);}
+ for(const l of ls.values()){
+  const id=productKey(l), key=groupKey(l,links);
+  if(!groups.has(id))groups.set(id,{id,sku:key.startsWith('sku:')?key.slice(4):l.sku,name:l.name,listings:[],rows:[],store:byStore?allowed.get(l.storeId):null});
+  groups.get(id).listings.push(l);
+ }
  for(const o of all)groups.get(o.groupId)?.rows.push(o);
  return [...groups.values()].map(g=>({...g,total:summarize(g.rows),markets:[...new Set(g.listings.map(l=>allowed.get(l.storeId).platform))].map(platform=>{
   const members=g.listings.filter(l=>allowed.get(l.storeId).platform===platform),rows=g.rows.filter(o=>o.store.platform===platform);

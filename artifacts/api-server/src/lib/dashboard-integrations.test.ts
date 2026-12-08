@@ -12,7 +12,7 @@ import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { inspectOzonRealizationReport, parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
 import { campaignActivityState, campaignEarlyMinutes, campaignOrderHours, campaignOrderSources, campaignScheduleAction, campaignScheduleHours, campaignScheduleTiming, latestCampaignStatus, moscowHourSlot, ozonPlanningWindow } from './wb-campaign-planning.ts';
-import { photoCatalogCard, photoPlan, photoSize, photoStockCoverage, stockSupportedPhotoDays, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample } from './wb-photo-plan.ts';
+import { photoCatalogCard, photoPlan, photoRotation, photoSize, photoStockCoverage, stockSupportedPhotoDays, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample, PHOTO_ROTATION_MINUTES } from './wb-photo-plan.ts';
 
 test('stock coverage needs separate boundary observations for the same photo', () => {
   const now = Date.parse('2026-12-05T10:00:00Z');
@@ -802,4 +802,15 @@ test('quality detects malformed reports and keeps a confirmed zero distinct', ()
   assert.equal(charge?.productId, '23');
   assert.equal(charge?.charge, 1500);
   assert.equal(charge?.rowId, '23:2026-11-05:67:45');
+});
+test('photo rotation waits for its confirmed boundary and resumes once after downtime',()=>{
+ const start='2026-12-08', at=Date.parse(start+'T08:00:00+03:00');
+ for(const interval of PHOTO_ROTATION_MINUTES){
+  const due=new Date(at+interval*60_000);
+  assert.equal(photoRotation(start,at,'original',null),'a');
+  assert.equal(photoRotation(start,due.getTime()-1,'a',due),'a');
+  assert.equal(photoRotation(start,due.getTime(),'a',due),'b');
+  assert.equal(photoRotation(start,due.getTime()+4*60*60_000,'a',due),'b');
+ }
+ assert.equal(photoRotation(start,Date.parse('2027-01-06T00:00:00+03:00'),'b',null),'original');
 });

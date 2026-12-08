@@ -2,10 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateImport,parseCsv,effectiveCost,mergeCosts,allocateDelivery,calculateAllocatedBatch,scenario,validApproval,demoCostState,COMPONENTS} from '../src/commerce/costs-model.js';
 import {validateManualImport,MANUAL_HEADERS,priceCosts} from '../src/commerce/costs-manual.js';
-import {unitRows,summarize,groupKey,setMatch,detachMatch,dateRange,exportRows,unitReportStatus,unitRowStatus,unitWorkbookSheets} from '../src/commerce/unit-model.js';
+import {unitRows,summarize,groupKey,setMatch,detachMatch,dateRange,exportRows,unitReportStatus,unitRowStatus,unitWorkbookSheets,unitRisks} from '../src/commerce/unit-model.js';
 import {xlsxBytes,xlsxWorkbook} from '../src/commerce/unit-xlsx.js';
 import {costTemplateRows, validateCatalogCostImport} from '../src/commerce/costs-catalog.js';
 import {minimumPriceDates} from '../src/commerce/costs-controls.js';
+
+test('a profitable overall SKU can hide a loss in one store',()=>{
+ const scenarios={...base,costFor:listing=>listing.storeId==='1'?1000:0};
+ const stores=unitRows({...scenarios,byStore:true});
+ assert.equal(stores.length,2);
+ assert.ok(unitRisks(stores.find(group=>group.store.id==='1').total).includes('Убыток'));
+ assert.ok(!unitRisks(stores.find(group=>group.store.id==='2').total).includes('Убыток'));
+ assert.equal(unitRows(scenarios).length,1);
+ assert.deepEqual(unitRisks({profit:null,profitRate:null,revenue:null,drr:null}),[]);
+});
 
 test('minimum price periods include the first day and use the dashboard date by default', () => {
   assert.deepEqual(minimumPriceDates('2026-12-29', 7), { from: '2026-12-29', to: '2027-01-04' });

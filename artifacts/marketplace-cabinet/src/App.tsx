@@ -306,6 +306,18 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
             </li>;
           })}
         </ul>}
+        {href === '/promotion' && stores.length > 0 && <details className="sidebar-store-navigation" open={active || stores.length <= 3}>
+          <summary>Кампании по магазинам</summary>
+          <ul className="sidebar-subnav" aria-label="Кампании по магазинам">
+            {stores.map(store => {
+              const target = '/promotion/campaigns/' + store.id;
+              return <li key={store.id}><Link href={target + promotionPeriod} onClick={onNavigate}
+                aria-current={isSidebarPath(location, target) ? 'page' : undefined}>
+                {(store.marketplace === 'ozon' ? 'Ozon' : 'ВБ') + ' · ' + store.storeName}
+              </Link></li>;
+            })}
+          </ul>
+        </details>}
       </div>;
     });
   return (

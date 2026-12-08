@@ -4,10 +4,11 @@ import { useSavedReport } from "@/lib/use-saved-report";
 import type { BlockContext } from "@/lib/dashboard-model";
 import { formatMoscowDateTime } from "@/lib/format";
 import { workspaceRequest } from "@/lib/collaboration-api";
+import { ReminderFields } from "./TaskDialogs";
 
 export type SourceTaskLink = { source: string; id: string | null; assignee: string | null;
   dueDate?: string | null; dueTime?: string | null; updatedAt?: string; status?: string };
-export type EventReminder = { source:string; dueDate:string; context:BlockContext };
+export type EventReminder = { source:string; dueDate:string; context:BlockContext; remindAt?:string|null; due?:boolean };
 export function taskSourceKey(section: "events" | "quality", store: number, id: string) {
   return section + ":" + store + ":" + encodeURIComponent(id).replace(/[!'()*~]/g, character =>
     "%" + character.charCodeAt(0).toString(16).toUpperCase());
@@ -51,29 +52,35 @@ export default function SourceTask({ context, links, reminders, onReminder }: {
 }
 
 function Reminder({context,saved,refresh}:{context:BlockContext;saved?:EventReminder;refresh:()=>void}) {
-  const [date,setDate] = useState('');
+  const {refresh:refreshTasks}=useCollaboration();
+  const [enabled,setEnabled] = useState(false);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   const [status,setStatus] = useState('');
-  async function save(remove=false) {
-    if (busy || !remove && !date) return;
+  async function save(fields?:FormData) {
+    if (busy) return;
+    const remove=!fields;
     setBusy(true); setError(''); setStatus('');
     try {
       const query = remove ? '?' + new URLSearchParams({source:context.sourceKey!}) : '';
       await workspaceRequest('/api/event-reminders' + query,remove ? {method:'DELETE'}
-        : {method:'PUT',body:JSON.stringify({context,dueDate:date})});
-      setDate(''); setStatus(remove ? 'Напоминание убрано.' : 'Напоминание сохранено. В выбранный день оно появится на дашборде.'); refresh();
+        : {method:'PUT',body:JSON.stringify({context,dueDate:fields.get('reminderDate'),dueTime:fields.get('reminderTime')})});
+      setEnabled(false);
+      setStatus(remove ? 'Напоминание убрано.' : 'Напоминание установлено.');
+      refresh();
+      void refreshTasks().catch(()=>undefined);
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось сохранить напоминание.'); }
     finally { setBusy(false); }
   }
   return <details className="section-data-action">
-    <summary>{saved ? 'Напоминание · ' + saved.dueDate.split('-').reverse().join('.') : 'Напомнить мне'}</summary>
-    <form className="header-actions" onSubmit={event=>{event.preventDefault();void save();}}>
-      <label>Дата напоминания<input type="date" required value={date || saved?.dueDate || ''} onChange={event=>setDate(event.target.value)} /></label>
-      <button className="btn btn-outline btn-sm" type="submit" disabled={busy || !date}>Сохранить напоминание</button>
-      {saved && <button className="btn btn-outline btn-sm" type="button" disabled={busy} onClick={()=>void save(true)}>Убрать напоминание</button>}
+    <summary>{saved ? 'Напоминание · ' + (saved.remindAt ? formatMoscowDateTime(saved.remindAt) + ' МСК' : saved.dueDate.split('-').reverse().join('.')) : 'Напомнить мне'}</summary>
+    <form className="task-reminder-form" onSubmit={event=>{event.preventDefault();void save(new FormData(event.currentTarget));}}>
+      <ReminderFields enabled={enabled} onChange={setEnabled}/>
+      <div className="header-actions">
+        <button className="btn btn-outline btn-sm" type="submit" disabled={busy || !enabled}>Установить напоминание</button>
+        {saved && <button className="btn btn-outline btn-sm" type="button" disabled={busy} onClick={()=>void save()}>Убрать напоминание</button>}
+      </div>
     </form>
-    <p className="card-sub">Напоминание показывается в кабинете. Оно сохраняется отдельно от срока поручения.</p>
     {error && <p role="alert">{error}</p>}
     {status && <p role="status">{status}</p>}
   </details>;

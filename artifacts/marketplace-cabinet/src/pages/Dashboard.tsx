@@ -1365,6 +1365,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         </div>
       )}
       {view === "dashboard" && selected.length > 0 && <SalesAttention dashboard platform={platform} store={store}
+        lossScope={canFinance && canOpenFinance ? { ...financeCurrent, storeIds: selected.map(shop=>String(shop.id)) } : undefined}
         soldWithoutCost={canFinance ? (financeOverview?.shops ?? []).flatMap(shop => {
           const count = new Set(shop.current.days.flatMap(day => (day.missingCost ?? [])
             .filter(item => item.quantity > 0 && item.sku).map(item => item.sku))).size;
@@ -1735,7 +1736,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                         stores={[s]}
                         period={financeCurrent.from + " — " + financeCurrent.to}
                         sourceData={{
-                          expenses: isOzon ? ozonBreakdown?.expenses : finance.expenses,
+                          expenses: finance.expenses,
                           items: isOzon ? ozonBreakdown?.articles : comparison.rows,
                         }}
                         small
@@ -1750,6 +1751,8 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                             to={financePrevious.to}
                             comparisonTitle={financeComparisonTitle}
                             storeId={s.id}
+                            total={finance.expenses}
+                            previousTotal={financeBaseline([s], "expenses")}
                           />
                         ) : <>
                         <div className="expenses-total">
@@ -1894,7 +1897,7 @@ function ExpenseSource({ storeId, kind, ledger, separateCampaigns }: {
   </div>;
 }
 
-function OzonExpenseDetails({ breakdown, current, previous, from, to, comparisonTitle, storeId }: {
+function OzonExpenseDetails({ breakdown, current, previous, from, to, comparisonTitle, storeId, total, previousTotal }: {
   breakdown?: OzonExpenseBreakdown;
   current?: OzonFinanceReport;
   previous?: OzonFinanceReport;
@@ -1902,10 +1905,17 @@ function OzonExpenseDetails({ breakdown, current, previous, from, to, comparison
   to: string;
   comparisonTitle: string;
   storeId: number;
+  total: number | null;
+  previousTotal: number | null;
 }) {
-  if (!breakdown) return <p className="store-finance-note">Расшифровка начислений Ozon пока недоступна.</p>;
+  const totalView = <div className="expenses-total">
+    <FinanceValue value={total} />
+    {change(total, previousTotal) !== null && <Change value={total} previous={previousTotal} inverse title={comparisonTitle} />}
+  </div>;
+  if (!breakdown) return <>{totalView}<p className="store-finance-note">Расшифровка начислений Ozon пока недоступна.</p></>;
   const spending = [breakdown.expenses, breakdown.ads, breakdown.fbo];
   const amount = spending.some(value => value !== null) ? sumAmounts(spending.filter((value): value is number => value !== null)) : null;
+  const difference = amount !== null && total !== null ? sumAmounts([total, -amount]) : null;
   const priorDays = calendarDays(from, to).map(date =>
     previous?.dailyDashboard?.find(day => day.date === date)?.expenseBreakdown);
   const currentDays = current ? calendarDays(current.from, current.to).map(date =>
@@ -1923,11 +1933,11 @@ function OzonExpenseDetails({ breakdown, current, previous, from, to, comparison
     return { ...article, previous };
   }).sort((a, b) => b.amount - a.amount);
   return <>
-    <div className="expenses-total">
-      <FinanceValue value={amount} />
-      {breakdown.complete && change(amount, previousExpense) !== null && <Change value={amount} previous={previousExpense} inverse title={comparisonTitle} />}
-      {!breakdown.complete && amount !== null && <small>По подтверждённым начислениям</small>}
-    </div>
+    {totalView}
+    {difference !== null && difference !== 0 && <p className="store-finance-note">
+      По статьям {formatExactMoney(amount!)}. {difference < 0 ? 'Сумма статей выше' : 'Сумма статей ниже'} итога сводки на {formatExactMoney(Math.abs(difference))}.
+    </p>}
+    {total === null && amount !== null && <p className="store-finance-note">По подтверждённым статьям · {formatExactMoney(amount)}</p>}
     {breakdown.complete && <ExpenseDriver rows={articles} currentTotal={amount} previousTotal={previousExpense} />}
     {articles.map(article => {
       const prior = article.previous;
