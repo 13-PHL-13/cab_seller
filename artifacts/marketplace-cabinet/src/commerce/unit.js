@@ -19,7 +19,7 @@ export function initUnitEconomics(root,runtime){
  let opened=new Set(),marketOpened=new Set(),details=new Set(),unit=false,sort='profit',ascending=false,metric='revenue',chartProduct=null,groups=[],dataset=null,costState=null,days=[],message='',availability,selectedStores=[];
  function status(text,error=false){message=text;const s=$('#ue-status');if(s){s.textContent=text;s.classList.toggle('ue-error',error);}}
  function persist(){try{runtime.persist('unit',saved);return true;}catch{status('Не удалось сохранить изменения на сервере.',true);return false;}}
- function costFor(l,market,date){const record=effectiveCost(costState.records,l.costSku||l.sku,market);if(dataset.source==='api'){const history=(l.costHistory||[]).filter(x=>x.from<=date).sort((a,b)=>b.from.localeCompare(a.from));return history.length?history[0].cost:record?.at?.slice(0,10)<=date?record.cost:null;}return record?.cost??l.demoCost??null;}
+ function costFor(l,market,date){if(l.unlinked)return null;const record=effectiveCost(costState.records,l.costSku||l.sku,market);if(dataset.source==='api'){const history=(l.costHistory||[]).filter(x=>x.from<=date).sort((a,b)=>b.from.localeCompare(a.from));return history.length?history[0].cost:record?.at?.slice(0,10)<=date?record.cost:null;}return record?.cost??l.demoCost??null;}
  let loadedUnit=null, unitRequest, requestedUnit='', unitTimer, unitRetries=0;
  function loadUnit(){
   if(!runtime.loadUnitSnapshot)return;

@@ -6,6 +6,7 @@ export interface CommerceBootstrap {
   records: State[];
   stores: Array<{ id: string; name: string; platform: string }>;
   listings: State[];
+  unlinked?: State[];
   catalog: Array<{ sku: string; name: string; markets: string[]; wb: string[]; ozon: string[] }>;
   updatedAt: string;
   permissions: { edit: boolean; approve: boolean; allStores: boolean };
@@ -152,7 +153,7 @@ export function makeRuntime(
     },
     getPreviousDashboardFinance: (m) => finance[m],
     getUnitSnapshot: () => ({
-      listings: boot.listings,
+      listings: boot.listings.filter(item => !item.historicalOnly),
       operations: [],
       source: "api",
       complete: false,
@@ -168,7 +169,8 @@ export function makeRuntime(
         unlinkedOperations?: number; unlinkedRevenue?: number; unlinkedExpenses?: number;
         days: Array<{ date: string; totalExpenses: number | null; revenue: number | null; operations: Accrual[] }> }> }>(
         "/api/commerce/unit-operations?" + new URLSearchParams({ from, to, basis }), { signal });
-      const listings = boot.listings;
+      const listings = [...boot.listings, ...(boot.unlinked ?? [])];
+      const withOperations = new Set<string>();
       const operations = [];
       const coverage = [];
       const round = (n: number) => Math.round(n * 100) / 100;
@@ -213,6 +215,7 @@ export function makeRuntime(
               continue;
             }
             matchedOperations++;
+            withOperations.add(JSON.stringify([shop.storeId, matching[0].id]));
             assignedExpense += amount;
             assignedRevenue += operation.revenue;
             operations.push({ ...operation, id, storeId: shop.storeId, listingId: matching[0].id,
@@ -234,7 +237,8 @@ export function makeRuntime(
       }
       const pending = result.stores.some(shop => shop.pending);
       const sourceError = result.stores.some(shop => shop.sourceError);
-      return { listings, operations, source: "api", complete: false, coverage, end: result.end, pending,
+      return { listings: listings.filter(item => !item.historicalOnly || withOperations.has(JSON.stringify([item.storeId, item.id]))),
+        operations, source: "api", complete: false, coverage, end: result.end, pending,
         notice: boot.notice, operationNotice: operations.length
           ? basis === "orders" ? "Подтверждённые начисления отнесены к дате заказа. Поздние начисления учитываются по мере поступления."
             : "Показаны подтверждённые товарные начисления. Даты заказов доступны только для связанных операций."
