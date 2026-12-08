@@ -979,7 +979,8 @@ router.get("/cogs/store-catalog", async (req, res): Promise<void> => {
       if (report.status !== "fulfilled") continue;
       for (const row of report.value.rows) {
         if (!row.article || typeof row.available !== "number" || !Number.isFinite(row.available)) continue;
-        byArticle.set(row.article, (byArticle.get(row.article) ?? 0) + row.available);
+        const article = String(row.article);
+        byArticle.set(article, (byArticle.get(article) ?? 0) + row.available);
       }
     }
     const pending = reports.some(report => report.status === "rejected" ? report.reason instanceof SyncDeferred :
