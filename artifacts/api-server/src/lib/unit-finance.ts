@@ -1,3 +1,6 @@
+import { moscowDate } from "./dashboard-layout.ts";
+import type { OrderSource } from "./marketplace-orders.ts";
+
 export type UnitAccrual = {
   id: string;
   date: string;
@@ -17,6 +20,23 @@ export type UnitAccrual = {
 const rubles = (value: number) => Math.round(value * 100) / 100;
 
 export type UnitFinanceDay = { date: string; operations: UnitAccrual[]; totalExpenses: number | null; revenue: number | null };
+
+export function recordOzonPostingDates(dates: Map<string, string | null>, sources: readonly OrderSource[], requested: ReadonlySet<string>) {
+  for (const source of sources) {
+    if (source.error || (source.source !== 'Ozon FBO' && source.source !== 'Ozon FBS')) continue;
+    for (const line of source.lines) {
+      const stamp = line.orderedAt ? Date.parse(line.orderedAt) : NaN;
+      if (!Number.isFinite(stamp)) continue;
+      const identifiers = [line.orderNumber, line.ozonOrderNumber].filter((id): id is string => Boolean(id && requested.has(id)));
+      if (!identifiers.length) continue;
+      const date = moscowDate(stamp);
+      for (const id of identifiers) {
+        if (!dates.has(id)) dates.set(id, date);
+        else if (dates.get(id) !== date) dates.set(id, null);
+      }
+    }
+  }
+}
 
 export function unitOperationsByOrder(days: readonly UnitFinanceDay[], from: string, to: string) {
   let accrualThrough: string | null = null;

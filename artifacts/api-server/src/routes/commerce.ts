@@ -8,13 +8,13 @@ import {
   marketplaceConnectionsTable,
 } from "@workspace/db";
 import { eq } from "drizzle-orm";
-import { savedFinanceWindows, sharedDataset, sharedSalesOrders } from "../lib/marketplace-sync";
-import { completedFinanceWindows, moscowDate } from "../lib/dashboard-layout";
+import { savedFinanceWindows, savedOzonOrderSources, sharedDataset, sharedSalesOrders } from "../lib/marketplace-sync";
+import { completedFinanceWindows } from "../lib/dashboard-layout";
 import { SyncDeferred } from "../lib/sync-context";
 import { minimumFinanceWindows } from "../lib/minimum-price-model";
 import type { WildberriesFinanceResult } from "../lib/marketplace-finance";
 import { ozonFinanceDashboardVersion, type OzonFinanceResult } from "../lib/marketplace-finance-ozon";
-import { unitOperationsByOrder, type UnitFinanceDay } from "../lib/unit-finance";
+import { recordOzonPostingDates, unitOperationsByOrder, type UnitFinanceDay } from "../lib/unit-finance";
 import { requireUser } from "../middlewares/requireUser";
 import {
   requireCompanyFinance,
@@ -296,30 +296,26 @@ router.get("/commerce/unit-operations", async (req, res, next) => {
           }
         }));
       }
-      if (!store.pausedAt && basis === "orders" && store.marketplace === "ozon" &&
-        [...days.values()].some(day => day.operations.some(operation => operation.postingNumber && !operation.orderDate))) {
+      const postings = basis === "orders" && store.marketplace === "ozon"
+        ? new Set([...days.values()].flatMap(day => day.operations.flatMap(operation =>
+            operation.postingNumber && !operation.orderDate ? [operation.postingNumber] : [])))
+        : new Set<string>();
+      if (postings.size) {
         const postingDates = new Map<string, string | null>();
-        await Promise.all(windows.map(async range => {
-          try {
-            const result = await sharedSalesOrders(store, range.from, range.to);
-            pending ||= ["queued", "running", "waiting"].includes(result.sync.state);
-            for (const source of result.sources) {
-              if (source.source !== "Ozon FBO" && source.source !== "Ozon FBS") continue;
-              sourceError ||= Boolean(source.error);
-              for (const order of source.lines) {
-                const timestamp = order.orderedAt ? Date.parse(order.orderedAt) : NaN;
-                if (!Number.isFinite(timestamp)) continue;
-                const date = moscowDate(timestamp);
-                if (date < from || date > to) continue;
-                if (!postingDates.has(order.orderNumber)) postingDates.set(order.orderNumber, date);
-                else if (postingDates.get(order.orderNumber) !== date) postingDates.set(order.orderNumber, null);
-              }
+        recordOzonPostingDates(postingDates, await savedOzonOrderSources(store, from, end), postings);
+        if (!store.pausedAt && [...postings].some(posting => !postingDates.has(posting))) {
+          await Promise.all(windows.map(async range => {
+            try {
+              const result = await sharedSalesOrders(store, range.from, range.to);
+              pending ||= ["queued", "running", "waiting"].includes(result.sync.state);
+              sourceError ||= result.sources.some(source => source.source !== "Возвраты Ozon" && Boolean(source.error));
+              recordOzonPostingDates(postingDates, result.sources, postings);
+            } catch (error) {
+              if (error instanceof SyncDeferred) pending = true;
+              else sourceError = true;
             }
-          } catch (error) {
-            if (error instanceof SyncDeferred) pending = true;
-            else sourceError = true;
-          }
-        }));
+          }));
+        }
         for (const day of days.values()) day.operations = day.operations.map(operation => {
           if (operation.orderDate || !operation.postingNumber) return operation;
           const orderDate = postingDates.get(operation.postingNumber);

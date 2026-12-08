@@ -99,7 +99,7 @@ const expenseLabels = {
 } as const;
 type ExpenseGroup = keyof typeof expenseLabels;
 type AccrualType = { name: string; description: string };
-export const ozonFinanceDashboardVersion = 12;
+export const ozonFinanceDashboardVersion = 13;
 const accrualCategoryLabel: Record<string, string> = {
   POSTING: "Операция по отправлению",
   ITEM: "Услуга по товару",
@@ -447,7 +447,9 @@ function ozonUnitAccruals(raw: unknown, date: string) {
   const summary = ozonDashboardFinance([row]);
   if (summary.revenue === null) return [];
   const orderDate = typeof posting.order_date === 'string' ? posting.order_date.slice(0, 10) : '';
-  const postingNumber = posting.posting_number ?? row.posting_number;
+  // Accruals by day call this identifier unit_number. In a POSTING row
+  // it identifies a shipment or order. Other categories can contain a service ID.
+  const postingNumber = posting.posting_number ?? row.posting_number ?? row.unit_number;
   const items = products.map(product => {
     const commission = asRecord(product.commission), delivery = asRecord(product.delivery);
     const deliveryOnly = !Object.keys(commission).length;

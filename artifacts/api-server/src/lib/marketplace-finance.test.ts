@@ -3,7 +3,8 @@ import { parseQuality, wbQualityAccrual } from './marketplace-quality.ts';
 import test from "node:test";
 import { aggregateWildberriesFinance, matchedFinanceAmounts, wbFinanceDays } from "./marketplace-finance.ts";
 import { financeOverviewDays, financeSnapshot, historicalProductCosts } from "./finance-overview.ts";
-import { unitOperationsByOrder, type UnitFinanceDay } from "./unit-finance.ts";
+import { recordOzonPostingDates, unitOperationsByOrder, type UnitFinanceDay } from "./unit-finance.ts";
+import type { OrderLine } from "./marketplace-orders.ts";
 
 test("order-date reports include late accruals and returns, skip duplicates and disclose undated amounts", () => {
   const sale = { id: "s1", date: "2026-12-02", orderDate: "2026-11-29", sellerSku: "0001",
@@ -177,13 +178,32 @@ test('Ozon splits a posting only when the products reconcile to its signed net a
     { sku: 12, quantity: 1, commission: { sale_amount: money(-100), commission: money(20) } },
   ];
   const operation = (net: number) => ({ accrual_id: 'test', date, accrued_category: 'POSTING', total_amount: money(net),
-    posting: { posting_number: '111-222-1', products } });
+    unit_number: '111-222-1', posting: { products } });
   const [matched] = ozonDailyDashboard([operation(356)], date, date) ?? [];
   assert.deepEqual(matched?.unitAccruals.map(item => [item.externalProductId, item.postingNumber,
     item.revenue, item.bought, item.returns, item.commission, item.logistics, item.other]),
     [['11', '111-222-1', 600, 2, 0, 120, 44, 0], ['12', '111-222-1', -100, -1, 1, -20, 0, 0]]);
   assert.equal(new Set(matched?.unitAccruals.map(item => item.id)).size, 2);
   assert.deepEqual(ozonDailyDashboard([operation(355.99)], date, date)?.[0]?.unitAccruals, []);
+});
+
+test('Ozon uses a confirmed Moscow order date without assigning an ambiguous or unrelated number', () => {
+  const id = '111-222-1';
+  const unit = '111-222';
+  const unrelated = '555-000-1';
+  const line = (values: Partial<OrderLine>): OrderLine => ({ id, orderNumber: id, ozonOrderNumber: unit,
+    orderedAt:'2026-12-01T21:30:00Z', date:'2026-12-01', source:'Ozon FBO', sku:'SKU', name:'Тестовый товар',
+    units:1, amount:100, location:'', status:'confirmed', category:'order', reason:'', ...values });
+  const selected = new Set([id, unit, unrelated]);
+  const dates = new Map<string,string|null>();
+  recordOzonPostingDates(dates, [
+    {source:'Ozon FBO',lines:[line({})]},
+    {source:'Возвраты Ozon',lines:[line({orderNumber:unrelated, orderedAt:'2026-12-02T22:00:00Z'})]},
+    {source:'Ozon FBS',lines:[line({orderNumber:unrelated})],error:'Данные повреждены'},
+  ], selected);
+  assert.deepEqual([...dates], [[id,'2026-12-02'],[unit,'2026-12-02']]);
+  recordOzonPostingDates(dates, [{source:'Ozon FBS',lines:[line({orderNumber:'111-222-2',orderedAt:'2026-12-02T21:00:00Z'})]}],selected);
+  assert.deepEqual([...dates], [[id,'2026-12-02'],[unit,null]]);
 });
 
 test('a negative historical payout can yield a price from known expenses and confirmed units', () => {
