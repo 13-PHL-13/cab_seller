@@ -24,7 +24,7 @@ export default function CampaignScheduleTemplates({ exclude, onCopy }: {
     {data?.error ? <p role="alert">{data.error}</p> : !data?.data ? <p role="status">Загружаем расписания…</p>
       : options.length === 0 ? <p>Подходящих расписаний пока нет.</p>
         : <div className="form-grid">
-          <label className="form-field">Кампания и магазин<select value={source ? selected : ""} onChange={event => {
+          <label className="form-field"><span>Кампания и магазин</span><select aria-label="Кампания и магазин" value={source ? selected : ""} onChange={event => {
             setSelected(event.target.value); setFeedback("");
           }}>
             <option value="">Выберите кампанию</option>

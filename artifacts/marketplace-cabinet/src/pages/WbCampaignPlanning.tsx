@@ -27,6 +27,7 @@ type PlanningMetric = "orders" | "views" | "carts";
 const metricLabel = { orders:"Заказы", views:"Переходы в карточку", carts:"Добавления в корзину" };
 type DailyFunnel = { from: string; to: string; selected: number; waiting: boolean; errors: string[];
   rows: Array<{ id: number; date: string; views: number; carts: number }> };
+const dailyFunnelLoading = (report: DailyFunnel) => report.waiting;
 
 function MetricSelector({ metric, onChange, label }: {
   metric: PlanningMetric; onChange: (metric: PlanningMetric) => void; label: string;
@@ -125,7 +126,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
   const beginSave = useSupportOperation("ad-schedule");
   const productQuery = included?.length ? "&" + new URLSearchParams({ products:included.join(",") }) : "";
   const daily = useSavedReport<DailyFunnel>(!ozon && (historyMetric !== "orders" || scheduleMetric !== "orders")
-    ? path + productQuery + "&analytics=1" : "", report => report.waiting);
+    ? path + productQuery + "&analytics=1" : "", dailyFunnelLoading);
   useEffect(() => {
     const refresh = () => setCheck(value => value + 1);
     window.addEventListener("navigator:campaign-changed", refresh);
@@ -263,8 +264,9 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
     </details>}
     {!ozon && <MetricSelector metric={historyMetric} onChange={setHistoryMetric} label="Показатель истории товаров" />}
     {historyMetric === "orders" && <>
-    <p className="card-sub">{ozon ? "FBO — время создания отправления. FBS — время перехода в обработку."
-      : "ВБ — время заказа из статистики магазина. Заказы учитываются без отмен."}</p>
+    <p className="card-sub">Учитываются все заказы выбранных товаров, включая заказы без рекламы. {ozon
+      ? "FBO — время создания отправления. FBS — время перехода в обработку."
+      : "Время заказа берём из статистики ВБ. Отмены исключены."}</p>
     {plan?.from && <p className="card-sub">{plan.from} — {plan.to}
       {plan.products == null ? " · Состав кампании не подтверждён" : ` · Товаров в кампании ${plan.products}`}
     </p>}
