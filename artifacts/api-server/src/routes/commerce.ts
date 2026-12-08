@@ -140,14 +140,15 @@ router.get("/commerce/bootstrap", async (req, res, next) => {
     }
     for (const p of products) {
       const identities = links.filter((l) => l.productId === p.id);
-      const markets = identities.length
+      const productCards = storeCardsByProduct.get(p.id) ?? [];
+      const declaredMarkets = identities.length
         ? identities.map((l) => l.marketplace)
         : p.marketplace === "both"
           ? ["ozon", "wildberries"]
           : [p.marketplace];
-      for (const market of new Set(markets)) {
+      for (const market of new Set([...declaredMarkets, ...productCards.map(card => card.marketplace)])) {
         const identity = identities.find((l) => l.marketplace === market);
-        const matchedCards = (storeCardsByProduct.get(p.id) ?? []).filter(card => card.marketplace === market);
+        const matchedCards = productCards.filter(card => card.marketplace === market);
         const candidates = stores.filter(s => s.platform === (market === "wildberries" ? "wb" : market));
         const targets = matchedCards.length ? matchedCards : candidates.length === 1
           ? [{ storeId: Number(candidates[0]!.id), sellerSku: identity?.marketplaceSku || p.sellerSku,
