@@ -178,6 +178,14 @@ export function savedFinanceWindowSnapshots<T>(connection: MarketplaceConnection
   return overlappingSavedDatasets<T>(connection, 'finance', from, to);
 }
 
+export async function savedOzonOrderSources(connection: MarketplaceConnection, from: string, to: string) {
+  // Older saved postings were grouped in UTC+5. Their exact timestamps
+  // remain usable and the final Moscow evening could be in the next bucket.
+  const next = new Date(Date.parse(to) + 86_400_000).toISOString().slice(0, 10);
+  const reports = await overlappingSavedDatasets<{ sources: OrderSource[] }>(connection, 'orders', from, next, 48);
+  return reports.flatMap(item => item.data.sources);
+}
+
 export async function savedMarketplaceActions(connection: MarketplaceConnection, from: string, to: string) {
   const snapshots = await overlappingSavedDatasets<MarketingData>(connection, 'promotion', from, to);
   const actions = new Map<string, MarketingData['actions'][number]>();

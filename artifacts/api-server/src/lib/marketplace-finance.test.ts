@@ -3,7 +3,8 @@ import { parseQuality, wbQualityAccrual } from './marketplace-quality.ts';
 import test from "node:test";
 import { aggregateWildberriesFinance, matchedFinanceAmounts, wbFinanceDays } from "./marketplace-finance.ts";
 import { financeOverviewDays, financeSnapshot, historicalProductCosts } from "./finance-overview.ts";
-import { unitOperationsByOrder, type UnitFinanceDay } from "./unit-finance.ts";
+import { recordOzonPostingDates, unitOperationsByOrder, type UnitFinanceDay } from "./unit-finance.ts";
+import type { OrderLine } from "./marketplace-orders.ts";
 
 test("order-date reports include late accruals and returns, skip duplicates and disclose undated amounts", () => {
   const sale = { id: "s1", date: "2026-12-02", orderDate: "2026-11-29", sellerSku: "0001",
@@ -127,7 +128,7 @@ test("projects WB Finance API fields, subtracts returns and uses cost on the ori
 
 
 import { aggregateOzonAccruals,ozonDashboardFinance,ozonDailyDashboard,ozonExpenseBreakdown } from "./marketplace-finance-ozon.ts";
-import { estimateNegativePayout, minimumFinanceWindows, pricingObservations, recentClosedFinanceMonths } from "./minimum-price-model.ts";
+import { coveredPricingDays, estimateNegativePayout, minimumFinanceWindows, pricingObservations, recentClosedFinanceMonths } from "./minimum-price-model.ts";
 
 test('Ozon uses the posted SKU and quantity for an accrual-date cost estimate, with gaps for refunds', () => {
   const date = '2026-12-01';
@@ -177,13 +178,32 @@ test('Ozon splits a posting only when the products reconcile to its signed net a
     { sku: 12, quantity: 1, commission: { sale_amount: money(-100), commission: money(20) } },
   ];
   const operation = (net: number) => ({ accrual_id: 'test', date, accrued_category: 'POSTING', total_amount: money(net),
-    posting: { posting_number: '111-222-1', products } });
+    unit_number: '111-222-1', posting: { products } });
   const [matched] = ozonDailyDashboard([operation(356)], date, date) ?? [];
   assert.deepEqual(matched?.unitAccruals.map(item => [item.externalProductId, item.postingNumber,
     item.revenue, item.bought, item.returns, item.commission, item.logistics, item.other]),
     [['11', '111-222-1', 600, 2, 0, 120, 44, 0], ['12', '111-222-1', -100, -1, 1, -20, 0, 0]]);
   assert.equal(new Set(matched?.unitAccruals.map(item => item.id)).size, 2);
   assert.deepEqual(ozonDailyDashboard([operation(355.99)], date, date)?.[0]?.unitAccruals, []);
+});
+
+test('Ozon uses a confirmed Moscow order date without assigning an ambiguous or unrelated number', () => {
+  const id = '111-222-1';
+  const unit = '111-222';
+  const unrelated = '555-000-1';
+  const line = (values: Partial<OrderLine>): OrderLine => ({ id, orderNumber: id, ozonOrderNumber: unit,
+    orderedAt:'2026-12-01T21:30:00Z', date:'2026-12-01', source:'Ozon FBO', sku:'SKU', name:'Тестовый товар',
+    units:1, amount:100, location:'', status:'confirmed', category:'order', reason:'', ...values });
+  const selected = new Set([id, unit, unrelated]);
+  const dates = new Map<string,string|null>();
+  recordOzonPostingDates(dates, [
+    {source:'Ozon FBO',lines:[line({})]},
+    {source:'Возвраты Ozon',lines:[line({orderNumber:unrelated, orderedAt:'2026-12-02T22:00:00Z'})]},
+    {source:'Ozon FBS',lines:[line({orderNumber:unrelated})],error:'Данные повреждены'},
+  ], selected);
+  assert.deepEqual([...dates], [[id,'2026-12-02'],[unit,'2026-12-02']]);
+  recordOzonPostingDates(dates, [{source:'Ozon FBS',lines:[line({orderNumber:'111-222-2',orderedAt:'2026-12-02T21:00:00Z'})]}],selected);
+  assert.deepEqual([...dates], [[id,'2026-12-02'],[unit,null]]);
 });
 
 test('a negative historical payout can yield a price from known expenses and confirmed units', () => {
@@ -200,6 +220,14 @@ test('a negative historical payout can yield a price from known expenses and con
   const months = recentClosedFinanceMonths('2026-12-09');
   assert.deepEqual(months[0], { from: '2026-11-01', to: '2026-11-30' });
   assert.deepEqual(months.at(-1), { from: '2025-10-01', to: '2025-10-31' });
+});
+
+test('the minimum-price calculation keeps saved overlapping days while an exact report is pending', () => {
+  const row = (date: string, revenue: number | null, expenses: number | null) => ({ date, revenue, expenses });
+  const latest = [row('2026-12-01', null, null), row('2026-12-02', 1000, 300), row('2026-12-03', 0, 0)];
+  const saved = [row('2026-12-01', 200, 50), row('2026-12-02', 900, 300), row('2026-11-30', 350, 90)];
+  assert.deepEqual(matchedFinanceAmounts(coveredPricingDays([latest,saved], { from:'2026-12-01', to:'2026-12-03' })),
+    { revenueCents:120000, payoutCents:85000, coveredDays:3 });
 });
 
 test("Ozon breaks down nested fees without adding ledger rows or changing totals", () => {

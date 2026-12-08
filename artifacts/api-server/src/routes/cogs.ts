@@ -10,7 +10,7 @@ import path from "node:path";
 import { db, pool, cogsCostHistoryTable, cogsProductsTable, marketplaceConnectionsTable } from "@workspace/db";
 import { cogsProductMarketplacesTable } from "@workspace/db/schema";
 import { getWildberriesFinanceReport, matchedFinanceAmounts } from "../lib/marketplace-finance";
-import { estimateNegativePayout, minimumFinanceWindows, pricingObservations, type PriceProjection } from "../lib/minimum-price-model";
+import { coveredPricingDays, estimateNegativePayout, minimumFinanceWindows, pricingObservations, type PriceProjection } from "../lib/minimum-price-model";
 import { getOzonFinanceReport, ozonFinanceDashboardVersion } from "../lib/marketplace-finance-ozon";
 import { requireUser } from "../middlewares/requireUser";
 import { requireSameOrigin } from "./auth";
@@ -518,29 +518,42 @@ async function getMinPriceSource(req: import("express").Request, marketplace: "o
   let pending = false;
   const errors: string[] = [];
   const ranges = Date.parse(to) - Date.parse(from) >= 30 * 86_400_000 ? minimumFinanceWindows(from, to) : [{ from, to }];
+  const latestPeriod = completedFinanceWindows().current;
   for (const connection of connections) {
     type FinanceReport = Awaited<ReturnType<typeof getOzonFinanceReport | typeof getWildberriesFinanceReport>>;
+    type FinanceDay = NonNullable<Extract<FinanceReport, { marketplace: 'ozon' }>['dailyDashboard']>[number] |
+      NonNullable<Extract<FinanceReport, { marketplace: 'wildberries' }>['dashboardDaily']>[number];
+    const days = (report: FinanceReport): readonly FinanceDay[] => {
+      if (report.currency && !["RUB", "RUR", "643", "₽"].includes(report.currency.toUpperCase())) return [];
+      return (report.marketplace === "wildberries" ? report.dashboardDaily : report.dailyDashboard) ?? [];
+    };
     const saved = await savedFinanceWindowSnapshots<FinanceReport>(connection, from, to);
-    for (const range of ranges) try {
+    for (const range of ranges) {
       const span = 1 + (Date.parse(range.to) - Date.parse(range.from)) / 86_400_000;
-      const cached = saved.find(({ data, updatedAt }) => {
-        if (!updatedAt || data.from > range.from || data.to < range.to) return false;
-        const recentRange = range.to >= completedFinanceWindows().current.from;
-        if (recentRange && Date.now() - Date.parse(updatedAt) >= 12 * 3600_000) return false;
-        const days = data.marketplace === "ozon" && data.dashboardVersion === ozonFinanceDashboardVersion ? data.dailyDashboard
-          : data.marketplace === "wildberries" && data.unitAccrualsVersion === 1 && !data.incomplete ? data.dashboardDaily : undefined;
-        return days && matchedFinanceAmounts(days.filter(day => day.date >= range.from && day.date <= range.to)).coveredDays === span;
-      })?.data;
-      const loaded = cached ? undefined : await sharedDataset<FinanceReport>(connection, "finance",
-        marketplace === "wildberries" ? { ...range, sourceVersion: 2 } : range);
-      const report = cached ?? loaded!;
-      if (report.currency && !["RUB", "RUR", "643", "₽"].includes(report.currency.toUpperCase())) {
-        errors.push(connection.storeName + " · отчёт в другой валюте");
-        continue;
+      const currentSources = saved.filter(({ data, updatedAt }) => updatedAt &&
+        (range.to < latestPeriod.from || Date.now() - Date.parse(updatedAt) < 12 * 3600_000) &&
+        (data.marketplace === "ozon" ? data.dashboardVersion === ozonFinanceDashboardVersion : data.unitAccrualsVersion === 1));
+      let matched = coveredPricingDays(currentSources.map(item => days(item.data)), range);
+      if (matched.length < span) {
+        let loaded: Awaited<ReturnType<typeof sharedDataset<FinanceReport>>> | undefined;
+        try {
+          loaded = await sharedDataset<FinanceReport>(connection, "finance",
+            marketplace === "wildberries" ? { ...range, sourceVersion: 2 } : range);
+          pending ||= ["queued", "running", "waiting"].includes(loaded.sync.state);
+          if (loaded.currency && !["RUB", "RUR", "643", "₽"].includes(loaded.currency.toUpperCase())) {
+            errors.push(connection.storeName + " · отчёт в другой валюте");
+          }
+        } catch (error) {
+          if (error instanceof SyncDeferred) pending = true;
+          else errors.push(connection.storeName + " · " + (error instanceof Error ? error.message : "отчёт недоступен"));
+        }
+        matched = coveredPricingDays([
+          ...(!loaded?.sync.stale && loaded ? [days(loaded)] : []),
+          matched,
+          ...(loaded?.sync.stale ? [days(loaded)] : []),
+          ...saved.map(item => days(item.data)),
+        ], range);
       }
-      pending ||= Boolean(loaded && ["queued", "running", "waiting"].includes(loaded.sync.state));
-      const days = report.marketplace === "wildberries" ? report.dashboardDaily : report.dailyDashboard;
-      const matched = (days ?? []).filter(day => day.date >= range.from && day.date <= range.to);
       const amounts = matchedFinanceAmounts(matched);
       for (const day of matched) {
         const items = "items" in day ? day.items : day.accruedSales?.items ?? [];
@@ -558,9 +571,6 @@ async function getMinPriceSource(req: import("express").Request, marketplace: "o
       totals.revenueCents += amounts.revenueCents;
       totals.payoutCents += amounts.payoutCents;
       coveredStoreDays += amounts.coveredDays;
-    } catch (error) {
-      if (error instanceof SyncDeferred) pending = true;
-      else errors.push(connection.storeName + " · " + (error instanceof Error ? error.message : "отчёт недоступен"));
     }
   }
   const totalStoreDays = connections.length * (1 + (Date.parse(to) - Date.parse(from)) / 86_400_000);

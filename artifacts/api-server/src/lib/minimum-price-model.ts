@@ -7,6 +7,18 @@ type PricingDay = {
 };
 const cents = (amount: number) => Math.round(amount * 100);
 
+export function coveredPricingDays<T extends PricingDay & { date: string }>(
+  sources: ReadonlyArray<readonly T[]>, { from, to }: { from: string; to: string },
+) {
+  const confirmed = new Map<string, T>();
+  for (const days of sources) for (const day of days) {
+    if (day.date >= from && day.date <= to && Number.isFinite(day.revenue) && Number.isFinite(day.expenses) && !confirmed.has(day.date)) {
+      confirmed.set(day.date, day);
+    }
+  }
+  return [...confirmed.values()];
+}
+
 export function pricingObservations(days: readonly PricingDay[]) {
   const result = { commission: 0, rest: 0, netUnits: 0, incomplete: false };
   for (const day of days) {

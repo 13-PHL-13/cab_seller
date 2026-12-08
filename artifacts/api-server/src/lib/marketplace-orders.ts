@@ -13,6 +13,7 @@ export type OrderLine = {
   orderedAt?: string;
   wbItemId?: string;
   ozonSku?: string;
+  ozonOrderNumber?: string;
   source: Source;
   sku: string;
   name: string;
@@ -211,7 +212,7 @@ async function ozonOrders(credentials: Credentials, path: string, source: Source
         const id = number + ':' + index;
         result.set(id, {
           id, orderNumber: number, date, source, sku: str(product.offer_id || product.sku),
-          ozonSku: str(product.sku), orderedAt: orderedAt || fallbackTime,
+          ozonSku: str(product.sku), ozonOrderNumber: str(item.order_number) || undefined, orderedAt: orderedAt || fallbackTime,
           name: str(product.name), units, amount: unitPrice === null ? null : unitPrice * units,
           location: str(item.location), status: str(item.status), category: cancelled ? 'cancelled' : 'order',
           reason: str(record(item.cancellation).cancel_reason || record(item.cancellation).reason_name),
