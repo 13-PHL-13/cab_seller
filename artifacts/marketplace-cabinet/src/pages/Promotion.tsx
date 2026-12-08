@@ -732,13 +732,19 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period, c
         <p className="card-sub">Период {dates[0] && shortDate(dates[0])} — {dates.at(-1) && shortDate(dates.at(-1)!)} · {dates.length} дн.</p>
         <dl className="campaign-settings-grid">{rows.map(([key, title]) => {
           const value = values[key], priorValue = previousValues[key], delta = change(value, priorValue);
-          return <div key={key}><dt>{title}</dt><dd>{value === null ? "—" : key === "orders" ? quantity(value) : key === "drr" ? quantity(value) + "%" : money(value)}
+          if (key === "orders") return <div key={key}><dt>{title}</dt><dd className="campaign-orders-values">
+            <span className="campaign-orders-period">{value === null ? "—" : quantity(value)}
+              {delta !== null && <> <MetricDelta value={delta} /></>}</span>
+            <span className="campaign-orders-today">
+              <span><strong>Сегодня, МСК · {dayCount === null ? "—" : quantity(dayCount)}</strong>
+                {dayDelta !== null && <> <MetricDelta value={dayDelta} /></>}</span>
+              <span>{dayCount === null ? "Ждём отчёт площадки" :
+                priorDay === null ? "За вчера данных пока нет" : "Вчера " + quantity(priorDay)}</span>
+            </span>
+          </dd></div>;
+          return <div key={key}><dt>{title}</dt><dd>{value === null ? "—" : key === "drr" ? quantity(value) + "%" : money(value)}
             {delta !== null && <> <MetricDelta value={delta} inverse={key === "expense" || key === "drr"} /></>}</dd></div>;
         })}</dl>
-        <p className="card-sub campaign-orders-today"><strong>Заказы сегодня, МСК · {dayCount === null ? "—" : quantity(dayCount)}</strong>
-          {dayCount === null ? " · ждём отчёт площадки" :
-            priorDay === null ? " · за вчера данных пока нет" :
-              <> · вчера {quantity(priorDay)}{dayDelta !== null && <> <MetricDelta value={dayDelta} /> к вчера</>}</>}</p>
         <button className="btn btn-outline" type="button" aria-expanded={open}
           onClick={() => setOverrides((state) => ({ ...state, [campaign.id]: !open }))}>{open ? "Свернуть графики" : "Развернуть графики"}</button>
         {open && <CampaignDetails shop={shop} previous={previous} campaign={campaign} full={false} embedded

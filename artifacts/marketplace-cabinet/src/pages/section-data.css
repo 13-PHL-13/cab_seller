@@ -17,6 +17,8 @@
 .campaign-settings-grid > div { background: #eff7f2; border: 1px solid #dceae1; padding: .65rem; border-radius: .5rem; overflow-wrap: anywhere; }
 .campaign-settings-grid dt { font-size: .85rem; color: #4f6a5d; }
 .campaign-settings-grid dd { font-weight: 650; margin: 0; }
+.campaign-orders-values { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .7rem; }
+.campaign-orders-today { display: grid; gap: .1rem; min-width: 0; color: #4f6a5d; font-size: .81rem; font-weight: 400; }
 .abc-matrix { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .45rem; margin-block: .65rem; }
 .abc-matrix > * { display: grid; gap: .15rem; padding: .55rem; text-align: start; border: 1px solid #d5e6dc; border-radius: .5rem; background: #f0f6f2; color: #204a3b; }
 .abc-matrix button[aria-pressed="true"] { border-color: #16654f; background: #d1ecde; outline: 1px solid #16654f; }
