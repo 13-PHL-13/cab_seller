@@ -546,14 +546,21 @@ function PhotoTestsScreen({ search }: { search: string }) {
   }, [url, loadAttempt]);
 
   const canPreview = Boolean(cardMode && data?.editable && data?.card && !loadError);
+  const retryOzonPreview = data?.marketplace === "ozon";
   useEffect(() => {
     if (!canPreview || !nmId || !storeId) return;
     const controller = new AbortController();
+    const url = path + "/primary?" + new URLSearchParams({ storeId, nmId });
+    let retryTimer: number | undefined;
     setPrimaryState("loading");
-    void (async () => {
+    async function loadPrimary(retry: boolean) {
       try {
-        const response = await fetch(path + "/primary?" + new URLSearchParams({ storeId, nmId }),
-          { credentials: "same-origin", signal: controller.signal });
+        const response = await fetch(url, { credentials: "same-origin", signal: controller.signal });
+        if (controller.signal.aborted) return;
+        if (retry && [409, 502, 503, 504].includes(response.status)) {
+          retryTimer = window.setTimeout(() => void loadPrimary(false), 1200);
+          return;
+        }
         const hash = response.headers.get("X-Photo-Hash");
         if (!response.ok || !hash) throw new Error();
         const image = await response.blob();
@@ -564,9 +571,13 @@ function PhotoTestsScreen({ search }: { search: string }) {
       } catch {
         if (!controller.signal.aborted) setPrimaryState("failed");
       }
-    })();
-    return () => controller.abort();
-  }, [canPreview, nmId, storeId, primaryRetry]);
+    }
+    void loadPrimary(retryOzonPreview);
+    return () => {
+      controller.abort();
+      window.clearTimeout(retryTimer);
+    };
+  }, [canPreview, nmId, storeId, primaryRetry, retryOzonPreview]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
