@@ -23,20 +23,27 @@ export async function loadOzonPaidOrders(store: MarketplaceConnection, from: str
   const revision = Math.floor(Date.now() / (12 * 3600_000));
   const reports = await Promise.allSettled([
     loadPerformanceReport(store, ['paid-orders', from, to, revision],
-      base + '/all_sku_promo/orders/generate?' + query, reserve).then(parseOzonPaidOrders),
+      base + '/all_sku_promo/orders/generate?' + query, reserve, undefined, true).then(parseOzonPaidOrders),
     loadPerformanceReport(store, ['selected-paid-orders', from, to, revision],
       base.replace(/statistics$/,'statistic') + '/orders/generate', reserve, timeBounds).then(parseOzonPaidOrders),
   ]);
   const pending = reports.find(result => result.status==='rejected' && result.reason instanceof SyncDeferred);
   if (pending?.status==='rejected') throw pending.reason;
   const rows = reports.flatMap(result => result.status==='fulfilled' ? result.value : []);
-  const issues = reports.flatMap(result=>result.status==='rejected' ? [result.reason] : []);
-  if (issues.length===reports.length) throw issues[0];
-  return { rows, partial:issues.length>0 };
+  const issues = reports.flatMap((result,index)=>{
+    if (result.status==='fulfilled') return [];
+    const source=index===0 ? 'Все товары' : 'Выбранные товары';
+    const detail=result.reason instanceof SyncRejected ? 'Ozon вернул HTTP '+result.reason.status
+      : result.reason instanceof Error && result.reason.message.startsWith('Ozon:')
+        ? result.reason.message : 'Ozon не передал читаемый отчёт';
+    return [source+' · '+detail];
+  });
+  if (issues.length===reports.length) throw new Error(issues.join('. '));
+  return { rows, issues };
 }
 
 async function loadPerformanceReport(store: MarketplaceConnection, keyParts: Array<string|number>, submitUrl: string,
-  reserve: (url: string) => Promise<(headers: Headers) => Promise<number>>, submitBody?: object) {
+  reserve: (url: string) => Promise<(headers: Headers) => Promise<number>>, submitBody?: object, vendorStatus = false) {
   const headers = await performanceHeaders(decryptCredentials(store.credentialsCiphertext));
   const key = createHash('sha256').update(JSON.stringify([store.id, store.credentialsCiphertext, ...keyParts])).digest('hex');
   await pool.query('INSERT INTO marketplace_generated_reports(id,connection_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [key, store.id]);
@@ -69,13 +76,21 @@ async function loadPerformanceReport(store: MarketplaceConnection, keyParts: Arr
     await pool.query('UPDATE marketplace_generated_reports SET code=$2 WHERE id=$1', [key, uuid]);
   }
   if (!uuidPattern.test(uuid)) throw new Error('Ozon: номер рекламного отчёта не распознан.');
-  const status = await request(base + '/' + uuid);
+  const defaultStatus = base + '/' + uuid;
+  let status = await request(vendorStatus ? base.replace('/client/statistics','/client/vendors/statistics') + '/' + uuid + '?vendor=true' : defaultStatus);
+  if (vendorStatus && [400,404].includes(status.status)) {
+    await status.body?.cancel();
+    status = await request(defaultStatus);
+  }
   if (status.status === 429 || status.status >= 500) throw new SyncDeferred(retryAtFromHeaders(status.headers, Date.now(), 60_000), 'provider');
   if (!status.ok) throw new SyncRejected(status.status);
-  const { state } = await status.json() as { state?: string };
+  const { state, link } = await status.json() as { state?: string; link?: string };
   if (state === 'NOT_STARTED' || state === 'IN_PROGRESS') throw new SyncDeferred(Date.now() + 60_000, 'budget', 'Ozon готовит рекламный отчёт.');
   if (state !== 'OK') throw new Error('Ozon: площадка не сформировала рекламный отчёт.');
-  const report = await request(base + '/report?' + new URLSearchParams({ UUID: uuid }));
+  const download = typeof link==='string' ? URL.parse(link,base) : null;
+  const standard = base + '/report?' + new URLSearchParams({ UUID: uuid });
+  const report = await request(download?.origin==='https://api-performance.ozon.ru' && download.pathname==='/api/client/statistics/report'
+    ? download.href : standard);
   if (report.status === 429 || report.status >= 500) throw new SyncDeferred(retryAtFromHeaders(report.headers, Date.now(), 60_000), 'provider');
   if (!report.ok) throw new SyncRejected(report.status);
   const reader = report.body?.getReader();

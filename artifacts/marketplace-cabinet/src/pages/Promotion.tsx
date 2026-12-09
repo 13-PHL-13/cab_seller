@@ -352,7 +352,7 @@ function AdOrdersChart({ counts, amounts, finance, storeOrders, orderScope, togg
   </>;
 }
 
-type PaidOrders = { days?: Array<{date:string;orders:number}>; unmatched?:number; partial?:boolean; stale?:boolean; detail?:string; pending?:boolean };
+type PaidOrders = { days?: Array<{date:string;orders:number}>; unmatched?:number; issues?:string[]; stale?:boolean; detail?:string; pending?:boolean };
 const refreshPaidOrders = (value: PaidOrders) => Boolean(value.pending || value.stale);
 
 function OzonPaidOrders({shop,period,dates}:{shop:Shop;period:"current"|"previous";dates:string[]}) {
@@ -364,10 +364,12 @@ function OzonPaidOrders({shop,period,dates}:{shop:Shop;period:"current"|"previou
     <p className="card-sub">Сопоставляем номер заказа и SKU с отправлениями Ozon. По оплате за клик доступны итоги рекламного отчёта выше.</p>
     {report?.data?.days && <>
       {report.data.stale && <p className="card-sub">Показана последняя сверка. Обновляем отчёт.</p>}
-      {report.data.partial && <p className="card-sub">Ozon передал только один из двух отчётов по оплате за заказ.</p>}
+      {report.data.issues?.map(issue=><p className="card-sub" key={issue}>{issue}</p>)}
       {!!report.data.unmatched && <p className="card-sub">Без подтверждённой даты оформления · {quantity(report.data.unmatched)} шт.</p>}
-      <Chart title="Заказанные единицы с подтверждённой датой" dates={dates}
-        data={dates.map(date=>matched.get(date) ?? (report.data?.unmatched || report.data?.partial ? null : 0))} />
+      {matched.size>0 || !report.data.issues?.length
+        ? <Chart title="Заказанные единицы с подтверждённой датой" dates={dates}
+          data={dates.map(date=>matched.get(date) ?? (report.data?.unmatched || report.data?.issues?.length ? null : 0))} />
+        : <p>В полученном отчёте нет заказов с подтверждённой датой оформления за этот период.</p>}
     </>}
     {!report?.data?.days && <p role="status">{report?.data?.detail ?? report?.error ?? "Готовим сверку с отправлениями Ozon…"}</p>}
   </details>;
@@ -899,7 +901,8 @@ const actionProductLabels = { price: "Изменить цену", add: "Доба
 
 type Opportunity = { id: string; name: string; sku: string; quantity?: number; actions?: string[] };
 type OpportunityResult = { products?: Opportunity[]; campaigns?: Array<{id: string; name: string}>;
-  actions?: Array<{id: string; name: string}>; excludedAuto?: boolean; provisional?: boolean; message?: string };
+  actions?: Array<{id: string; name: string}>; excludedAuto?: boolean; provisional?: boolean; message?: string;
+  awaitingComposition?: boolean; stockCount?:number; includedStockCount?:number };
 
 function StoreProductChoice({ shop, mode, period, onOpenCampaign }: {
   shop: Shop; mode: "campaigns" | "actions"; period: "current" | "previous"; onOpenCampaign?: (id: string) => void;
@@ -971,6 +974,7 @@ function StoreProductChoice({ shop, mode, period, onOpenCampaign }: {
       {loading && <p role="status">Проверяем выгрузку площадки…</p>}
       {(error || loaded?.message) && <p role="status">{error || loaded?.message}{" "}
         <button type="button" className="btn btn-outline" disabled={loading} onClick={() => void load()}>Обновить список</button></p>}
+      {campaigns && loaded?.stockCount !== undefined && <p className="card-sub">Товаров с остатком · {loaded.stockCount}. Уже в рекламе по полученным спискам · {loaded.includedStockCount}.</p>}
       {step === "list" && !!products.length && <>
         <label>Найти товар <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название или артикул" /></label>
         <p className="card-sub">Товаров в списке · {products.length}. Выбрано {selection.length} из {cap} за одну операцию.</p>
@@ -986,7 +990,7 @@ function StoreProductChoice({ shop, mode, period, onOpenCampaign }: {
             Создать новую рекламную кампанию</button>}
         </div>
       </>}
-      {!loading && !loaded?.provisional && loaded?.products?.length === 0 && <p>{campaigns ? "Товаров с подтверждённым остатком вне таких кампаний нет." :
+      {!loading && (campaigns ? !loaded?.awaitingComposition : !loaded?.provisional) && loaded?.products?.length === 0 && <p>{campaigns ? "По полученным данным товаров с остатком вне этих кампаний нет." :
         "В каталоге нет товаров вне перечисленных акций."}</p>}
       {step === "existing" && <>
         <p>Выбрано товаров · {selection.length}</p>
