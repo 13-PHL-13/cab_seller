@@ -47,7 +47,7 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
   process.env.SESSION_SECRET = 'isolated-sync-test-fixture';
   const { pool } = await import('@workspace/db');
   const { encryptCredentials } = await import('./marketplace-credentials.ts');
-  const { datasetStatuses, ensureMarketplaceSyncSchema, sellerDatasetRevision, sharedDataset, sharedPromotion, sharedSnapshot, sharedSalesOrders, sharedWbCampaignOrders, startMarketplaceSync, workOne } = await import('./marketplace-sync.ts');
+  const { datasetStatuses, ensureMarketplaceSyncSchema, queueCampaignRefresh, sellerDatasetRevision, sharedDataset, sharedPromotion, sharedSnapshot, sharedSalesOrders, sharedWbCampaignOrders, startMarketplaceSync, workOne } = await import('./marketplace-sync.ts');
   const { packSyncResult, providerFetch, SyncDeferred } = await import('./sync-context.ts');
   const { ensureGeneratedReportsSchema, isOzonReportFile, ozonPlacementReportParams } = await import('./ozon-generated-reports.ts');
   assert.ok(isOzonReportFile('https://ir.ozone.ru/s3/item-picture-6/example.csv'));
@@ -67,6 +67,42 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     finance: async () => ({ value: 1 }), catalog: async () => [], buyouts:async()=>({daily:new Map()}),subscription:async()=>({type:"UNKNOWN",isPremium:null,advancedAnalytics:null,label:"Unknown",checkedAt:null}),
   };
   try {
+    await t.test('Ozon status updates preserve confirmed campaign composition and old generic failures retry once', async () => {
+      const record = await pool.query(`INSERT INTO marketplace_connections(company_id,marketplace,store_name,credentials_ciphertext)
+        VALUES($1,'ozon','campaign-fixture',$2) RETURNING id`, [companyId, ciphertext]);
+      const ozon = { ...connection, id: record.rows[0].id, marketplace: 'ozon' } as typeof connection;
+      const params = { campaignId: '4321', campaignMode: 'products' };
+      const reason = 'Не удалось обработать ответ площадки.';
+      const composition = { items: [{ id: '89', settings: [] }] };
+      const jobs = async () => (await pool.query(`SELECT kind,state,params->>'sourceVersion' AS version
+        FROM marketplace_sync_jobs WHERE connection_id=$1 ORDER BY kind`, [ozon.id])).rows;
+      const block = () => pool.query(`UPDATE marketplace_sync_jobs SET state='blocked',last_error=$2
+        WHERE connection_id=$1 AND kind='campaign-details'`, [ozon.id, reason]);
+      try {
+        await assert.rejects(sharedDataset(ozon, 'campaign-details', params), SyncDeferred);
+        await assert.rejects(sharedDataset(ozon, 'promotion', {}), SyncDeferred);
+        await pool.query(`UPDATE marketplace_sync_jobs SET state='ready',updated_at=now(),next_attempt_at=now()+interval '6 hours',result=$2
+          WHERE connection_id=$1`, [ozon.id, packSyncResult(composition)]);
+        await queueCampaignRefresh(ozon, 'status');
+        assert.deepEqual(await jobs(), [
+          { kind: 'campaign-details', state: 'ready', version: null },
+          { kind: 'promotion', state: 'queued', version: null },
+        ]);
+        await queueCampaignRefresh(ozon);
+        assert.equal((await jobs())[0].state, 'queued');
+        await block();
+        const fallback = await sharedDataset<typeof composition>(ozon, 'campaign-details', params);
+        assert.equal(fallback.sync.stale, true);
+        assert.deepEqual(fallback.items, composition.items);
+        assert.deepEqual((await jobs())[0], { kind: 'campaign-details', state: 'queued', version: '2' });
+        await block();
+        await sharedDataset(ozon, 'campaign-details', params);
+        assert.equal((await jobs())[0].state, 'blocked');
+      } finally {
+        await pool.query('DELETE FROM marketplace_sync_jobs WHERE connection_id=$1', [ozon.id]);
+        await pool.query('DELETE FROM marketplace_connections WHERE id=$1', [ozon.id]);
+      }
+    });
     await t.test('the WB campaign funnel returns to the queue once when the read endpoint becomes available', async () => {
       const { moscowDate } = await import('./dashboard-layout.ts');
       const day = moscowDate();

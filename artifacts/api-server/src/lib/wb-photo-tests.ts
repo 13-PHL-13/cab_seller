@@ -38,7 +38,8 @@ const listUrl = 'https://content-api.wildberries.ru/content/v2/get/cards/list';
 const uploadUrl = 'https://content-api.wildberries.ru/content/v3/media/file';
 const statsUrl = 'https://advert-api.wildberries.ru/api/advert/v4/fullstats';
 
-class PhotoTestNeedsReview extends Error {}
+export class PhotoTestNeedsReview extends Error {}
+export class PhotoSourceUnavailable extends Error {}
 
 function photoSignature(id: string, photo: string, expires: number) {
   const secret = process.env.SESSION_SECRET;
@@ -147,14 +148,20 @@ type CurrentMedia = { bytes: Buffer; hash: string; gallery: string; photos?: str
 async function currentMedia(connection: MarketplaceConnection, job: Pick<PhotoRow, 'nm_id' | 'sku' | 'original'>): Promise<CurrentMedia> {
   if (connection.marketplace === 'ozon') {
     const payload = await ozonPhotoPost<Parameters<typeof selectOzonPhotoCard>[0]>(
-      connection, '/v3/product/info/list', { product_id: [Number(job.nm_id)] });
+      connection, '/v3/product/info/list', { product_id: [job.nm_id] }).catch(error => {
+        if (error instanceof SyncDeferred || error instanceof PhotoTestNeedsReview) throw error;
+        throw new PhotoSourceUnavailable('Ozon Seller API пока не вернул данные карточки.');
+      });
     const card = selectOzonPhotoCard(payload, job.nm_id, job.sku);
     const gallery = card && ozonPhotoGallery(card);
     if (!gallery) {
       throw new PhotoTestNeedsReview('Ozon не подтвердил карточку и состав её галереи.');
     }
     const { primary, photos, color } = gallery;
-    const source = await downloadPhoto(primary, true);
+    const source = await downloadPhoto(primary, true).catch(error => {
+      if (error instanceof PhotoTestNeedsReview) throw error;
+      throw new PhotoSourceUnavailable('Сервер изображений Ozon пока не вернул главное фото.');
+    });
     const bytes = await ozonSourcePhoto(source);
     if (!bytes) throw new PhotoTestNeedsReview('Исходное фото Ozon больше 10 МБ после подготовки резервной копии.');
     return { bytes, hash: photoHash(bytes), gallery: photoHash(Buffer.from(JSON.stringify([color ?? '', photos]))), photos, color };

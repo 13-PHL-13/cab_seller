@@ -179,7 +179,7 @@ async function checkSchedule(platform: SchedulePlatform, connectionId: number, c
             schedule.scheduled ? schedule.nextAt : null);
           time = Math.min(time, Date.now() + (result.accepted ? 2 : 5) * minute);
           detail = result.accepted ? name + ' принял команду. Проверяем состояние.' : name + ' пока не подтвердил команду. Проверим состояние перед повтором.';
-          if (result.accepted) await queueCampaignRefresh(store).catch(() => undefined);
+          if (result.accepted) await queueCampaignRefresh(store, 'status').catch(() => undefined);
         }
       } else detail = schedule.scheduled ? 'По данным площадки кампания активна.' : 'По данным площадки кампания приостановлена.';
     }
