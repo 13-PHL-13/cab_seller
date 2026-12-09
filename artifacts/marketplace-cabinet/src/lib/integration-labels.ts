@@ -4,7 +4,7 @@ export const datasetName: Record<string, string> = { snapshot: 'Дашборд',
   'wb-inbox': 'Отзывы и вопросы ВБ', 'wb-chat-events': 'Чаты ВБ', 'wb-funnel-day': 'Воронка ВБ за день', 'wb-funnel-week': 'Воронка ВБ за неделю',
   'search-terms': 'Поисковые запросы', 'campaign-details': 'Настройки кампании', 'action-products': 'Товары акции',
   placement: 'Стоимость размещения FBO', 'buyer-price': 'Цены на витрине Ozon', subscription: 'Тариф Ozon', 'wb-finance-documents': 'Финансовые документы ВБ',
-  'ozon-ad-phrases': 'Поисковые фразы рекламы Ozon', 'wb-cluster-settings': 'Ставки и минус-фразы ВБ',
+  'ozon-ad-phrases': 'Поисковые фразы рекламы Ozon', 'ozon-paid-orders': 'Заказы с оплатой за заказ Ozon', 'wb-cluster-settings': 'Ставки и минус-фразы ВБ',
   'supply-detail': 'Карточка поставки', 'product-publication': 'Проверка публикации товара', documents: 'Документы товаров Ozon',
   'ozon-seller-actions': 'Акции продавца Ozon', buyouts: 'Выкупы Ozon', 'ozon-inbox-access': 'Отзывы и вопросы Ozon' };
 

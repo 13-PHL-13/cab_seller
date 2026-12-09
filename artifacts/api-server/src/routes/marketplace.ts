@@ -38,6 +38,7 @@ import { isQualitySource, qualitySources, wbQualityAccrual, type loadQuality } f
 import type { loadMarketplaceNotices } from '../lib/marketplace-notices';
 import { documentId, documentExtension, getWbFinanceDocument, wbDocumentUrl, type loadWbFinanceDocuments } from '../lib/wb-finance-documents';
 import { changeOzonSellerActionActivity, loadOzonVoucherLink, ozonVoucherUrl, saveOzonSellerAction, sellerActionCommand, type loadOzonSellerActions, type loadOzonSellerActionProducts } from '../lib/ozon-seller-actions';
+import { matchOzonPaidOrders, type PaidOrder } from '../lib/ozon-paid-orders';
 import { prepareCardChanges, sendCardChanges } from '../lib/marketplace-card-update';
 import { actionProductBatch, actionProductCommand, actionProductCommands, actionProductListReady, campaignActions, campaignCommand, canSetWbClusterBid, isOzonClickCampaign, loadWbClusterSettings, wbClusterCommand, ozonBudgetMode, submitActionProductCommand, submitActionProductCommands, submitCampaignCommand, type Campaign, type CampaignDetailsData, type loadActionProducts, type loadOzonSearchTerms, type loadWbSearchTerms } from '../lib/marketplace-promotion';
 import { checkOzonRealizationReport, downloadReport, loadOzonGeneratedReport, loadOzonFinanceDocument, loadOzonPlacementFile, ozonFinanceDocumentTypes, ozonPlacementReportParams, ozonReportWindow } from '../lib/ozon-generated-reports';
@@ -539,12 +540,13 @@ router.get('/marketplace/dashboard/campaign-expenses', requireCompanyFinance, as
   }
 });
 
-async function readActionReports(connection: MarketplaceConnection, actions: { id: string }[]) {
+async function readActionReports(connection: MarketplaceConnection, actions: { id: string }[], participantsOnly = false) {
   type Report = Awaited<ReturnType<typeof loadActionProducts>> & { sync: SyncStatus };
   const reports: Array<{ value: Report | null; waiting: boolean }> = [];
   for (let start = 0; start < actions.length; start += 8) {
     const batch = await Promise.all(actions.slice(start, start + 8).map(action =>
-      sharedDataset<Awaited<ReturnType<typeof loadActionProducts>>>(connection, 'action-products', { actionId: Number(action.id) })
+      sharedDataset<Awaited<ReturnType<typeof loadActionProducts>>>(connection, 'action-products',
+        { actionId: Number(action.id), ...(participantsOnly && { candidates: false }) })
         .then(value => ({ value, waiting: value.sync.stale && value.sync.state !== 'blocked' }),
           error => ({ value: null, waiting: error instanceof SyncDeferred }))));
     reports.push(...batch);
@@ -580,16 +582,22 @@ router.get('/marketplace/promotion/unpromoted', requireCompanyFinance, async (re
   const ozon = store.marketplace === 'ozon', platform = ozon ? 'ozon' : 'wildberries';
   try {
     const { from, to } = dashboardWindow('current');
-    const [promotion, stock, catalog, schedules] = await Promise.all([
+    const [promotion, stock, catalog, schedules, states] = await Promise.all([
       sharedPromotion(store, from, to), sharedPlatformStock(store), placementCatalog(store),
       pool.query<{ campaign_id: string }>(
         'SELECT campaign_id FROM ' + campaignScheduleTable(platform) + ' WHERE connection_id=$1 AND enabled', [store.id]),
+      latestCampaignStates(store.id),
     ]);
-    if (promotion.sync.stale || promotion.errors.some(error => /^Кампании(?:\s|$)/u.test(error)) || stock.more || stock.sync.stale) {
-      res.status(202).json({ message: 'Обновляем список кампаний и складские остатки. Проверьте ещё раз через несколько минут.' }); return;
+    if (promotion.errors.some(error => /^Кампании(?:\s|$)/u.test(error)) && !promotion.campaigns.length) {
+      res.status(202).json({ message: `${ozon ? 'Ozon' : 'ВБ'} ещё не передал список кампаний магазина.` }); return;
+    }
+    if (stock.more || !stock.sync.updatedAt) {
+      res.status(202).json({ message: 'Площадка ещё не передала полный отчёт об остатках.' }); return;
     }
     const scheduled = new Set(schedules.rows.map(row => row.campaign_id));
-    const campaigns = promotion.campaigns.filter(campaign => {
+    const campaigns = promotion.campaigns.map(campaign => ({ ...campaign,
+      status: latestCampaignStatus(platform,campaign.status,campaign.observedAt,states.get(campaign.id)),
+    })).filter(campaign => {
       if (ozon && (!isOzonClickCampaign(campaign) || !campaign.name.trim() ||
           /^(?:(?:кампания\s+)?\d+|REF_(?:VK|BLOGGER)(?:[\s_.\d-].*)?)$/iu.test(campaign.name.trim()))) return false;
       if (['-1','7','8','CAMPAIGN_STATE_FINISHED','CAMPAIGN_STATE_ARCHIVED'].includes(campaign.status)) return false;
@@ -597,20 +605,31 @@ router.get('/marketplace/promotion/unpromoted', requireCompanyFinance, async (re
     });
     const included = new Set<string>();
     let pending = false;
+    let staleLists = stock.sync.stale || promotion.errors.some(error => /^Кампании(?:\s|$)/u.test(error));
     for (let offset = 0; offset < campaigns.length; offset += 6) {
       const results = await Promise.all(campaigns.slice(offset, offset + 6).map(async campaign => {
         if (!ozon) return campaign.items;
-        const data = await sharedDataset<CampaignDetailsData>(store, 'campaign-details',
-          { campaignId: campaign.id, campaignMode: 'products', ...(campaign.strategy ? { strategy: campaign.strategy } : {}) })
-          .catch(() => undefined);
-        return data?.sync.stale ? undefined : data?.items;
+        const params = { campaignId: campaign.id, campaignMode: 'products', ...(campaign.strategy ? { strategy: campaign.strategy } : {}) };
+        const [objects, details] = await Promise.allSettled([
+          sharedDataset<CampaignDetailsData>(store, 'campaign-details', { campaignId: campaign.id, campaignMode: 'objects' }),
+          sharedDataset<CampaignDetailsData>(store, 'campaign-details', params),
+        ]);
+        for (const report of [objects, details]) {
+          if (report.status === 'fulfilled' && !report.value.sync.stale && report.value.items) return report.value.items;
+        }
+        for (const report of [objects, details]) {
+          if (report.status === 'fulfilled' && report.value.sync.updatedAt && report.value.items) {
+            staleLists = true;
+            return report.value.items;
+          }
+        }
+        return undefined;
       }));
       for (const products of results) {
         if (!products) pending = true;
         for (const product of products ?? []) included.add(product.id);
       }
     }
-    if (pending) { res.status(202).json({ message: 'Ждём подтверждённый состав действующих кампаний и кампаний с расписанием.' }); return; }
     const quantities = platformStockAmounts(stock, platform);
     const products = new Map(catalog.flatMap(card => {
       const id = ozon ? card.sku : card.nmId;
@@ -618,7 +637,10 @@ router.get('/marketplace/promotion/unpromoted', requireCompanyFinance, async (re
       return card.archived || !validWbPhotoId(id) || included.has(id) || quantity == null || quantity <= 0 ? [] :
         [[id, { id, name: card.name, sku: card.sellerSku, quantity }] as const];
     }));
-    res.json({ products: [...products.values()], campaigns: campaigns.filter(campaign => campaignActions(platform, campaign).includes('add'))
+    res.json({ products: [...products.values()], provisional: pending || staleLists,
+      ...(pending && { message: 'Часть составов кампаний ещё загружается. Участие отмеченных позиций пока проверяется.' }),
+      ...(!pending && staleLists && { message: 'Показан список по последней полной выгрузке. Составы и остатки обновляются.' }),
+      campaigns: campaigns.filter(campaign => campaignActions(platform, campaign).includes('add'))
       .map(({ id, name }) => ({ id, name })) });
   } catch (err) {
     res.status(err instanceof SyncDeferred ? 202 : 502).json({ message: errorMessage(err) });
@@ -2063,6 +2085,28 @@ async function visibleCampaignDetails(connection: MarketplaceConnection, campaig
   };
 }
 
+router.get('/marketplace/promotion/ozon-paid-orders', async (req,res): Promise<void> => {
+  const storeId=storeIdFromRequest(req);
+  if (!storeId) { res.sendStatus(400); return; }
+  const [store]=await findConnections(companyIdFromRequest(req),'ozon',storeId,allowedStoreIds(req)) ?? [];
+  if (!store) { res.sendStatus(404); return; }
+  const { from,to }=dashboardWindow(req.query.period==='previous' ? 'previous' : 'current');
+  res.setHeader('Cache-Control','private, no-store');
+  try {
+    const [report,orders]=await Promise.all([
+      sharedDataset<{rows:PaidOrder[];partial?:boolean}>(store,'ozon-paid-orders',{from,to}),
+      sharedDataset<{sources:OrderSource[]}>(store,'orders',{from,to,calendar:'moscow'}),
+    ]);
+    const usable=orders.sources.filter(source => source.source==='Ozon FBO'||source.source==='Ozon FBS');
+    const complete=Boolean(report.sync.updatedAt && orders.sync.updatedAt && usable.length===2 && usable.every(source=>!source.error));
+    if (!complete) { res.status(202).json({ detail:'Сверяем рекламный отчёт с отправлениями Ozon.', pending:true }); return; }
+    res.json({ ...matchOzonPaidOrders(report.rows,usable), partial:report.partial, stale:report.sync.stale||orders.sync.stale });
+  } catch(error) {
+    const pending=error instanceof SyncDeferred;
+    res.status(pending ? 202 : 200).json({ detail:errorMessage(error),pending });
+  }
+});
+
 router.get('/marketplace/promotion', async (req, res): Promise<void> => {
   const storeId = storeIdFromRequest(req);
   if (req.query.storeId !== undefined && !storeId) { res.status(400).json({ error: 'Выберите корректный магазин.' }); return; }
@@ -2590,33 +2634,38 @@ router.get('/marketplace/promotion/action-opportunities', requireCompanyFinance,
   if (!store) { res.sendStatus(404); return; }
   res.setHeader('Cache-Control', 'private, no-store');
   try {
-    const { from, to } = dashboardWindow('current');
+    const { from, to } = dashboardWindow(req.query.period === 'previous' ? 'previous' : 'current');
     const source = await sharedPromotion(store, from, to);
     const platform = store.marketplace as 'ozon' | 'wildberries';
     const scheduled = source.actions.filter(action => action.to.slice(0, 10) >= to);
     const supported = scheduled.filter(action => platform !== 'wildberries' || action.type !== 'auto');
-    if (source.sync.stale || source.errors.some(error => /^Акции(?:\s|$)/u.test(error))) {
+    if (source.errors.some(error => /^Акции(?:\s|$)/u.test(error)) && !source.actions.length) {
       res.status(202).json({ message: 'Ждём обновления списка акций магазина.' }); return;
     }
     const [reports, catalog] = await Promise.all([readActionReports(store, supported), placementCatalog(store)]);
-    if (!reports.every(({ value }) => value && actionProductListReady(value))) {
-      res.status(202).json({ message: 'Ждём полные списки участников и кандидатов по акциям магазина.' }); return;
-    }
-    const participating = new Set(reports.flatMap(report => report.value?.products.filter(product => product.inAction).map(product => product.id) ?? []));
-    const cards = new Map(catalog.filter(card => !card.archived).map(card => [platform === 'ozon' ? card.productId : card.externalId, card]));
-    const products = new Map<string, { id: string; name: string; sku: string; actions: string[] }>();
+    const missing = supported.filter((_, index) => {
+      const value = reports[index]?.value;
+      return !value?.sync.updatedAt || value.errors.some(error => error.inAction);
+    });
+    const supplemental = missing.length ? await readActionReports(store, missing, true) : [];
+    const participants = new Map(supplemental.map((report,index) => [missing[index]!.id,report.value]));
+    const pending = missing.some(action => !participants.get(action.id)?.sync.updatedAt);
+    const participating = new Set([...reports.map(report=>report.value),...participants.values()].flatMap(report =>
+      report?.products.filter(product => product.inAction).map(product => product.id) ?? []));
+    const products = new Map(catalog.filter(card => !card.archived).flatMap(card => {
+      const id = platform === 'ozon' ? card.productId : card.externalId;
+      return id && !participating.has(id) ? [[id,{ id,name: card.name, sku: card.sellerSku, actions: [] as string[] }] as const] : [];
+    }));
     supported.forEach((action, index) => {
       if (action.voucher || /промокод|voucher|promo.?code/i.test(action.type + ' ' + action.name)) return;
       for (const product of reports[index]?.value?.products ?? []) {
-        if (participating.has(product.id) || !actionProductCommands(platform, action, product).includes('add')) continue;
-        const card = cards.get(product.id);
-        if (!card) continue;
-        const entry = products.get(product.id) ?? { id: product.id, name: card.name, sku: card.sellerSku, actions: [] };
-        if (!entry.actions.includes(action.id)) entry.actions.push(action.id);
-        products.set(product.id, entry);
+        const entry = products.get(product.id);
+        if (entry && actionProductCommands(platform, action, product).includes('add') && !entry.actions.includes(action.id)) entry.actions.push(action.id);
       }
     });
-    res.json({ products: [...products.values()], actions: supported.map(({ id, name }) => ({ id, name })),
+    res.json({ products: [...products.values()], provisional: pending,
+      ...(pending && { message: 'Показаны товары вне полученных списков. Площадка ещё проверяет состав части акций.' }),
+      actions: supported.map(({ id, name }) => ({ id, name })),
       excludedAuto: supported.length !== scheduled.length });
   } catch (err) {
     res.status(err instanceof SyncDeferred ? 202 : 502).json({ message: errorMessage(err) });

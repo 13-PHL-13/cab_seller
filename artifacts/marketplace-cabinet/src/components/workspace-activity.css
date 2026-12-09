@@ -1,0 +1,30 @@
+.activity-bell { position:relative; anchor-name:--activity-bell; display:grid; place-items:center;
+  width:44px; height:44px; flex:none; border:1px solid #bdd6c8; border-radius:9px; color:#145b48; background:#edf6f1; }
+.activity-bell:hover, .activity-bell[aria-expanded="true"] { background:#dcefe5; }
+.activity-count { position:absolute; inset-block-start:-4px; inset-inline-end:-4px; min-width:18px; padding:1px 4px;
+  border-radius:12px; color:#fff; background:#176451; font-size:11px; font-weight:700; }
+.activity-panel { position:fixed; inset:auto; top:72px; right:14px; margin:0;
+  box-sizing:border-box; width:min(400px,calc(100vw - 24px)); max-height:min(70dvh,36rem);
+  padding:14px; border:1px solid #b9d1c5; border-radius:14px; background:#fff; color:#17362e;
+  box-shadow:0 14px 36px #143a3033; overflow:auto; overscroll-behavior:contain; }
+@supports (top:anchor(bottom)) {
+  .activity-panel { position-anchor:--activity-bell; top:calc(anchor(bottom) + 8px); right:max(12px,anchor(right)); }
+}
+.activity-panel .window-title { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; }
+.activity-panel h2 { margin:0; font-size:1.15rem; }
+.activity-actions { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 8px; }
+.activity-actions button { min-height:36px; }
+.activity-list { margin:0 0 10px; padding:0; list-style:none; }
+.activity-list li + li { border-top:1px solid #e1ede7; }
+.activity-item { display:grid; gap:4px; width:100%; padding:10px; border:0; text-align:left;
+  line-height:1.35; border-radius:8px; color:inherit; background:#fff; overflow-wrap:anywhere; }
+.activity-item[data-unread="true"] { background:#f0f8f3; }
+.activity-item:hover { background:#e4f3eb; }
+.activity-item span, .activity-item time { color:#426257; font-size:.82rem; }
+.activity-item .activity-unread { margin-inline-start:8px; font-weight:700; color:#12604a; }
+.activity-excerpt { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.activity-toast { z-index:42; }
+@media (max-width:900px) {
+  .activity-panel { top:calc(var(--mobile-navigation-height) + 4px); right:8px; width:min(400px,calc(100vw - 16px)); }
+  .activity-actions button { min-height:44px; }
+}

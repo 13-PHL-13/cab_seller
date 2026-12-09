@@ -5,12 +5,16 @@ import { acceptInboxInvitation, acknowledgeInvitation, getInvitationInbox, getIn
 import { AccessOverview } from "@/components/TeamAccess";
 import "./invitation-inbox.css";
 
-const Inbox = createContext<{ inbox: InvitationInbox | null; loadError: string }>({ inbox: null, loadError: "" });
+type AcceptedInvitation = InvitationInbox["notices"][number];
+const Inbox = createContext<{ inbox: InvitationInbox | null; loadError: string; reopen: (notice: AcceptedInvitation) => void }>({
+  inbox: null, loadError: "", reopen: () => undefined,
+});
 const roles = { admin: "Администратор", lead: "Руководитель", employee: "Сотрудник" };
 
 export function useInvitationCount() {
   return useContext(Inbox).inbox?.received.length ?? 0;
 }
+export const useReopenInvitation = () => useContext(Inbox).reopen;
 
 export function InvitationProvider({ children }: { children: ReactNode }) {
   const [inbox, setInbox] = useState<InvitationInbox | null>(null);
@@ -18,6 +22,7 @@ export function InvitationProvider({ children }: { children: ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
+  const [reopened, setReopened] = useState<AcceptedInvitation>();
   useEffect(() => {
     let request: AbortController | undefined;
     const refresh = () => {
@@ -39,7 +44,7 @@ export function InvitationProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const notice = inbox?.notices.find(item => !dismissed.includes(item.id));
+  const notice = reopened ?? inbox?.notices.find(item => !dismissed.includes(item.id));
   async function closeNotice(open: boolean) {
     if (!notice || busy) return;
     setBusy(true);
@@ -48,12 +53,14 @@ export function InvitationProvider({ children }: { children: ReactNode }) {
       if (open) await switchCompany(notice.companyId);
       await acknowledgeInvitation(notice.id);
       setDismissed(previous => [...previous, notice.id]);
+      setReopened(undefined);
+      window.dispatchEvent(new Event("workspace-activity-changed"));
       if (open) window.location.assign("/team?section=members" + (notice.memberId ? "&member=" + encodeURIComponent(notice.memberId) : ""));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не удалось обработать уведомление.");
     } finally { setBusy(false); }
   }
-  return <Inbox.Provider value={{ inbox, loadError }}>
+  return <Inbox.Provider value={{ inbox, loadError, reopen: item => { setError(""); setReopened(item); } }}>
     {children}
     {notice && <aside className="invitation-notice" aria-label="Приглашение принято">
       <div role="status"><strong>{notice.email} принял(а) приглашение</strong>

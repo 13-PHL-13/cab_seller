@@ -627,6 +627,31 @@ button.window-close:disabled { opacity: .55; cursor: default; }
 .window-title :is(h2,h3) { min-width:0; overflow-wrap:anywhere; margin-block-start:0; }
 
 .app > .main { container: workspace-content / inline-size; }
+
+:is(.shop-switch,.main .tabs,.main .ue-segment,.main .team-overview-switcher) { display:inline-flex; flex-wrap:wrap; align-items:stretch; gap:3px; justify-self:start;
+  max-width:100%; padding:3px; border:1px solid #a6cbb9; border-radius:9px; background:#f2f8f5; }
+:is(.shop-switch,.main .tabs,.main .ue-segment,.main .team-overview-switcher) > :is(button,a) { min-height:36px; padding:5px 12px; border:1px solid transparent; border-radius:6px;
+  color:#315b4c; background:transparent; font-weight:600; text-align:center; }
+:is(.shop-switch,.main .tabs,.main .ue-segment,.main .team-overview-switcher) > :is(button,a):hover { background:#e2f0e8; }
+:is(.shop-switch,.main .tabs,.main .ue-segment,.main .team-overview-switcher) > :is(button,a):is([aria-pressed="true"],[aria-selected="true"],[aria-current="page"],.active) {
+  background:#176b58; color:#fff; border-color:#176b58;
+}
+.shop-switch button:focus-visible,
+.app .main :is(input,select,textarea):focus-visible { outline:2px solid #176b58; outline-offset:2px; }
+.app .main :is(input:not([type]),input[type="text"],input[type="search"],input[type="number"],input[type="date"],
+  input[type="time"],input[type="url"],input[type="email"],select,textarea, input[type="file"]) {
+  max-width:100%; border-color:#b6d2c4; border-radius:8px;
+}
+.app .main input[type="file"] { min-width:0; line-height:1.4; color:#315b4c; }
+.app .main input[type="file"]::file-selector-button { min-height:38px; padding:6px 12px;
+  margin-inline-end:8px; border:1px solid #9bc4af; border-radius:7px; color:#14533f; background:#e7f4ec;
+  font:inherit; font-weight:650; cursor:pointer; }
+.app .main input[type="file"]:not(:disabled)::file-selector-button:hover { background:#d8ede1; }
+.app .main input[type="file"]:disabled::file-selector-button { opacity:.65; cursor:default; }
+@media(max-width:900px) {
+  :is(.shop-switch,.main .tabs,.main .ue-segment,.main .team-overview-switcher) > :is(button,a),
+  .app .main input[type="file"]::file-selector-button { min-height:44px; }
+}
 .main .page-controls { position:relative; top:auto; }
 .main .page-header,
 .main .header-actions { min-width:0; flex-wrap:wrap; }

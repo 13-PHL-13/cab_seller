@@ -6,6 +6,17 @@ import sharp from 'sharp';
 import { loadWbPublicationErrors, safePublicationPage, wbPublicationIssue } from './product-publication-status.ts';
 import { loadAttention } from './marketplace-attention.ts';
 import { actionProductCommand, actionProductListReady, campaignCommand, loadActionProducts, loadOzonSearchTerms, loadWbCampaignBid, loadWbClusterSettings, performanceHeaders, wbClusterCommand, type Action, type ActionProduct, type Campaign } from './marketplace-promotion.ts';
+import { matchOzonPaidOrders, parseOzonPaidOrders } from './ozon-paid-orders.ts';
+
+test('дату оплаты за заказ Ozon сверяем по отправлению, SKU и московскому времени', () => {
+  const rows = parseOzonPaidOrders('Период отчёта\nДата;Номер заказа;SKU;SKU продвигаемого товара;Количество\n09.12.2026;901-0001;123;555;2\n09.12.2026;901-0001;123;555;2\n09.12.2026;901-0001;555;555;1');
+  const source = 'Ozon FBO' as const;
+  const result = matchOzonPaidOrders(rows,[{source,lines:[{source,id:'posting:0',orderNumber:'901-0001-1',
+    ozonOrderNumber:'901-0001',ozonSku:'123',date:'2026-12-09',orderedAt:'2026-12-08T20:55:00Z',
+    sku:'SKU-123',name:'Учебный товар',units:2,amount:100,location:'',status:'delivering',category:'order',reason:''}]}]);
+  assert.deepEqual(result,{days:[{date:'2026-12-08',orders:2}],unmatched:1});
+  assert.throws(()=>parseOzonPaidOrders('Дата;Кампания;Заказы\n08.12.2026;3;6'));
+});
 import { assertReplaySafe, SyncDeferred, syncContext, syncPolicy } from './sync-context.ts';
 import { loadInventory, loadOzonPickupBarcode, platformStockAmounts, safeInventoryPage, wbStockSummaryWindow } from './marketplace-inventory.ts';
 import { sellerActionCommand } from './ozon-seller-actions.ts';

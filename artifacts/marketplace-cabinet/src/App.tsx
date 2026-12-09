@@ -3,6 +3,7 @@ import './index.css';
 import { Link, Redirect, Route, Switch, useLocation, useSearch } from 'wouter';
 import CollaborationProvider, { useCollaboration } from '@/components/CollaborationProvider';
 import { InvitationLink, InvitationProvider, ReceivedInvitations } from "@/components/InvitationInbox";
+import WorkspaceActivity from "@/components/WorkspaceActivity";
 import ChatsPage, { AiProvider, AiPanel, useAiWorkspace } from '@/components/AiWorkspace';
 import { ArrowLeft, BarChart3, ChevronDown, CircleUserRound, LayoutGrid, LifeBuoy, LogOut, Menu, Settings, Wallet, Package, UsersRound, ListTodo, Sparkles, Megaphone, MessagesSquare, Boxes, ShieldCheck, Bell, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -320,7 +321,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
       </div>;
     });
   return (
-    <div className="app" data-mobile-panel={activePanel} onKeyDown={(event) => {
+    <div className="app" data-mobile-panel={activePanel} data-store-promotion={/^\/promotion\/(campaigns|actions)\/\d+/.test(location) || undefined} onKeyDown={(event) => {
       if (event.key === 'Escape' && activePanel && !document.querySelector('dialog[open]')) {
         event.preventDefault();
         closePanel();
@@ -334,6 +335,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
           aria-expanded={activePanel === 'assistant'} onClick={() => { setOpen(false); setPanelOpen(true); }}>
           <Sparkles size={18} aria-hidden="true" />ИИ и поручения
         </button>
+        {mobile && <WorkspaceActivity />}
       </div>
       {activePanel && <div className="mobile-panel-backdrop" aria-hidden="true" onClick={closePanel} />}
       <aside ref={sidebar} id="workspace-navigation" className={`sidebar${activePanel === 'navigation' ? ' open' : ''}`}
@@ -404,6 +406,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
               {stores.map(store => <option key={store.id} value={store.id}>{store.marketplace === 'ozon' ? 'Ozon' : 'ВБ'} · {store.storeName}</option>)}
             </select>}
             <AccountMenu onLogout={onLogout} />
+            {!mobile && <WorkspaceActivity />}
           </div>
         </div>
         <PageControls key={pageKey} hasDashboardToggle={location === '/' || /^\/dashboard\/\d+$/.test(location) ||

@@ -359,7 +359,7 @@ async function ozonCampaigns(headers: Record<string, string>) {
   throw new Error('Ozon не вернул полный список кампаний.');
 }
 
-function csvCells(line: string, separator: string) {
+export function csvCells(line: string, separator: string) {
   const cells: string[] = [];
   let current = '', quoted = false;
   for (let index = 0; index < line.length; index++) {
@@ -601,9 +601,13 @@ async function actionProductsPage(marketplace: 'ozon' | 'wildberries', credentia
 }
 
 export async function loadActionProducts(
-  marketplace: 'ozon' | 'wildberries', credentials: OzonStoreCredentials, actionId: number,
+  marketplace: 'ozon' | 'wildberries', credentials: OzonStoreCredentials, actionId: number, participantsOnly = false,
 ) {
   const participants = new Map<string, ActionProduct>(), candidates = new Map<string, ActionProduct>();
+  if (participantsOnly) {
+    await actionProductsPage(marketplace, credentials, actionId, true, participants);
+    return { products: [...participants.values()], errors: [] };
+  }
   const groups = await Promise.allSettled([
     actionProductsPage(marketplace, credentials, actionId, true, participants),
     actionProductsPage(marketplace, credentials, actionId, false, candidates),

@@ -20,7 +20,7 @@ import { loadOzonSellerActions, loadOzonSellerActionProducts } from './ozon-sell
 import { fetchFinanceBalance } from './finance-overview';
 import { loadOzonProductDocuments } from './marketplace-documents';
 import { loadOzonGeneratedReport } from './ozon-generated-reports';
-import { loadOzonAdvertisingPhrases } from './ozon-ad-phrases';
+import { loadOzonAdvertisingPhrases, loadOzonPaidOrders } from './ozon-ad-phrases';
 import { loadOzonPublication, loadWbPublicationErrors } from './product-publication-status';
 
 const ozonReport = (kind: 'placement' | 'buyer-price') =>
@@ -123,7 +123,7 @@ export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
   },
   'action-products': (connection, params) => {
     if (!params.actionId || (connection.marketplace !== 'ozon' && connection.marketplace !== 'wildberries')) throw new Error('Не выбрана акция.');
-    return loadActionProducts(connection.marketplace, decryptCredentials(connection.credentialsCiphertext), params.actionId);
+    return loadActionProducts(connection.marketplace, decryptCredentials(connection.credentialsCiphertext), params.actionId, params.candidates === false);
   },
   promotion: (connection, params) => {
     if (!params.from || !params.to) throw new Error('Не задан период продвижения.');
@@ -155,6 +155,10 @@ export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
   'ozon-ad-phrases': (connection, { from, to, campaignId }) => {
     if (connection.marketplace !== 'ozon' || !from || !to || !campaignId) throw new Error('Выберите кампанию Ozon с показами в поиске.');
     return loadOzonAdvertisingPhrases(connection, campaignId, from, to, url => reserveMarketplaceRequest(connection, url));
+  },
+  'ozon-paid-orders': (connection, { from, to }) => {
+    if (connection.marketplace !== 'ozon' || !from || !to) throw new Error('Ozon: не задан период рекламного отчёта.');
+    return loadOzonPaidOrders(connection, from, to, url => reserveMarketplaceRequest(connection, url));
   },
   orders: (connection, params) => {
     if (!params.from || !params.to) throw new Error('Не задан период заказов.');

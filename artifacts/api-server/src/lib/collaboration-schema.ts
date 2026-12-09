@@ -38,6 +38,13 @@ export async function ensureCollaborationSchema():Promise<void>{
    );
    CREATE INDEX IF NOT EXISTS company_tasks_active_source_idx ON company_tasks(company_id,(context->>'sourceKey'))
      WHERE status NOT IN ('completed','archived') AND context ? 'sourceKey';
+   CREATE TABLE IF NOT EXISTS workspace_activity_reads (
+     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     event_key text NOT NULL,
+     read_at timestamptz NOT NULL DEFAULT now(),
+     cleared_at timestamptz,
+     PRIMARY KEY(user_id,event_key)
+   );
    CREATE TABLE IF NOT EXISTS company_task_reminders (
      task_id uuid NOT NULL REFERENCES company_tasks(id) ON DELETE CASCADE,
      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
