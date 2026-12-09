@@ -135,6 +135,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
         [randomUUID(), id, companyId, hashToken(token)]);
     }
 
+    const store = (await pool.query("INSERT INTO marketplace_connections(company_id,owner_id,marketplace,store_name,last_sync_at) VALUES($1,$2,'ozon','Тестовый магазин',now()) RETURNING id", [company, reporter])).rows[0];
     await t.test('invitation delivery starts immediately and an overlapping resend keeps the original link', async mail => {
       const email = 'invitation-fixture@example.invalid';
       const previousKey = process.env.BREVO_API_KEY, previousSender = process.env.BREVO_SENDER_EMAIL;
@@ -941,7 +942,6 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       assert.equal(ordinary.status,201);
       assert.equal((await ordinary.json() as {kind:string}).kind,'task');
     });
-    const store = (await pool.query("INSERT INTO marketplace_connections(company_id,owner_id,marketplace,store_name,last_sync_at) VALUES($1,$2,'ozon','Тестовый магазин',now()) RETURNING id", [company, reporter])).rows[0];
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
