@@ -1009,7 +1009,7 @@ function StoreProductChoice({ shop, mode, period, onOpenCampaign }: {
         <button type="button" className="btn btn-outline" disabled={loading} onClick={() => void load()}>Обновить список</button></p>}
       {campaigns && loaded?.stockCount !== undefined && <p className="card-sub">Товаров с остатком · {loaded.stockCount}. Уже в рекламе по полученным спискам · {loaded.includedStockCount}.</p>}
       {!campaigns && loaded?.stockUpdatedAt && <p className="card-sub">
-        Остатки площадки на {formatMoscowDateTime(loaded.stockUpdatedAt)} МСК{loaded.stockPending && " · обновляются"}
+        Остатки площадки на {formatMoscowDateTime(loaded.stockUpdatedAt)}{loaded.stockPending && " · обновляются"}
       </p>}
       {step === "list" && !!products.length && <>
         <label>Найти товар <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название или артикул" /></label>
