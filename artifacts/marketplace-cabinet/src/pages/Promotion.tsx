@@ -361,7 +361,7 @@ function OzonPaidOrders({shop,period,dates}:{shop:Shop;period:"current"|"previou
   const matched = new Map(report?.data?.days?.map(row=>[row.date,row.orders]));
   return <details className="section-data-action">
     <summary>Оплата за заказ · по дате оформления</summary>
-    <p className="card-sub">Сопоставляем номер заказа и SKU с отправлениями Ozon. По оплате за клик доступны итоги рекламного отчёта выше.</p>
+    <p className="card-sub">Дата оформления берётся из отправления Ozon по номеру заказа и SKU и показана по Москве. По оплате за клик доступны итоги рекламного отчёта выше.</p>
     {report?.data?.days && <>
       {report.data.stale && <p className="card-sub">Показана последняя сверка. Обновляем отчёт.</p>}
       {report.data.issues?.map(issue=><p className="card-sub" key={issue}>{issue}</p>)}

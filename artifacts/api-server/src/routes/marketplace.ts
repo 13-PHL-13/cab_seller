@@ -2096,7 +2096,7 @@ router.get('/marketplace/promotion/ozon-paid-orders', async (req,res): Promise<v
   res.setHeader('Cache-Control','private, no-store');
   try {
     const [report,orders]=await Promise.all([
-      sharedDataset<{rows:PaidOrder[];issues?:string[]}>(store,'ozon-paid-orders',{from,to,sourceVersion:2}),
+      sharedDataset<{rows:PaidOrder[];issues?:string[]}>(store,'ozon-paid-orders',{from,to,sourceVersion:3}),
       sharedDataset<{sources:OrderSource[]}>(store,'orders',{from,to,calendar:'moscow'}),
     ]);
     const usable=orders.sources.filter(source => source.source==='Ozon FBO'||source.source==='Ozon FBS');
