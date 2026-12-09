@@ -1,4 +1,5 @@
 import { workspaceRequest as request } from "@/lib/collaboration-api";
+import { abcPeriodDays } from "@/lib/abc-preferences";
 import { orderAbcRatings, type SalesOrderResult } from "@/pages/SalesDetails";
 export type State = Record<string, any>;
 export interface CommerceBootstrap {
@@ -31,7 +32,7 @@ export interface CommerceRuntime {
   getUnitSnapshot: () => State;
   loadUnitSnapshot?: (from: string, to: string, signal: AbortSignal, basis: "sales" | "orders",
     accrualLinks?: Record<string, string>, storeIds?: string[]) => Promise<State>;
-  loadAbcRatings: (from: string, to: string, stores: string[], signal: AbortSignal) => Promise<ReturnType<typeof orderAbcRatings>>;
+  loadAbcRatings: (to: string, stores: string[], signal: AbortSignal) => Promise<ReturnType<typeof orderAbcRatings>>;
   dispose: () => void;
   loadFinance: (period?: { from: string; to: string }, scope?: { market: string; storeId?: string }) => Promise<void>;
 }
@@ -170,9 +171,8 @@ export function makeRuntime(
       operationNotice: boot.operationNotice,
       notice: boot.notice,
     }),
-    async loadAbcRatings(from, to, selected, signal) {
-      const earliest = new Date(Date.parse(to) - 90 * 86_400_000).toISOString().slice(0, 10);
-      const first = from > earliest ? from : earliest;
+    async loadAbcRatings(to, selected, signal) {
+      const first = new Date(Date.parse(to) - (abcPeriodDays() - 1) * 86_400_000).toISOString().slice(0, 10);
       const urls = selected.length === boot.stores.length ? [""] : selected;
       const responses = await Promise.all(urls.map(storeId => request<SalesOrderResult>("/api/marketplace/sales?" +
         new URLSearchParams({ from: first, to, marketplace: "all", ...(storeId ? { storeId } : {}) }), { signal })));

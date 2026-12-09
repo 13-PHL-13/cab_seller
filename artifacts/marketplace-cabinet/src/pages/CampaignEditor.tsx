@@ -172,7 +172,7 @@ function loadWbCampaignCatalog(storeId: number, signal: AbortSignal) {
   }));
 }
 
-function CampaignProductLabel({ item, showStock }: { item: Candidate; showStock: boolean }) {
+export function CampaignProductLabel({ item, showStock }: { item: Candidate; showStock: boolean }) {
   const stock = item.availableStock == null || (item.availableStock === 0 && item.stockPartial)
     ? "Остаток пока не подтверждён" : item.availableStock === 0 ? "Нет в наличии · 0 шт."
       : "Доступно · " + item.availableStock + " шт." + (item.stockPartial ? " по доступным складам" : "");

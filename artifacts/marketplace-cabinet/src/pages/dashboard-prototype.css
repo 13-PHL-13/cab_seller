@@ -111,7 +111,7 @@
 .prototype-dashboard .finance-card .finance-value { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }
 .prototype-dashboard .finance-card .finance-value strong { white-space:nowrap; font-variant-numeric:tabular-nums; }
 .prototype-dashboard .finance-card .finance-market-values { display:flex; justify-content:flex-end; align-items:center; gap:4px; flex-wrap:wrap; }
-.prototype-dashboard .finance-coverage-label { color:#745b2d; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; }
+.prototype-dashboard .finance-coverage-label { color:#745b2d; display:flex; align-items:center; justify-content:flex-start; gap:4px; font-size:12px; }
 @container workspace-content (max-width: 560px) {
   .prototype-dashboard .finance-grid { grid-template-columns:1fr; grid-auto-rows:auto; }
 }

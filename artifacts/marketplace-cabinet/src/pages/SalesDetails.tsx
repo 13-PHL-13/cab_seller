@@ -1,3 +1,4 @@
+import { abcPeriodKey as periodKey, abcPeriods as periods, abcPeriodDays, orderRatingKey } from "@/lib/abc-preferences";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
@@ -486,10 +487,10 @@ function Geography({ items, period, shops }: { items: Row[]; period: OrderChartP
   });
 }
 
-const periodKey = "navigator-abc-period";
-const noPromptKey = "navigator-abc-hide-period-prompt";
-const periods = [{ days: 91, title: "13 недель" }, { days: 30, title: "30 дней" }, { days: 14, title: "14 дней" }, { days: 7, title: "7 дней" }];
+
 const pct = (ratio: number | null) => ratio === null ? "—" : ratio.toLocaleString("ru-RU", { style: "percent", maximumFractionDigits: 1 });
+
+const noPromptKey = "navigator-abc-hide-period-prompt";
 
 function coveredForAbc(shop: Shop) {
   const sources = shop.sources.filter(source => !["Возвраты Ozon", "Лента ВБ"].includes(source.source));
@@ -544,7 +545,7 @@ export function orderAbcRatings(result: SalesOrderResult, from: string, to: stri
   function assign(map: typeof total, ranks: ReturnType<typeof rankAbcOrders>) {
     for (const rank of ranks) {
       for (const row of rank.rows) {
-        if (row.sellerSku) map.set(row.shop.id + ":" + row.sellerSku, { abc: rank.abc, xyz: rank.xyz });
+        if (row.sellerSku) map.set(orderRatingKey(row.shop.id, row.sellerSku), { abc: rank.abc, xyz: rank.xyz });
       }
     }
   }
@@ -554,7 +555,8 @@ export function orderAbcRatings(result: SalesOrderResult, from: string, to: stri
     if (range) assign(stores, rankAbcOrders(orders.filter(row => row.shop.id === shop.id),
       canCompare ? commonFrom : range.from, canCompare ? commonTo : range.to, true));
   }
-  return { total, stores, from: canCompare ? commonFrom : null, to: canCompare ? commonTo : null };
+  return { total, stores, from: canCompare ? commonFrom : null, to: canCompare ? commonTo : null,
+    requestedFrom:from, requestedTo:to };
 }
 
 function CatalogWithoutOrders({ filters, orders, sales }: { filters: Filters; orders: Row[]; sales?: Result }) {
@@ -597,8 +599,7 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
   filters: Filters; full?: boolean; initialDays?: number; initialMode?: string; salesPeriod?: string;
 }) {
   const [period, setPeriod] = useState(() => {
-    const saved = initialDays ?? Number(localStorage.getItem(periodKey));
-    return periods.some(item => item.days === saved) ? saved : 91;
+    return initialDays && periods.some(item => item.days === initialDays) ? initialDays : abcPeriodDays();
   });
   const [ask, setAsk] = useState(false);
   const [hide, setHide] = useState(false);

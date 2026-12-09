@@ -234,3 +234,6 @@ details[open] > .catalog-group-summary .catalog-summary-photo::before { content:
 .ozon-draft-items { max-height: 35dvh; overflow: auto; padding-inline: 0; list-style: none; }
 .ozon-draft-items li { padding-block: .45rem; border-bottom: 1px solid var(--border); }
 .ozon-draft-items label { display: flex; gap: .5rem; align-items: baseline; }
+
+.campaign-order-attribution { flex-basis:100%; min-width:0; font-size:.8rem; }
+.campaign-order-attribution > summary { cursor:pointer; color:#315b4c; font-weight:600; }

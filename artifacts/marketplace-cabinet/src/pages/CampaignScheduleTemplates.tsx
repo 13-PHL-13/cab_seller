@@ -18,7 +18,7 @@ export default function CampaignScheduleTemplates({ exclude, onCopy }: {
   const options = (data?.data?.items ?? []).filter(item => !exclude || item.storeId !== exclude.storeId || item.id !== exclude.id);
   const key = (entry: ScheduleTemplate) => entry.storeId + ":" + entry.id;
   const source = options.find(item => key(item) === selected);
-  return <details className="section-data-action" onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details className="section-data-action schedule-template-settings" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>Скопировать расписание другой кампании</summary>
     <p className="card-sub">Доступны кампании из ваших магазинов, где показы по времени включены или включались раньше. Копируются часы и ранний запуск.</p>
     {data?.error ? <p role="alert">{data.error}</p> : !data?.data ? <p role="status">Загружаем расписания…</p>
