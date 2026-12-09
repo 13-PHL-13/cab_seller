@@ -1,5 +1,5 @@
 export type MarketplaceActivityEvent = {
-  kind: "photo" | "campaign-command" | "campaign-state";
+  kind: "photo" | "photo-request" | "campaign-command" | "campaign-state";
   value: string;
   at: string;
   sentAt?: string | null;
@@ -90,14 +90,18 @@ export function ScheduleWindows({ events, currentIssue, nextCheckAt }: {
 
 export default function MarketplaceActivity({ events, photoTest = false }: { events: MarketplaceActivityEvent[]; photoTest?: boolean }) {
   return <details className="marketplace-activity">
-    <summary>{photoTest ? "История смены фото и работы кампании" : "История работы кампании"}</summary>
-    <p className="card-sub">Московское время. Статус показан на момент, когда сервис увидел изменение на площадке. В журнале доступны последние 80 событий кампании.</p>
+    <summary>{photoTest ? "История A/B-теста" : "История работы кампании"}</summary>
+    <p className="card-sub">Московское время. {photoTest ? "Подтверждение появляется, когда сервис проверил главное фото в карточке."
+      : "Статус показан на момент, когда сервис увидел изменение на площадке. В журнале доступны последние 80 событий кампании."}</p>
     {!events.length ? <p className="card-sub">Событий пока нет.</p> : <ol aria-label="События по времени">
       {events.map((event, index) => {
         const labels = event.kind === "photo" ? photoLabels : event.kind === "campaign-state" ? stateLabels : commandLabels;
+        const requestPhoto = event.value === "a" ? "фото А" : event.value === "b" ? "фото Б" : "исходное фото";
+        const eventLabel = event.kind === "photo-request" ? (event.accepted ? "Площадка приняла замену · " : "Проверяем приём замены · ") + requestPhoto
+          : event.missed ? "Запуск пропущен" : labels[event.value] ?? "Обновление";
         return <li key={event.kind + event.at + index}>
           <time dateTime={event.at}>{time.format(new Date(event.at))}</time>
-          <div><strong>{event.missed ? "Запуск пропущен" : labels[event.value] ?? "Обновление"}</strong>
+          <div><strong>{eventLabel}</strong>
             {event.kind === "photo" && event.sentAt && <small>Замена отправлена · {time.format(new Date(event.sentAt))}</small>}
             {event.missed && <small>Окно показа прошло. Команда за прошедшее окно больше не отправляется.</small>}
             {event.kind === "campaign-command" && !event.missed && <small>{event.source === "schedule" ? "По расписанию" : "Вручную"} · {event.accepted

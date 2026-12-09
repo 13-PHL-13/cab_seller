@@ -305,6 +305,7 @@ function Block({
   headerUnits,
   headerSummary,
   headerLinks,
+  headerNote,
 }: {
   id: string;
   title: string;
@@ -319,6 +320,7 @@ function Block({
   headerUnits?: ReactNode;
   headerSummary?: ReactNode;
   headerLinks?: ReactNode;
+  headerNote?: ReactNode;
 }) {
   const ref = useRef<HTMLElement>(null),
     { createTask, canCreate, workspace } = useCollaboration(),
@@ -387,7 +389,7 @@ function Block({
           {small ? (
             <h4>{title}</h4>
           ) : financeCard ? (
-            <h3>{title}</h3>
+            <h3 className="metric-heading">{title}{headerNote}</h3>
           ) : marketplace ? (
             <h3>
               <Market platform={marketplace} />
@@ -1573,6 +1575,19 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                     })),
                   }}
                   financeCard
+                  headerNote={<MetricNote label={"Пояснение · "+label}>
+                      {key === "margin" && <span>Маржа магазинов до собственных расходов компании. <Link href={financeLink("overview", platform, store)}>Открыть финансовый результат →</Link></span>}
+                      <span>{financeComparisonTitle}</span>
+                      {(key === "margin" || key === "profitability") && marginChange?.reason && <span>
+                        {marginChange.reason} <Link href={financeLink("cost", platform, store)}>Проверить покрытие данных →</Link>
+                      </span>}
+                      {(key === "cost" || key === "margin" || key === "profitability") && financeCostCoverage(totalMargin) && <span>
+                        <CostCoverageText result={totalMargin}/>
+                      </span>}
+                      {key === "extra" && <span>{financeOverview && !financeOverview.includeOwn
+                      ? "Собственные расходы ведутся по компании целиком. В отчёте по отдельному магазину они не распределены."
+                      : "Расходы, внесённые в сервис по компании. Услуги Ozon FBO показаны в карточке магазина."}</span>}
+                    </MetricNote>}
                   key={key}
                   toggle={
                     <Toggle
@@ -1603,19 +1618,6 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                       title={financeComparisonTitle}
                       inverse={["expenses", "cost", "ads", "extra"].includes(key)}
                     />}
-                    <MetricNote label={"Пояснение · "+label}>
-                      {key === "margin" && <span>Маржа магазинов до собственных расходов компании. <Link href={financeLink("overview", platform, store)}>Открыть финансовый результат →</Link></span>}
-                      <span>{financeComparisonTitle}</span>
-                      {(key === "margin" || key === "profitability") && marginChange?.reason && <span>
-                        {marginChange.reason} <Link href={financeLink("cost", platform, store)}>Проверить покрытие данных →</Link>
-                      </span>}
-                      {(key === "cost" || key === "margin" || key === "profitability") && financeCostCoverage(totalMargin) && <span>
-                        <CostCoverageText result={totalMargin}/>
-                      </span>}
-                      {key === "extra" && <span>{financeOverview && !financeOverview.includeOwn
-                      ? "Собственные расходы ведутся по компании целиком. В отчёте по отдельному магазину они не распределены."
-                      : "Расходы, внесённые в сервис по компании. Услуги Ozon FBO показаны в карточке магазина."}</span>}
-                    </MetricNote>
                   </div>
                   {key === "extra" && financeOpen.has(key) && companyExtra && <div className="finance-breakdown">
                     {companyExtra.categories.length ? <dl>{companyExtra.categories.map(row =>
@@ -1633,14 +1635,15 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                           completeSum(own.map(store => finances[store.id]?.[key]).filter(value => typeof value === "number" && Number.isFinite(value)));
                         return (
                         <div className="finance-row" key={p}>
-                          <Market platform={p} />
+                          <span className="metric-heading"><Market platform={p} />
+                            {balance?.margin != null && balance.cost === null && (key !== "cost" || value !== null) &&
+                              <CostCoverage result={balance} />}
+                          </span>
                           <div className="finance-market-values">
                             <FinanceValue value={value} percent={key === "profitability"} />
                             {(key === "margin" || key === "profitability") && <MarginChange comparison={compareMargin(own)} metric={key} />}
                             {key !== "margin" && key !== "profitability" && (key !== "cost" || balance?.cost != null) && <Change value={value} previous={financeBaseline(own,key)}
                               inverse={['expenses','cost','ads','extra'].includes(key)} title={financeComparisonTitle} />}
-                            {balance?.margin != null && balance.cost === null && (key !== "cost" || value !== null) &&
-                              <CostCoverage result={balance} />}
                           </div>
                         </div>
                         );

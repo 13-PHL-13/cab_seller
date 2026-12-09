@@ -1,3 +1,4 @@
+import PreferenceChoice from "@/components/PreferenceChoice";
 import { useEffect, useId, useState } from "react";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { trackSupportAction, useSupportOperation } from "@/lib/support-engagement";
@@ -361,12 +362,8 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
         setDraft(copied.hours); setEarlyDraft(copied.earlyMinutes);
       }} />}
       {(plan.canEnable || earlyMinutes > 0) && <div className="campaign-start-option">
-        <label className="wb-photo-check"><span>Время запуска</span>
-          <select aria-label="Время запуска" value={earlyMinutes} disabled={busy || !plan.editable || !plan.canEnable}
-            onChange={event => setEarlyDraft(Number(event.target.value))}>
-            {startChoices.map(choice => <option key={choice.minutes} value={choice.minutes}>{choice.label}</option>)}
-          </select>
-        </label>
+        <PreferenceChoice label="Время запуска" value={earlyMinutes} disabled={busy || !plan.editable || !plan.canEnable}
+          onChange={setEarlyDraft} choices={startChoices.map(choice => ({ value:choice.minutes, label:choice.label }))} />
         <details className="campaign-start-help">
           <summary>Как работает ранний запуск</summary>
           <p>Для соседних часов 08:00–11:00 сервис запланирует один запуск в {exampleStart} МСК и одну паузу в 11:00. Между ними команды переключения не отправляются.</p>

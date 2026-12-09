@@ -1,3 +1,4 @@
+import PreferenceChoice from "@/components/PreferenceChoice";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
@@ -47,11 +48,8 @@ function PhotoDuration({ value, onChange }: { value: string; onChange: (value: s
 }
 
 function PhotoInterval({value,onChange}:{value:number;onChange:(value:number)=>void}) {
-  return <label>Интервал смены фото
-    <select value={value} onChange={event=>onChange(Number(event.target.value))}>
-      {Object.entries(intervalLabels).map(([minutes,label])=><option key={minutes} value={minutes}>Раз в {label}</option>)}
-    </select>
-  </label>;
+  return <PreferenceChoice label="Интервал смены фото" value={value} onChange={onChange}
+    choices={Object.entries(intervalLabels).map(([minutes, label]) => ({ value:Number(minutes), label:"Раз в " + label }))} />;
 }
 const hoursFromSamples = (test: Test, variant: "a" | "b") =>
   24 * Object.values(test.samples ?? {}).filter(value => value === variant).length;
@@ -763,7 +761,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
         </details>}
       </figure>)}</div>
       {test.history && <PhotoWindows events={test.history} nextChange={test.state==="running" ? test.rotation_at : null} issue={test.detail} />}
-      {test.history && <MarketplaceActivity events={test.history.filter(event=>event.kind!=="photo")} />}
+      {test.history && <MarketplaceActivity events={test.history} photoTest />}
       {!test.interval_minutes && <details className="section-data-action">
         <summary>Покрытие по часам и остаткам</summary>
         <p className="card-sub">Остаток учитывается, когда два свежих снимка на границах интервала совпадают. Часы с изменившимся, устаревшим или неизвестным остатком исключаем из сравнения.</p>

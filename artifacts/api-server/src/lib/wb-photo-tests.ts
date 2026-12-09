@@ -421,8 +421,15 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
     }
   }
   if (target === 'original' && (job.variant === 'original' || current.hash === job.original_hash)) {
-    await pool.query("UPDATE wb_photo_tests SET state=$2,variant='original',next_at=now()+interval '1 day',finished_at=COALESCE(finished_at,now()) WHERE id=$1",
-      [job.id, job.state === 'applying' ? 'done' : 'report']);
+    await pool.query(`
+      WITH prior AS (SELECT id,variant FROM wb_photo_tests WHERE id=$1 FOR UPDATE), restored AS (
+        UPDATE wb_photo_tests test SET state=$2,variant='original',verified_at=now(),next_at=now()+interval '1 day',
+          finished_at=COALESCE(finished_at,now()) FROM prior WHERE test.id=prior.id
+        RETURNING test.id,test.verified_at,prior.variant
+      )
+      INSERT INTO marketplace_photo_activity(test_id,variant,verified_at)
+      SELECT id,'original',verified_at FROM restored WHERE variant IS DISTINCT FROM 'original'
+    `, [job.id, job.state === 'applying' ? 'done' : 'report']);
     return;
   }
   if (target && target !== 'original' && photoHash(target === 'a' ? job.image_a : job.image_b) === current.hash) {

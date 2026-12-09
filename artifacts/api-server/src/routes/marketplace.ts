@@ -555,13 +555,14 @@ async function readActionReports(connection: MarketplaceConnection, actions: { i
 }
 
 async function placementCatalog(connection: MarketplaceConnection) {
-  const { rows } = await pool.query<{ externalId: string; productId: string; sku: string; nmId: string; subjectId: string; descriptionCategoryId: string | null; sellerSku: string; name: string; archived: boolean }>(`
+  const { rows } = await pool.query<{ externalId: string; productId: string; sku: string; nmId: string; subjectId: string; descriptionCategoryId: string | null; sellerSku: string; name: string; image: string | null; archived: boolean }>(`
     SELECT l.external_id AS "externalId",(l.item->>'marketplaceData')::jsonb->>'productId' AS "productId",
       (l.item->>'marketplaceData')::jsonb->>'ozonSku' AS sku,
       (l.item->>'marketplaceData')::jsonb->>'nmId' AS "nmId",
       (l.item->>'marketplaceData')::jsonb->>'descriptionCategoryId' AS "descriptionCategoryId",
       (l.item->>'marketplaceData')::jsonb->>'subjectId' AS "subjectId", l.seller_sku AS "sellerSku",
       COALESCE((l.item->>'archived')::boolean,false) AS archived,
+      l.item->'images'->>0 AS image,
       COALESCE(p.product_name,l.item->>'productName') AS name
     FROM marketplace_product_links l
     JOIN marketplace_connections c ON c.id=l.connection_id
@@ -635,7 +636,7 @@ router.get('/marketplace/promotion/unpromoted', requireCompanyFinance, async (re
       const id = ozon ? card.sku : card.nmId;
       const quantity = quantities.get('sku:' + id) ?? (ozon ? quantities.get('offer:' + card.sellerSku) : undefined);
       return card.archived || !validWbPhotoId(id) || quantity == null || quantity <= 0 ? [] :
-        [[id, { id, name: card.name, sku: card.sellerSku, quantity }] as const];
+        [[id, { id, name: card.name, sku: card.sellerSku, quantity, image:card.image }] as const];
     }));
     const products = [...stocked.values()].filter(card=>!included.has(card.id));
     res.json({ products, stockCount:stocked.size, includedStockCount:stocked.size-products.length, awaitingComposition:pending,
@@ -970,6 +971,15 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
           SELECT * FROM marketplace_photo_activity WHERE test_id=wb_photo_tests.id
           ORDER BY verified_at DESC,id DESC LIMIT (CASE WHEN $2::text IS NULL THEN 80 ELSE 1500 END)
         ) p
+        UNION ALL
+        SELECT 'photo-request',target,attempt_at,attempt_at,NULL,attempt_confirmed
+        WHERE target IS NOT NULL AND attempt_at IS NOT NULL
+        UNION ALL
+        SELECT 'photo',variant,COALESCE(stable_since,verified_at),NULL,NULL,NULL
+        WHERE variant IN ('a','b') AND verified_at IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM marketplace_photo_activity p WHERE p.test_id=wb_photo_tests.id AND p.variant=wb_photo_tests.variant
+            AND (wb_photo_tests.rotation_started_at IS NULL OR p.verified_at>=wb_photo_tests.rotation_started_at-interval '1 second')
+        )
         UNION ALL
         (
           SELECT a.kind,a.value,a.occurred_at,NULL,a.source,a.accepted
@@ -2130,11 +2140,15 @@ router.get('/marketplace/promotion', async (req, res): Promise<void> => {
   const withPlacement = placementOnly || Boolean(storeId && req.query.placement === 'mark' && canSeeFinance);
   const shops = await Promise.all(connections.map(async connection => {
     const shop = { id: connection.id, marketplace: connection.marketplace, name: connection.storeName };
+    const snapshotRequest = sharedSnapshot(connection, window.from, window.to).catch(() => undefined);
+    const orderPoints = (snapshot: Awaited<typeof snapshotRequest>) => snapshot &&
+      dashboardStoreData(snapshot, connection.marketplace as 'ozon' | 'wildberries').daily
+        .map(({ date, orders }) => ({ date, orders }));
     try {
       const platform: SchedulePlatform = connection.marketplace === 'ozon' ? 'ozon' : 'wildberries';
       const [data, snapshot, schedules, observedStates] = await Promise.all([
         sharedPromotion(connection, window.from, window.to),
-        sharedSnapshot(connection, window.from, window.to).catch(() => undefined),
+        snapshotRequest,
         storeId ? pool.query<{ campaign_id: string }>(
           `SELECT campaign_id FROM ${campaignScheduleTable(platform)} WHERE connection_id=$1 AND enabled`, [connection.id]) : undefined,
         storeId ? latestCampaignStates(connection.id) : undefined,
@@ -2142,7 +2156,7 @@ router.get('/marketplace/promotion', async (req, res): Promise<void> => {
       const scheduledIds = new Set(schedules?.rows.map(row => row.campaign_id));
       const visible = {
         ...shop, ...data,
-        storeOrders: snapshot && dashboardStoreData(snapshot, connection.marketplace as 'ozon' | 'wildberries').daily.map(({ date, orders }) => ({ date, orders })),
+        storeOrders: orderPoints(snapshot),
         orderComparisonSources: {
           attributed: { label: 'Заказы, отнесённые площадкой к рекламе', updatedAt: data.sync.updatedAt },
           base: { label: connection.marketplace === 'ozon' ? 'Заказанные единицы магазина · аналитика Ozon и отправления FBO/FBS'
@@ -2185,7 +2199,7 @@ router.get('/marketplace/promotion', async (req, res): Promise<void> => {
         placementNote: uncertain ? `Список подходящих товаров пока неполный для ${uncertain} акций.` : null,
       };
     } catch (error) {
-      return { ...shop, campaigns: [], days: [], actions: [], errors: [errorMessage(error)] };
+      return { ...shop, storeOrders:orderPoints(await snapshotRequest), campaigns: [], days: [], actions: [], errors: [errorMessage(error)] };
     }
   }));
   res.setHeader('Cache-Control', 'private, no-store');
@@ -2644,7 +2658,10 @@ router.get('/marketplace/promotion/action-opportunities', requireCompanyFinance,
     if (source.errors.some(error => /^Акции(?:\s|$)/u.test(error)) && !source.actions.length) {
       res.status(202).json({ message: 'Ждём обновления списка акций магазина.' }); return;
     }
-    const [reports, catalog] = await Promise.all([readActionReports(store, supported), placementCatalog(store)]);
+    const [reports, catalog, stock] = await Promise.all([
+      readActionReports(store, supported), placementCatalog(store), sharedPlatformStock(store).catch(() => undefined),
+    ]);
+    const amounts = stock ? platformStockAmounts(stock, platform) : undefined;
     const missing = supported.filter((_, index) => {
       const value = reports[index]?.value;
       return !value?.sync.updatedAt || value.errors.some(error => error.inAction);
@@ -2656,7 +2673,11 @@ router.get('/marketplace/promotion/action-opportunities', requireCompanyFinance,
       report?.products.filter(product => product.inAction).map(product => product.id) ?? []));
     const products = new Map(catalog.filter(card => !card.archived).flatMap(card => {
       const id = platform === 'ozon' ? card.productId : card.externalId;
-      return id && !participating.has(id) ? [[id,{ id,name: card.name, sku: card.sellerSku, actions: [] as string[] }] as const] : [];
+      const quantity = amounts?.get('sku:' + (platform === 'ozon' ? card.sku : card.nmId))
+        ?? amounts?.get('offer:' + card.sellerSku) ?? null;
+      return id && !participating.has(id) ? [[id,{
+        id, name:card.name, sku:card.sellerSku, image:card.image, quantity, actions:[] as string[],
+      }] as const] : [];
     }));
     supported.forEach((action, index) => {
       if (action.voucher || /промокод|voucher|promo.?code/i.test(action.type + ' ' + action.name)) return;
@@ -2666,6 +2687,7 @@ router.get('/marketplace/promotion/action-opportunities', requireCompanyFinance,
       }
     });
     res.json({ products: [...products.values()], provisional: pending,
+      stockPending:!stock || stock.more || stock.sync.stale, stockUpdatedAt:stock?.sync.updatedAt,
       ...(pending && { message: 'Показаны товары вне полученных списков. Площадка ещё проверяет состав части акций.' }),
       actions: supported.map(({ id, name }) => ({ id, name })),
       excludedAuto: supported.length !== scheduled.length });
