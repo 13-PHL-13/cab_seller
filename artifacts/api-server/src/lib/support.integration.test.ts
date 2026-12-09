@@ -4,6 +4,16 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
+type HistoryResponse = { items: Array<{ kind: string; before: { amount: number } | null; after: { amount: number } | null }> };
+type FeedbackResponse = { items: Array<{ message: string }>; more?: boolean };
+type RankingResponse = { groups: Array<{ count: number; users: number; section: string }> };
+
+async function responseJson<T>(response: Promise<Response>): Promise<T> {
+  const result = await response;
+  assert.equal(result.status, 200);
+  return (await result.json()) as T;
+}
+
 test('support registry and temporary screens enforce account access in PostgreSQL', { skip: !process.env.TEST_DATABASE_URL }, async t => {
   const url = new URL(process.env.TEST_DATABASE_URL!);
   assert.ok(['localhost', '127.0.0.1'].includes(url.hostname) && url.pathname === '/marketplace_sync_test');
@@ -144,17 +154,17 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       assert.deepEqual(concurrent.map(result => result.status).sort(), [200, 409]);
       assert.deepEqual(await (await concurrent.find(result => result.ok)!.json()), { revision: 2, historyChanges: 2 });
       assert.deepEqual(await (await save(2, changed)).json(), { revision: 3, historyChanges: 0 });
-      const history = await (await request('/commerce/history?sku=COST-1', 'client-fixture')).json();
-      assert.deepEqual(history.items.map((entry: { kind: string; before: { amount: number } | null; after: { amount: number } }) =>
-        [entry.kind, entry.before?.amount ?? null, entry.after.amount]), [['minimum', null, 210], ['cost', 90, 125]]);
+      const history = await responseJson<HistoryResponse>(request('/commerce/history?sku=COST-1', 'client-fixture'));
+      assert.deepEqual(history.items.map(entry =>
+        [entry.kind, entry.before?.amount ?? null, entry.after?.amount]), [['minimum', null, 210], ['cost', 90, 125]]);
       const storePath = `/cogs/store-catalog/${store.id}/minimum`;
       const minimum = (value: string) => request(storePath, 'client-fixture', { method: 'PUT', body: JSON.stringify({ sellerSku: 'COST-1', minimum: value }) });
       for (const value of ['220.50', '220.50', '225', '']) assert.equal((await minimum(value)).status, 204);
-      const scoped = await (await request(storePath + '/history?sku=COST-1', 'client-fixture')).json();
-      assert.deepEqual(scoped.items.map((entry: { before?: { amount: number }; after?: { amount: number } }) =>
+      const scoped = await responseJson<HistoryResponse>(request(storePath + '/history?sku=COST-1', 'client-fixture'));
+      assert.deepEqual(scoped.items.map(entry =>
         [entry.before?.amount ?? null, entry.after?.amount ?? null]), [[225, null], [220.5, 225], [null, 220.5]]);
-      assert.deepEqual((await (await request('/commerce/history', 'outsider-fixture')).json()).items, []);
-      assert.deepEqual((await (await request(storePath + '/history?sku=COST-1', 'outsider-fixture')).json()).items, []);
+      assert.deepEqual((await responseJson<HistoryResponse>(request('/commerce/history', 'outsider-fixture'))).items, []);
+      assert.deepEqual((await responseJson<HistoryResponse>(request(storePath + '/history?sku=COST-1', 'outsider-fixture'))).items, []);
     });
     await t.test('expense retries share one confirmed entry and preserve its date outside the current report', async () => {
       const requestKey = randomUUID();
@@ -304,14 +314,14 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       assert.equal((await submit({ ...payload, id: randomUUID(), section: 'secret-url' })).status, 400);
       assert.equal((await submit({ ...payload, id: randomUUID(), message: 'Ещё одна проблема' }, 'outsider-fixture')).status, 201);
       assert.equal((await submit({ ...payload, id: randomUUID(), kind: 'idea', section: 'sales', category: 'navigation', message: 'Предложение по меню' })).status, 201);
-      const mine = await (await request('/feedback', 'client-fixture')).json();
+      const mine = await responseJson<FeedbackResponse>(request('/feedback', 'client-fixture'));
       assert.equal(mine.items.length, 2);
-      assert.equal(mine.items.some((item: { message: string }) => item.message === 'Ещё одна проблема'), false);
+      assert.equal(mine.items.some(item => item.message === 'Ещё одна проблема'), false);
       assert.equal((await request('/users/feedback', 'client-fixture')).status, 403);
-      const ranking = await (await request('/users/feedback?period=7', 'operator-fixture')).json();
-      assert.deepEqual(ranking.groups.map((item: { count: number; users: number; section: string }) =>
+      const ranking = await responseJson<RankingResponse>(request('/users/feedback?period=7', 'operator-fixture'));
+      assert.deepEqual(ranking.groups.map(item =>
         [item.count, item.users, item.section]), [[2, 2, 'minimum'], [1, 1, 'sales']]);
-      const detail = await (await request('/users/feedback?period=7&kind=issue&section=minimum&category=data', 'operator-fixture')).json();
+      const detail = await responseJson<FeedbackResponse>(request('/users/feedback?period=7&kind=issue&section=minimum&category=data', 'operator-fixture'));
       assert.equal(detail.items.length, 2);
       assert.equal(detail.more, false);
     });
