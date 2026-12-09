@@ -17,7 +17,7 @@
 .campaign-settings-grid > div { background: #eff7f2; border: 1px solid #dceae1; padding: .65rem; border-radius: .5rem; overflow-wrap: anywhere; }
 .campaign-settings-grid dt { font-size: .85rem; color: #4f6a5d; }
 .campaign-settings-grid dd { font-weight: 650; margin: 0; }
-.campaign-settings-details dd { margin-block-start: .3rem; line-height: 1.4; }
+.campaign-settings-details dd { line-height: 1.4; }
 .campaign-orders-values { display: grid; grid-template-columns: minmax(0, max-content) minmax(45%, 1fr);
   align-items: baseline; column-gap: .6rem; }
 .campaign-orders-today { display: grid; gap: .1rem; min-width: 0; color: #4f6a5d; font-size: .81rem; font-weight: 400; }
@@ -75,6 +75,7 @@ details[open] > .catalog-group-summary .catalog-summary-photo::before { content:
 .section-data-page .header-actions { flex-wrap:wrap; }
 .section-data-campaign dl { display:grid; gap:6px; }
 .section-data-campaign dl div { display:grid; grid-template-columns:minmax(110px, 180px) 1fr; gap:10px; }
+.section-data-campaign .campaign-settings-details > div { grid-template-columns:minmax(0, 1fr); gap:.3rem; }
 .section-data-campaign dd { margin:0; overflow-wrap:anywhere; }
 .section-data-page .screen-reader-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .catalog-store-cards { display:grid; gap:8px; padding:0; list-style:none; }
