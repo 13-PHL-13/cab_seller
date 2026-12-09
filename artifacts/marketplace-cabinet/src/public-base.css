@@ -303,3 +303,5 @@ input, select, textarea { font-family: inherit; }
 .info-banner svg { flex: none; margin-top: 1px; }
 
 .empty-state { text-align: center; padding: 42px 20px; color: var(--muted); }
+
+.cabinet-boot { min-height:85vh; display:grid; place-items:center; color:var(--muted); font:500 15px system-ui; }

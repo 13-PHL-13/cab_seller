@@ -1,10 +1,10 @@
 import { useId } from "react";
 
-export default function PreferenceChoice({ label, value, choices, onChange, disabled }: {
+export default function PreferenceChoice<Value extends number | string>({ label, value, choices, onChange, disabled }: {
   label: string;
-  value: number;
-  choices: { value: number; label: string }[];
-  onChange: (value: number) => void;
+  value: Value;
+  choices: { value: Value; label: string }[];
+  onChange: (value: Value) => void;
   disabled?: boolean;
 }) {
   const name = useId();

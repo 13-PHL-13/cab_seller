@@ -231,17 +231,14 @@ function Root() {
   const recovery = requestedAuth === "forgot";
   const showOverview = path === "/" && !verification && !recovery;
   if (path === "/reset-password") return <ResetPasswordScreen />;
-  if (showOverview && !user) return <>
-    {checkError && <div className="info-banner" role="alert">{checkError}{" "}
-      <button className="btn btn-outline" type="button" onClick={() => setAttempt(value => value + 1)}>Повторить проверку</button>
-    </div>}
+  if (loading && !signedIn.current) return <div className="cabinet-boot" role="status">Открываем «Навигатор продаж»…</div>;
+  if (showOverview && !user && !checkError) return <>
     <AuthScreen showOverview initialMode={requestedAuth === "register" ? "register" : "login"} onAuthenticated={activeUser => {
       signedIn.current = true;
       setUser(activeUser);
       setCheckError("");
     }} />
   </>;
-  if (loading && !signedIn.current) return <div className="empty-state" role="status">Загрузка личного кабинета…</div>;
   if (checkError) return <main className="public-cabinet public-cabinet-auth-only">
     <header className="public-cabinet-brand"><BrandLogo width={230} /></header>
     <div className="public-cabinet-hero"><div className="public-cabinet-form">

@@ -1,3 +1,4 @@
+import { confirmedPhotoIntervals, countPhotoIntervalOrders, type PhotoConfirmation } from "../lib/photo-interval-orders";
 import { SyncDeferred, SyncRejected, marketplaceSyncTime, mergeSyncStatuses, savedSyncProblem } from '../lib/sync-context';
 import { auditSignalHistory, savedReplenishmentSignals } from '../lib/audit-signal-history';
 import { ozonOrdersToday, sharedSalesOrders, sharedPlatformStock, sharedDataset, sharedPromotion, sharedSnapshot, sharedWbCampaignOrders, savedFinanceWindows, savedFinanceWindowSnapshots, savedWbCampaignBidRecommendations, savedMarketplaceActions, datasetStatuses, marketplaceWorkerStatus, reserveMarketplaceRequest, sellerDatasetRevision, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, queueWbClusterRefresh, type CampaignOrders, type SyncStatus } from '../lib/marketplace-sync';
@@ -856,7 +857,7 @@ router.route('/marketplace/promotion/:planning/:campaignId')
 
 const photoForm = multer({ limits: { files: 2, fileSize: PHOTO_BYTES, fields: 4, fieldSize: 256 } })
   .fields([{ name: 'a', maxCount: 1 }, { name: 'b', maxCount: 1 }]);
-const photoTestFields = 'id,connection_id,nm_id,sku,title,campaign_name,(campaign_id IS NULL) AS by_orders,state,variant,start_day,created_at,detail,report,samples,hourly_coverage,interval_minutes,duration_days,rotation_at,' +
+const photoTestFields = 'id,connection_id,nm_id,sku,title,campaign_name,(campaign_id IS NULL) AS by_orders,state,variant,start_day,created_at,rotation_started_at,detail,report,samples,hourly_coverage,interval_minutes,duration_days,rotation_at,' +
   "CASE WHEN ozon_sku IS NULL THEN 'wildberries' ELSE 'ozon' END AS marketplace,original IS NOT NULL AS has_original";
 const photoTestId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const photoCanEdit = (req: Express.Request) => req.companyRole === 'owner' || req.companyRole === 'admin';
@@ -886,10 +887,13 @@ async function photoStock(connection: MarketplaceConnection) {
     return { state: data.more ? 'partial' as const : data.sync.stale ? 'stale' as const : 'ready' as const,
       updatedAt: data.sync.updatedAt ?? null, nextAttemptAt: data.sync.nextAttemptAt ?? null };
   }
-  const inSale = sale && !sale.sync.stale ? platformStockAmounts(sale, connection.marketplace) : undefined;
-  return { amounts: report ? platformStockAmounts(report, connection.marketplace) : new Map<string, number | null>(),
-    confirmed: Boolean(report && !report.more && !report.sync.stale), saleChecked: !ozon || Boolean(inSale && !sale?.more), inSale,
-    updatedAt: report?.sync.updatedAt ?? null, saleUpdatedAt: sale?.sync.updatedAt ?? null,
+  const inSale = sale && !sale.sync.stale && !sale.more && sale.sync.updatedAt
+    ? platformStockAmounts(sale, connection.marketplace) : undefined;
+  const amounts = report ? platformStockAmounts(report, connection.marketplace) : new Map<string, number | null>();
+  for (const [key, quantity] of inSale ?? []) amounts.set(key, quantity);
+  return { amounts, confirmed: Boolean(inSale || (report && !report.more && !report.sync.stale)),
+    saleChecked: !ozon || Boolean(inSale), inSale,
+    updatedAt: inSale ? sale?.sync.updatedAt ?? null : report?.sync.updatedAt ?? null, saleUpdatedAt: sale?.sync.updatedAt ?? null,
     stockSource: sourceState(stockResult), saleSource: sourceState(saleResult), aggregate: !ozon && report?.aggregate === true };
 }
 
@@ -897,7 +901,8 @@ function photoAvailability(stock: Awaited<ReturnType<typeof photoStock>>, listin
   const offer = 'offer:' + listing.card.sellerSku;
   const listed = stock.inSale?.has(offer);
   return {
-    quantity: stock.amounts.get('sku:' + listing.campaignItemId) ?? (ozon ? stock.amounts.get(offer) : null) ?? null,
+    quantity: (ozon && listed ? stock.inSale : stock.amounts)?.get('sku:' + listing.campaignItemId)
+      ?? (ozon ? (listed ? stock.inSale : stock.amounts)?.get(offer) : null) ?? null,
     confirmed: stock.confirmed,
     sale: !ozon || (listed ? true : stock.saleChecked ? false : null),
     updatedAt: stock.updatedAt,
@@ -956,7 +961,11 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
   }
   const campaignHistoryAllowed = photoCanEdit(req) || Boolean(req.companyPermissions?.sections.includes('funnel'));
   const { rows } = await pool.query(`
-    SELECT ${photoTestFields},
+    SELECT ${photoTestFields}, (
+      SELECT COUNT(*)::int FROM marketplace_photo_activity p
+      WHERE p.test_id=wb_photo_tests.id AND p.variant IN ('a','b')
+        AND (p.sent_at IS NOT NULL OR p.id<>(SELECT min(oldest.id) FROM marketplace_photo_activity oldest WHERE oldest.test_id=p.test_id))
+      ) AS "confirmedChanges",
       CASE WHEN $4 THEN (
         SELECT count(DISTINCT h.seller_price) > 1
         FROM marketplace_price_history h
@@ -1000,6 +1009,31 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ tests: rows, stores: availableStores.map(({ id, storeName, marketplace }) => ({ id, name: storeName, marketplace })),
     card, detail, marketplace: storeId ? store?.marketplace : undefined, editable: photoCanEdit(req) });
+});
+
+router.get('/marketplace/wb-photo-tests/:id/interval-orders', async (req, res): Promise<void> => {
+  const id = String(req.params.id), storeId = storeIdFromRequest(req);
+  if (!photoTestId.test(id) || !storeId) { res.sendStatus(400); return; }
+  const [connection] = await photoStores(req, storeId);
+  if (!connection) { res.sendStatus(404); return; }
+  res.setHeader('Cache-Control', 'private, no-store');
+  const { rows:[test] } = await pool.query<{ nm_id:string; sku:string; ozon_sku:string | null; interval_minutes:number | null }>(
+    'SELECT nm_id,sku,ozon_sku,interval_minutes FROM wb_photo_tests WHERE id=$1 AND connection_id=$2', [id,storeId]);
+  if (!test) { res.sendStatus(404); return; }
+  if (!test.interval_minutes) { res.json({ counts:[] }); return; }
+  const { rows } = await pool.query<PhotoConfirmation>(
+    'SELECT variant,sent_at,verified_at FROM marketplace_photo_activity WHERE test_id=$1 ORDER BY verified_at,id', [id]);
+  const intervals = confirmedPhotoIntervals(rows,test.interval_minutes);
+  const first = intervals[0], last = intervals.at(-1);
+  if (!first || !last) { res.json({ counts:[] }); return; }
+  const from = photoTestDay(first.from), to = photoTestDay(last.to);
+  const data = await sharedSalesOrders(connection,from,to).catch(() => undefined);
+  if (!data?.sync.updatedAt) { res.status(202).json({ pending:true, counts:[] }); return; }
+  const ozon = connection.marketplace==='ozon';
+  const counts = countPhotoIntervalOrders(intervals,data.sources,ozon?['Ozon FBO','Ozon FBS']:['ВБ'],
+    line => ozon ? (line.ozonSku ? line.ozonSku===test.ozon_sku : line.sku===test.sku) : line.wbItemId===test.nm_id,
+    Date.parse(data.sync.updatedAt));
+  res.json({ counts, updatedAt:data.sync.updatedAt, pending:data.sync.stale || counts.some(item=>item.units===null) });
 });
 
 router.get('/marketplace/wb-photo-tests/primary', async (req, res) => {
@@ -2107,7 +2141,7 @@ router.get('/marketplace/promotion/ozon-paid-orders', async (req,res): Promise<v
   try {
     const [report,orders]=await Promise.all([
       sharedDataset<{rows:PaidOrder[];issues?:string[]}>(store,'ozon-paid-orders',{from,to,sourceVersion:3}),
-      sharedDataset<{sources:OrderSource[]}>(store,'orders',{from,to,calendar:'moscow'}),
+      sharedSalesOrders(store,from,to),
     ]);
     const usable=orders.sources.filter(source => source.source==='Ozon FBO'||source.source==='Ozon FBS');
     const complete=Boolean(report.sync.updatedAt && orders.sync.updatedAt && usable.length===2 && usable.every(source=>!source.error));

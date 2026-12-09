@@ -8,20 +8,20 @@ export const normalizeSku=s=>String(s??'').normalize('NFC').trim();
 export const listingKey=l=>JSON.stringify([l.storeId,l.id]);
 export const groupKey=(l,links={})=>links[listingKey(l)]||(l.unlinked?'listing:'+listingKey(l):'sku:'+normalizeSku(l.sku));
 const sum=(rows,k)=>rows.reduce((n,r)=>n+Math.round((r[k]||0)*100),0)/100;
-const fields=['orders','bought','cancellations','returns','revenue','commission','logistics','ads','other','tax','extra','cost'];
+const fields=['orders','bought','cancellations','returns','revenue','commission','logistics','ads','other','extra','cost'];
 export function summarize(rows,unavailable=false){
- if(rows.some(r=>r.unknown)||(!rows.length&&unavailable))return {...Object.fromEntries([...fields,'expenses','payout','margin','profit','unitProfit','unitCost','profitRate','markup','drr','buyoutRate'].map(k=>[k,null])),missingCost:rows.reduce((n,r)=>n+(r.missingCost||0),0),missingTax:0};
+ if(rows.some(r=>r.unknown)||(!rows.length&&unavailable))return {...Object.fromEntries([...fields,'expenses','payout','margin','profit','unitProfit','unitCost','profitRate','markup','drr','buyoutRate'].map(k=>[k,null])),missingCost:rows.reduce((n,r)=>n+(r.missingCost||0),0)};
  const r=Object.fromEntries(fields.map(k=>[k,sum(rows,k)]));
  if(rows.some(row=>row.fromAccrual)){r.orders=null;r.cancellations=null;}
- r.missingCost=rows.reduce((n,x)=>n+(x.missingCost||0),0);r.missingTax=rows.reduce((n,x)=>n+(x.missingTax||0),0);
+ r.missingCost=rows.reduce((n,x)=>n+(x.missingCost||0),0);
  r.estimatedCost=rows.reduce((n,x)=>n+(x.estimatedCost||0),0);
- r.expenses=moneyRound(r.commission+r.logistics+r.ads+r.other+r.tax+r.extra);
+ r.expenses=moneyRound(r.commission+r.logistics+r.ads+r.other+r.extra);
  r.payout=moneyRound(r.revenue-r.commission-r.logistics-r.other);
- r.margin=moneyRound(r.revenue-(r.missingCost?0:r.cost)-r.commission-r.logistics-r.ads-r.other);
- r.profit=r.missingCost||r.missingTax||r.estimatedCost?null:moneyRound(r.margin-r.tax-r.extra);
- r.unitProfit=r.bought&&r.profit!==null?moneyRound(r.profit/r.bought):null;
- r.unitCost=r.bought&&!r.missingCost?moneyRound(r.cost/r.bought):null;
- r.profitRate=r.revenue&&r.profit!==null?r.profit/r.revenue*100:null;
+ r.margin=moneyRound(r.revenue-r.cost-r.expenses);
+ r.profit=r.missingCost?null:r.margin;
+ r.unitProfit=r.bought>0&&r.profit!==null?moneyRound(r.profit/r.bought):null;
+ r.unitCost=r.bought>0&&!r.missingCost?moneyRound(r.cost/r.bought):null;
+ r.profitRate=r.revenue>0&&r.profit!==null?r.profit/r.revenue*100:null;
  r.markup=r.cost&&r.profit!==null?r.profit/r.cost*100:null;
  r.drr=r.revenue?r.ads/r.revenue*100:null;
  const finished=r.bought+r.cancellations+r.returns;r.buyoutRate=r.cancellations!==null&&finished?r.bought/finished*100:null;
@@ -80,15 +80,14 @@ export function unitRows({listings,operations,stores,links={},costFor,settings={
  for(const o of operations){const l=ls.get(listingKey({storeId:o.storeId,id:o.listingId}));if(!l)continue;
   const date=basis==='orders'?o.orderDate:(o.saleDate||o.orderDate);
   if(!date)continue;
-  const s=allowed.get(l.storeId),config=settings[s.id]||{};
+  const s=allowed.get(l.storeId);
   const costDate=o.fromAccrual&&o.bought<0&&!o.orderDate?null:o.orderDate||date;
   const resolved=costFor(l,s.platform,costDate);
   const evidence=resolved&&typeof resolved==='object'?resolved:{cost:costDate?resolved:null,estimated:false};
   const {cost,estimated}=evidence;
-  if(basis==='sales'&&o.orderDate>=from&&o.orderDate<=to)all.push({...Object.fromEntries(fields.map(k=>[k,0])),id:o.id+':order',date:o.orderDate,storeId:o.storeId,listing:l,store:s,groupId:productKey(l),orders:o.orders,missingCost:0,missingTax:0});
+  if(basis==='sales'&&o.orderDate>=from&&o.orderDate<=to)all.push({...Object.fromEntries(fields.map(k=>[k,0])),id:o.id+':order',date:o.orderDate,storeId:o.storeId,listing:l,store:s,groupId:productKey(l),orders:o.orders,missingCost:0});
   if(date<from||date>to)continue;
-  const taxRate=config.taxRate??(source==='demo'?6:null);
-  all.push({...o,orders:basis==='sales'?0:o.orders,date,listing:l,store:s,groupId:productKey(l),cost:cost===null?0:moneyRound(cost*o.bought),missingCost:cost===null?Math.abs(o.bought):0,estimatedCost:estimated?Math.abs(o.bought):0,missingTax:taxRate===null&&o.revenue?1:0,tax:moneyRound(o.revenue*Number(taxRate)/100),extra:allocatedExtra.get(o.id)||0});
+  all.push({...o,orders:basis==='sales'?0:o.orders,date,listing:l,store:s,groupId:productKey(l),cost:cost===null?0:moneyRound(cost*o.bought),missingCost:cost===null?Math.abs(o.bought):0,estimatedCost:estimated?Math.abs(o.bought):0,extra:allocatedExtra.get(o.id)||0});
  }
  if(source==='api'&&!complete){
   const reported=new Set(all.map(row=>listingKey(row.listing)));
@@ -137,15 +136,14 @@ export function unitRowStatus(total, { availability, unit = false } = {}) {
  if (total.partial) reasons.push('Показатели рассчитаны по карточкам с доступными начислениями.');
  if (total.missingCost) reasons.push('Не задана себестоимость части выкупленных товаров.');
  if (total.estimatedCost) reasons.push('Себестоимость на дату покупки не подтверждена. Для оценки взято текущее сохранённое значение.');
- if (total.missingTax) reasons.push('Не задана налоговая ставка магазина.');
- if (!total.bought) reasons.push('Выкупов за период нет, показатели на единицу не рассчитываются.');
+ if (total.bought<=0) reasons.push('Выкупов за вычетом возвратов нет, показатели на единицу не рассчитываются.');
  if (!total.revenue && total.profit !== null) reasons.push('При нулевой выручке рентабельность не рассчитывается.');
- return { label: total.partial || total.missingCost || total.missingTax || total.estimatedCost ? 'Неполный расчёт' : !total.bought && unit ? 'Нет выкупов' : 'Данные доступны',
+ return { label: total.partial || total.missingCost || total.estimatedCost ? 'Неполный расчёт' : !total.bought && unit ? 'Нет выкупов' : 'Данные доступны',
   reason: reasons.join(' ') };
 }
 
 export function exportRows(groups,{unit=false,availability}={}){
- const header=['Уровень','Артикул продавца','Товар','Площадка','Магазин','Заказы, шт.','Выкупы, шт.','Выручка, ₽','Себестоимость, ₽','Расходы, ₽','Прибыль, ₽','Прибыль / шт., ₽','Рентабельность, %','Состояние','Причина'];
+ const header=['Уровень','Артикул продавца','Товар','Площадка','Магазин','Заказы, шт.','Выкупы, шт.','Выручка, ₽','Себестоимость, ₽','Расходы до налогов, ₽','Маржа до налогов, ₽','Маржа до налогов / шт., ₽','Рентабельность до налогов, %','Состояние','Причина'];
  const row=(level,g,t,market='',store='')=>{
   const d=unit?(t.bought||null):1,n=v=>v===null||d===null?null:moneyRound(v/d);
   const state=unitRowStatus(t,{availability,unit});

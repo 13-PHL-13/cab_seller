@@ -1,3 +1,4 @@
+import PlatformChoice from "@/components/PlatformChoice";
 import PreferenceChoice from "@/components/PreferenceChoice";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
@@ -21,6 +22,8 @@ type Test = {
   interval_minutes?: number | null;
   duration_days?: number;
   rotation_at?: string | null;
+  rotation_started_at?: string | null;
+  confirmedChanges?:number;
   report: ({ a: Metrics; b: Metrics; higher: "a" | "b" | null; mode?: undefined } |
     { a: OrderMetrics; b: OrderMetrics; higher: "a" | "b" | null; mode: "orders" } |
     { a: IntervalMetrics; b: IntervalMetrics; higher: null; complete: boolean; mode: "interval-orders" }) | null; samples: Record<string, "a" | "b">;
@@ -156,13 +159,14 @@ function PhotoTestPicker({ store }: { store:string }) {
     const listed = ozon && Object.hasOwn(stock?.inSale ?? {}, "offer:" + card.sellerSku);
     const outsideSale = ozon && stock?.saleChecked && !listed;
     const awaitingSale = ozon && !listed && !outsideSale;
-    const units = stock?.amounts["sku:" + sku] ?? (ozon ? stock?.amounts["offer:" + card.sellerSku] : null) ?? null;
+    const quantities = listed ? stock?.inSale : stock?.amounts;
+    const units = quantities?.["sku:" + sku] ?? (ozon ? quantities?.["offer:" + card.sellerSku] : null) ?? null;
     const confirmed = Boolean(stock?.confirmed);
     const reason = card.archived ? "Карточка в архиве" : !/^[1-9]\d{0,15}$/.test(card.externalId) || !sku ? "Площадка пока не передала код товара" :
       confirmed && units === 0 ? "Товара нет на складе площадки" :
       outsideSale ? "Карточка Ozon вне продажи" :
       !confirmed || units === null ? stock?.detail ?? "Остаток пока не подтверждён" :
-      awaitingSale ? "Загружаем список товаров Ozon в продаже" : null;
+      awaitingSale ? stock?.saleSource?.detail ?? "Ждём статусы продажи из отчёта Ozon по товарам с остатком" : null;
     const canPreview = !card.archived && !!sku && /^[1-9]\d{0,15}$/.test(card.externalId);
     const checkedAt = stock?.updatedAt;
     const pending = !outsideSale && !!stock && ((awaitingSale && !stock.detail) || !confirmed || units === null) && !card.archived &&
@@ -201,9 +205,7 @@ function PhotoTestPicker({ store }: { store:string }) {
     {ready && <>
       <div className="header-actions">
         <label>Товар <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название, артикул или SKU" /></label>
-        {!store && <label>Площадка <select value={marketplace} onChange={event => setMarketplace(event.target.value)}>
-          <option value="">Все площадки</option><option value="ozon">Ozon</option><option value="wildberries">ВБ</option>
-        </select></label>}
+        {!store && <PlatformChoice all="" value={marketplace} onChange={setMarketplace} />}
       </div>
       {!products.length && <p>По этим фильтрам пока нет товаров, доступных для теста.</p>}
       <ul className="photo-picker-list">
@@ -728,8 +730,18 @@ function PhotoTestsScreen({ search }: { search: string }) {
       {data.editable && <a href="#photo-test-picker">Выбрать товар для теста ↓</a>}
     </div>}
     {data && !tests.length && !cardMode && <p>В выбранных магазинах пока нет тестов.</p>}
-    {tests.map(test => <details className="card wb-photo-test" key={test.id}>
-      <summary><strong>{test.title} · {test.sku}</strong><span>{status[test.state] ?? test.state}</span></summary>
+    {tests.map(test => <details className="card wb-photo-test" data-running={test.state==="running"} key={test.id}>
+      <summary className="photo-test-summary">
+        <span className="photo-test-summary-copy">
+          <strong>{test.title} · {test.sku}</strong>
+          {test.state==="running" && <small>
+            {test.rotation_started_at ? "Запущен " + moscowTime.format(new Date(test.rotation_started_at)) + " МСК" : test.variant === "a" || test.variant === "b" ? "Первый показ · " + test.start_day : "Готовим первый показ"}
+            {" · "}{test.interval_minutes ? "смена раз в " + intervalLabels[test.interval_minutes] : "смена по дням"}
+            {" · "}смен подтверждено: {test.confirmedChanges ?? 0}
+          </small>}
+        </span>
+        <span className="photo-test-status">{status[test.state] ?? test.state}</span>
+      </summary>
       <p>{test.marketplace === "ozon" ? "Ozon" : "ВБ"} · {data?.stores?.find(store=>store.id===test.connection_id)?.name ?? test.campaign_name} · Старт {test.start_day}</p>
       <p className="card-sub">Метрика теста · {test.by_orders || test.interval_minutes || test.report?.mode === "orders" ? "Заказанные штуки" : "CTR рекламы"}</p>
       <p className="card-sub">{test.interval_minutes ? "Сопоставляем время заказов с подтверждёнными интервалами показа фото." : "В расчёт входят только полные дни с подтверждённым фото."}
@@ -760,7 +772,8 @@ function PhotoTestsScreen({ search }: { search: string }) {
           <ul>{test.report[variant].dates.map(date => <li key={date}>{date.split("-").reverse().join(".")}</li>)}</ul>
         </details>}
       </figure>)}</div>
-      {test.history && <PhotoWindows events={test.history} nextChange={test.state==="running" ? test.rotation_at : null} issue={test.detail} />}
+      {test.history && <PhotoWindows events={test.history} testId={test.id} storeId={test.connection_id} timed={Boolean(test.interval_minutes)}
+        nextChange={test.state==="running" ? test.rotation_at : null} issue={test.detail} />}
       {test.history && <MarketplaceActivity events={test.history} photoTest />}
       {!test.interval_minutes && <details className="section-data-action">
         <summary>Покрытие по часам и остаткам</summary>

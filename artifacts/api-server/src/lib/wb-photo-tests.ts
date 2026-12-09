@@ -1,3 +1,4 @@
+import { confirmedPhotoIntervals, countPhotoIntervalOrders, type PhotoConfirmation } from "./photo-interval-orders";
 import { db, marketplaceConnectionsTable, pool, type MarketplaceConnection } from '@workspace/db';
 import { eq } from 'drizzle-orm';
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -227,16 +228,11 @@ async function recordOzonSample(connection: MarketplaceConnection, job: PhotoRow
 async function reportTest(connection: MarketplaceConnection, job: PhotoRow) {
   const dates = Object.keys(job.samples).sort();
   if (job.interval_minutes) {
-    const {rows}=await pool.query<{variant:Photo;sent_at:Date|null;verified_at:Date}>(`
+    const {rows}=await pool.query<PhotoConfirmation>(`
       SELECT variant,sent_at,verified_at FROM marketplace_photo_activity
       WHERE test_id=$1 ORDER BY verified_at,id
     `,[job.id]);
-    const intervals=rows.flatMap((row,index)=>{
-      const next=rows[index+1]?.sent_at;
-      if(!next||row.variant==='original')return [];
-      const from=row.verified_at.getTime(),to=Math.min(next.getTime(),from+job.interval_minutes!*minute);
-      return to>from ? [{variant:row.variant,from,to}] : [];
-    });
+    const intervals=confirmedPhotoIntervals(rows,job.interval_minutes);
     const metrics={a:{units:0,hours:0},b:{units:0,hours:0}};
     for(const interval of intervals)metrics[interval.variant].hours+=(interval.to-interval.from)/3_600_000;
     const first=intervals[0],last=intervals.at(-1);
@@ -257,18 +253,12 @@ async function reportTest(connection: MarketplaceConnection, job: PhotoRow) {
       const fresh=Date.parse(data?.sync.updatedAt??'')>=readyAt;
       complete=fresh&&expected.every(name=>sources.some(source=>source.source===name));
       if(!complete&&recent)throw new SyncDeferred(Date.now()+30*minute);
-      const match=(line:OrderLine)=>ozon? (line.ozonSku ? line.ozonSku===job.ozon_sku : line.sku===job.sku) : line.wbItemId===job.nm_id;
-      const seen=new Set<string>();
-      if(complete)for(const source of sources)for(const line of source.lines){
-        const stamp=line.orderedAt;
-        const key=source.source+':'+line.id;
-        if(line.category!=='order'||line.date<from||line.date>to||seen.has(key)||!match(line))continue;
-        if(!stamp||!stamp.includes('T')){complete=false;continue;}
-        const at=Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(stamp)?stamp:stamp+'+03:00');
-        if(!Number.isFinite(at)){complete=false;continue;}
-        seen.add(key);
-        const interval=intervals.find(item=>item.from<=at&&at<item.to);
-        if(interval)metrics[interval.variant].units+=line.units;
+      const matches = (line:OrderLine) => ozon
+        ? (line.ozonSku ? line.ozonSku===job.ozon_sku : line.sku===job.sku) : line.wbItemId===job.nm_id;
+      if (complete) {
+        const counts = countPhotoIntervalOrders(intervals, sources, expected, matches, Date.parse(data?.sync.updatedAt ?? ''));
+        complete = counts.every(item => item.units !== null);
+        for (const item of counts) metrics[item.variant].units += item.units ?? 0;
       }
     }
     const report={mode:'interval-orders',complete,higher:null,...metrics};
@@ -386,7 +376,7 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
   const planned = slot?.target ?? (job.interval_minutes ? photoRotation(job.start_day, now, job.variant, job.rotation_at) : photoPlan(job.start_day, now).target);
   const target = job.requested_photo ?? (job.stop_requested ? 'original' : planned);
   if (!job.campaign_id && !job.requested_photo && !job.stop_requested) {
-    const stock = await sharedPlatformStock(connection, true).catch(() => undefined);
+    const stock = await sharedPlatformStock(connection, connection.marketplace === 'ozon').catch(() => undefined);
     const amounts = stock && platformStockAmounts(stock, connection.marketplace);
     const quantity = amounts?.get('sku:' + (job.ozon_sku ?? job.nm_id)) ?? amounts?.get('offer:' + job.sku);
     const confirmed = stock && !stock.more && !stock.sync.stale && quantity != null;

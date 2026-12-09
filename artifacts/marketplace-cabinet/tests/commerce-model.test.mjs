@@ -18,13 +18,13 @@ test('a profitable overall SKU can hide a loss in one store',()=>{
  assert.deepEqual(unitRisks({profit:null,profitRate:null,revenue:null,drr:null}),[]);
 });
 
-test('loss alerts count current month report groups with the same links, tax and scope',async()=>{
+test('loss alerts count current month report groups with the same links, before-tax margin and scope',async()=>{
  const period=unitReportPeriod('2026-12-09');
  assert.deepEqual(period,{from:'2026-12-01',to:'2026-12-09'});
  const scope={...period,storeIds:['2','1']};
  const listings=[
-  {id:'ozon-loss',storeId:'1',sku:'A',costHistory:[{from:'2026-12-01',cost:85}]},
-  {id:'wb-loss',storeId:'2',sku:'A',costHistory:[{from:'2026-12-01',cost:90}]},
+  {id:'ozon-loss',storeId:'1',sku:'A',costHistory:[{from:'2026-12-01',cost:97}]},
+  {id:'wb-loss',storeId:'2',sku:'A',costHistory:[{from:'2026-12-01',cost:104}]},
   {id:'unknown',storeId:'2',sku:'B'},
  ];
  const saleDate='2026-12-05';
@@ -140,7 +140,7 @@ test('a current cost is distinctly labelled when the sale predates it, including
  assert.equal(group.total.missingCost,0);
  assert.equal(group.total.estimatedCost,1);
  assert.equal(group.total.cost,0);
- assert.equal(group.total.profit,null);
+ assert.equal(group.total.profit,80);
  assert.match(unitRowStatus(group.total).reason,/текущее сохранённое значение/);
 });
 
@@ -178,7 +178,7 @@ test('unit hierarchy reconciles amounts, dates and explicitly matched seller SKU
 test('unavailable operations are unknown, while a complete source can contain an actual zero',()=>{
  const [g]=unitRows({...base,operations:[],source:'api'});assert.equal(g.total.revenue,null);assert.equal(g.total.bought,null);assert.equal(g.total.profit,null);assert.equal(g.total.missingCost,0);
  assert.equal(summarize([],true).revenue,null);assert.equal(summarize([]).revenue,0);
- assert.equal(unitRows({...base,source:'api',settings:{}})[0].total.profit,null);
+ assert.equal(unitRows({...base,source:'api',settings:{}})[0].total.profit,220);
  assert.equal(unitRows({...base,costFor:()=>null})[0].total.profit,null);
  assert.equal(demoCostState().rows.length,0);assert.equal(demoCostState().finance.wb.revenue,null);
 });
@@ -206,20 +206,30 @@ test('unit economics shares reasons with Excel while preserving numeric zero and
   const zero = exportRows(unitRows({ ...base, ...report, complete: true }))[1];
   assert.equal(zero[6], 0);
   assert.equal(zero[7], 0);
-  assert.match(zero.at(-1), /Выкупов за период нет/);
+  assert.match(zero.at(-1), /Выкупов за вычетом возвратов нет/);
   assert.equal(unitReportStatus(report, { ...scope, connected: 0 }).label, 'Нет подключённых магазинов');
   assert.equal(unitReportStatus(report, { ...scope, matched: 0, filtered: true }).label, 'Пустой отбор');
   assert.equal(unitReportStatus(report, { ...scope, matched: 0, filtered: true, filterNeedsOperations: true }).label,
     'Операции недоступны');
   const missingInputs = exportRows(unitRows({ ...base, source: 'api', settings: {}, costFor: () => null }))[1];
   assert.equal(missingInputs[10], null);
-  assert.match(missingInputs.at(-1), /себестоимость.*налоговая ставка/);
+  assert.match(missingInputs.at(-1), /себестоимость/);
 });
 
-test('unit margin remains visible without cost while net profit requires complete cost', () => {
+test('unit margin without complete cost uses available cost and excludes taxes', () => {
  const [group] = unitRows({ ...base, costFor: listing => listing.storeId === '1' ? 20 : null });
- assert.equal(group.total.margin, 260);
+ assert.equal(group.total.margin, 240);
  assert.equal(group.total.missingCost, 1);
  assert.equal(group.total.profit, null);
  assert.equal(group.markets[0].total.margin, 60);
+});
+
+test('unit economics uses before-tax amounts with or without legacy tax settings', () => {
+ const [group] = unitRows({ ...base, settings: { 1:{taxRate:6}, 2:{taxRate:20} },
+  costFor:()=>({cost:20,estimated:true}) });
+ assert.equal(group.total.profit,220);
+ assert.equal(group.total.unitProfit,110);
+ assert.equal(group.total.expenses,40);
+ assert.equal(group.total.estimatedCost,2);
+ assert.match(unitRowStatus(group.total).reason,/Себестоимость на дату покупки/);
 });

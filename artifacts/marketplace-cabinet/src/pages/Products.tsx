@@ -1,3 +1,4 @@
+import PreferenceChoice from "@/components/PreferenceChoice";
 import WindowClose from "@/components/WindowClose";
 import SortableTable from "@/components/SortableTable";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
@@ -722,7 +723,9 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
       <div className="card" style={{marginBottom:14}}>
         <div style={{display:"flex",gap:12,flexWrap:"wrap",alignItems:"center"}}>
           <div style={{position:"relative",flex:"1 1 240px"}}><Search size={15} style={{position:"absolute",left:12,top:12,color:"var(--muted)"}}/><input className="input" style={{paddingLeft:36}} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Поиск по названию, артикулу или бренду"/></div>
-          <select className="input" style={{width:"auto",minWidth:190}} value={filter} onChange={e=>setFilter(e.target.value as typeof filter)}><option value="all">Все товары</option><option value="both">Общие товары</option><option value="ozon">Ozon</option><option value="wildberries">Wildberries</option></select>
+          <PreferenceChoice<typeof filter> label="Товары" value={filter} onChange={setFilter}
+            choices={[{value:"all",label:"Все товары"},{value:"both",label:"Общие товары"},
+              {value:"ozon",label:"Ozon"},{value:"wildberries",label:"Wildberries"}]} />
           <span className="badge badge-gray">{visible.length} товаров</span>
         </div>
       </div>

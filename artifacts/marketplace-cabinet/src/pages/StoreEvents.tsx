@@ -1,3 +1,4 @@
+import PlatformChoice from "@/components/PlatformChoice";
 import SortableTable from '@/components/SortableTable';
 import type { SortColumn } from '@/components/SortableTable';
 import { useEffect, useState } from 'react';
@@ -239,9 +240,7 @@ export default function StoreEvents() {
   return <>
     <div className="page-header"><h1>{selected?.label ?? 'События магазинов'}</h1></div>
     <div className="header-actions">
-      <label>Площадка <select value={platform} onChange={event => { setPlatform(event.target.value); setStoreId(''); }}>
-        <option value="">Все площадки</option><option value="ozon">Ozon</option><option value="wildberries">ВБ</option>
-      </select></label>
+      <PlatformChoice all="" value={platform} onChange={value => { setPlatform(value); setStoreId(''); }} />
       <label>Магазин <select value={storeId} onChange={event => setStoreId(event.target.value)}>
         <option value="">Все магазины</option>{stores.filter(store => !platform || store.marketplace === platform)
           .map(store => <option value={store.id} key={store.id}>{nameOf(store.marketplace)} · {store.storeName}</option>)}
