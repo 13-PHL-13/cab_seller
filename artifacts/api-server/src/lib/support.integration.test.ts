@@ -135,6 +135,56 @@ test('support registry and temporary screens enforce account access in PostgreSQ
         [randomUUID(), id, companyId, hashToken(token)]);
     }
     const store = (await pool.query("INSERT INTO marketplace_connections(company_id,owner_id,marketplace,store_name,last_sync_at) VALUES($1,$2,'ozon','Тестовый магазин',now()) RETURNING id", [company, reporter])).rows[0];
+    await t.test('invitation delivery starts immediately and an overlapping resend keeps the original link', async mail => {
+      const email = 'invitation-fixture@example.invalid';
+      const previousKey = process.env.BREVO_API_KEY, previousSender = process.env.BREVO_SENDER_EMAIL;
+      process.env.BREVO_API_KEY = 'isolated-mail-fixture';
+      process.env.BREVO_SENDER_EMAIL = 'sender@example.invalid';
+      let noticeFirst!: () => void;
+      const firstStarted = new Promise<void>(resolve => { noticeFirst = resolve; });
+      let finish!: () => void;
+      const completeFirst = new Promise<void>(resolve => { finish = resolve; });
+      const links: string[] = [];
+      const localFetch = fetch;
+      mail.mock.method(globalThis, 'fetch', async (target: string | URL | Request, init?: RequestInit) => {
+        if (target !== 'https://api.brevo.com/v3/smtp/email') return localFetch(target, init);
+        const message = JSON.parse(String(init?.body));
+        assert.equal(message.to[0].email, email);
+        links.push(/https?:\/\/\S+\/invitations\/accept\?token=\S+/.exec(message.textContent)![0]);
+        if (links.length === 1) { noticeFirst(); await completeFirst; }
+        return new Response(null, { status: 201 });
+      });
+      const path = '/workspace/invitations';
+      const input = { companyId: company, email, role: 'employee',
+        permissions: { sections: ['dashboard'], storeAccess: 'all', canSeeFinance: false, canEditCogs: false,
+          canApprovePrices: false, canIssueTasks: false } };
+      const create = () => request(path, 'client-fixture', { method: 'POST', body: JSON.stringify(input) });
+      const attempt = create();
+      try {
+        await Promise.race([firstStarted, attempt.then(async response => {
+          if (links.length === 0) assert.fail('The mail transport was not called: ' + await response.clone().text());
+        })]);
+        const row = (await pool.query('SELECT id, token_hash FROM company_invitations WHERE company_id=$1 AND email=$2', [company, email])).rows[0]!;
+        const resend = () => request(path + '/' + row.id + '/resend', 'client-fixture', { method: 'POST' });
+        assert.equal((await create()).status, 409);
+        assert.equal((await resend()).status, 409);
+        assert.equal(links.length, 1);
+        finish();
+        const first = await attempt;
+        assert.equal(first.status, 201);
+        assert.equal((await first.json() as { link: string; emailSent: boolean }).link, links[0]);
+        assert.equal((await resend()).status, 409);
+        assert.equal((await pool.query('SELECT token_hash FROM company_invitations WHERE id=$1', [row.id])).rows[0]!.token_hash, row.token_hash);
+        await pool.query("UPDATE company_invitations SET email_attempt_at=now()-interval '2 minutes',email_sent_at=now()-interval '2 minutes' WHERE id=$1", [row.id]);
+        assert.deepEqual((await Promise.all([resend(),resend()])).map(res => res.status).sort(), [200,409]);
+        assert.equal(links.length, 2);
+      } finally {
+        finish();
+        await attempt.catch(() => undefined);
+        if (previousKey === undefined) delete process.env.BREVO_API_KEY; else process.env.BREVO_API_KEY = previousKey;
+        if (previousSender === undefined) delete process.env.BREVO_SENDER_EMAIL; else process.env.BREVO_SENDER_EMAIL = previousSender;
+      }
+    });
     await t.test('saves atomic price and cost history only for actual company changes', async () => {
       const product = randomUUID();
       await pool.query("INSERT INTO cogs_products(id,company_id,seller_sku,unit_cost,marketplace,publication_status) VALUES($1,$2,'COST-1',90,'ozon','published')", [product, company]);

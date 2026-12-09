@@ -65,6 +65,7 @@ export async function ensureCollaborationSchema():Promise<void>{
      END IF;
    END $$;
    ALTER TABLE company_invitations ADD COLUMN IF NOT EXISTS email_sent_at timestamptz;
+   ALTER TABLE company_invitations ADD COLUMN IF NOT EXISTS email_attempt_at timestamptz;
    CREATE TABLE IF NOT EXISTS company_access_requests (
      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
      membership_id uuid NOT NULL REFERENCES company_memberships(id) ON DELETE CASCADE,

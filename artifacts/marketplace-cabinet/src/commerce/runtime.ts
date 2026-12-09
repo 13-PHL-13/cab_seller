@@ -183,6 +183,7 @@ export function makeRuntime(
         revenue: number; bought: number; returns: number; commission: number; logistics: number; ads: number; other: number };
       const result = await request<{ end: string; stores: Array<{ storeId: string; accrualThrough?: string | null;
         pending?: boolean; sourceError?: boolean; detail?: string; nextAttemptAt?: string | null;
+        currentStock?: { updatedAt: string; zero: string[] } | null;
         unlinkedOperations?: number; unlinkedRevenue?: number; unlinkedExpenses?: number;
         days: Array<{ date: string; totalExpenses: number | null; revenue: number | null; operations: Accrual[] }> }> }>(
         "/api/commerce/unit-operations?" + new URLSearchParams({ from, to, basis, ...(storeIds?.length ? {stores:storeIds.join(",")} : {}) }), { signal });
@@ -258,6 +259,8 @@ export function makeRuntime(
       const nextAttemptAt = result.stores.flatMap(shop=>shop.nextAttemptAt ? [shop.nextAttemptAt] : []).sort()[0];
       return { listings: listings.filter(item => !item.historicalOnly || withOperations.has(JSON.stringify([item.storeId, item.id]))),
         operations, source: "api", complete: false, coverage, end: result.end, pending, sourceError, nextAttemptAt,
+        currentStock: Object.fromEntries(result.stores.flatMap(shop => shop.currentStock
+          ? [[shop.storeId, { updatedAt: shop.currentStock.updatedAt, zero: new Set(shop.currentStock.zero) }]] : [])),
         notice: boot.notice, operationNotice: operations.length
           ? basis === "orders" ? "Подтверждённые начисления отнесены к дате заказа. Поздние начисления учитываются по мере поступления."
             : "Показаны подтверждённые товарные начисления. Даты заказов доступны только для связанных операций."

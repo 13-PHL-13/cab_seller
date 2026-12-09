@@ -301,6 +301,8 @@ export function CampaignForm({ shop, campaign, onCreated, onAccepted, initialPro
   const wb = shop.marketplace === "wildberries";
   const [selected, setSelected] = useState<string[]>(defaults?.product ? [defaults.product] : initialProducts ?? []);
   const [zone, setZone] = useState("search-and-category");
+  const [payment, setPayment] = useState("cpc");
+  const [unifiedBid, setUnifiedBid] = useState(false);
   const [limitEnabled, setLimitEnabled] = useState(true);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Result>();
@@ -309,7 +311,8 @@ export function CampaignForm({ shop, campaign, onCreated, onAccepted, initialPro
   const [review, setReview] = useState<{ body: Record<string, unknown>; label: string; products: number; amount?: string }>();
   const actionLabel = command === "create" ? "Создать кампанию" : command === "budget" && wb ? "Пополнить бюджет" : actions[command];
   const products = command === "add" || command === "remove" || command === "bid" || (command === "create" && wb);
-  const placements = wb && (command === "create" || command === "placements");
+  const unified = payment === "cpm" && unifiedBid;
+  const placements = wb && ((command === "create" && !unified) || command === "placements");
   const productChoices = command === "remove" || command === "bid" ? campaign?.details?.items : undefined;
   const bidPlacements = Object.entries(placementLabels).filter(([key]) => !campaign?.placements?.length || campaign.placements.includes(key));
   const topPosition = command === "bid" && campaign?.strategy === "TOP_PROMOTION";
@@ -376,7 +379,17 @@ export function CampaignForm({ shop, campaign, onCreated, onAccepted, initialPro
           title="Укажите название, по которому вы найдёте кампанию в списке." required />
         <small>По названию вы сможете найти кампанию в списке.</small>
       </label>}
-      {command === "create" && wb && <label>Оплата <select name="payment"><option value="cpc">За клик</option><option value="cpm">За показы</option></select></label>}
+      {command === "create" && wb && <>
+        <label>Оплата <select name="payment" value={payment} onChange={event => {
+          setPayment(event.target.value); setReview(undefined);
+        }}><option value="cpc">За клик</option><option value="cpm">За показы</option></select></label>
+        {payment === "cpm" && <label>Тип ставки
+          <select name="bidType" value={unified ? "unified" : "manual"} onChange={event => {
+            setUnifiedBid(event.target.value === "unified"); setReview(undefined);
+          }}><option value="manual">Ручная ставка</option><option value="unified">Единая ставка</option></select>
+        </label>}
+        {unified && <p className="card-sub">ВБ использует одну ставку для поиска, каталога и рекомендаций.</p>}
+      </>}
       {command === "create" && !wb && <>
         <label>Места показов <select name="placement" value={zone} onChange={event => setZone(event.target.value)}>
           <option value="search-and-category">Поиск и рекомендации</option><option value="search">Поиск</option>
@@ -427,6 +440,8 @@ export function CampaignForm({ shop, campaign, onCreated, onAccepted, initialPro
         {review.label && <p>{review.label}</p>}
         {review.amount && <p>{amountLabel} · {review.amount}</p>}
         {review.products > 0 && <p>Товаров · {review.products}</p>}
+        {command === "create" && wb && <p>{review.body.payment === "cpc" ? "Оплата за клик"
+          : review.body.bidType === "unified" ? "За показы · единая ставка" : "За показы · ручная ставка"}</p>}
         {Array.isArray(review.body.placements) && review.body.placements.length > 0 &&
           <p>Места показов · {review.body.placements.map(key => placementLabels[String(key)] ?? String(key)).join(' · ')}</p>}
         {command === "dates" && <p>{[review.body.from, review.body.to].filter(Boolean).map(String).join(' — ')}</p>}

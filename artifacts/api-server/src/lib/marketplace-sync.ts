@@ -238,7 +238,7 @@ export async function sharedPromotion(connection: MarketplaceConnection, from: s
 export async function sharedPlatformStock(connection: MarketplaceConnection, saleOnly = false) {
   if (connection.marketplace === 'ozon') {
     return { ...await sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory',
-      { inventorySource: saleOnly ? 'ozon-sellable-stock' : 'ozon-campaign-stock', sourceVersion: 2 }), aggregate: true };
+      { inventorySource: saleOnly ? 'ozon-sellable-stock' : 'ozon-campaign-stock', sourceVersion: saleOnly ? 3 : 2 }), aggregate: true };
   }
   const summary = () => sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(connection, 'inventory',
     { inventorySource: 'wb-stock-summary', ...wbStockSummaryWindow(), sourceVersion: 2 });
@@ -1278,7 +1278,8 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       add('ozon-inbox-access', { inboxTab: 'reviews' });
       add('ozon-inbox-access', { inboxTab: 'questions' });
       for (const inventorySource of ['ozon-logistics', 'ozon-pickup-planning', 'ozon-pickup-history', 'ozon-pvz-returns'] as const) add('inventory', { inventorySource });
-      for (const inventorySource of ['ozon-campaign-stock', 'ozon-sellable-stock'] as const) add('inventory', { inventorySource, sourceVersion: 2 });
+      add('inventory', { inventorySource: 'ozon-campaign-stock', sourceVersion: 2 });
+      add('inventory', { inventorySource: 'ozon-sellable-stock', sourceVersion: 3 });
       for (const inventorySource of ['removal-stock', 'removal-supply'] as const) add('inventory', { inventorySource, ...finance.current });
     }
     await Promise.allSettled([

@@ -492,13 +492,29 @@ test('campaign stock uses available Ozon FBO units and keeps unknown stock disti
   ], more: false });
 });
 
-test('photo test store stock asks Ozon for cards currently in sale', async () => {
+test('photo test sale status follows all pages of the Ozon product list independently of stock', async () => {
+  const cursors: Array<string | undefined> = [];
   const result = await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
-    assert.equal(new URL(url).pathname, '/v4/product/info/stocks');
-    assert.equal(JSON.parse(String(init.body)).filter.visibility, 'IN_SALE');
-    return Response.json({ items: [], total_items: 0 });
+    assert.equal(new URL(url).pathname, '/v3/product/list');
+    const request = JSON.parse(String(init.body));
+    assert.equal(request.filter.visibility, 'IN_SALE');
+    cursors.push(request.last_id);
+    return Response.json({ result: request.last_id
+      ? { items: [{ offer_id: 'second' }], last_id: 'done', total_items: 2 }
+      : { items: [{ offer_id: 'first' }], last_id: 'next', total_items: 2 } });
   } }, () => loadInventory('ozon', { clientId: 'fixture', apiKey: 'fixture' }, 'ozon-sellable-stock', '', ''));
-  assert.deepEqual(result, { rows: [], more: false });
+  assert.deepEqual(cursors, [undefined, 'next']);
+  assert.deepEqual(result, { rows: [{ article: 'first' }, { article: 'second' }] });
+});
+
+test('WB sends a unified CPM campaign without manual placements and preserves manual campaigns', () => {
+  const create = { command: 'create', title: 'Проверочная', productIds: ['42'], payment: 'cpm' };
+  assert.deepEqual(campaignCommand('wildberries', { ...create, bidType: 'unified', placements: [] }),
+    { path: '/adv/v2/seacat/save-ad', method: 'POST', body: { name: 'Проверочная', nms: [42], bid_type: 'unified', payment_type: 'cpm' } });
+  assert.equal(campaignCommand('wildberries', { ...create, bidType: 'unified', payment: 'cpc' }), null);
+  assert.equal(campaignCommand('wildberries', { ...create, bidType: 'unified', placements: ['search'] }), null);
+  const manual = campaignCommand('wildberries', { ...create, payment: 'cpc', placements: ['search'] });
+  assert.deepEqual(manual?.body, { name: 'Проверочная', nms: [42], bid_type: 'manual', payment_type: 'cpc', placement_types: ['search'] });
 });
 
 test('campaign cards prefer a newer verified status over a cached campaign list', () => {

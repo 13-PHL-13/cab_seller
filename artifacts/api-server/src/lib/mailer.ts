@@ -60,7 +60,7 @@ async function sendMail(email: string, subjectText: string, paragraphs: string[]
   const from = required("SMTP_FROM");
 
   const socket = tls.connect({ host, port, servername: host });
-  socket.setTimeout(15_000, () => socket.destroy(new Error("SMTP connection timed out.")));
+  const timeout = setTimeout(() => socket.destroy(new Error("SMTP connection timed out.")), 15_000);
   socket.setEncoding("utf8");
   let buffer = "";
   let pendingReply = "";
@@ -101,16 +101,18 @@ async function sendMail(email: string, subjectText: string, paragraphs: string[]
     await command(`RCPT TO:<${email}>`, 250);
     await command("DATA", 354);
     const subject = "=?UTF-8?B?" + Buffer.from(subjectText).toString("base64") + "?=";
+    const text = paragraphs.join("\r\n").replace(/^\./gm, "..");
     const body = [
       `From: ${from}`, `To: ${email}`, `Subject: ${subject}`,
       "MIME-Version: 1.0", 'Content-Type: text/plain; charset="UTF-8"',
-      "Content-Transfer-Encoding: 8bit", "", ...paragraphs, ".", "",
-    ].join("\r\n").replace(/^\./gm, "..");
+      "Content-Transfer-Encoding: 8bit", "", text, ".", "",
+    ].join("\r\n");
     socket.write(body);
     const accepted = await read();
     if (!accepted.startsWith("250")) throw new Error("SMTP server did not accept the email.");
     socket.write("QUIT\r\n");
   } finally {
+    clearTimeout(timeout);
     socket.end();
   }
 }

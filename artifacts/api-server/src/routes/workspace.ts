@@ -18,7 +18,23 @@ const router: IRouter = Router();
 router.use("/workspace", requireUser);
 
 const INVITATION_TTL = 7 * 24 * 60 * 60_000;
+const INVITATION_RETRY_DELAY = 60_000;
 const invitationId = (id: string) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
+
+async function deliverInvitation(req: import("express").Request, id: string, email: string, token: string, companyName: string) {
+  const origin = (process.env.APP_ORIGIN ?? process.env.RENDER_EXTERNAL_URL ?? "").replace(/\/$/, "");
+  const link = origin + "/invitations/accept?token=" + encodeURIComponent(token);
+  let emailSent = false;
+  try {
+    await sendCompanyInvitationEmail(email, token, companyName);
+    emailSent = true;
+    await db.update(companyInvitationsTable).set({ emailSentAt: new Date() })
+      .where(and(eq(companyInvitationsTable.id, id), eq(companyInvitationsTable.tokenHash, hashToken(token))));
+  } catch (error) {
+    req.log.error({ err: error }, "Company invitation email delivery failed");
+  }
+  return { link, emailSent };
+}
 
 function userId(req: import("express").Request): string { return req.userId!; }
 function companyId(req: import("express").Request): string { return req.companyId!; }
@@ -350,7 +366,7 @@ router.post("/workspace/invitations", requireSameOrigin, async (req, res, next) 
       const [created] = await tx.insert(companyInvitationsTable).values({
       companyId: companyId(req), email, role, ...values,
       tokenLimit: typeof permissions.tokenLimit === "number" && Number.isInteger(permissions.tokenLimit) && permissions.tokenLimit >= 0 ? permissions.tokenLimit : null,
-      tokenHash: hashToken(token), expiresAt, createdBy: userId(req),
+      tokenHash: hashToken(token), expiresAt, emailAttemptAt: new Date(), createdBy: userId(req),
       }).returning({ id: companyInvitationsTable.id });
       return created;
     });
@@ -358,17 +374,8 @@ router.post("/workspace/invitations", requireSameOrigin, async (req, res, next) 
     if (invitation === "invalid_access") { res.status(400).json({ error: "Проверьте магазины и дополнительные права, которые можете выдать." }); return; }
     if (invitation === "member") { res.status(409).json({ error: "Этот человек уже в команде. Его доступ можно посмотреть в списке участников." }); return; }
     if (!invitation) { res.status(409).json({ error: "Действующее приглашение уже есть. Его можно отправить повторно." }); return; }
-    const link = `${(process.env.APP_ORIGIN ?? "").replace(/\/$/, "")}/invitations/accept?token=${encodeURIComponent(token)}`;
-    let emailSent = false;
-    try {
-      await sendCompanyInvitationEmail(email, token, company?.name ?? "Навигатор продаж");
-      emailSent = true;
-      await db.update(companyInvitationsTable).set({ emailSentAt: new Date() }).where(and(eq(companyInvitationsTable.id, invitation.id), eq(companyInvitationsTable.tokenHash, hashToken(token))));
-    }
-    catch (error) {
-      req.log.error({ err: error }, "Company invitation email delivery failed");
-    }
-    res.status(201).json({ id: invitation.id, email, role, expiresAt, link, emailSent });
+    const delivery = await deliverInvitation(req, invitation.id, email, token, company?.name ?? "Навигатор продаж");
+    res.status(201).json({ id: invitation.id, email, role, expiresAt, ...delivery });
   } catch (error) { next(error); }
 });
 
@@ -460,27 +467,29 @@ router.post("/workspace/invitations/:id/resend", requireSameOrigin, async (req, 
       const [original] = await tx.select({ email: companyInvitationsTable.email }).from(companyInvitationsTable).where(scope);
       if (!original) return null;
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${companyId(req) + ':' + original.email}))`);
+      const [current] = await tx.select({ attempted: companyInvitationsTable.emailAttemptAt, sent: companyInvitationsTable.emailSentAt })
+        .from(companyInvitationsTable).where(scope).for("update");
+      if (!current) return null;
+      const startedAt = new Date();
+      const previousAttempt = Math.max(current.attempted?.getTime() ?? 0, current.sent?.getTime() ?? 0);
+      if (previousAttempt > startedAt.getTime() - INVITATION_RETRY_DELAY) return "recent" as const;
       const [newer] = await tx.select({ id: companyInvitationsTable.id }).from(companyInvitationsTable)
         .where(and(eq(companyInvitationsTable.companyId, companyId(req)), eq(companyInvitationsTable.email, original.email),
           sql`${companyInvitationsTable.id} <> ${id}`, isNull(companyInvitationsTable.acceptedAt),
           isNull(companyInvitationsTable.revokedAt), gt(companyInvitationsTable.expiresAt, new Date()))).limit(1);
       if (newer) return "pending" as const;
-      const [updated] = await tx.update(companyInvitationsTable).set({ tokenHash: hashToken(token), expiresAt, emailSentAt: null })
+      const [updated] = await tx.update(companyInvitationsTable).set({ tokenHash: hashToken(token), expiresAt, emailSentAt: null, emailAttemptAt: startedAt })
         .where(scope).returning({ id: companyInvitationsTable.id, email: companyInvitationsTable.email });
       return updated;
     });
     if (invitation === "pending") { res.status(409).json({ error: "Для этого адреса уже есть более новое действующее приглашение." }); return; }
+    if (invitation === "recent") {
+      res.status(409).json({ error: "Приглашение уже передаётся или недавно передано почте. Повторите через минуту, если письмо не появилось." }); return;
+    }
     if (!invitation) { res.status(404).json({ error: "Приглашение недоступно для повторной отправки." }); return; }
     const [company] = await db.select({ name: companiesTable.name }).from(companiesTable).where(eq(companiesTable.id, companyId(req)));
-    const link = `${(process.env.APP_ORIGIN ?? "").replace(/\/$/, "")}/invitations/accept?token=${encodeURIComponent(token)}`;
-    let emailSent = false;
-    try {
-      await sendCompanyInvitationEmail(invitation.email, token, company?.name ?? "Навигатор продаж");
-      emailSent = true;
-      await db.update(companyInvitationsTable).set({ emailSentAt: new Date() })
-        .where(and(eq(companyInvitationsTable.id, invitation.id), eq(companyInvitationsTable.tokenHash, hashToken(token))));
-    } catch (error) { req.log.error({ err: error }, "Company invitation email delivery failed"); }
-    res.json({ ...invitation, link, emailSent });
+    const delivery = await deliverInvitation(req, invitation.id, invitation.email, token, company?.name ?? "Навигатор продаж");
+    res.json({ ...invitation, ...delivery });
   } catch (error) { next(error); }
 });
 

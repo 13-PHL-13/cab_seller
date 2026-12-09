@@ -155,22 +155,22 @@ function PhotoTestPicker() {
         ozonApparel = stock?.categories?.[String(product.descriptionCategoryId ?? "")];
       } catch { sku = ""; }
     }
-    const saleUnits = ozon ? stock?.inSale?.["offer:" + card.sellerSku] : undefined;
-    const units = saleUnits ?? stock?.amounts["sku:" + sku] ?? (ozon ? stock?.amounts["offer:" + card.sellerSku] : null) ?? null;
-    const confirmed = typeof saleUnits === "number" || Boolean(stock?.confirmed);
+    const listed = ozon && Object.hasOwn(stock?.inSale ?? {}, "offer:" + card.sellerSku);
+    const outsideSale = ozon && stock?.saleChecked && !listed;
+    const awaitingSale = ozon && !listed && !outsideSale;
+    const units = stock?.amounts["sku:" + sku] ?? (ozon ? stock?.amounts["offer:" + card.sellerSku] : null) ?? null;
+    const confirmed = Boolean(stock?.confirmed);
     const reason = card.archived ? "Карточка в архиве" : !/^[1-9]\d{0,15}$/.test(card.externalId) || !sku ? "Площадка пока не передала код товара" :
       confirmed && units === 0 ? "Товара нет на складе площадки" :
-      ozon && stock?.saleChecked && !Object.hasOwn(stock.inSale ?? {}, "offer:" + card.sellerSku) ? "Карточка Ozon вне продажи" :
+      outsideSale ? "Карточка Ozon вне продажи" :
       !confirmed || units === null ? stock?.detail ?? "Остаток пока не подтверждён" :
-      ozon && !stock?.saleChecked ? "Статус продажи Ozon ещё не подтверждён" : null;
+      awaitingSale ? "Загружаем список товаров Ozon в продаже" : null;
     const canPreview = !card.archived && !!sku && /^[1-9]\d{0,15}$/.test(card.externalId);
-    const checkedAt = typeof saleUnits === "number" ? stock?.saleUpdatedAt : stock?.updatedAt;
-    const outsideSale = ozon && stock?.saleChecked && saleUnits === undefined;
-    const pending = !outsideSale && !!stock && ((!stock.saleChecked && ozon && !stock.detail) || !stock.confirmed || units === null) && !card.archived &&
+    const checkedAt = stock?.updatedAt;
+    const pending = !outsideSale && !!stock && ((awaitingSale && !stock.detail) || !confirmed || units === null) && !card.archived &&
       !!sku && /^[1-9]\d{0,15}$/.test(card.externalId) && !(confirmed && units === 0);
-    const saleLabel = ozon ? 'Продажа Ozon (IN_SALE) · ' + (stock?.saleChecked
-      ? Object.hasOwn(stock.inSale ?? {}, 'offer:' + card.sellerSku) ? 'подтверждена' : 'карточка вне продажи'
-      : 'уточняется') + (stock?.saleUpdatedAt ? ' · ' + moscowTime.format(new Date(stock.saleUpdatedAt)) + ' МСК' : '') : undefined;
+    const saleLabel = ozon ? 'Продажа Ozon · ' + (listed ? 'подтверждена' : outsideSale ? 'карточка вне продажи' : 'уточняется')
+      + (stock?.saleUpdatedAt ? ' · ' + moscowTime.format(new Date(stock.saleUpdatedAt)) + ' МСК' : '') : undefined;
     return { card, reason, pending, canPreview, marketplace: shop?.marketplace, ozonApparel, stockLabel: (ozon ? "Ozon FBO" : "ВБ FBW") + " · " + (shop?.name ?? "Магазин") + " · " +
       (units === null ? "Остаток неизвестен" : number.format(units) + " шт." + (confirmed ? "" : " по последней выгрузке")) + (stock?.aggregate ? ' · резервная сводка ВБ' : '') +
       (checkedAt ? " · выгрузка " + moscowTime.format(new Date(checkedAt)) + " МСК" : ""), saleLabel, sku };

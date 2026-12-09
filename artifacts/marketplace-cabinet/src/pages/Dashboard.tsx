@@ -1378,7 +1378,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
           return [{ id: shop.id, name: platformName(shop.marketplace) + " · " + shop.storeName,
             amount: sumAmounts([result.expenses, -result.revenue]),
             period: result.days === result.totalDays ? financePeriodTitle : financePeriodTitle + ` · учтено ${result.days} из ${result.totalDays} дней`,
-            href: "#store-" + shop.id + "-revenue" }];
+            href: financeLink("accruals", shop.marketplace, String(shop.id)) }];
         }) : []} />}
       {view !== "funnel" && (() => {
         const kind = "orders";
