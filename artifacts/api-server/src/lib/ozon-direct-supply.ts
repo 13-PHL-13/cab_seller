@@ -12,10 +12,15 @@ type Reserve = (url: string) => Promise<(headers: Headers) => Promise<number>>;
 export function directSupplyRequest(value: unknown) {
   const input = record(value);
   const cluster = identifier(input.clusterId);
-  const sku = identifier(input.sku);
-  const quantity = identifier(input.quantity);
-  if (!cluster || !sku || !quantity || quantity > 2_147_483_647) return null;
-  return { cluster_info: { macrolocal_cluster_id: cluster, items: [{ sku, quantity }] }, deletion_sku_mode: 'FULL' };
+  const source = Array.isArray(input.items) ? input.items : [input];
+  if (!cluster || !source.length || source.length > 100) return null;
+  const items = new Map<number, number>();
+  for (const value of source) {
+    const row = record(value), sku = identifier(row.sku), quantity = identifier(row.quantity);
+    if (!sku || !quantity || quantity > 2_147_483_647 || items.has(sku)) return null;
+    items.set(sku, quantity);
+  }
+  return { cluster_info: { macrolocal_cluster_id: cluster, items: [...items].map(([sku, quantity]) => ({ sku, quantity })) }, deletion_sku_mode: 'FULL' };
 }
 
 async function post(connection: MarketplaceConnection, path: string, payload: object, reserve: Reserve) {
@@ -77,6 +82,29 @@ type SupplyTarget = NonNullable<ReturnType<typeof directSupplyTarget>>;
 const localTime = (value: string) => /^20\d{2}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?$/.test(value);
 const dateLabel = (offset: number) => new Date(Date.now() + 3 * 3_600_000 + offset * 86_400_000).toISOString().slice(0, 10);
 const reasons = (value: unknown) => Array.isArray(value) ? value.map(text).filter(v => /^[A-Z_]{3,70}$/.test(v)) : [];
+
+export async function getOzonSupplySlots(connection: MarketplaceConnection, orderId: number, reserve: Reserve) {
+  const response = await post(connection, '/v1/supply-order/timeslot/get', { supply_order_id: orderId }, reserve);
+  if (!Array.isArray(response.timeslots)) throw new SyncRejected(502);
+  return { slots: list(response.timeslots).flatMap(slot => {
+      const from = text(slot.from), to = text(slot.to);
+      return localTime(from) && localTime(to) && Date.parse(from) < Date.parse(to) ? [{ from, to }] : [];
+    }), timezone: text(list(response.timezone)[0]?.iana_name) };
+}
+
+export async function changeOzonSupplySlot(connection: MarketplaceConnection, orderId: number,
+  from: string, to: string, reserve: Reserve) {
+  const { slots } = await getOzonSupplySlots(connection, orderId, reserve);
+  if (!slots.some(slot => slot.from === from && slot.to === to)) throw new SyncRejected(409);
+  const result = await post(connection, '/v1/supply-order/timeslot/update',
+    { supply_order_id: orderId, timeslot: { from, to } }, reserve);
+  return { operationId: text(result.operation_id), reasons: reasons(result.errors) };
+}
+
+export async function getOzonSupplySlotStatus(connection: MarketplaceConnection, operationId: string, reserve: Reserve) {
+  const result = await post(connection, '/v1/supply-order/timeslot/status', { operation_id: operationId }, reserve);
+  return { status: text(result.status), reasons: reasons(result.errors) };
+}
 
 export async function getOzonDirectTimeslots(connection: MarketplaceConnection, target: SupplyTarget, reserve: Reserve) {
   const payload = await post(connection, '/v2/draft/timeslot/info', { ...target, date_from: dateLabel(0), date_to: dateLabel(13) }, reserve);

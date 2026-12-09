@@ -7,7 +7,7 @@ import "./public-cabinet-landing.css";
 const features = [
   { title: "Продажи и финансы", icon: BarChart3, description: "Сравнивайте заказы, выручку и расходы по магазинам. Смотрите начисления, возвраты и выплаты площадок." },
   { title: "Реклама по расписанию", icon: CalendarClock, description: "Смотрите, в какие дни и часы заказывают товары кампании. Настраивайте расписание и проверяйте фактические переключения в журнале." },
-  { title: "Тест главного фото", icon: Image, description: "Сравнивайте два варианта главного фото на Ozon и ВБ по показам, переходам и CTR, когда эти данные доступны для товара." },
+  { title: "Тест главного фото", icon: Image, description: "Сравнивайте число заказанных штук в подтверждённые интервалы показа двух вариантов главного фото на Ozon и ВБ." },
   { title: "Товары, цены и остатки", icon: Boxes, description: "Открывайте карточки подключённых магазинов, меняйте цены продавца и следите за остатками и минимальными ценами." },
   { title: "Отзывы и чаты", icon: MessagesSquare, description: "Читайте отзывы и сообщения покупателей. Для отзывов с оценкой 5 на ВБ можно настроить автоответы." },
   { title: "Доступ и поручения", icon: Users, description: "Приглашайте сотрудников, выдавайте доступ к нужным разделам и ставьте поручения прямо из кабинета." },
@@ -73,6 +73,7 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
       <header className="landing-wrap landing-nav">
         <a href="/" className="landing-brand"><BrandLogo width={218} /></a>
         <nav aria-label="Главная страница">
+          <a href="#cabinet-examples">Примеры</a>
           <a href="#cabinet-features">Возможности</a>
           <a href="#cabinet-connect">Как подключиться</a>
         </nav>
@@ -96,6 +97,13 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
               }}>Посмотреть пример отчёта</a>
               <a href="#cabinet-features">Посмотреть возможности</a>
             </div>
+            <p className="landing-availability">Для подключения магазина понадобится API-ключ. Отчёты появятся после первой загрузки данных.</p>
+          </div>
+        </section>
+        <section className="landing-examples" id="cabinet-examples" aria-labelledby="landing-examples-title">
+          <h2 id="landing-examples-title">Примеры работы в кабинете</h2>
+          <p className="landing-availability">В примерах используются учебные данные.</p>
+          <div className="landing-example-grid">
             <section className="landing-report-example" id="cabinet-report" ref={reportRef} tabIndex={-1} aria-labelledby="landing-report-title">
               <h2 id="landing-report-title">Финансовая сводка на учебных данных</h2>
               <p className="landing-report-result" aria-live="polite" data-negative={result < 0}>
@@ -124,9 +132,26 @@ export function PublicCabinetLanding({ authForm, authBusy, openForm }: {
                 <p>В кабинете выручка и доступные начисления берутся из данных подключённого магазина. Себестоимость добавляет продавец.</p>
               </details>
             </section>
-            <p className="landing-availability">После регистрации понадобится API-ключ магазина. Первый отчёт появится, когда площадка передаст данные.</p>
+            <SchedulePreview />
+            <section className="landing-report-example">
+              <h2>Заказы всех магазинов</h2>
+              <dl className="landing-schedule-summary">
+                <div><dt>Общий итог за 14 дней</dt><dd>126 шт.</dd></div>
+                <div><dt>К предыдущим 14 дням</dt><dd>+12,5%</dd></div>
+              </dl>
+              <ul className="landing-example-list"><li>Ozon <strong>74 шт.</strong></li><li>ВБ <strong>52 шт.</strong></li></ul>
+              <p>Начните с общей динамики и откройте график нужного магазина.</p>
+            </section>
+            <section className="landing-report-example">
+              <h2>Поручения из отчётов</h2>
+              <p><strong>Проверить расходы на доставку</strong></p>
+              <dl className="landing-schedule-summary">
+                <div><dt>Исполнитель</dt><dd>Менеджер магазина</dd></div>
+                <div><dt>Статус</dt><dd>В работе</dd></div>
+              </dl>
+              <p>К поручению прикрепляется ссылка на отчёт. Исполнитель может сразу открыть цифры и ответить в задаче.</p>
+            </section>
           </div>
-          <SchedulePreview />
         </section>
         <section className="landing-features" id="cabinet-features" aria-labelledby="landing-features-title">
           <h2 id="landing-features-title">Что можно делать в кабинете</h2>

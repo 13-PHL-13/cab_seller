@@ -9,6 +9,7 @@ import { sendCompanyInvitationEmail } from "../lib/mailer";
 import { requireUser } from "../middlewares/requireUser";
 import { canApproveCompanyPrices, canEditCompanyCogs, canOpenCompanySection, canReadCompanyFinance } from "../middlewares/requireCompanyAccess";
 import { requireSameOrigin } from "./auth";
+import { aiPilotAvailable } from "../lib/ai-pilot";
 import { accessRevision, accessSnapshot, accessValues, canChangeAccess, isAccessManager, type AccessRole } from "../lib/workspace-access";
 import { markSellerNoticeRead, sellerNotifications } from "../lib/seller-notifications";
 import { notificationTypes, type NotificationType } from "../lib/seller-notification-events";
@@ -129,6 +130,7 @@ router.get("/workspace", async (req, res, next) => {
     res.json({
       companies: rows.map(({ company, role }) => ({ id: company.id, name: company.name, role })),
       activeCompanyId: companyId(req), currentUserId: userId(req), role: req.companyRole, stores, invitations,
+      aiPilot: await aiPilotAvailable(req),
       members: members.map(member => {
         const { id, ...view } = member;
         const canEditAccess = canChangeAccess(actor, member);

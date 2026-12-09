@@ -1,5 +1,6 @@
 import SortableTable from '@/components/SortableTable';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { useCollaboration } from '@/components/CollaborationProvider';
 import { Link, useSearch } from 'wouter';
 import { workspaceRequest } from '@/lib/collaboration-api';
 import './section-data.css';
@@ -35,12 +36,88 @@ function isoDate(value: string | number | null | undefined): string | number | n
 const reportSource = (platform: string, preorder: boolean): Source[] => platform === 'wildberries' && !preorder
   ? ['summary', 'items', 'packages', 'discrepancies'] : ['summary', 'items'];
 
+type Timeslot = { from: string; to: string };
+type Slots = { slots: Timeslot[]; timezone: string };
+
+function OzonSupplyReschedule({ store, id, onChanged }: { store: string; id: string; onChanged: () => void }) {
+  const key = 'ozon-supply-slot:' + store + ':' + id;
+  const [operation, setOperation] = useState(() => sessionStorage.getItem(key) ?? '');
+  const [slots, setSlots] = useState<Slots>();
+  const [selection, setSelection] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [review, setReview] = useState(false);
+  const path = '/api/marketplace/inventory/ozon-supply-slots/' + encodeURIComponent(id) + '?storeId=' + encodeURIComponent(store);
+  const slot = selection ? slots?.slots[Number(selection)] : undefined;
+  function show(date: string) {
+    try { return new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short', timeZone: slots?.timezone || 'Europe/Moscow' }).format(new Date(date)); }
+    catch { return date; }
+  }
+
+  async function load() {
+    setBusy(true); setMessage(''); setReview(false); setSelection('');
+    try { setSlots(await workspaceRequest<Slots>(path)); }
+    catch (error) { setMessage((error as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function check() {
+    setBusy(true);
+    try {
+      const info = await workspaceRequest<{ status: string; reasons: string[] }>(path + '&operation=' + encodeURIComponent(operation));
+      if (info.status === 'STATUS_SUCCESS') { setMessage('Ozon подтвердил новый интервал.'); onChanged(); }
+      else setMessage(info.status === 'STATUS_ERROR' ? 'Ozon отклонил изменение. Откройте доступные интервалы.' : 'Ozon ещё проверяет заявку.');
+      if (['STATUS_SUCCESS','STATUS_ERROR'].includes(info.status)) {
+        sessionStorage.removeItem(key); setOperation(''); setSlots(undefined);
+      }
+    } catch (error) { setMessage((error as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!slot || busy || operation) return;
+    if (!review) { setReview(true); return; }
+    setBusy(true); setMessage('');
+    try {
+      const result = await workspaceRequest<{ operationId: string }>(path, {
+        method: 'POST', body: JSON.stringify({ ...slot, confirmed: true }),
+      });
+      setOperation(result.operationId);
+      sessionStorage.setItem(key, result.operationId);
+      setMessage('Запрос отправлен. Проверьте подтверждение Ozon.');
+    } catch (error) { setMessage((error as Error).message); }
+    finally { setBusy(false); setReview(false); }
+  }
+
+  return <section className="card">
+    <h2>Изменить время поставки</h2>
+    <p className="card-sub">Выберите свободный интервал на складе. Новое время вступит в силу после подтверждения Ozon.</p>
+    {message && <p role="status">{message}</p>}
+    {operation ? <button className="btn btn-outline" disabled={busy} type="button" onClick={() => void check()}>Проверить изменение</button> : <>
+      <button className="btn btn-outline" disabled={busy} type="button" onClick={() => void load()}>Показать доступные интервалы</button>
+      {slots?.slots.length === 0 && <p>Ozon не предложил свободное время для этой заявки.</p>}
+      {!!slots?.slots.length && <form className="form-grid" onSubmit={submit}>
+        <label>Интервал на складе · {slots.timezone || 'МСК'} <select value={selection} required
+          onChange={event => { setSelection(event.target.value); setReview(false); }}>
+          <option value="">Выберите дату и время</option>
+          {slots.slots.map((item, index) => <option key={index} value={index}>{show(item.from)} — {show(item.to)}</option>)}
+        </select></label>
+        {review && slot && <p>Отправим в Ozon интервал {show(slot.from)} — {show(slot.to)}.</p>}
+        <button className="btn btn-primary" disabled={!slot || busy}>{review ? 'Подтвердить перенос' : 'Проверить выбор'}</button>
+      </form>}
+    </>}
+  </section>;
+}
+
 export default function InventorySupply({ id }: { id: string }) {
   const query = new URLSearchParams(useSearch());
   const store = query.get('store') ?? '';
   const platform = query.get('marketplace') ?? '';
   const preorder = query.get('preorder') === '1';
   const back = new URLSearchParams(query.get('back') ?? new URLSearchParams({ store, section: 'supplies' }).toString());
+  const { workspace } = useCollaboration();
+  const [revision, setRevision] = useState(0);
   const [source, setSource] = useState<Source>('summary');
   const [limit, setLimit] = useState(30);
   const [state, setState] = useState<{ path: string; data?: Report; error?: string }>();
@@ -62,7 +139,7 @@ export default function InventorySupply({ id }: { id: string }) {
     }
     void load();
     return () => { abort.abort(); window.clearTimeout(retry); };
-  }, [path]);
+  }, [path, revision]);
 
   const current = state?.path === path ? state : undefined;
   const data = current?.data;
@@ -98,5 +175,7 @@ export default function InventorySupply({ id }: { id: string }) {
       {!!rows && rows.length > limit && <button type="button" className="btn btn-card-action" onClick={() => setLimit(current => current + 30)}>Показать ещё</button>}
       {data?.more && <p className="card-sub">Показана доступная часть состава поставки.</p>}
     </section>
+    {source === 'summary' && platform === 'ozon' && !!rows?.length && ['owner','admin'].includes(workspace?.role ?? '') &&
+      <OzonSupplyReschedule key={store + ':' + id} id={id} store={store} onChanged={() => setRevision(value => value + 1)} />}
   </div>;
 }

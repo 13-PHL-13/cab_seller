@@ -192,7 +192,7 @@ async function checkSchedule(platform: SchedulePlatform, connectionId: number, c
       detail = name + ' отклонил переключение. Проверим статус и актуальное расписание.';
     } else {
       const nextSlot = timing().nextAt;
-      time = Math.min(nextSlot, error instanceof SyncDeferred ? Math.max(error.retryAt, Date.now() + minute) : Date.now() + 5 * minute);
+      time = Math.min(nextSlot, error instanceof SyncDeferred ? Math.max(error.retryAt, Date.now() + 5_000) : Date.now() + 5 * minute);
       detail = error instanceof SyncDeferred ? 'Ждём доступ к API ' + name + '. Сверим текущее расписание при повторе.' : 'Не удалось сверить состояние в ' + name + '. Повторим проверку.';
     }
   }
@@ -205,11 +205,19 @@ export async function runDueCampaignSchedules(platform: SchedulePlatform) {
     `SELECT s.connection_id,s.campaign_id FROM ${campaignScheduleTable(platform)} s
       JOIN marketplace_connections c ON c.id=s.connection_id
       WHERE s.enabled AND c.paused_at IS NULL AND s.next_at<=now() ORDER BY s.next_at LIMIT 8`);
-  for (const { connection_id: id, campaign_id: campaign } of rows) {
-    await withCampaignScheduleLock(platform, id, campaign, () => checkSchedule(platform, id, campaign)).catch(error => {
-      if (!(error instanceof SyncDeferred)) logger.warn({ platform }, 'Campaign schedule check failed');
-    });
+  const stores = new Map<number, string[]>();
+  for (const { connection_id, campaign_id } of rows) {
+    const campaigns = stores.get(connection_id) ?? [];
+    campaigns.push(campaign_id);
+    stores.set(connection_id, campaigns);
   }
+  await Promise.all([...stores].map(async ([id, campaigns]) => {
+    for (const campaign of campaigns) {
+      await withCampaignScheduleLock(platform, id, campaign, () => checkSchedule(platform, id, campaign)).catch(error => {
+        if (!(error instanceof SyncDeferred)) logger.warn({ platform }, 'Campaign schedule check failed');
+      });
+    }
+  }));
 }
 
 export function startCampaignSchedules(platform: SchedulePlatform) {
@@ -222,7 +230,7 @@ export function startCampaignSchedules(platform: SchedulePlatform) {
     finally { running = false; }
   };
   void run();
-  const timer = setInterval(() => void run(), minute);
+  const timer = setInterval(() => void run(), 5_000);
   timer.unref();
   return () => clearInterval(timer);
 }

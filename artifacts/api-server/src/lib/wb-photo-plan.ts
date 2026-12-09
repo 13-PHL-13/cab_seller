@@ -63,6 +63,37 @@ export function photoPlan(start: string, now: number) {
   };
 }
 
+export function photoTestDuration(input: unknown) {
+  if (input === undefined) return PHOTO_TEST_DAYS;
+  if (typeof input !== 'string' || !/^(?:[1-9]|[12][0-9])$/.test(input)) return null;
+  const days = Number(input);
+  return days <= PHOTO_TEST_DAYS ? days : null;
+}
+
+export function timedPhotoSlot(start: Date, now: number, minutes: number, durationDays: number) {
+  const startTime = start.getTime(), stop = startTime + durationDays * day;
+  if (now >= stop) return { target: 'original' as const, next: new Date(stop) };
+  const interval = minutes * minute;
+  const slot = Math.max(0, Math.floor((now - startTime) / interval));
+  return { target: slot % 2 ? 'b' as const : 'a' as const,
+    next: new Date(Math.min(stop, startTime + (slot + 1) * interval)) };
+}
+
+export async function ozonSourcePhoto(bytes: Buffer) {
+  if (photoType(bytes) !== 'image/webp') return bytes;
+  const image = await sharp(bytes, { failOn: 'warning', limitInputPixels: 33_177_600 }).rotate().png().toBuffer();
+  return image.length <= PHOTO_BYTES ? image : null;
+}
+
+export function photoUploadFormat(filename: string, mime: string, bytes: Buffer, original: boolean) {
+  const type = photoType(bytes);
+  if (!type || (mime && mime !== 'application/octet-stream' && mime !== type && !(type === 'image/jpeg' && mime === 'image/jpg')))
+    return null;
+  if (original && filename === 'Главное фото карточки') return type;
+  const extensions = { 'image/jpeg': /.jpe?g$/i, 'image/png': /.png$/i, 'image/webp': /.webp$/i };
+  return extensions[type].test(filename) ? type : null;
+}
+
 export function photoRotation(start: string, now: number, variant: Photo | null, rotationAt: Date | null) {
   if (now >= midnight(start) + PHOTO_TEST_DAYS * day) return 'original';
   if (!variant || variant === 'original') return 'a';

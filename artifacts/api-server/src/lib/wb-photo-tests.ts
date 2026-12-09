@@ -9,10 +9,10 @@ import { platformStockAmounts } from './marketplace-inventory';
 import { SyncDeferred } from './sync-context';
 import { logger } from './logger';
 import { performanceHeaders } from './marketplace-promotion';
-import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat } from './ozon-photo-contract';
+import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat, selectOzonPhotoCard } from './ozon-photo-contract';
 import type { OzonStoreCredentials } from './ozon-performance';
 
-import { photoHash, photoPlan, photoRotation, photoStockCoverage, photoTestDay, photoType, PHOTO_BYTES, stockSupportedPhotoDays, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample,
+import { ozonSourcePhoto, photoHash, photoPlan, photoRotation, timedPhotoSlot, photoStockCoverage, photoTestDay, photoType, PHOTO_BYTES, stockSupportedPhotoDays, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample,
   type Photo, type Variant, type FlatStat, type PhotoCoverage, type PhotoStockObservation } from './wb-photo-plan';
 
 type PhotoRow = {
@@ -29,6 +29,8 @@ type PhotoRow = {
   ozon_import_task: string | null;
   interval_minutes: number | null;
   rotation_at: Date | null;
+  rotation_started_at: Date | null;
+  duration_days: number;
 };
 
 const minute = 60_000;
@@ -117,8 +119,9 @@ async function downloadPhoto(link: string, ozon = false) {
   if (url.protocol !== 'https:' || url.port || url.username || url.password || !allowed.test(url.hostname)) {
     throw new PhotoTestNeedsReview('Площадка вернула неподдерживаемый адрес главного фото.');
   }
-  url.searchParams.set('navigator_check', String(Date.now()));
-  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(25_000), cache: 'no-store' });
+  if (!ozon) url.searchParams.set('navigator_check', String(Date.now()));
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(12_000), cache: 'no-store',
+    headers: ozon ? { Accept: 'image/png,image/jpeg,image/webp;q=0.5' } : undefined });
   if (!response.ok || !response.body) throw new Error('Главное фото с витрины пока недоступно.');
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -143,18 +146,17 @@ type CurrentMedia = { bytes: Buffer; hash: string; gallery: string; photos?: str
 
 async function currentMedia(connection: MarketplaceConnection, job: Pick<PhotoRow, 'nm_id' | 'sku' | 'original'>): Promise<CurrentMedia> {
   if (connection.marketplace === 'ozon') {
-    const payload = await ozonPhotoPost<{ items?: { id: string | number; offer_id: string; images?: string[]; primary_image?: string[]; color_image?: string[] }[] }>(
-      connection, '/v3/product/info/list', { product_id: [job.nm_id] });
-    const card = payload.items?.find(item => String(item.id) === job.nm_id && item.offer_id === job.sku);
+    const payload = await ozonPhotoPost<Parameters<typeof selectOzonPhotoCard>[0]>(
+      connection, '/v3/product/info/list', { product_id: [Number(job.nm_id)] });
+    const card = selectOzonPhotoCard(payload, job.nm_id, job.sku);
     const gallery = card && ozonPhotoGallery(card);
     if (!gallery) {
       throw new PhotoTestNeedsReview('Ozon не подтвердил карточку и состав её галереи.');
     }
     const { primary, photos, color } = gallery;
-    const bytes = await downloadPhoto(primary, true);
-    if (!job.original && photoType(bytes) === 'image/webp') {
-      throw new PhotoTestNeedsReview('Исходное фото Ozon должно быть JPG или PNG для автоматического восстановления.');
-    }
+    const source = await downloadPhoto(primary, true);
+    const bytes = await ozonSourcePhoto(source);
+    if (!bytes) throw new PhotoTestNeedsReview('Исходное фото Ozon больше 10 МБ после подготовки резервной копии.');
     return { bytes, hash: photoHash(bytes), gallery: photoHash(Buffer.from(JSON.stringify([color ?? '', photos]))), photos, color };
   }
   const response = await provider(connection, listUrl, {
@@ -339,6 +341,8 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
   if (job.target) {
     if (job.attempt_confirmed && current.hash !== job.before_hash && (!ozon || await ozonImportFinished(connection, job))) {
       const finished = job.state === 'applying', restored = job.target === 'original';
+      const anchor = job.rotation_started_at ?? (job.variant === 'original' && job.interval_minutes ? new Date(now) : null);
+      const slot = anchor && job.interval_minutes ? timedPhotoSlot(anchor, now, job.interval_minutes, job.duration_days) : null;
       await pool.query(`
         WITH pending AS (
           SELECT id,attempt_at FROM wb_photo_tests
@@ -347,8 +351,10 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
         ), confirmed AS (
           UPDATE wb_photo_tests AS test SET state=$2,variant=target,target=NULL,attempt_at=NULL,attempt_confirmed=NULL,ozon_import_task=NULL,
             before_hash=$3,stable_since=now(),verified_at=now(),stock_observation=NULL,
-            rotation_at=CASE WHEN $2='running' THEN now()+interval_minutes*interval '1 minute' END,
-            next_at=now()+$4*interval '1 minute',detail=$5,
+            rotation_started_at=COALESCE(rotation_started_at,$8::timestamptz),
+            rotation_at=CASE WHEN $2='running' THEN COALESCE($9::timestamptz,now()+interval_minutes*interval '1 minute') END,
+            next_at=CASE WHEN $2='running' THEN LEAST($9::timestamptz,now()+$4*interval '1 minute')
+              ELSE now()+$4*interval '1 minute' END,detail=$5,
             finished_at=CASE WHEN $2 IN ('done','report') THEN COALESCE(finished_at,now()) ELSE finished_at END
           FROM pending WHERE test.id=pending.id
           RETURNING test.id,test.variant,test.verified_at,pending.attempt_at
@@ -356,8 +362,9 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
         INSERT INTO marketplace_photo_activity(test_id,variant,sent_at,verified_at)
         SELECT id,variant,attempt_at,verified_at FROM confirmed
       `, [job.id, finished ? 'done' : restored ? 'report' : 'running', current.hash,
-        restored && !finished && !ozon ? 24 * 60 : Math.min(20, job.interval_minutes ?? 20),
-        finished ? job.target === 'original' ? 'Исходное фото возвращено.' : 'Выбранное фото опубликовано.' : null, job.target, job.attempt_at]);
+        restored && !finished && !ozon ? 24 * 60 : slot && slot.target !== job.target ? 0 : Math.min(20, job.interval_minutes ?? 20),
+        finished ? job.target === 'original' ? 'Исходное фото возвращено.' : 'Выбранное фото опубликовано.' : null,
+        job.target, job.attempt_at, anchor, slot?.next ?? null]);
       return;
     }
     if (job.attempt_at && now - job.attempt_at.getTime() <= (ozon ? 180 : 60) * minute) {
@@ -367,7 +374,9 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
     throw new PhotoTestNeedsReview('Площадка не подтвердила замену фото. Откройте карточку и сверьте её с резервной копией.');
   }
   if (current.hash !== job.before_hash) throw new PhotoTestNeedsReview('Главное фото изменилось вне теста. Проверьте карточку.');
-  const planned = job.interval_minutes ? photoRotation(job.start_day, now, job.variant, job.rotation_at) : photoPlan(job.start_day, now).target;
+  const slot = job.interval_minutes && job.rotation_started_at ?
+    timedPhotoSlot(job.rotation_started_at, now, job.interval_minutes, job.duration_days) : null;
+  const planned = slot?.target ?? (job.interval_minutes ? photoRotation(job.start_day, now, job.variant, job.rotation_at) : photoPlan(job.start_day, now).target);
   const target = job.requested_photo ?? (job.stop_requested ? 'original' : planned);
   if (!job.campaign_id && !job.requested_photo && !job.stop_requested) {
     const stock = await sharedPlatformStock(connection, true).catch(() => undefined);
@@ -410,28 +419,33 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
     return;
   }
   if (target && target !== 'original' && photoHash(target === 'a' ? job.image_a : job.image_b) === current.hash) {
+    const anchor = job.rotation_started_at ?? (job.variant === 'original' && job.interval_minutes ? new Date(now) : null);
+    const next = anchor && job.interval_minutes ? timedPhotoSlot(anchor, now, job.interval_minutes, job.duration_days).next : null;
     await pool.query(`
       WITH prior AS (
         SELECT id,variant FROM wb_photo_tests WHERE id=$1 FOR UPDATE
       ), verified AS (
         UPDATE wb_photo_tests AS test SET state=$2,variant=$3,
           stable_since=CASE WHEN prior.variant=$3 AND verified_at>now()-interval '3 hours' THEN COALESCE(stable_since,now()) ELSE now() END,
-          verified_at=now(),rotation_at=CASE WHEN prior.variant=$3 AND rotation_at IS NOT NULL THEN rotation_at
-            WHEN $2='running' THEN now()+interval_minutes*interval '1 minute' END,
-          next_at=LEAST(now()+interval '1 hour',CASE WHEN prior.variant=$3 THEN rotation_at END,now()+interval_minutes*interval '1 minute'),
+          verified_at=now(),rotation_started_at=COALESCE(rotation_started_at,$4::timestamptz),
+          rotation_at=CASE WHEN $2='running' THEN COALESCE($5::timestamptz,
+            CASE WHEN prior.variant=$3 THEN rotation_at END,now()+interval_minutes*interval '1 minute') END,
+          next_at=LEAST(now()+interval '1 hour',COALESCE($5::timestamptz,
+            CASE WHEN prior.variant=$3 THEN rotation_at END,now()+interval_minutes*interval '1 minute')),
           detail=NULL,finished_at=CASE WHEN $2='done' THEN COALESCE(finished_at,now()) ELSE finished_at END
         FROM prior WHERE test.id=prior.id RETURNING test.id,test.variant,test.verified_at,prior.variant AS previous_variant
       )
       INSERT INTO marketplace_photo_activity(test_id,variant,verified_at)
       SELECT id,variant,verified_at FROM verified WHERE variant IS DISTINCT FROM previous_variant
-    `, [job.id, job.state === 'applying' ? 'done' : 'running', target]);
+    `, [job.id, job.state === 'applying' ? 'done' : 'running', target, anchor, next]);
     return;
   }
   if (!target || target === job.variant) {
     await pool.query(`
       UPDATE wb_photo_tests SET stable_since=CASE WHEN verified_at > now()-interval '3 hours' THEN COALESCE(stable_since,now()) ELSE now() END,
-        verified_at=now(),next_at=LEAST(now()+interval '1 hour',rotation_at),detail=NULL WHERE id=$1
-    `, [job.id]);
+        verified_at=now(),rotation_at=COALESCE($2::timestamptz,rotation_at),
+        next_at=LEAST(now()+interval '1 hour',COALESCE($2::timestamptz,rotation_at)),detail=NULL WHERE id=$1
+    `, [job.id, slot?.next ?? null]);
     return;
   }
   try {
@@ -487,7 +501,7 @@ export function startWbPhotoTests() {
     }
   };
   void run();
-  const timer = setInterval(() => void run(), minute);
+  const timer = setInterval(() => void run(), 5_000);
   timer.unref();
   return () => clearInterval(timer);
 }

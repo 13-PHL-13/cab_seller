@@ -34,7 +34,8 @@ type Shop = {
     sync?: { stale: boolean; state: string; updatedAt: string | null; nextAttemptAt: string } }>;
 };
 type Row = Line & { shop: Shop };
-type Result = { finance: boolean; shops: Shop[] };
+export type SalesOrderResult = { finance: boolean; shops: Shop[] };
+type Result = SalesOrderResult;
 type Summary = { key: string; name: string; sku: string; units: number; amount: number | null; rows: Row[] };
 const selectedStore = (params: URLSearchParams) => params.get('store') ?? localStorage.getItem('navigator-active-store-id') ?? '';
 const platformLabel = (value: string) => value === "ozon" ? "Ozon" : "ВБ";
@@ -527,6 +528,35 @@ function rankAbcOrders(rows: Row[], from: string, to: string, covered: boolean) 
   });
 }
 
+function abcScope(shops: Shop[], from: string, to: string) {
+  const coverage = shops.map(shop => ({ shop, range: abcOrderCoverage(shop, to) }));
+  const commonFrom = coverage.reduce((day, item) => item.range && item.range.from > day ? item.range.from : day, from);
+  const commonTo = coverage.reduce((day, item) => item.range && item.range.to < day ? item.range.to : day, to);
+  const canCompare = coverage.length > 0 && coverage.every(item => item.range) && commonFrom <= commonTo;
+  return { coverage, commonFrom, commonTo, canCompare };
+}
+
+export function orderAbcRatings(result: SalesOrderResult, from: string, to: string) {
+  const { commonFrom, commonTo, canCompare } = abcScope(result.shops, from, to);
+  const orders = resultRows(result).filter(row => row.category === "order");
+  const total = new Map<string, { abc: string | null; xyz: string | null }>();
+  const stores = new Map<string, { abc: string | null; xyz: string | null }>();
+  function assign(map: typeof total, ranks: ReturnType<typeof rankAbcOrders>) {
+    for (const rank of ranks) {
+      for (const row of rank.rows) {
+        if (row.sellerSku) map.set(row.shop.id + ":" + row.sellerSku, { abc: rank.abc, xyz: rank.xyz });
+      }
+    }
+  }
+  if (canCompare) assign(total, rankAbcOrders(orders, commonFrom, commonTo, true));
+  for (const shop of result.shops) {
+    const range = abcOrderCoverage(shop, to);
+    if (range) assign(stores, rankAbcOrders(orders.filter(row => row.shop.id === shop.id),
+      canCompare ? commonFrom : range.from, canCompare ? commonTo : range.to, true));
+  }
+  return { total, stores, from: canCompare ? commonFrom : null, to: canCompare ? commonTo : null };
+}
+
 function CatalogWithoutOrders({ filters, orders, sales }: { filters: Filters; orders: Row[]; sales?: Result }) {
   const [result, setResult] = useState<StoreCatalog>();
   const [error, setError] = useState("");
@@ -582,10 +612,7 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
   const from = new Date(Date.parse(filters.to) - (period - 1) * 86400_000).toISOString().slice(0, 10);
   const { value, error } = useOrders({ ...filters, from });
   const shops = value?.shops ?? [];
-  const coverage = shops.map(shop => ({ shop, range: abcOrderCoverage(shop, filters.to) }));
-  const commonFrom = coverage.reduce((day, item) => item.range && item.range.from > day ? item.range.from : day, from);
-  const commonTo = coverage.reduce((day, item) => item.range && item.range.to < day ? item.range.to : day, filters.to);
-  const canCompare = coverage.length > 0 && coverage.every(item => item.range) && commonFrom <= commonTo;
+  const { coverage, commonFrom, commonTo, canCompare } = abcScope(shops, from, filters.to);
   const orders = resultRows(value).filter(row => row.category === "order");
   const ranked = rankAbcOrders(orders, canCompare ? commonFrom : from, canCompare ? commonTo : filters.to, canCompare);
   const days = calendarDays(canCompare ? commonFrom : from, canCompare ? commonTo : filters.to);
@@ -666,6 +693,13 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
   return <section className="card" id="sales-abc-xyz">
     {full ? <h1>ABC/XYZ-анализ</h1> : <h2>ABC/XYZ-анализ</h2>}
       <p className="card-sub">ABC показывает вклад по количеству заказов. XYZ показывает устойчивость спроса. Например, AZ — высокий вклад при нерегулярном спросе.</p>
+      <details className="section-data-action">
+        <summary>Что означают A, B, C, X, Y, Z</summary>
+        <p>Сортируем товары по заказанным штукам. Группа зависит от накопленной доли перед добавлением товара.</p>
+        <ul><li>A · меньше 80%</li><li>B · от 80% до 95%</li><li>C · от 95%</li></ul>
+        <p>Устойчивость считаем по колебанию недельных заказов минимум за две полные недели.</p>
+        <ul><li>X · до 10% включительно</li><li>Y · свыше 10% до 25% включительно</li><li>Z · свыше 25%</li></ul>
+      </details>
       <div className="header-actions">
         <select className="select" aria-label="Период ABC и XYZ" value={period} onChange={event => {
           setPeriod(Number(event.target.value));
@@ -1054,6 +1088,30 @@ function SeasonExperiment({ filters }: { filters: Filters }) {
   </details>;
 }
 
+function comparableOrderWindows(current: Result | undefined, previous: Result | undefined, selected: Filters, prior: Filters) {
+  if (!current || !previous) return null;
+  const currentDays = calendarDays(selected.from, selected.to), previousDays = calendarDays(prior.from, prior.to);
+  const previousShops = new Map(previous.shops.map(shop => [shop.id, shop]));
+  const byShop = current.shops.flatMap(shop => {
+    const other = previousShops.get(shop.id);
+    const now = abcOrderCoverage(shop, selected.to), before = other && abcOrderCoverage(other, prior.to);
+    if (!now || !before) return [];
+    const indices = currentDays.flatMap((date, index) =>
+      date >= now.from && date <= now.to && previousDays[index] >= before.from && previousDays[index] <= before.to ? [index] : []);
+    return indices.length ? [{ shop, indices }] : [];
+  });
+  const common = currentDays.flatMap((_, index) => byShop.every(entry => entry.indices.includes(index)) ? [index] : []);
+  if (!byShop.length || !common.length) return null;
+  const from = common[0]!, to = common.at(-1)!;
+  const ids = new Set(byShop.map(entry => entry.shop.id));
+  const a = { ...selected, from: currentDays[from], to: currentDays[to] };
+  const b = { ...prior, from: previousDays[from], to: previousDays[to] };
+  const rows = (data: Result, range: Filters) => resultRows(data).filter(row => row.category === "order" &&
+    ids.has(row.shop.id) && row.date >= range.from && row.date <= range.to);
+  return { a, b, stores: byShop.map(entry => entry.shop), others: current.shops.filter(shop => !ids.has(shop.id)),
+    recent: rows(current, a), earlier: rows(previous, b) };
+}
+
 function SalesChangeReport({ filters }: { filters: Filters }) {
   const [open, setOpen] = useState(false);
   const [limit, setLimit] = useState(30);
@@ -1064,14 +1122,15 @@ function SalesChangeReport({ filters }: { filters: Filters }) {
   const prior = valid ? previousOrderRange(closed) : closed;
   const { value: current, error: currentError } = useOrders(closed, open && valid);
   const { value: previous, error: previousError } = useOrders(prior, open && valid);
-  const comparable = orderChartPeriod(valid ? closed : { ...closed, from: closed.to }, current, previous).comparableRows;
-  const comparison = comparable && explainOrderChange(resultRows(current).filter(row => row.category === "order"), comparable);
+  const scope = valid && comparableOrderWindows(current, previous, closed, prior);
+  const comparison = scope && explainOrderChange(scope.recent, scope.earlier);
   const finance = current?.finance && previous?.finance;
   const signed = (value: number, format: (number: number) => string) => (value > 0 ? "+" : "") + format(value);
   return <details className="card sales-change-report" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary><strong>Что изменило число заказов</strong></summary>
     {open && (!valid ? <p>Выберите период хотя бы с одним завершённым днём по Москве.</p> : <>
-      <p className="card-sub">{closed.from} — {closed.to} и {prior.from} — {prior.to} · {calendarDays(closed.from, closed.to).length} дн. · заказано без отмен</p>
+      <p className="card-sub">Сравните заказанные штуки без отмен и откройте строки товаров с самым большим изменением.</p>
+      <p className="card-sub">Выбрано {closed.from} — {closed.to} и {prior.from} — {prior.to}.</p>
       {(currentError || previousError) && <p role="status">{currentError ?? previousError}</p>}
       {!comparison && ([[closed, current, "Текущий"], [prior, previous, "Предыдущий"]] as const).map(([range, result, label]) =>
         <div className="section-data-action" key={label}>
@@ -1081,8 +1140,12 @@ function SalesChangeReport({ filters }: { filters: Filters }) {
             <Link href={"/settings/integrations?" + new URLSearchParams({ storeId: String(shop.id), kind: "orders", from: range.from, to: range.to })}>Проверить источник →</Link>
           </p>)}
         </div>)}
-      {comparison ? <>
-        <p><strong>{signed(comparison.total.units, quantity)} шт.</strong>
+      {comparison && scope ? <>
+        <p>Сравниваем {scope.a.from} — {scope.a.to} и {scope.b.from} — {scope.b.to} · {calendarDays(scope.a.from, scope.a.to).length} дн. · {scope.stores.map(shopLabel).join(", ")}.</p>
+        {!!scope.others.length && <p className="card-sub">Ждём сопоставимые выгрузки · {scope.others.map(shopLabel).join(", ")}.</p>}
+        <p><strong>{quantity(scope.recent.reduce((sum, row) => sum + row.units, 0))} шт. сейчас</strong>
+          {" · " + quantity(scope.earlier.reduce((sum, row) => sum + row.units, 0)) + " шт. раньше · "}
+          <strong>{signed(comparison.total.units, quantity)} шт.</strong>
           {finance && <> · {comparison.total.unknownAmounts ? "Сумма подтверждена частично" : signed(comparison.total.cents / 100, money)}</>}
         </p>
         {comparison.unlinked.lines > 0 && <p className="card-sub">Без идентификатора карточки · {comparison.unlinked.lines} строк · вклад {signed(comparison.unlinked.units, quantity)} шт.</p>}
@@ -1099,7 +1162,7 @@ function SalesChangeReport({ filters }: { filters: Filters }) {
               const link = (range: Filters) => "/sales/report/orders?" + new URLSearchParams({
                 ...range, ...identity, store: String(product.shop.id), platform: product.shop.marketplace,
               });
-              return <><Link href={link(closed)}>Текущий</Link>{" · "}<Link href={link(prior)}>Предыдущий</Link></>;
+              return <><Link href={link(scope.a)}>Текущий</Link>{" · "}<Link href={link(scope.b)}>Предыдущий</Link></>;
             } },
           ]} />
           {comparison.rows.length > limit && <button className="btn btn-card-action" type="button" onClick={() => setLimit(count => count + 30)}>
@@ -1107,7 +1170,7 @@ function SalesChangeReport({ filters }: { filters: Filters }) {
           </button>}
         </>}
       </> : <DataNotice state={(current && previous) || currentError || previousError ? "partial" : "loading"}
-        text={(current && previous) || currentError || previousError ? "Сравнение появится, когда оба периода будут подтверждены по одним и тем же магазинам." : "Проверяем заказы за два периода…"} />}
+        text={(current && previous) || currentError || previousError ? "У выбранных магазинов пока нет совпадающих подтверждённых дней в обоих периодах. Выберите другой период или проверьте загрузку." : "Проверяем заказы за два периода…"} />}
     </>)}
   </details>;
 }

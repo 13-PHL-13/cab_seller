@@ -1,11 +1,33 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import "./wb-tools.css";
+import { Link } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { getStoreCatalog, type StoreCatalog } from "@/lib/cogs-api";
 
 type Rule = { storeId: number | null; article: string; text: string };
 type Settings = { editable: boolean; enabledAt: string | null; rules: Rule[] };
 const endpoint = "/api/marketplace/inbox/reply-rules";
+export function WbReviewRepliesSummary() {
+  const [settings, setSettings] = useState<Settings>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void workspaceRequest<Settings>(endpoint, { signal: controller.signal }).then(setSettings).catch(() => {
+      if (!controller.signal.aborted) setFailed(true);
+    });
+    return () => controller.abort();
+  }, []);
+  return <article className="card">
+    <h3>Автоответы ВБ на 5 звёзд</h3>
+    <p>Отправляет подготовленный ответ на новые отзывы с оценкой 5 звёзд. Можно выбрать шаблон для товара, магазина или всей компании.</p>
+    <p className="card-sub" role="status">{failed ? "Статус автоответов недоступен" : !settings ? "Проверяем настройки…" :
+      (settings.enabledAt ? "Включены" : "Выключены") + " · Шаблонов " + settings.rules.length}</p>
+    <Link className="btn btn-card-action" href="/inbox/wb-auto-replies">
+      {settings?.editable ? "Настроить автоответы" : "Открыть автоответы"} →
+    </Link>
+  </article>;
+}
+
 const blank = (): Rule => ({ storeId: null, article: "", text: "" });
 
 function CatalogRuleProduct({ rule, catalog, catalogError, onSelect }: {

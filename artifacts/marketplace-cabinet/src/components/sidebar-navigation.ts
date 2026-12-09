@@ -62,7 +62,6 @@ export const SUB_NAV: Record<string, readonly Subsection[]> = {
   '/events': [
     ['/events?tab=notices', 'Важное от площадок', Bell], ['/events?tab=orders', 'Статусы заказов', ListChecks],
   ],
-  '/marketplaces': [['/marketplace/ozon', 'Ozon', Store], ['/marketplace/wb', 'Wildberries', Store]],
   '/settings': [
     ['/settings?section=api', 'API-подключения', Cable], ['/settings?section=ai', 'ИИ-помощник', MessagesSquare],
     ['/settings?section=profile', 'Профиль', UsersRound], ['/settings?section=notifications', 'Уведомления', Bell],

@@ -88,3 +88,13 @@ details.chat-context { display: block; overflow-wrap: anywhere; }
 .task-list-navigation>span{font-size:.85rem;font-weight:650;color:#415c51}
 .task-list-navigation>div{display:flex;flex-wrap:wrap;gap:6px}
 .task-list-navigation .btn{width:auto;min-height:44px;white-space:nowrap}
+.ai-availability { line-height: 1.55; }
+.ai-availability p { color: var(--muted); margin-top: .3rem; }
+.ai-panel .ai-availability { margin: .75rem; font-size: .84rem; padding: .85rem; }
+.task-tile{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.4rem .6rem;align-items:start}
+.task-tile .task-title-link{overflow-wrap:anywhere}
+.task-tile-dates{grid-column:1/-1;display:grid;gap:.25rem .6rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,13.5rem),1fr));margin:0}
+.task-tile-dates dt{font-size:.72rem;color:#516b60}
+.task-tile-dates dd{margin:0}
+.task-tile .task-move-reminder{grid-column:1/-1;justify-self:start;white-space:normal;min-height:40px}
+.task-table-move{display:block;margin-top:.45rem}
