@@ -4,6 +4,16 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
+type HistoryResponse = { items: Array<{ kind: string; before: { amount: number } | null; after: { amount: number } | null }> };
+type FeedbackResponse = { items: Array<{ message: string }>; more?: boolean };
+type RankingResponse = { groups: Array<{ count: number; users: number; section: string }> };
+
+async function responseJson<T>(response: Promise<Response>): Promise<T> {
+  const result = await response;
+  assert.equal(result.status, 200);
+  return (await result.json()) as T;
+}
+
 test('support registry and temporary screens enforce account access in PostgreSQL', { skip: !process.env.TEST_DATABASE_URL }, async t => {
   const url = new URL(process.env.TEST_DATABASE_URL!);
   assert.ok(['localhost', '127.0.0.1'].includes(url.hostname) && url.pathname === '/marketplace_sync_test');
@@ -20,6 +30,9 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   const { default: tasksRouter } = await import('../routes/tasks.ts');
   const { default: authRouter } = await import('../routes/auth.ts');
   const { default: marketplaceRouter } = await import('../routes/marketplace.ts');
+  const { default: commerceRouter, ensureCommerceSchema } = await import('../routes/commerce.ts');
+  const { default: cogsRouter } = await import('../routes/cogs.ts');
+  const { ensureStoreCatalogSchema } = await import('./store-catalog.ts');
   const { AI_CONNECTION_ID, createAiChatRouter } = await import('../routes/ai-chat.ts');
   const { requireUser } = await import('../middlewares/requireUser.ts');
   const { ensureCollaborationSchema } = await import('./collaboration-schema.ts');
@@ -38,6 +51,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     return 'Ответ с контрольной цифрой';
   }));
   host.use('/api', express.json(), marketplaceRouter);
+  host.use('/api', express.json(), commerceRouter, cogsRouter);
   const server = host.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -48,7 +62,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
   const company = randomUUID();
   const otherCompany = randomUUID();
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRwcAAAAASUVORK5CYII=';
-  const request = (path: string, token?: string, options?: RequestInit) => fetch(origin + '/api' + (/^\/(workspace|tasks|marketplace|event-reminders)(?:[/?]|$)/.test(path) ? '' : '/support') + path, {
+  const request = (path: string, token?: string, options?: RequestInit) => fetch(origin + '/api' + (/^\/(workspace|tasks|marketplace|event-reminders|commerce|cogs)(?:[/?]|$)/.test(path) ? '' : '/support') + path, {
     ...options,
     headers: {
       Origin: origin,
@@ -100,10 +114,14 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       CREATE TABLE seller_expenses (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), company_id uuid NOT NULL, owner_id uuid NOT NULL,
         expense_date text NOT NULL, category text NOT NULL, description text NOT NULL DEFAULT '', amount numeric NOT NULL, currency text NOT NULL DEFAULT 'RUB',
         created_at timestamptz NOT NULL DEFAULT now());
+      CREATE TABLE cogs_products (id uuid PRIMARY KEY, company_id uuid NOT NULL REFERENCES companies(id),
+        seller_sku text NOT NULL, unit_cost numeric NOT NULL DEFAULT 0, marketplace text NOT NULL, publication_status text NOT NULL);
     `);
     await ensureSupportSchema();
     await ensureSupportSchema();
     await ensureCollaborationSchema();
+    await ensureCommerceSchema();
+    await ensureStoreCatalogSchema();
     await ensureCollaborationSchema();
     await pool.query('INSERT INTO companies(id,name) VALUES($1,$3),($2,$4)', [company, otherCompany, 'Компания клиента', 'Другая компания']);
     for (const [id, token, companyId] of [
@@ -117,6 +135,37 @@ test('support registry and temporary screens enforce account access in PostgreSQ
         [randomUUID(), id, companyId, hashToken(token)]);
     }
     const store = (await pool.query("INSERT INTO marketplace_connections(company_id,owner_id,marketplace,store_name,last_sync_at) VALUES($1,$2,'ozon','Тестовый магазин',now()) RETURNING id", [company, reporter])).rows[0];
+    await t.test('saves atomic price and cost history only for actual company changes', async () => {
+      const product = randomUUID();
+      await pool.query("INSERT INTO cogs_products(id,company_id,seller_sku,unit_cost,marketplace,publication_status) VALUES($1,$2,'COST-1',90,'ozon','published')", [product, company]);
+      await pool.query("INSERT INTO marketplace_product_links(connection_id,seller_sku,product_id,item,updated_at) VALUES($1,'COST-1',$2,'{}',now())", [store.id, product]);
+      const initial = {
+        version: 2, scope: 'all', rows: [], customColumns: [], costPools: {}, approvals: [],
+        records: [{ sku: 'COST-1', scope: 'ozon', cost: 90, source: 'Каталог товаров', at: new Date().toISOString() }],
+      };
+      const save = (revision: number, state: typeof initial | Record<string, unknown>) => request('/commerce/costs', 'client-fixture', {
+        method: 'PUT', body: JSON.stringify({ revision, state }),
+      });
+      const seeded = await (await save(0, initial)).json();
+      assert.deepEqual(seeded, { revision: 1, historyChanges: 0 });
+      const changed = { ...initial, records: [{ ...initial.records[0]!, cost: 125, source: 'Загрузка файла' }],
+        approvals: [{ sku: 'COST-1', market: 'ozon', source: 'manual', cost: 125, price: 210, from: '2026-12-01', to: '2026-12-10' }] };
+      const concurrent = await Promise.all([save(1, changed), save(1, changed)]);
+      assert.deepEqual(concurrent.map(result => result.status).sort(), [200, 409]);
+      assert.deepEqual(await (await concurrent.find(result => result.ok)!.json()), { revision: 2, historyChanges: 2 });
+      assert.deepEqual(await (await save(2, changed)).json(), { revision: 3, historyChanges: 0 });
+      const history = await responseJson<HistoryResponse>(request('/commerce/history?sku=COST-1', 'client-fixture'));
+      assert.deepEqual(history.items.map(entry =>
+        [entry.kind, entry.before?.amount ?? null, entry.after?.amount]), [['minimum', null, 210], ['cost', 90, 125]]);
+      const storePath = `/cogs/store-catalog/${store.id}/minimum`;
+      const minimum = (value: string) => request(storePath, 'client-fixture', { method: 'PUT', body: JSON.stringify({ sellerSku: 'COST-1', minimum: value }) });
+      for (const value of ['220.50', '220.50', '225', '']) assert.equal((await minimum(value)).status, 204);
+      const scoped = await responseJson<HistoryResponse>(request(storePath + '/history?sku=COST-1', 'client-fixture'));
+      assert.deepEqual(scoped.items.map(entry =>
+        [entry.before?.amount ?? null, entry.after?.amount ?? null]), [[225, null], [220.5, 225], [null, 220.5]]);
+      assert.deepEqual((await responseJson<HistoryResponse>(request('/commerce/history', 'outsider-fixture'))).items, []);
+      assert.deepEqual((await responseJson<HistoryResponse>(request(storePath + '/history?sku=COST-1', 'outsider-fixture'))).items, []);
+    });
     await t.test('expense retries share one confirmed entry and preserve its date outside the current report', async () => {
       const requestKey = randomUUID();
       const payload = { expenseDate: '2026-12-07', category: 'Тестовый расход', amount: '123,45', description: '', requestKey };
@@ -256,6 +305,26 @@ test('support registry and temporary screens enforce account access in PostgreSQ
     assert.deepEqual(await campaignActivity(store.id, '502'), []);
     await recordSupportError({ userId: reporter, companyId: company, originalUrl: '/api/marketplace/sales?hidden=fixture', id: 'support-error-fixture' } as import('express').Request, 502);
     process.env.SUPPORT_OPERATOR_USER_IDS = operator;
+    await t.test('ranks feedback, deduplicates retries and keeps customer and operator views separate', async () => {
+      const payload = { id: randomUUID(), kind: 'issue', section: 'minimum', category: 'data', message: 'Проблема с данными' };
+      const submit = (body = payload, token = 'client-fixture') => request('/feedback', token, { method: 'POST', body: JSON.stringify(body) });
+      const duplicate = await Promise.all([submit(), submit()]);
+      assert.deepEqual(duplicate.map(result => result.status).sort(), [200, 201]);
+      assert.equal((await submit({ ...payload, message: 'Другое сообщение' })).status, 409);
+      assert.equal((await submit({ ...payload, id: randomUUID(), section: 'secret-url' })).status, 400);
+      assert.equal((await submit({ ...payload, id: randomUUID(), message: 'Ещё одна проблема' }, 'outsider-fixture')).status, 201);
+      assert.equal((await submit({ ...payload, id: randomUUID(), kind: 'idea', section: 'sales', category: 'navigation', message: 'Предложение по меню' })).status, 201);
+      const mine = await responseJson<FeedbackResponse>(request('/feedback', 'client-fixture'));
+      assert.equal(mine.items.length, 2);
+      assert.equal(mine.items.some(item => item.message === 'Ещё одна проблема'), false);
+      assert.equal((await request('/users/feedback', 'client-fixture')).status, 403);
+      const ranking = await responseJson<RankingResponse>(request('/users/feedback?period=7', 'operator-fixture'));
+      assert.deepEqual(ranking.groups.map(item =>
+        [item.count, item.users, item.section]), [[2, 2, 'minimum'], [1, 1, 'sales']]);
+      const detail = await responseJson<FeedbackResponse>(request('/users/feedback?period=7&kind=issue&section=minimum&category=data', 'operator-fixture'));
+      assert.equal(detail.items.length, 2);
+      assert.equal(detail.more, false);
+    });
     assert.equal((await request('/users')).status, 401);
     assert.equal((await request('/users', 'client-fixture')).status, 403);
     const reportEvent = { method: 'POST', body: JSON.stringify({ event: 'first-report' }) };

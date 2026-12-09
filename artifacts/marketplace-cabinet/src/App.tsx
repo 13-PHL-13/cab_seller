@@ -76,7 +76,8 @@ const MOBILE_NAVIGATION = '(max-width: 900px)';
 function AccountMenu({ onLogout }: { onLogout: () => void }) {
   const [location] = useLocation();
   const section = [...MAIN_NAV, ...SERVICE_NAV].find(item => item.href === location || (item.href && item.href !== '/' && location.startsWith(item.href + '/')))?.label;
-  const supportLink = section ? '/support?' + new URLSearchParams({ section }) : '/support';
+  const topic = sectionForEngagement(location) ?? 'other';
+  const supportLink = '/support?' + new URLSearchParams({ topic, ...(section ? { section } : {}) });
   const details = useRef<HTMLDetailsElement>(null);
   const trigger = useRef<HTMLElement>(null);
   return <details className="account-menu" ref={details}
@@ -99,6 +100,7 @@ function AccountMenu({ onLogout }: { onLogout: () => void }) {
       <Link href="/team?section=access" className="btn" onClick={() => { if (details.current) details.current.open = false; }}>Мой доступ</Link>
       <InvitationLink />
       <Link href={supportLink} className="btn" onClick={() => { if (details.current) details.current.open = false; }}><LifeBuoy size={16} aria-hidden="true" /> Поддержка</Link>
+      <Link href={supportLink + '&kind=idea'} className="btn" onClick={() => { if (details.current) details.current.open = false; }}>Предложить улучшение</Link>
       <button type="button" className="btn" onClick={onLogout}><LogOut size={16} aria-hidden="true" /> Выйти</button>
     </div>
   </details>;
@@ -129,6 +131,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   const receivedCount = collaboration.tasks.filter(task => task.assigneeUserId === collaboration.workspace?.currentUserId && !['completed','archived'].includes(task.status)).length;
   const [location, navigate] = useLocation();
   useSupportEngagement(location);
+  const helpHref = '/support?' + new URLSearchParams({ topic: sectionForEngagement(location) ?? 'other' });
   const search = useSearch();
   const backLink = parentPage(location, search);
   const pageParams = new URLSearchParams(search);
@@ -324,6 +327,9 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
       }
     }}>
       <div className="mobile-controls" inert={!!activePanel}>
+        <Link href={helpHref} className="mobile-panel-open workspace-help-link" aria-label="Поддержка" title="Поддержка">
+          <LifeBuoy size={18} aria-hidden="true" />
+        </Link>
         <button ref={assistantButton} type="button" className="mobile-panel-open" aria-controls="workspace-assistant"
           aria-expanded={activePanel === 'assistant'} onClick={() => { setOpen(false); setPanelOpen(true); }}>
           <Sparkles size={18} aria-hidden="true" />ИИ и поручения
@@ -356,7 +362,12 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
         <nav className="sidebar-bottom-nav" aria-label="Управление кабинетом">
           {renderNav(SERVICE_NAV)}
         </nav>
-        <div className="sidebar-footer">© 2026 Навигатор продаж</div>
+        <div className="sidebar-footer">
+          <Link href={helpHref} className="workspace-help-link sidebar-help">
+            <LifeBuoy size={18} aria-hidden="true" /> Поддержка
+          </Link>
+          © 2026 Навигатор продаж
+        </div>
       </aside>
       <main ref={main} className="main" inert={!!activePanel}>
         <div className={backLink && /^\/promotion\/campaigns\/\d+\/\d+\/?$/.test(location) ? "app-topbar app-topbar-campaign" : "app-topbar"}>

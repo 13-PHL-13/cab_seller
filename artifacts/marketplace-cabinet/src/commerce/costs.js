@@ -275,11 +275,18 @@ export function initCosts(root,runtime){
   return key==='cost'?cost:projectedPrice(cost,Number(key),f)?.price;
  }).slice(0,200).map((sku,index)=>{const cost=effectiveCost(records,sku,market),base=projectedPrice(cost.cost,0,f),approval=state.approvals.find(a=>a.sku===sku&&a.market===market&&a.source!=='manual'),valid=validApproval(approval,cost.cost,f);return `<tr data-minimum-sku="${esc(sku)}"><th class="cost-sticky">${esc(sku)}<details class="cost-mobile-price"><summary>Цена и себестоимость</summary><p>Себестоимость ${money(cost.cost)}<br>${base?'Цена без убытка '+money(base.breakeven):esc(evidence.reason)}<br>${esc(evidence.detail)}</p></details></th><td><strong>${money(cost.cost)}</strong><small>${cost.scope==='all'?'Общая себестоимость':esc(names[cost.scope])}</small></td><td><details class="cost-price-evidence"><summary>${base?money(base.breakeven):esc(evidence.reason)}</summary><p>${esc(evidence.detail)}<br>${base?esc(evidence.reason):''}</p></details></td>${SCENARIOS.map(p=>{const value=projectedPrice(cost.cost,p,f),checked=valid&&approval.markup===p;return `<td><label class="cost-scenario${checked?' is-approved':''}"><input type="radio" name="minimum-${market}-${index}" data-approve-sku="${esc(sku)}" data-market="${market}" data-markup="${p}"${checked?' checked':''}${value?'':' disabled'} aria-label="${esc(names[market])}: выбрать ${p}% для ${esc(sku)}"><strong>${value?money(value.price):'—'}</strong><span>Прибыль / шт.: ${value?money(value.profit):'—'}</span><em>${checked?'Минимальная цена':'Выбрать минимальную'}</em></label></td>`;}).join('')}<td>${approval?`<strong>${money(approval.price)}</strong><small class="${valid?'cost-ok':'cost-stale'}">${valid?'Выбрана':'Данные изменились — выберите заново'}</small>`:'<small>Автоцена не выбрана</small>'}${manualPriceControls(sku,market)}</td></tr>`;}).join('')}</tbody></table></div>${skus.length>200?`<p class="cost-hint">Показаны первые 200 строк. Выбор столбца применяется ко всем ${skus.length} найденным товарам, включая остальные строки.</p>`:''}<p class="cost-hint">Одна галочка в строке. Цены пока не отправляются на площадку.</p>`;}
  function syncBulkStates(){for(const input of root.querySelectorAll('[data-bulk-markup]')){const market=input.dataset.market,markup=Number(input.dataset.bulkMarkup),skus=marketSkus(market),f=getPreviousDashboardFinance(market),records=marketRecords[market];const count=skus.filter(sku=>{const a=state.approvals.find(a=>a.sku===sku&&a.market===market&&a.source!=='manual'),cost=effectiveCost(records,sku,market);return a?.markup===markup&&validApproval(a,cost.cost,f);}).length;input.checked=!!skus.length&&count===skus.length;input.indeterminate=count>0&&count<skus.length;}}
- function approveMinimum(input){const market=input.dataset.market,sku=input.dataset.approveSku;choosePrices(market,[sku],Number(input.dataset.markup),true);}
- function choosePrices(market,skus,markup,selected){if(!permission('approvePrices'))return;
+ function approveMinimum(input){const market=input.dataset.market,sku=input.dataset.approveSku;return choosePrices(market,[sku],Number(input.dataset.markup),true);}
+ async function choosePrices(market,skus,markup,selected){if(!permission('approvePrices'))return;
   const records=priceCosts(state,scope,market).records,f=getPreviousDashboardFinance(market);if(!projectedPrice(1,0,f))return;
   const choices=[];for(const sku of skus){const cost=effectiveCost(records,sku,market),value=projectedPrice(cost?.cost,markup,f);if(!value)return;choices.push({sku,market,cost:cost.cost,markup,price:value.price,profit:value.profit,payouts:f.payouts,revenue:f.revenue,period:f.period,...(f.projection?{projection:f.projection}:{}),at:new Date().toISOString()});}
-  const chosen=new Set(skus);state.approvals=state.approvals.filter(a=>!(a.source!=='manual'&&a.market===market&&chosen.has(a.sku)&&(selected||a.markup===markup)));if(selected)state.approvals.push(...choices);if(save()){minimumMarket=market;minimumView();inform(`${names[market]}: ${selected?'выбрана минимальная цена':'снят выбор'} для ${skus.length} товаров.`);}
+  const chosen=new Set(skus);
+  await saveChanges(()=>{
+   state.approvals=state.approvals.filter(a=>!(a.source!=='manual'&&a.market===market&&chosen.has(a.sku)&&(selected||a.markup===markup)));
+   if(selected)state.approvals.push(...choices);
+  },`${names[market]} · ${selected?'Минимум сохранён':'Выбор снят'}. Товаров: ${skus.length}.`,()=>{
+   minimumMarket=market;
+   minimumView();
+  });
  }
  function saveSummary(result){const skus=result.map(r=>r.sku);return `<h3>Куда сохраняется себестоимость</h3><p>${scope==='all'?'Общая себестоимость — для всех площадок. Отдельные значения площадок сохранятся.':`${esc(names[scope])}: сохранится рассчитанная себестоимость ${skus.length} товаров. Остальные площадки не изменятся.`}</p><ul>${Object.keys(names).filter(k=>k!=='all').map(market=>{if(scope===market)return `<li><strong>${esc(names[market])}</strong><span>Текущий расчёт · ${skus.length} товаров</span></li>`;let separate=0,common=0,missing=0;for(const sku of skus){const r=effectiveCost(state.records,sku,market);if(r&&r.scope!=='all')separate++;else if(scope==='all'||r)common++;else missing++;}return `<li><strong>${esc(names[market])}</strong><span>${[separate?`Свои значения: ${separate} арт.`:'',common?`Общая себестоимость: ${common} арт.`:'',missing?`Не задана: ${missing} арт.`:''].filter(Boolean).join(' · ')||'Нет товаров'}</span></li>`;}).join('')}</ul>`;}
 
@@ -415,15 +422,28 @@ export function initCosts(root,runtime){
   }
   if(el.name==='key'&&el.form?.id==='cost-direct-form'){
    el.form.elements.identifier.value='';
+   el.form.elements.amount.value='';
    el.form.elements.identifier.setAttribute('list',el.value==='sku'?'cost-catalog-options':'cost-options-'+el.value);
+   $('#cost-current-value').textContent='';
+   return;
+  }
+  if(el.name==='identifier'&&el.form?.id==='cost-direct-form'){
+   const key=el.form.elements.key.value;
+   const sku=findCostProduct(catalog(),{[key]:el.value}) || (key==='sku' ? el.value.trim() : '');
+   const record=sku&&effectiveCost(state.records,sku,scope);
+   const amount=el.form.elements.amount;
+   $('#cost-current-value').textContent=record
+    ? 'Сейчас: '+money(record.cost)+(record.scope!==scope?' · общая себестоимость':'')
+    : sku?'Сохранённой себестоимости для этого товара пока нет.':'';
+   amount.value=record ? String(record.cost) : '';
    return;
   }
   if(el.id==='cost-manual-file'&&el.files[0]){await prepareFile(el.files[0],'manual');return;}
   if(el.id==='cost-scope'){scope=el.value;state.scope=scope;draft=null;manualDraft=null;save();renderContent();return;}
   if(el.id==='cost-row-count'){addCount=el.value;return;}
   if(el.dataset.poolMode){const id=el.dataset.poolMode;state.costPools[id]={...(state.costPools[id]||{total:0}),mode:el.value};recalculate();save();return;}
-  if(el.matches('[data-approve-sku]')){approveMinimum(el);return;}
-  if(el.dataset.bulkMarkup){choosePrices(el.dataset.market,marketSkus(el.dataset.market),Number(el.dataset.bulkMarkup),el.checked);return;}
+  if(el.matches('[data-approve-sku]')){await approveMinimum(el);return;}
+  if(el.dataset.bulkMarkup){await choosePrices(el.dataset.market,marketSkus(el.dataset.market),Number(el.dataset.bulkMarkup),el.checked);return;}
   if(el.id==='cost-file'&&el.files[0])await prepareFile(el.files[0],'upload');
  });
 
@@ -539,6 +559,12 @@ export function initCosts(root,runtime){
  listen(window,'focus',()=>{if(tab==='minimum')minimumView();});
  listen(document,'visibilitychange',()=>{if(!document.hidden&&tab==='minimum')minimumView();});
  scope=state.scope;shell();
+ $('.cost-tabs').insertAdjacentHTML('afterend',
+  '<details class="section-data-action cost-update-help"><summary>Как обновить суммы</summary>'+
+  '<ul><li><strong>Один товар.</strong> В разделе «Загрузить себестоимость товаров» выберите площадку и заполните форму для одного артикула.</li>'+
+  '<li><strong>Несколько товаров.</strong> Скачайте шаблон, загрузите файл и сверьте столбцы «Было» и «Станет» перед сохранением.</li>'+
+  '<li><strong>Минимальная цена.</strong> Раскройте ВБ или Ozon. Выберите результат расчёта или введите свою сумму и даты. Сохраняется внутренний минимум компании.</li></ul></details>'+
+  '<p class="cost-hint"><a href="#commerce-value-history">История изменений ↓</a></p>');
  for(const [market,storeId] of Object.entries(priceStores)){
   if(storeId)void runtime.loadFinance(undefined,{market,storeId});
  }

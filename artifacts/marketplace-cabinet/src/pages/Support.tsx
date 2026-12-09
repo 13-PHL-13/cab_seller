@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearch } from 'wouter';
 import { LifeBuoy } from 'lucide-react';
 import { SupportViews } from './SupportRegistry';
+import { SupportFeedbackForm } from './SupportFeedback';
 import { type SupportShare, type SupportView, supportRequest, formatSupportDate } from '../lib/support-api';
 import { formatMoscowDateTime } from '../lib/format';
 import './support.css';
@@ -132,12 +133,13 @@ export default function SupportPage() {
   const remaining = data?.screenshot?.active ? Math.ceil((Date.parse(data.screenshot.expiresAt) - time) / 60_000) : 0;
   const active = remaining > 0;
   return <div className="support-page">
-    <header className="support-heading"><div><h1>Поддержка</h1><p>Отправьте снимок раздела, в котором возникла ошибка.</p></div>
+    <header className="support-heading"><div><h1>Поддержка</h1><p>Сообщите о проблеме, предложите улучшение или передайте снимок экрана.</p></div>
       {data?.canViewUsers && <Link href="/support/users" className="btn btn-primary support-users-link">Реестр пользователей и активность →</Link>}
     </header>
     {error && <p role="alert" className="support-error">{error}</p>}
     {notice && <p role="status" className="support-notice">{notice}</p>}
     <DiagnosticDraft key={search} query={new URLSearchParams(search)} />
+    <SupportFeedbackForm key={'feedback:' + search} query={new URLSearchParams(search)} />
     <div className="support-columns">
       <section className="card support-card" aria-labelledby="support-report-title">
         <h2 id="support-report-title"><LifeBuoy size={19} aria-hidden="true" /> Снимок для поддержки</h2>

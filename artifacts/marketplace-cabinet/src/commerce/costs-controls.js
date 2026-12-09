@@ -35,12 +35,13 @@ export function directCostForm(catalog, escape, format, records, scope) {
   const missing = new Map(missingCostProducts(catalog, records, scope).map((p) => [p.sku, p]));
   const saved = new Map(records.filter((r) => r.scope === scope || r.scope === "all")
     .map((r) => [r.sku, effectiveCost(records, r.sku, scope)]));
-  return '<section class="cost-panel" id="cost-entry"><h2>Ввести себестоимость товара</h2>' +
+  return '<section class="cost-panel" id="cost-entry"><h2>Изменить себестоимость одного товара</h2>' +
+    '<p class="cost-hint">Выберите товар, сверьте сохранённую сумму и укажите новую. Изменение запишется в выбранную область.</p>' +
     '<form id="cost-direct-form" class="cost-entry-form"><label>Найти по<select name="key">' +
     Object.entries(costIdentifiers).map(([key, label]) => '<option value="' + key + '">' + escape(label) + '</option>').join('') +
     '</select></label><label>Товар<input name="identifier" maxlength="250" required list="cost-catalog-options"></label>' +
-    '<label>Себестоимость за единицу, ₽<input name="amount" required type="number" min="0" max="1000000000" step="0.01"></label>' +
-    '<button type="submit" class="cost-primary">Сохранить себестоимость</button></form>' +
+    '<label>Новая себестоимость за единицу, ₽<input name="amount" required type="number" min="0" max="1000000000" step="0.01" aria-describedby="cost-current-value"></label>' +
+    '<button type="submit" class="cost-primary">Сохранить себестоимость</button><p id="cost-current-value" class="cost-hint" role="status"></p></form>' +
     Object.keys(costIdentifiers).filter((key) => key !== "sku").map((key) =>
       '<datalist id="cost-options-' + key + '">' + catalog.flatMap(product =>
         [product[key]].flat().filter(Boolean).map(value =>

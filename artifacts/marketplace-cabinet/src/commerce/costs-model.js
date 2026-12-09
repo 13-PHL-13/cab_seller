@@ -35,7 +35,12 @@ export function validateImport(rows){
 export function effectiveCost(records,sku,scope){return records.find(r=>r.sku===sku&&r.scope===scope)||records.find(r=>r.sku===sku&&r.scope==='all')||null;}
 export function mergeCosts(records,items,scope,source='Загрузка файла'){
  if(!scopes.includes(scope))throw Error('Выберите площадку.');const at=new Date().toISOString(),map=new Map(records.map(r=>[r.scope+'\0'+r.sku,r]));
- for(const item of items){if(!item.sku||!Number.isFinite(item.cost)||item.cost<0)throw Error('Некорректная себестоимость.');map.set(scope+'\0'+item.sku,{...item,scope,source,at});}return [...map.values()];
+ for(const item of items){
+  if(!item.sku||!Number.isFinite(item.cost)||item.cost<0)throw Error('Некорректная себестоимость.');
+  const key=scope+'\0'+item.sku;
+  if(map.get(key)?.cost!==item.cost)map.set(key,{...item,scope,source,at});
+ }
+ return [...map.values()];
 }
 // Распределяем копейки методом наибольших остатков: итог доставки точен.
 export function allocateDelivery(total,weights){

@@ -12,6 +12,10 @@ const router: IRouter = Router();
 const operator = (req: Request) => isSupportOperator(req.userId, process.env.SUPPORT_OPERATOR_USER_IDS);
 const pageSize = 25;
 const operationKinds = ['photo', 'ad-schedule', 'bulk-price', 'connect-store', 'cost-import'];
+const feedbackKinds = ['issue', 'idea'] as const;
+const feedbackCategories = ['data', 'speed', 'operation', 'navigation', 'access', 'other'] as const;
+const feedbackSections: readonly string[] = [...engagementSections, 'other'];
+const feedbackLimit = 20;
 
 router.use('/support', requireUser, (_req, res, next) => {
   res.set('Cache-Control', 'private, no-store');
@@ -28,6 +32,60 @@ router.get('/support', async (req, res) => {
       WHERE v.user_id=$1 AND v.company_id=$2 ORDER BY v.viewed_at DESC LIMIT 20`, [req.userId, req.companyId]),
   ]);
   res.json({ canViewUsers: operator(req), screenshot: screenshots.rows[0] ?? null, views: views.rows });
+});
+
+router.get('/support/feedback', async (req, res) => {
+  const { rows } = await pool.query(
+    'SELECT id,kind,section,category,message,created_at AS "createdAt" FROM support_feedback WHERE user_id=$1 AND company_id=$2 ORDER BY created_at DESC,id DESC LIMIT 10',
+    [req.userId, req.companyId],
+  );
+  res.json({ items: rows });
+});
+
+router.post('/support/feedback', requireSameOrigin, json({ limit: '12kb' }), async (req, res) => {
+  const { id, kind, section, category } = req.body ?? {};
+  const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  if (!isSupportId(id) || !feedbackKinds.some(value => value === kind) || !feedbackSections.some(value => value === section) ||
+      !feedbackCategories.some(value => value === category) || message.length < 3 || message.length > 1500) {
+    res.status(400).json({ error: 'Выберите раздел и тему и добавьте описание от 3 до 1500 символов.' }); return;
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`support-feedback:${req.userId}`]);
+    const { rows: [previous] } = await client.query(
+      'SELECT id,kind,section,category,message,created_at AS "createdAt" FROM support_feedback WHERE id=$1 AND user_id=$2 AND company_id=$3',
+      [id, req.userId, req.companyId],
+    );
+    if (previous) {
+      await client.query('COMMIT');
+      if (previous.kind !== kind || previous.section !== section || previous.category !== category || previous.message !== message) {
+        res.status(409).json({ error: 'Это сообщение уже отправлено. Создайте новое обращение.' }); return;
+      }
+      res.json(previous); return;
+    }
+    const { rows: [{ count }] } = await client.query(
+      `SELECT count(*)::int AS count FROM support_feedback WHERE user_id=$1 AND company_id=$2
+       AND created_at>now()-interval '1 hour'`, [req.userId, req.companyId],
+    );
+    if (count >= feedbackLimit) {
+      await client.query('COMMIT');
+      res.set('Retry-After', '3600').status(429).json({ error: 'Достигнут лимит обращений. Повторите отправку позже.' }); return;
+    }
+    const { rows: [saved] } = await client.query(
+      `INSERT INTO support_feedback(id,user_id,company_id,kind,section,category,message) VALUES($1,$2,$3,$4,$5,$6,$7)
+       ON CONFLICT(id) DO NOTHING RETURNING id,kind,section,category,message,created_at AS "createdAt"`,
+      [id, req.userId, req.companyId, kind, section, category, message],
+    );
+    await client.query('COMMIT');
+    if (!saved) { res.status(409).json({ error: 'Создайте новое обращение.' }); return; }
+    res.status(201).json(saved);
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 });
 
 router.post('/support/activity', requireSameOrigin, async (req, res) => {
@@ -152,6 +210,31 @@ router.use('/support/users', (req, res, next) => {
 function registryPeriod(value: unknown) {
   return value === '7' ? 7 : value === '90' ? 90 : 30;
 }
+
+router.get('/support/users/feedback', async (req, res) => {
+  const period = registryPeriod(req.query.period);
+  const { kind, section, category } = req.query;
+  if (kind !== undefined || section !== undefined || category !== undefined) {
+    if (!feedbackKinds.some(value => value === kind) || !feedbackSections.some(value => value === section) ||
+        !feedbackCategories.some(value => value === category)) {
+      res.status(400).json({ error: 'Выберите существующую группу обращений.' }); return;
+    }
+    const page = Math.max(1, Math.min(1000, Math.trunc(Number(req.query.page)) || 1));
+    const { rows } = await pool.query(
+      `SELECT id,user_id AS "userId",company_id AS "companyId",kind,section,category,message,created_at AS "createdAt"
+       FROM support_feedback WHERE created_at>=now()-$1::int*interval '1 day' AND kind=$2 AND section=$3 AND category=$4
+       ORDER BY created_at DESC,id DESC LIMIT $5 OFFSET $6`,
+      [period, kind, section, category, pageSize + 1, (page - 1) * pageSize],
+    );
+    res.json({ items: rows.slice(0, pageSize), more: rows.length > pageSize }); return;
+  }
+  const { rows } = await pool.query(
+    `SELECT kind,section,category,count(*)::int AS count,count(DISTINCT user_id)::int AS users,max(created_at) AS "lastAt"
+     FROM support_feedback WHERE created_at>=now()-$1::int*interval '1 day'
+     GROUP BY kind,section,category ORDER BY count DESC, max(created_at) DESC,kind,section,category`, [period],
+  );
+  res.json({ groups: rows });
+});
 function customRegistryRange(query: Request['query']) {
   const { from, to } = query;
   if (from === undefined && to === undefined) return undefined;

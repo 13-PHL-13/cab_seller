@@ -39,6 +39,7 @@ export function makeRuntime(
   boot: CommerceBootstrap,
   companyName: string,
   onStatus: (text: string, error?: boolean) => void,
+  onCostHistoryChange?: () => void,
 ): CommerceRuntime {
   const empty = {
     version: 2,
@@ -94,7 +95,7 @@ export function makeRuntime(
         const [kind, { state, waiters }] = pending.entries().next().value!;
         active = waiters;
         pending.delete(kind);
-        const result = await request<{ revision: number }>(
+        const result = await request<{ revision: number; historyChanges?: number }>(
           `/api/commerce/${kind}`,
           {
             method: "PUT",
@@ -102,6 +103,7 @@ export function makeRuntime(
           },
         );
         revisions[kind] = result.revision;
+        if (!disposed && result.historyChanges) onCostHistoryChange?.();
         active.forEach((waiter) => waiter.resolve());
         active = [];
       }

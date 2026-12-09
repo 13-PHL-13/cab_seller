@@ -156,6 +156,12 @@ main [id] { scroll-margin-top: 96px; }
 .app-topbar-campaign { position: sticky; top: 0; z-index: 12; }
 .app-topbar-campaign .app-back-link { background: var(--card, #fff); box-shadow: 0 1px 4px #17372c24; }
 .account-bar { display: flex; align-items: center; gap: 12px; max-width: 100%; padding: 6px 8px 6px 14px; border: 1px solid var(--border, #e4e9ee); border-radius: 10px; background: var(--card, #fff); }
+.workspace-help-link { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; min-width: 44px; }
+@media (min-width: 901px) {
+  .sidebar-footer { position: sticky; bottom: -18px; background: var(--sidebar-bg); z-index: 1; }
+  .sidebar-help { display: flex; justify-content: flex-start; margin-bottom: 4px; color: #c8ded5; font-size: 14px; }
+}
+@media (max-width: 900px) { .sidebar-help { display: none; } }
 .account-menu { position: relative; }
 .account-menu summary { list-style: none; white-space: nowrap; cursor: pointer; }
 .account-menu summary::-webkit-details-marker { display: none; }
