@@ -389,7 +389,7 @@ async function ozonInventory(source: InventorySource, keys: Keys, from: string, 
       if (!cursor || items.length === 0 || (typeof page.total_items === 'number' && rows.size >= page.total_items)) {
         if (typeof page.total_items === 'number' && rows.size < page.total_items) throw new Error('Ozon вернул неполный список остатков.');
         if (progress) context?.sourceTimes?.push(startedAt);
-        return { rows: [...rows.values()] };
+        return { rows: [...rows.values()], more:false };
       }
       if (seen.has(cursor)) throw new Error('Ozon повторил курсор отчёта остатков.');
       seen.add(cursor);
