@@ -8,7 +8,8 @@ import {
   marketplaceConnectionsTable,
 } from "@workspace/db";
 import { eq } from "drizzle-orm";
-import { savedFinanceWindows, savedOzonOrderSources, sharedDataset, sharedSalesOrders } from "../lib/marketplace-sync";
+import { savedFinanceWindows, savedOzonOrderSources, sharedDataset, sharedPlatformStock, sharedSalesOrders } from "../lib/marketplace-sync";
+import { platformStockAmounts } from "../lib/marketplace-inventory";
 import { completedFinanceWindows, moscowDate } from "../lib/dashboard-layout";
 import { SyncDeferred, SyncRejected } from "../lib/sync-context";
 import { minimumFinanceWindows } from "../lib/minimum-price-model";
@@ -265,8 +266,11 @@ router.get("/commerce/unit-operations", async (req, res, next) => {
     const cutoff = basis === "orders" ? closedThrough : end;
     const stores = await db.select().from(marketplaceConnectionsTable).where(eq(marketplaceConnectionsTable.companyId, req.companyId!));
     const selected = storeIds === undefined ? null : new Set(storeIds.split(","));
+    const allowed = req.companyPermissions?.storeAccess;
     const results = await Promise.all(stores.filter(store => (!selected || selected.has(String(store.id))) &&
+      (!Array.isArray(allowed) || allowed.includes(String(store.id))) &&
       (store.marketplace === "wildberries" || store.marketplace === "ozon")).map(async store => {
+      const stockSnapshot = sharedPlatformStock(store).catch(() => null);
       type FinanceReport = WildberriesFinanceResult | OzonFinanceResult;
       const days = new Map<string, UnitFinanceDay & { currentShape: boolean }>();
       let pending = false;
@@ -367,8 +371,12 @@ router.get("/commerce/unit-operations", async (req, res, next) => {
       })).sort((a, b) => a.date.localeCompare(b.date));
       const freshness = {storeId,pending,sourceError,
         detail:[...details].join(" "),nextAttemptAt:nextAttempt===undefined ? null : new Date(nextAttempt).toISOString()};
-      return basis === "orders" ? { ...freshness, ...unitOperationsByOrder(rows, from, to) }
-        : { ...freshness, days: rows };
+      const stock = await stockSnapshot;
+      const currentStock = stock && !stock.more && !stock.sync.stale && stock.sync.updatedAt
+        ? { updatedAt: stock.sync.updatedAt, zero: [...platformStockAmounts(stock, store.marketplace)]
+          .flatMap(([key, quantity]) => quantity === 0 ? [key] : []) } : null;
+      return basis === "orders" ? { ...freshness, currentStock, ...unitOperationsByOrder(rows, from, to) }
+        : { ...freshness, currentStock, days: rows };
     }));
     res.setHeader("Cache-Control", "private, no-store");
     res.json({ from, to, end, basis, stores: results });

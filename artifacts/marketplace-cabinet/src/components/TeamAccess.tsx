@@ -185,6 +185,8 @@ type AccessEditorProps = {
 export function AccessEditor({ actor, stores, companyName, member, review, opener, onClose, onSave, onDecline }: AccessEditorProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const headline = useRef<HTMLHeadingElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const errorBox = useRef<HTMLParagraphElement>(null);
   const [email, setEmail] = useState(member?.email ?? "");
   const [role, setRole] = useState<EditableRole>(member?.role === "admin" || member?.role === "lead" ? member.role : "employee");
   const [permissions, setPermissions] = useState<WorkspacePermissions>(() => member ? optionsFromMember(member) : {
@@ -207,7 +209,11 @@ export function AccessEditor({ actor, stores, companyName, member, review, opene
       if (previousFocus instanceof HTMLElement) requestAnimationFrame(() => previousFocus.focus());
     };
   }, []);
-  useEffect(() => { headline.current?.focus(); }, [stage]);
+  useEffect(() => {
+    if (body.current) body.current.scrollTop = 0;
+    headline.current?.focus();
+  }, [stage]);
+  useEffect(() => { if (error) errorBox.current?.focus(); }, [error]);
   const draft = { ...permissions, role };
   const editableRoles: EditableRole[] = actor.role === "owner" ? ["employee", "lead", "admin"] : ["employee", "lead"];
   const missingStores = permissions.storeAccess !== "all" && permissions.storeAccess.some(id => !stores.some(store => String(store.id) === id));
@@ -230,20 +236,25 @@ export function AccessEditor({ actor, stores, companyName, member, review, opene
   }
   const title = stage === "confirm" ? "Проверьте доступ" : stage === "decline" ? "Отклонить запрос"
     : member ? "Изменить доступ" : "Пригласить сотрудника";
-  return <dialog className="team-access-dialog" ref={dialog} aria-labelledby="access-dialog-title"
+  const sectionEditor = <fieldset className="team-access-section-editor"><legend>Права по разделам</legend>
+    {role !== "admin" && <p className="card-sub">Отметьте нужные разделы. Права просмотра и изменения обновятся сразу.</p>}
+    <AccessMatrix access={draft} onToggle={(key, checked) =>
+      setPermissions(value => ({ ...value, sections: checked ? [...value.sections, key] : value.sections.filter(section => section !== key) }))} />
+  </fieldset>;
+  return <dialog className={"team-access-dialog" + (!member ? " team-invite-dialog" : "")} ref={dialog} aria-labelledby="access-dialog-title"
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <form className="team-access-form" onSubmit={submit}>
       <header>
-        <div><p className="card-sub">{companyName}{member ? " · " + member.email : ""}</p>
+        <div><p className="card-sub">{companyName}{member ? " · " + member.email : stage === "edit" ? " · Шаг 1 из 2" : " · Шаг 2 из 2"}</p>
           <h2 id="access-dialog-title" ref={headline} tabIndex={-1}>{title}</h2></div>
         <button type="button" className="btn team-access-close" disabled={busy} onClick={onClose} aria-label="Закрыть окно доступа"><X size={20} /></button>
       </header>
-      <div className="team-access-dialog-body">
+      <div className="team-access-dialog-body" ref={body}>
         {review && <blockquote className="team-access-request-note"><strong>Запрос сотрудника</strong><p>{review.reason}</p></blockquote>}
         {stage === "edit" ? <div className="team-access-config">
           <div className="team-access-controls">
             {!member && <div>
-              <label className="team-access-email">Электронная почта<input className="input" type="email" maxLength={254}
+              <label className="team-access-email">Электронная почта · обязательно<input className="input" type="email" maxLength={254}
                 autoComplete="email" value={email} onChange={event => { setEmail(event.target.value); setEmailError(""); }} required
                 aria-invalid={!!emailError} aria-describedby={emailError ? "access-email-error" : undefined}
                 onInvalid={event => setEmailError(event.currentTarget.validity.valueMissing
@@ -286,14 +297,14 @@ export function AccessEditor({ actor, stores, companyName, member, review, opene
               </div>
             </fieldset>
           </div>
-          <aside className="team-access-preview"><h3>Что получит сотрудник</h3>
+          {member ? <aside className="team-access-preview"><h3>Что получит сотрудник</h3>
             <AccessOverview access={draft} stores={stores} summaryOnly />
-          </aside>
-          <fieldset className="team-access-section-editor"><legend>Права по разделам</legend>
-            {role !== "admin" && <p className="card-sub">Отметьте нужные разделы. Права просмотра и изменения обновятся сразу.</p>}
-            <AccessMatrix access={draft} onToggle={(key, checked) =>
-              setPermissions(value => ({ ...value, sections: checked ? [...value.sections, key] : value.sections.filter(section => section !== key) }))} />
-          </fieldset>
+          </aside> : <details className="team-access-preview"><summary>Что получит сотрудник</summary>
+            <AccessOverview access={draft} stores={stores} summaryOnly />
+          </details>}
+          {member ? sectionEditor : <details className="team-access-section-toggle">
+            <summary>Настроить права по разделам</summary>{sectionEditor}
+          </details>}
         </div> : <>
           {stage === "confirm" && <>
             {!member && <p>Приглашение для <strong>{email}</strong></p>}
@@ -314,20 +325,25 @@ export function AccessEditor({ actor, stores, companyName, member, review, opene
               </ul>
               <p>Назначение поручений · {visibleSections(draft).some(([key]) => key === "tasks") && (fullRole(role) || draft.canIssueTasks) ? "Доступно" : "—"}</p>
             </section>
-            <AccessOverview access={draft} stores={stores} />
+            {member ? <AccessOverview access={draft} stores={stores} /> : <>
+              <AccessOverview access={draft} stores={stores} summaryOnly />
+              <details className="team-access-section-toggle">
+                <summary>Все права по разделам</summary><AccessMatrix access={draft} />
+              </details>
+            </>}
           </>}
           {stage === "decline" && <p>Сотрудник увидит статус запроса и ваш ответ. Текущий доступ сохранится.</p>}
           {review && <label className="team-access-email">Ответ сотруднику · необязательно<textarea rows={3} maxLength={500}
             value={resolution} onChange={event => setResolution(event.target.value)} disabled={busy} /></label>}
         </>}
-        {error && <p className="alert alert-error" role="alert">{error}</p>}
+        {error && <p className="alert alert-error" role="alert" tabIndex={-1} ref={errorBox}>{error}</p>}
       </div>
       <footer>
         {stage === "edit" ? <button type="button" className="btn btn-outline" onClick={onClose}>Отмена</button>
           : <button type="button" className="btn btn-outline" disabled={busy} onClick={() => { setStage("edit"); setError(""); }}><ArrowLeft size={16} /> Назад</button>}
         {stage === "edit" && onDecline && <button type="button" className="btn btn-outline" onClick={() => setStage("decline")}>Отклонить запрос</button>}
         <button type="submit" className="btn btn-primary" disabled={busy || (stage === "edit" && missingStores)}>
-          {busy ? "Сохраняем…" : stage === "edit" ? "Проверить доступ" : stage === "decline" ? "Подтвердить отказ"
+          {busy ? (member ? "Сохраняем…" : "Отправляем…") : stage === "edit" ? "Проверить доступ" : stage === "decline" ? "Подтвердить отказ"
             : member ? (review ? "Сохранить доступ и одобрить" : "Сохранить доступ") : "Отправить приглашение"}
           {stage === "confirm" && <Check size={16} aria-hidden="true" />}
         </button>

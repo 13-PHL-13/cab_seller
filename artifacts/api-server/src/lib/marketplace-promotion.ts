@@ -855,9 +855,13 @@ export function campaignCommand(platform: 'ozon' | 'wildberries', value: unknown
   const placements = Array.isArray(input.placements) ? [...new Set(input.placements.map(text))] : [];
   const zonesValid = placements.length > 0 && placements.every(zone => ['search', 'recommendations'].includes(zone));
   if (command === 'create' && !campaign && title.length > 0 && title.length <= 100) {
-    if (wb && productsValid && zonesValid && ['cpc', 'cpm'].includes(text(input.payment))) {
+    const bidType = input.bidType === undefined ? 'manual' : text(input.bidType);
+    const payment = text(input.payment);
+    if (wb && productsValid && (bidType === 'unified' ? payment === 'cpm' && placements.length === 0
+      : bidType === 'manual' && zonesValid && ['cpc', 'cpm'].includes(payment))) {
       return { path: '/adv/v2/seacat/save-ad', method: 'POST', body: {
-        name: title, nms: productIds.map(Number), bid_type: 'manual', payment_type: input.payment, placement_types: placements,
+        name: title, nms: productIds.map(Number), bid_type: bidType, payment_type: payment,
+        ...(bidType === 'manual' ? { placement_types: placements } : {}),
       } };
     }
     if (!wb && budget && ['search', 'search-and-category'].includes(text(input.placement))) {

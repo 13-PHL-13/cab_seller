@@ -147,7 +147,7 @@ export default function TeamPage() {
     try {
       const result = await resendInvitation(id);
       setInviteLink(result.link);
-      setMessage(result.emailSent ? "Приглашение отправлено повторно." : "Новая ссылка готова. Письмо не отправилось, скопируйте ссылку.");
+      setMessage(result.emailSent ? "Почтовый сервис повторно принял приглашение." : "Новая ссылка готова. Можно скопировать её и передать сотруднику.");
       await refresh();
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Не удалось отправить приглашение повторно."); }
     finally { setBusy(false); }
@@ -167,9 +167,15 @@ export default function TeamPage() {
   return <div className="page team-page">
     <header className="page-header"><div><h1>Компания и команда</h1><p>Общие магазины, товары и отчёты с настраиваемыми правами доступа</p></div>
       <div className="header-actions">
+        {!branch && !invitationPage && canManage && <button type="button" className="btn btn-primary team-invite-action"
+          onClick={event => setEditor({ opener: event.currentTarget })}><UserPlus size={17} aria-hidden="true" /> Пригласить сотрудника</button>}
         <button type="button" className="btn" disabled={busy} onClick={() => { void refresh(); if (trackRequests) void refreshRequests(); }}><RefreshCw size={16} /> Обновить</button>
       </div></header>
     {error && <div className="alert alert-error" role="alert">{error}</div>}{message && <div className="alert alert-success" role="status">{message}</div>}
+    {inviteLink && branch !== "invitations" && <div className="header-actions team-invite-result">
+      <button type="button" className="btn" onClick={() => void copyLink()}><Copy size={16} aria-hidden="true" /> Скопировать ссылку</button>
+      <Link className="btn btn-outline" href="/team?section=invitations">К приглашениям</Link>
+    </div>}
     {invitation && <section className="card" style={{ marginBottom: 20 }}><h2>Приглашение в компанию</h2><p>Компания «{invitation.companyName}» предоставит вам этот доступ после принятия.</p><AccessOverview access={invitation} stores={invitation.stores} /><button className="btn btn-primary" disabled={busy} onClick={() => void accept()}>Принять приглашение</button></section>}
     {!branch && !invitationPage && <TeamOverview workspace={workspace} canManage={canManage} storeOptions={storeOptions}
       companyName={companyName} self={self} pendingCount={pending.length} />}
@@ -266,6 +272,9 @@ export default function TeamPage() {
           { key: 'email', title: 'Адрес приглашения', value: item => item.email },
           { key: 'role', title: 'Роль', value: item => ROLE_LABEL[item.role] },
           { key: 'status', title: 'Статус', value: statusLabel },
+          { key: 'mail', title: 'Почта', value: item => item.emailSentAt, render: item => item.emailSentAt
+            ? <>Принято к отправке<br /><time dateTime={item.emailSentAt}>{inviteDates.format(new Date(item.emailSentAt))}</time></>
+            : "Отправка не подтверждена" },
           { key: 'accepted', title: 'Принято', value: item => item.acceptedAt, render: item => item.acceptedAt ? inviteDates.format(new Date(item.acceptedAt)) : "—" },
           { key: 'stores', title: 'Магазины', value: item => storesLabel(item.storeAccess, storeOptions) },
           { key: 'expires', title: 'Срок', value: item => item.expiresAt, render: item => inviteDates.format(new Date(item.expiresAt)) },
@@ -292,8 +301,8 @@ export default function TeamPage() {
         } else {
           const result = await inviteMember({ companyId: workspace.activeCompanyId, email: input.email, role: input.role, permissions: input.permissions });
           setEditor(null); setInviteLink(result.link);
-          setMessage(result.emailSent ? "Приглашение отправлено." :
-            "Приглашение создано. Письмо не отправилось. Скопируйте ссылку в разделе «Приглашения».");
+          setMessage(result.emailSent ? "Почтовый сервис принял приглашение к отправке." :
+            "Приглашение создано. Можно скопировать ссылку или повторить отправку письма.");
           await refresh();
         }
       }} />}

@@ -19,7 +19,7 @@ import './dashboard-prototype.css';
 const sections = [
   ['finance-overview', 'Обзор и прибыль'], ['finance-accruals', 'Начисления и удержания'],
   ['finance-balance', 'Баланс, выплаты и сверка'], ['finance-cost', 'Себестоимость и собственные расходы'],
-  ['finance-unit', 'Юнит-экономика и минимальная цена'], ['finance-documents', 'Документы и отчёты'],
+  ['finance-unit', 'Юнит-экономика'], ['finance-documents', 'Документы и отчёты'],
 ];
 const metrics: Array<[AmountKey, string]> = [
   ['sales', 'Продажи'], ['returns', 'Возвраты'], ['revenue', 'Выручка после возвратов'], ['expenses', 'Расходы и корректировки площадок'], ['cost', 'Себестоимость'],
@@ -507,6 +507,8 @@ export default function Finance() {
     return '/finance?' + filters;
   };
   const platform = query.get('platform') ?? 'all';
+  const unitQuery = new URLSearchParams({ platform, ...(store ? { store } : {}), ...(from && to ? { from, to } : {}) });
+  const unitHref = '/finance/unit?' + unitQuery;
   const [refresh, setRefresh] = useState(0);
   const [stores, setStores] = useState<Array<{ id: number; marketplace: string; storeName: string }>>([]);
   const [storesState, setStoresState] = useState<{ loaded: boolean; error?: string }>({ loaded: false });
@@ -739,10 +741,10 @@ export default function Finance() {
         'finance-balance': 'Выплаты площадок и сверка с банковской выпиской',
         'finance-cost': result?.knownCost == null ? 'Проверка себестоимости и собственных расходов' :
           (estimatedCost ? 'Доступная себестоимость · оценка · ' : 'Себестоимость · ') + money(result.knownCost),
-        'finance-unit': 'Маржа товаров и минимальная цена',
+        'finance-unit': 'Выручка, расходы и прибыль по товарам',
         'finance-documents': 'Отчёты и документы ВБ и Ozon',
       }[id]}</p>
-      <Link className="btn btn-card-action" href={details(id)}>Открыть «{title}» →</Link>
+      <Link className="btn btn-card-action" href={id === 'finance-unit' ? unitHref : details(id)}>Открыть «{title}» →</Link>
     </section>)}
     {section === 'finance-accruals' && <section className="card" id="finance-accruals">
       <h2>Начисления и удержания</h2>
@@ -838,9 +840,8 @@ export default function Finance() {
       </>}
     </section>}
     {section === 'finance-unit' && <section className="card" id="finance-unit">
-      <h2>Юнит-экономика и минимальная цена</h2>
-      <Link className="btn btn-card-action" href={"/finance/unit" + (query.size ? "?" + query : "")}>Открыть юнит-экономику →</Link>
-      <Link className="btn btn-card-action" href="/products/minimum">Рассчитать минимальную цену →</Link>
+      <h2>Юнит-экономика</h2>
+      <Link className="btn btn-card-action" href={unitHref}>Открыть юнит-экономику →</Link>
     </section>}
     {section === 'finance-documents' && <section className="card" id="finance-documents">
       <h2>Документы и отчёты</h2>

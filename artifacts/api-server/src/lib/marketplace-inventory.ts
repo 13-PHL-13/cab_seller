@@ -6,7 +6,8 @@ type Row = Record<string, string | number | null>;
 type ReturnContinuation = { source: 'wb-pvz-returns' | 'ozon-pvz-returns'; cursor: number; seen?: number[]; startedAt: number; lastPage?: string };
 type StockContinuation = { source: 'platform-stock' | 'seller-stock'; cursor: string; seen: string[]; startedAt: number; products: number };
 type PickupContinuation = { cursor: string; seen: string[]; startedAt: number };
-type Page = { rows: Row[]; more?: boolean; continuation?: ReturnContinuation; stockContinuation?: StockContinuation; pickupContinuation?: PickupContinuation };
+type SaleContinuation = { cursor: string; seen: string[]; startedAt: number };
+type Page = { rows: Row[]; more?: boolean; continuation?: ReturnContinuation; stockContinuation?: StockContinuation; pickupContinuation?: PickupContinuation; saleContinuation?: SaleContinuation };
 function returnProgress(source: ReturnContinuation['source']) {
   const saved = syncContext.getStore()?.inventoryProgress as Page | undefined;
   if (!saved?.continuation || saved.continuation.source !== source || !Array.isArray(saved.rows)) return undefined;
@@ -312,13 +313,51 @@ async function ozonInventory(source: InventorySource, keys: Keys, from: string, 
     }
     return continueReturns(rows, { source, cursor: lastId, seen: [...cursors], startedAt });
   }
-  if (source === 'ozon-campaign-stock' || source === 'ozon-sellable-stock') {
+  if (source === 'ozon-sellable-stock') {
+    const context = syncContext.getStore();
+    const saved = context?.inventoryProgress as Page | undefined;
+    const progress = saved?.saleContinuation;
+    const rows = new Map((progress ? saved!.rows : []).map(row => [String(row.article), row]));
+    const seen = new Set(progress?.seen);
+    const startedAt = progress?.startedAt ?? Date.now();
+    let cursor = progress?.cursor ?? '';
+    const pending = (): Page => ({ rows: [...rows.values()], more: true, saleContinuation: { cursor, seen: [...seen], startedAt } });
+    for (let pageNumber = 0; pageNumber < 5; pageNumber++) {
+      try {
+        const result = record(record(await request(ozon + '/v3/product/list', keys, {
+          limit: 1000, filter: { visibility: 'IN_SALE' }, ...(cursor ? { last_id: cursor } : {}),
+        })).result);
+        const items = list(result.items);
+        for (const item of items) {
+          const article = str(item.offer_id);
+          if (!article) throw new Error('Ozon не передал артикул товара в продаже.');
+          rows.set(article, { article });
+        }
+        const next = str(result.last_id);
+        const total = num(result.total_items) ?? num(result.total);
+        if ((total !== null && rows.size >= total) || !items.length || !next) {
+          if (total !== null && rows.size < total) throw new Error('Ozon вернул неполный список товаров в продаже.');
+          if (progress) context?.sourceTimes?.push(startedAt);
+          return { rows: [...rows.values()] };
+        }
+        if (seen.has(next)) throw new Error('Ozon повторил курсор списка товаров в продаже.');
+        seen.add(next);
+        cursor = next;
+      } catch (error) {
+        if (error instanceof SyncDeferred && cursor) return pending();
+        throw error;
+      }
+    }
+    context?.deferredUntil.push(Date.now() + 5_000);
+    return pending();
+  }
+  if (source === 'ozon-campaign-stock') {
     const rows = new Map<string, Row>();
     const seen = new Set<string>();
     let cursor = '';
     for (let pageNumber = 0; pageNumber < 5; pageNumber++) {
       const page = record(await request(ozon + '/v4/product/info/stocks', keys, {
-        limit: 1000, filter: { visibility: source === 'ozon-sellable-stock' ? 'IN_SALE' : 'ALL' }, ...(cursor ? { cursor } : {}),
+        limit: 1000, filter: { visibility: 'ALL' }, ...(cursor ? { cursor } : {}),
       }));
       const items = list(page.items);
       for (const item of items) {

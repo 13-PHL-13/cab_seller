@@ -51,7 +51,7 @@ export const SUB_NAV: Record<string, readonly Subsection[]> = {
   '/finance': [
     ['/finance?section=overview', 'Обзор и прибыль', ChartLine], ['/finance?section=accruals', 'Начисления и удержания', ReceiptText],
     ['/finance?section=balance', 'Баланс, выплаты и сверка', Wallet], ['/finance?section=cost', 'Себестоимость и собственные расходы', Tag],
-    ['/finance?section=unit', 'Юнит-экономика и минимальная цена', Calculator], ['/finance?section=documents', 'Документы и отчёты', FileText],
+    ['/finance/unit', 'Юнит-экономика', Calculator], ['/finance?section=documents', 'Документы и отчёты', FileText],
   ],
   '/quality': [
     ['/quality?source=rating', 'Рейтинги Ozon', Star], ['/quality?source=history', 'История рейтингов Ozon', Activity],

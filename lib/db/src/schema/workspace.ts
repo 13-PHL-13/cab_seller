@@ -69,6 +69,7 @@ export const companyInvitationsTable = pgTable(
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     notifiedAt: timestamp("notified_at", { withTimezone: true }),
     emailSentAt: timestamp("email_sent_at", { withTimezone: true }),
+    emailAttemptAt: timestamp("email_attempt_at", { withTimezone: true }),
     createdBy: uuid("created_by").notNull().references(() => usersTable.id, { onDelete: "cascade" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },

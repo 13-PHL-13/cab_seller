@@ -861,21 +861,21 @@ async function photoStock(connection: MarketplaceConnection) {
     return { state: data.more ? 'partial' as const : data.sync.stale ? 'stale' as const : 'ready' as const,
       updatedAt: data.sync.updatedAt ?? null, nextAttemptAt: data.sync.nextAttemptAt ?? null };
   }
-  const inSale = sale && !sale.more && !sale.sync.stale ? platformStockAmounts(sale, connection.marketplace) : undefined;
+  const inSale = sale && !sale.sync.stale ? platformStockAmounts(sale, connection.marketplace) : undefined;
   return { amounts: report ? platformStockAmounts(report, connection.marketplace) : new Map<string, number | null>(),
-    confirmed: Boolean(report && !report.more && !report.sync.stale), saleChecked: !ozon || Boolean(inSale), inSale,
+    confirmed: Boolean(report && !report.more && !report.sync.stale), saleChecked: !ozon || Boolean(inSale && !sale?.more), inSale,
     updatedAt: report?.sync.updatedAt ?? null, saleUpdatedAt: sale?.sync.updatedAt ?? null,
     stockSource: sourceState(stockResult), saleSource: sourceState(saleResult), aggregate: !ozon && report?.aggregate === true };
 }
 
 function photoAvailability(stock: Awaited<ReturnType<typeof photoStock>>, listing: { campaignItemId: string | null; card: { sellerSku: string } }, ozon: boolean) {
   const offer = 'offer:' + listing.card.sellerSku;
-  const saleQuantity = ozon ? stock.inSale?.get(offer) : undefined;
+  const listed = stock.inSale?.has(offer);
   return {
-    quantity: saleQuantity ?? stock.amounts.get('sku:' + listing.campaignItemId) ?? (ozon ? stock.amounts.get(offer) : null) ?? null,
-    confirmed: typeof saleQuantity === 'number' || stock.confirmed,
-    sale: !ozon || (stock.saleChecked ? Boolean(stock.inSale?.has(offer)) : null),
-    updatedAt: typeof saleQuantity === 'number' ? stock.saleUpdatedAt : stock.updatedAt,
+    quantity: stock.amounts.get('sku:' + listing.campaignItemId) ?? (ozon ? stock.amounts.get(offer) : null) ?? null,
+    confirmed: stock.confirmed,
+    sale: !ozon || (listed ? true : stock.saleChecked ? false : null),
+    updatedAt: stock.updatedAt,
   };
 }
 
