@@ -186,7 +186,10 @@ export function syncPolicy(url: string): { group: string; interval: number; ttl:
     if (pathname === '/v4/product/info/stocks') return { group: 'ozon:' + pathname, interval: 1000, ttl: 30 * 60_000 };
     return { group: `ozon:${pathname}`, interval: 1000, ttl: pathname.includes('/finance/') || pathname.startsWith('/v2/conditional-cancellation/') || pathname.startsWith('/v2/returns/rfbs/') ? 3600_000 : 6 * 3600_000 };
   }
-  if (hostname === 'api-performance.ozon.ru') return { group: 'ozon:performance:' + pathname.replace(/^(\/api\/client\/campaign\/)[1-9]\d{0,19}(?=\/)/, '$1:id'), interval: 1000, ttl: 6 * 3600_000 };
+  if (hostname === 'api-performance.ozon.ru') {
+    const group = 'ozon:performance:' + pathname.replace(/^(\/api\/client\/campaign\/)[1-9]\d{0,19}(?=\/)/, '$1:id');
+    return { group, interval: pathname.endsWith('/orders/generate') ? 60_000 : 1000, ttl: 6 * 3600_000 };
+  }
   throw new Error('Этот адрес не разрешён общему загрузчику.');
 }
 

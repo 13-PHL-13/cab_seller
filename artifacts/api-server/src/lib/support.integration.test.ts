@@ -954,6 +954,18 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       const created=await post({...payload,assigneeUserId:inviter,reminderDate:'2099-12-28',reminderTime:'08:15'});
       assert.equal(created.status,201);
       const {id}=await created.json() as {id:string};
+      const activity=(token:string)=>responseJson<{events:{key:string;kind:string;target:string;readAt:string|null}[];unread:number}>(
+        request('/workspace/activity',token));
+      const mark=(token:string,operation:string,key?:string)=>request('/workspace/activity',token,
+        {method:'POST',body:JSON.stringify({operation,key})});
+      const initialActivity=await activity('inviter');
+      assert.ok(initialActivity.events.some(event=>event.kind==='request'&&event.target===id&&!event.readAt));
+      assert.ok(initialActivity.events.some(event=>event.kind==='invitation'&&!event.readAt));
+      assert.equal((await activity('other-manager')).events.length,0);
+      assert.equal((await mark('inviter','clear-read')).status,204);
+      assert.equal((await activity('inviter')).events.length,initialActivity.events.length);
+      assert.equal((await mark('inviter','read','task:'+id)).status,204);
+      assert.ok((await activity('inviter')).events.find(event=>event.target===id)?.readAt);
       const inbox=(token:string)=>responseJson<{
         tasks:{id:string;kind:string;requestUnread:boolean;status:string;assigneeUserId:string;dueTime:string;messages:{body:string}[]}[];
         reminders:{taskId:string}[];
@@ -976,6 +988,7 @@ test('support registry and temporary screens enforce account access in PostgreSQ
         {method:'PATCH',body:JSON.stringify({action,body,assigneeUserId})});
       assert.equal((await patch('inviter','start')).status,200);
       assert.equal((await request(`/tasks/${id}/messages`,'inviter',{method:'POST',body:JSON.stringify({body:'Начал проверку'})})).status,201);
+      assert.ok((await activity('requester')).events.some(event=>event.kind==='request-comment'&&event.target===id));
       assert.equal((await patch('inviter','delegate','',grantor)).status,200);
       assert.equal((await inbox('grantor')).tasks.find(task=>task.id===id)?.requestUnread,true);
       assert.equal((await patch('grantor','submit','Результат проверки')).status,200);
@@ -986,6 +999,12 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       const ordinary=await post({title:'Обычное поручение',assigneeUserId:employee,dueDate:'2099-12-30'},'inviter');
       assert.equal(ordinary.status,201);
       assert.equal((await ordinary.json() as {kind:string}).kind,'task');
+      assert.ok((await activity('requester')).events.some(event=>event.kind==='task'));
+      assert.equal((await mark('requester','read-all')).status,204);
+      assert.equal((await activity('requester')).unread,0);
+      assert.equal((await mark('requester','clear-read')).status,204);
+      assert.equal((await activity('requester')).events.length,0);
+      assert.equal((await inbox('requester')).tasks.find(task=>task.id===id)?.status,'completed');
     });
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));

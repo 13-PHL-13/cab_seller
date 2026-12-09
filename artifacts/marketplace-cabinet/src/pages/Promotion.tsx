@@ -328,26 +328,49 @@ function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, rat
   </section>;
 }
 
-function AdOrdersChart({ counts, amounts, finance, storeOrders, orderScope, toggle }: {
+function AdOrdersChart({ counts, amounts, finance, storeOrders, orderScope, toggle, ozon }: {
   counts: { dates: string[]; current: Array<number | null>; comparison?: Array<number | null> };
   amounts?: { dates: string[]; current: Array<number | null>; comparison?: Array<number | null> };
   finance: boolean;
   storeOrders?: Array<number | null>;
   orderScope?: string;
   toggle?: { open: boolean; change: () => void };
+  ozon?: boolean;
 }) {
   const [unit, setUnit] = useState<"count" | "money">("count");
   const showingMoney = finance && amounts && unit === "money";
   const data = showingMoney ? amounts : counts;
   return <>
-    {finance && amounts && <div className="chart-units" aria-label="Единица заказов из рекламы">
-      <button type="button" className={"btn btn-sm " + (!showingMoney ? "btn-primary" : "btn-outline")} aria-pressed={!showingMoney} onClick={() => setUnit("count")}>Штуки</button>
-      <button type="button" className={"btn btn-sm " + (showingMoney ? "btn-primary" : "btn-outline")} aria-pressed={Boolean(showingMoney)} onClick={() => setUnit("money")}>Сумма, ₽</button>
+    {finance && amounts && <div className="chart-units shop-switch" role="group" aria-label="Единица заказов из рекламы">
+      <button type="button" aria-pressed={!showingMoney} onClick={() => setUnit("count")}>Штуки</button>
+      <button type="button" aria-pressed={Boolean(showingMoney)} onClick={() => setUnit("money")}>Сумма, ₽</button>
     </div>}
-    <Chart title={showingMoney ? "Сумма заказов из рекламы" : "Заказы из рекламы"} dates={data.dates}
+    <Chart title={ozon ? (showingMoney ? "Сумма заказов по отчёту Ozon о рекламе" : "Заказы по отчёту Ozon о рекламе")
+      : (showingMoney ? "Сумма заказов из рекламы" : "Заказы из рекламы")} dates={data.dates}
       data={data.current} previous={data.comparison} unit={showingMoney ? "money" : undefined} toggle={toggle}
       storeOrders={showingMoney ? undefined : storeOrders} orderScope={orderScope} />
   </>;
+}
+
+type PaidOrders = { days?: Array<{date:string;orders:number}>; unmatched?:number; partial?:boolean; stale?:boolean; detail?:string; pending?:boolean };
+const refreshPaidOrders = (value: PaidOrders) => Boolean(value.pending || value.stale);
+
+function OzonPaidOrders({shop,period,dates}:{shop:Shop;period:"current"|"previous";dates:string[]}) {
+  const report = useSavedReport<PaidOrders>("/api/marketplace/promotion/ozon-paid-orders?"
+    + new URLSearchParams({storeId:String(shop.id),period}),refreshPaidOrders);
+  const matched = new Map(report?.data?.days?.map(row=>[row.date,row.orders]));
+  return <details className="section-data-action">
+    <summary>Оплата за заказ · по дате оформления</summary>
+    <p className="card-sub">Сопоставляем номер заказа и SKU с отправлениями Ozon. По оплате за клик доступны итоги рекламного отчёта выше.</p>
+    {report?.data?.days && <>
+      {report.data.stale && <p className="card-sub">Показана последняя сверка. Обновляем отчёт.</p>}
+      {report.data.partial && <p className="card-sub">Ozon передал только один из двух отчётов по оплате за заказ.</p>}
+      {!!report.data.unmatched && <p className="card-sub">Без подтверждённой даты оформления · {quantity(report.data.unmatched)} шт.</p>}
+      <Chart title="Заказанные единицы с подтверждённой датой" dates={dates}
+        data={dates.map(date=>matched.get(date) ?? (report.data?.unmatched || report.data?.partial ? null : 0))} />
+    </>}
+    {!report?.data?.days && <p role="status">{report?.data?.detail ?? report?.error ?? "Готовим сверку с отправлениями Ozon…"}</p>}
+  </details>;
 }
 
 function CampaignSettings({ shop, campaign, finance, canManage }: { shop: Shop; campaign: Campaign; finance: boolean; canManage?: boolean }) {
@@ -876,7 +899,7 @@ const actionProductLabels = { price: "Изменить цену", add: "Доба
 
 type Opportunity = { id: string; name: string; sku: string; quantity?: number; actions?: string[] };
 type OpportunityResult = { products?: Opportunity[]; campaigns?: Array<{id: string; name: string}>;
-  actions?: Array<{id: string; name: string}>; excludedAuto?: boolean; message?: string };
+  actions?: Array<{id: string; name: string}>; excludedAuto?: boolean; provisional?: boolean; message?: string };
 
 function StoreProductChoice({ shop, mode, period, onOpenCampaign }: {
   shop: Shop; mode: "campaigns" | "actions"; period: "current" | "previous"; onOpenCampaign?: (id: string) => void;
@@ -884,6 +907,7 @@ function StoreProductChoice({ shop, mode, period, onOpenCampaign }: {
   const dialog = useRef<HTMLDialogElement>(null);
   const actionDialog = useRef<HTMLDialogElement>(null);
   const [loaded, setLoaded] = useState<OpportunityResult>();
+  const [opened, setOpened] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
@@ -929,13 +953,19 @@ function StoreProductChoice({ shop, mode, period, onOpenCampaign }: {
   useEffect(() => {
     if (actionDetail) actionDialog.current?.showModal();
   }, [actionDetail]);
+  useEffect(() => {
+    if (!opened || loading || !loaded?.message || step !== "list") return;
+    const timer = window.setTimeout(() => void load(), 30_000);
+    return () => window.clearTimeout(timer);
+  }, [opened, loading, loaded, step, shop.id, period]);
 
   return <>
     <button className="btn btn-primary" type="button" onClick={() => {
       setSelection([]); setStep("list"); setTarget(""); setQuery(""); setActionDetail(undefined);
+      setOpened(true);
       dialog.current?.showModal(); void load();
     }}>{title}</button>
-    <dialog ref={dialog} className="campaign-picker" aria-label={title}>
+    <dialog ref={dialog} className="campaign-picker" aria-label={title} onClose={() => setOpened(false)}>
       <div className="window-title"><h3>{title}</h3><WindowClose onClose={()=>dialog.current?.close()}/></div><p className="card-sub">{shopLabel(shop)}</p>
       {loaded?.excludedAuto && <p className="card-sub">ВБ не передаёт участников автоакций. Их участие можно проверить в календаре ВБ.</p>}
       {loading && <p role="status">Проверяем выгрузку площадки…</p>}
@@ -943,21 +973,21 @@ function StoreProductChoice({ shop, mode, period, onOpenCampaign }: {
         <button type="button" className="btn btn-outline" disabled={loading} onClick={() => void load()}>Обновить список</button></p>}
       {step === "list" && !!products.length && <>
         <label>Найти товар <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название или артикул" /></label>
-        <p className="card-sub">Выбрано {selection.length} из {cap} за одну операцию.</p>
+        <p className="card-sub">Товаров в списке · {products.length}. Выбрано {selection.length} из {cap} за одну операцию.</p>
         <ul>{products.filter(item => (item.name + " " + item.sku).toLocaleLowerCase("ru").includes(query.trim().toLocaleLowerCase("ru")))
           .map(item => <li key={item.id}><label><input type="checkbox" checked={selection.includes(item.id)}
             disabled={selection.length >= cap && !selection.includes(item.id)} onChange={event => setSelection(current =>
               event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id))} />
             <span>{item.name || item.sku} · {item.sku}{item.quantity !== undefined && " · " + quantity(item.quantity) + " шт."}</span></label></li>)}</ul>
         <div className="header-actions">
-          <button type="button" className="btn btn-primary" disabled={!selection.length || loading} onClick={() => setStep("existing")}>
+          <button type="button" className="btn btn-primary" disabled={!selection.length || loading || loaded?.provisional} onClick={() => setStep("existing")}>
             {campaigns ? "Добавить в действующую рекламную кампанию" : "Выбрать акцию"}</button>
-          {campaigns && <button type="button" className="btn btn-outline" disabled={!selection.length || loading} onClick={() => setStep("create")}>
+          {campaigns && <button type="button" className="btn btn-outline" disabled={!selection.length || loading || loaded?.provisional} onClick={() => setStep("create")}>
             Создать новую рекламную кампанию</button>}
         </div>
       </>}
-      {!loading && loaded?.products?.length === 0 && <p>{campaigns ? "Товаров с подтверждённым остатком вне таких кампаний нет." :
-        "Среди подтверждённых кандидатов нет товаров вне текущих и запланированных акций."}</p>}
+      {!loading && !loaded?.provisional && loaded?.products?.length === 0 && <p>{campaigns ? "Товаров с подтверждённым остатком вне таких кампаний нет." :
+        "В каталоге нет товаров вне перечисленных акций."}</p>}
       {step === "existing" && <>
         <p>Выбрано товаров · {selection.length}</p>
         <label>{campaigns ? "Кампания" : "Акция"} <select value={target} onChange={event => { setTarget(event.target.value); setError(""); }}>
@@ -1373,8 +1403,10 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
   return <div className="section-data-page promotion-page" ref={root}>
     <header className="page-header">
       <div><h1>{campaign?.name ?? title}</h1>{storeId && shops[0] && <p>{shopLabel(shops[0])}</p>}</div>
-      <select className="select" aria-label="Период продвижения" value={period} onChange={event => {
-        if (event.target.value === "previous") searchParams.set("period", "previous");
+      <div className="shop-switch" role="group" aria-label="Период продвижения">
+        {([["current","Текущие две недели"],["previous","Предыдущие две недели"]] as const).map(([value,label]) =>
+        <button type="button" key={value} aria-pressed={period===value} onClick={() => {
+        if (value === "previous") searchParams.set("period", "previous");
         else searchParams.delete("period");
         if (view === "search") {
           searchParams.delete("searchFrom");
@@ -1382,9 +1414,8 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
         }
         const suffix = searchParams.toString();
         navigate(location + (suffix ? "?" + suffix : ""), { replace: true });
-      }}>
-        <option value="current">Текущие две недели</option><option value="previous">Предыдущие две недели</option>
-      </select>
+      }}>{label}</button>)}
+      </div>
     </header>
     {view === "actions" && (actionId || searchParams.get("return") === "overview") &&
       <Link className="btn btn-outline" href={promotionLink("/promotion", period) + "#promotion-actions"}>К акциям в обзоре</Link>}
@@ -1443,9 +1474,10 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     {view === "campaigns" && !campaignId && shops.map(shop => <article className="card" key={shop.id}>
       <div className="card-head"><h2>{shopLabel(shop)}</h2>
         <Link className="btn btn-outline" href={promotionLink(`/promotion/actions/${shop.id}`, period)}>Акции магазина →</Link></div>
-      <AdOrdersChart finance={Boolean(data?.canSeeFinance)} storeOrders={orderBase(shop, dates)}
+      <AdOrdersChart ozon={shop.marketplace==="ozon"} finance={Boolean(data?.canSeeFinance)} storeOrders={orderBase(shop, dates)}
         counts={{ dates, current: series(shop.days, "orders", dates), comparison: series(previousShops.get(shop.id)?.days ?? [], "orders", previousDates) }}
         amounts={{ dates, current: series(shop.days, "orderAmount", dates), comparison: series(previousShops.get(shop.id)?.days ?? [], "orderAmount", previousDates) }} />
+      {storeId && shop.marketplace==="ozon" && <OzonPaidOrders shop={shop} dates={dates} period={period} />}
       {data?.canSeeFinance && <Chart title="Расходы на рекламу" unit="money" inverse dates={dates} data={series(shop.days, "expense", dates)}
         previous={series(previousShops.get(shop.id)?.days ?? [], "expense", previousDates)} />}
       {!storeId && <Link className="btn btn-card-action" aria-label={`Открыть кампании магазина «${shop.name}»`}

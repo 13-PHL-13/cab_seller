@@ -26,7 +26,7 @@ import { safeSellerActionsPage } from './ozon-seller-actions';
 import { ozonPlacementReportParams, ozonReportWindow } from './ozon-generated-reports';
 import { safePublicationPage } from './product-publication-status';
 
-export type DatasetKind = 'snapshot' | 'finance' | 'finance-balance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'campaign-details' | 'search-terms' | 'ozon-ad-phrases' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-campaign-funnel' | 'wb-order-feed' | 'wb-inbox' | 'wb-chat-events' | 'inventory' | 'quality' | 'notices' | 'wb-finance-documents' | 'supply-detail' | 'ozon-seller-actions' | 'ozon-inbox-access' | 'ozon-inbox-entries' | 'ozon-photo-categories' | 'wb-cluster-settings' | 'product-publication';
+export type DatasetKind = 'snapshot' | 'finance' | 'finance-balance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'campaign-details' | 'search-terms' | 'ozon-ad-phrases' | 'ozon-paid-orders' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-campaign-funnel' | 'wb-order-feed' | 'wb-inbox' | 'wb-chat-events' | 'inventory' | 'quality' | 'notices' | 'wb-finance-documents' | 'supply-detail' | 'ozon-seller-actions' | 'ozon-inbox-access' | 'ozon-inbox-entries' | 'ozon-photo-categories' | 'wb-cluster-settings' | 'product-publication';
 type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number; sku?: string; campaignId?: string; campaignMode?: string; strategy?: string; inboxTab?: string; inboxCursor?: string; answered?: boolean; page?: number; oldest?: boolean; cursor?: number; inventorySource?: InventorySource; qualitySource?: QualitySource; taskId?: string;
   supplyId?: string; preorder?: boolean; supplySource?: SupplyDetailSource; candidates?: boolean; calendar?: 'moscow' };
 type Job = { id: string; connection_id: number; revision: string; kind: DatasetKind; params: Params; generation: Date; lease_token: string; failures: number; result: string | null; partial_result: string | null; updated_at: Date | null };
@@ -34,13 +34,15 @@ type Handler = (connection: MarketplaceConnection, params: Params) => Promise<un
 type Handlers = Record<'snapshot' | 'finance' | 'catalog' | 'buyouts' | 'subscription', Handler> & Partial<Record<DatasetKind, Handler>>;
 export type SyncStatus = { state: string; updatedAt: string | null; nextAttemptAt: string; stale: boolean; issue?: string; complete?: boolean };
 const revisionOf = (ciphertext: string) => createHash('sha256').update(ciphertext).digest('hex');
-const performanceDatasets: DatasetKind[] = ['promotion', 'campaign-details', 'ozon-ad-phrases'];
+const performanceDatasets: DatasetKind[] = ['promotion', 'campaign-details', 'ozon-ad-phrases', 'ozon-paid-orders'];
 type SyncConnection = Pick<MarketplaceConnection, 'credentialsCiphertext' | 'sellerRevision'>;
 export const sellerDatasetRevision = (connection: SyncConnection) => connection.sellerRevision ?? revisionOf(connection.credentialsCiphertext);
 const datasetRevision = (connection: SyncConnection, kind: DatasetKind) => performanceDatasets.includes(kind)
   ? revisionOf(connection.credentialsCiphertext) : sellerDatasetRevision(connection);
 const pausedMessage = 'Загрузка магазина на паузе. Доступны сохранённые отчёты.';
 const datasetTtl = (kind: DatasetKind, params: Params = {}) => {
+  if (kind === 'ozon-paid-orders') return 12 * 3600_000;
+  if (kind === 'campaign-details' && params.campaignMode === 'objects') return 30 * 60_000;
   if (kind === 'product-publication') return params.taskId ? 5 * 60_000 : 2 * 3600_000;
   if (['finance-balance', 'wb-finance-documents', 'placement', 'buyer-price', 'documents', 'quality', 'ozon-ad-phrases'].includes(kind) ||
     (kind === 'inventory' && ['box', 'pallet', 'return', 'removal-stock', 'removal-supply'].includes(params.inventorySource ?? ''))) return 24 * 3600_000;
@@ -989,7 +991,9 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
       ORDER BY (state='running') DESC,
         CASE WHEN kind='orders' AND params->>'sourceVersion'='4' THEN 0
         WHEN kind='orders' AND params->>'to'=$4 THEN 1
-        WHEN kind='inventory' AND params->>'inventorySource' IN ('platform-stock','seller-stock','wb-pvz-returns','wb-warehouse-remains','ozon-pvz-returns','wb-stock-summary','wb-seller-stock-summary','ozon-sellable-stock') THEN 1
+        WHEN kind='inventory' AND params->>'inventorySource' IN ('platform-stock','seller-stock','wb-pvz-returns','wb-warehouse-remains','ozon-pvz-returns','wb-stock-summary','wb-seller-stock-summary','ozon-sellable-stock','ozon-campaign-stock') THEN 1
+        WHEN kind='campaign-details' AND params->>'campaignMode'='objects' THEN 2
+        WHEN kind='action-products' AND params->>'candidates'='false' THEN 2
         WHEN kind='wb-funnel-week' THEN 2
         WHEN kind='finance' AND params @> $3::jsonb THEN 2 ELSE 3 END,
         next_attempt_at,accessed_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`, [token, Object.keys(handlers), completedFinanceWindows().current, moscowDate()]);
@@ -1037,7 +1041,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
     const handler = handlers[job.kind];
     if (!handler) throw new Error('Нет обработчика для этого набора данных.');
     if (job.kind === 'inventory' && job.partial_result &&
-      ['ozon-pvz-returns', 'wb-pvz-returns', 'platform-stock', 'seller-stock', 'ozon-pickup-history'].includes(job.params.inventorySource ?? '')) {
+      ['ozon-pvz-returns', 'wb-pvz-returns', 'platform-stock', 'seller-stock', 'ozon-pickup-history', 'ozon-campaign-stock'].includes(job.params.inventorySource ?? '')) {
       context.inventoryProgress = unpackSyncResult(job.partial_result);
     }
     const value = await syncContext.run(context, () => handler(connection!, job.params));
@@ -1270,6 +1274,7 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       }
       add('wb-inbox', { inboxTab: 'chats' });
     } else {
+      add('ozon-paid-orders', current);
       add('orders', ozonPlanningWindow().query);
       add('placement', ozonPlacementReportParams());
       add('buyer-price', ozonReportWindow());

@@ -13,6 +13,7 @@ import { aiPilotAvailable } from "../lib/ai-pilot";
 import { accessRevision, accessSnapshot, accessValues, canChangeAccess, isAccessManager, type AccessRole } from "../lib/workspace-access";
 import { markSellerNoticeRead, sellerNotifications } from "../lib/seller-notifications";
 import { notificationTypes, type NotificationType } from "../lib/seller-notification-events";
+import { updateWorkspaceActivity, workspaceActivity } from "../lib/workspace-activity";
 
 const router: IRouter = Router();
 router.use("/workspace", requireUser);
@@ -45,6 +46,30 @@ function companyStores(id: string) {
     marketplace: marketplaceConnectionsTable.marketplace }).from(marketplaceConnectionsTable)
     .where(eq(marketplaceConnectionsTable.companyId, id)).orderBy(marketplaceConnectionsTable.storeName, marketplaceConnectionsTable.id);
 }
+
+router.get("/workspace/activity", async (req, res, next) => {
+  try {
+    const { before, key } = req.query;
+    if ((before !== undefined || key !== undefined) &&
+      (typeof before !== "string" || !Number.isFinite(Date.parse(before)) || typeof key !== "string" || key.length > 100)) {
+      res.sendStatus(400); return;
+    }
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json(await workspaceActivity(req.userId!,req.companyId,before as string|undefined,key as string|undefined));
+  } catch (error) { next(error); }
+});
+
+router.post("/workspace/activity", requireSameOrigin, async (req, res, next) => {
+  try {
+    const { operation, key } = req.body ?? {};
+    if (!["read","read-all","clear-read"].includes(operation) ||
+      (operation === "read" && (typeof key !== "string" || key.length > 100))) {
+      res.sendStatus(400); return;
+    }
+    await updateWorkspaceActivity(req.userId!,req.companyId,operation,operation === "read" ? key : undefined);
+    res.sendStatus(204);
+  } catch (error) { next(error); }
+});
 
 router.get("/workspace/seller-notifications", async (req, res, next) => {
   try {

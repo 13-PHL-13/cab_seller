@@ -138,7 +138,7 @@ function TaskContents({task,close,saved,context,reminder,moveReminder}:{context:
    {(['task','request'] as const).map(value=><label key={value}>
     <input type="radio" name="task-kind" value={value} checked={kind===value}
      onChange={()=>{setKind(value);setAssignee('');setRecipients(null);setError('');}}/>
-    <span>{value==='task'?'Поручение':'Запрос'}</span>
+    <span>{value==='task'?'Поручение':<>Запрос<small>(собственнику магазина/руководителю)</small></>}</span>
    </label>)}
   </fieldset>
   {context && <label><input type="checkbox" checked={withAnalytics} onChange={event => setWithAnalytics(event.target.checked)} /> Прикрепить аналитику</label>}

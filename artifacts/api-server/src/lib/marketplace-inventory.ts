@@ -4,7 +4,7 @@ type Json = Record<string, unknown>;
 type Keys = { apiKey: string; clientId?: string };
 type Row = Record<string, string | number | null>;
 type ReturnContinuation = { source: 'wb-pvz-returns' | 'ozon-pvz-returns'; cursor: number; seen?: number[]; startedAt: number; lastPage?: string };
-type StockContinuation = { source: 'platform-stock' | 'seller-stock'; cursor: string; seen: string[]; startedAt: number; products: number };
+type StockContinuation = { source: 'platform-stock' | 'seller-stock' | 'ozon-campaign-stock'; cursor: string; seen: string[]; startedAt: number; products: number };
 type PickupContinuation = { cursor: string; seen: string[]; startedAt: number };
 type SaleContinuation = { cursor: string; seen: string[]; startedAt: number };
 type Page = { rows: Row[]; more?: boolean; continuation?: ReturnContinuation; stockContinuation?: StockContinuation; pickupContinuation?: PickupContinuation; saleContinuation?: SaleContinuation };
@@ -352,13 +352,24 @@ async function ozonInventory(source: InventorySource, keys: Keys, from: string, 
     return pending();
   }
   if (source === 'ozon-campaign-stock') {
-    const rows = new Map<string, Row>();
-    const seen = new Set<string>();
-    let cursor = '';
+    const context = syncContext.getStore();
+    const saved = context?.inventoryProgress as Page | undefined;
+    const progress = saved?.stockContinuation?.source === source ? saved.stockContinuation : undefined;
+    const rows = new Map((progress ? saved!.rows : []).map(row=>[String(row.article),row]));
+    const seen = new Set(progress?.seen);
+    const startedAt = progress?.startedAt ?? Date.now();
+    let cursor = progress?.cursor ?? '';
+    const pending = (): Page => ({ rows:[...rows.values()], more:true, stockContinuation:{ source, cursor, seen:[...seen], startedAt, products:rows.size } });
     for (let pageNumber = 0; pageNumber < 5; pageNumber++) {
-      const page = record(await request(ozon + '/v4/product/info/stocks', keys, {
-        limit: 1000, filter: { visibility: 'ALL' }, ...(cursor ? { cursor } : {}),
-      }));
+      let page: Json;
+      try {
+        page = record(await request(ozon + '/v4/product/info/stocks', keys, {
+          limit: 1000, filter: { visibility: 'ALL' }, ...(cursor ? { cursor } : {}),
+        }));
+      } catch (error) {
+        if (error instanceof SyncDeferred && cursor) return pending();
+        throw error;
+      }
       const items = list(page.items);
       for (const item of items) {
         const article = str(item.offer_id);
@@ -376,12 +387,15 @@ async function ozonInventory(source: InventorySource, keys: Keys, from: string, 
       }
       cursor = str(page.cursor);
       if (!cursor || items.length === 0 || (typeof page.total_items === 'number' && rows.size >= page.total_items)) {
-        return { rows: [...rows.values()], more: typeof page.total_items === 'number' && rows.size < page.total_items };
+        if (typeof page.total_items === 'number' && rows.size < page.total_items) throw new Error('Ozon вернул неполный список остатков.');
+        if (progress) context?.sourceTimes?.push(startedAt);
+        return { rows: [...rows.values()], more:false };
       }
-      if (seen.has(cursor)) break;
+      if (seen.has(cursor)) throw new Error('Ozon повторил курсор отчёта остатков.');
       seen.add(cursor);
     }
-    return { rows: [...rows.values()], more: true };
+    context?.deferredUntil.push(Date.now()+5_000);
+    return pending();
   }
   if (source === 'ozon-logistics') {
     const info = record(await request(ozon + '/v1/seller/ozon-logistics/info', keys, {}));

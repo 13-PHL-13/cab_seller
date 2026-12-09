@@ -220,8 +220,11 @@ details[open] > .catalog-group-summary .catalog-summary-photo::before { content:
 .campaign-manual-product { display: flex; flex-wrap: wrap; align-items: end; gap: .55rem; padding: .5rem 0; }
 .campaign-manual-product input { min-height: 42px; }
 @media (min-width: 901px) {
-  html:has(.app-topbar-campaign), body:has(.app-topbar-campaign) { height: 100%; overflow: hidden; }
-  .app:has(.app-topbar-campaign) > .main { overscroll-behavior: contain; }
+  html:has(.app[data-store-promotion]), body:has(.app[data-store-promotion]) { height: 100%; overflow: hidden; }
+  .app[data-store-promotion] > .main { overscroll-behavior: contain; }
+}
+@media (max-width: 900px) {
+  .app[data-store-promotion] { overflow-x: clip; }
 }
 .promotion-create-actions { display: flex; align-items: flex-start; flex-wrap: wrap; gap: .75rem; }
 .promotion-create-actions > details[open] { flex: 1 1 100%; }
