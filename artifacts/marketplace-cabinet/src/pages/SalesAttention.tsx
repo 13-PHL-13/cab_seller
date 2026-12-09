@@ -9,6 +9,7 @@ import type { EventReminder } from "@/components/SourceTask";
 import { useSavedReport } from "@/lib/use-saved-report";
 import { datasetName, integrationProblemLabel, sourceName } from "@/lib/integration-labels";
 import type { CommerceBootstrap } from "@/commerce/runtime";
+import { loadUnitLossCount } from "@/commerce/unit.js";
 
 type Group = {
   kind: "cancellations" | "returns";
@@ -121,21 +122,22 @@ function useLossAttention(scope: LossScope | undefined) {
     const storeIds=stores.split(",");
     let timer:number|undefined;
     const load=async()=>{
-      const [boot,{makeRuntime},{lossSkuCount}]=await Promise.all([
+      const [boot,{makeRuntime}]=await Promise.all([
         workspaceRequest<CommerceBootstrap>("/api/commerce/bootstrap",{signal:controller.signal}),
-        import("@/commerce/runtime"),import("@/commerce/unit.js"),
+        import("@/commerce/runtime"),
       ]);
       if(controller.signal.aborted)return;
       const runtime=makeRuntime(boot,"",()=>undefined);
       try {
-        const unit=boot.states.unit?.state;
-        const snapshot=await runtime.loadUnitSnapshot!(from,to,controller.signal,"sales",unit?.accrualLinks,storeIds);
+        const {count,pending}=await loadUnitLossCount(runtime,{from,to,storeIds},controller.signal);
         if(controller.signal.aborted)return;
-        setResult({key,count:lossSkuCount(runtime,snapshot,{from,to,storeIds,links:unit?.links,settings:unit?.settings})});
-        if(snapshot.pending)timer=window.setTimeout(refresh,45_000);
+        setResult({key,count});
+        return pending ? 45_000 : 120_000;
       } finally { runtime.dispose(); }
     };
-    const refresh=()=>void load().catch(()=>undefined);
+    const refresh=()=>void load().catch(()=>120_000).then(delay=>{
+      if(!controller.signal.aborted)timer=window.setTimeout(refresh,delay);
+    });
     refresh();
     return ()=>{controller.abort();window.clearTimeout(timer);};
   },[from,to,stores,key]);
@@ -185,12 +187,12 @@ export default function SalesAttention({ dashboard, platform, store, financeAler
       {shops && !error && !alerts.length && !financeAlerts.length && !soldWithoutCost.length && !losses && <p className="card-sub">По доступным данным срочных действий нет.</p>}
       {lossScope && losses > 0 && <div className="attention-line">
         <Link href={"/finance/unit?" + new URLSearchParams([
-          ["loss","1"],["view","stores"],["from",lossScope.from],["to",lossScope.to],
+          ["loss","1"],["from",lossScope.from],["to",lossScope.to],
           ...lossScope.storeIds.map(id=>["store",id]),
         ])}>
           Разобраться с {losses} {losses===1 ? "убыточным SKU" : "убыточными SKU"} →
         </Link>
-        <span>По загруженным начислениям за выбранный период</span>
+        <span>Юнит-экономика · {dateLabel(lossScope.from)} — {dateLabel(lossScope.to)}</span>
       </div>}
       {financeAlerts.map(item => <div className="attention-line" key={item.id}>
         <Link href={item.href}>{item.name} · расходы выше выручки →</Link>

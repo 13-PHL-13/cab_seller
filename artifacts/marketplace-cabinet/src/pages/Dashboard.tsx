@@ -52,6 +52,7 @@ import {
 } from "@/lib/dashboard-model";
 import { captureDashboardBlock } from "@/lib/dashboard-snapshot";
 import { commerceContext } from "@/commerce/context";
+import { unitReportPeriod } from "@/commerce/unit.js";
 import { useCollaboration } from "@/components/CollaborationProvider";
 import { useAiWorkspace } from "@/components/AiWorkspace";
 import DashboardChart, {
@@ -1366,7 +1367,7 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         </div>
       )}
       {view === "dashboard" && selected.length > 0 && <SalesAttention dashboard platform={platform} store={store}
-        lossScope={canFinance && canOpenFinance ? { ...financeCurrent, storeIds: selected.map(shop=>String(shop.id)) } : undefined}
+        lossScope={canFinance && canOpenFinance ? { ...unitReportPeriod(today), storeIds: selected.map(shop=>String(shop.id)) } : undefined}
         soldWithoutCost={canFinance ? (financeOverview?.shops ?? []).flatMap(shop => {
           const count = new Set(shop.current.days.flatMap(day => (day.missingCost ?? [])
             .filter(item => item.quantity > 0 && item.sku).map(item => item.sku))).size;

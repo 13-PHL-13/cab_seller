@@ -6,6 +6,7 @@ import {unitRows,summarize,summarizeAvailable,groupKey,setMatch,detachMatch,date
 import {xlsxBytes,xlsxWorkbook} from '../src/commerce/unit-xlsx.js';
 import {costTemplateRows, validateCatalogCostImport} from '../src/commerce/costs-catalog.js';
 import {minimumPriceDates} from '../src/commerce/costs-controls.js';
+import {loadUnitLossCount,unitReportPeriod} from '../src/commerce/unit.js';
 
 test('a profitable overall SKU can hide a loss in one store',()=>{
  const scenarios={...base,costFor:listing=>listing.storeId==='1'?1000:0};
@@ -15,6 +16,38 @@ test('a profitable overall SKU can hide a loss in one store',()=>{
  assert.ok(!unitRisks(stores.find(group=>group.store.id==='2').total).includes('Убыток'));
  assert.equal(unitRows(scenarios).length,1);
  assert.deepEqual(unitRisks({profit:null,profitRate:null,revenue:null,drr:null}),[]);
+});
+
+test('loss alerts count current month report groups with the same links, tax and scope',async()=>{
+ const period=unitReportPeriod('2026-12-09');
+ assert.deepEqual(period,{from:'2026-12-01',to:'2026-12-09'});
+ const scope={...period,storeIds:['2','1']};
+ const listings=[
+  {id:'ozon-loss',storeId:'1',sku:'A',costHistory:[{from:'2026-12-01',cost:85}]},
+  {id:'wb-loss',storeId:'2',sku:'A',costHistory:[{from:'2026-12-01',cost:90}]},
+  {id:'unknown',storeId:'2',sku:'B'},
+ ];
+ const saleDate='2026-12-05';
+ const operations=listings.slice(0,2).map(l=>({id:l.id,listingId:l.id,storeId:l.storeId,
+  saleDate,orderDate:saleDate,bought:1,revenue:100,commission:5}));
+ operations.push({id:'earlier',listingId:'unknown',storeId:'2',saleDate:'2026-11-25',bought:0,logistics:300});
+ const accrualLinks={retained:'wb-loss'};
+ const state={version:1,links:{'["2","wb-loss"]':'listing:wb-loss'},settings:{1:{taxRate:20},2:{taxRate:20}},columns:[],accrualLinks};
+ const signal=new AbortController().signal;
+ const calls=[];
+ const runtime={
+  readScoped:key=>JSON.stringify(key.includes('unit-economics')?state:{version:1,records:[]}),
+  sessionStores:()=>[{id:'1',platform:'ozon'},{id:'2',platform:'wb'}],
+  loadUnitSnapshot:async(...args)=>{
+   calls.push(args);
+   return {listings,operations,source:'api',complete:false,pending:true};
+  },
+ };
+ assert.deepEqual(await loadUnitLossCount(runtime,scope,signal),{count:2,pending:true});
+ assert.deepEqual(calls[0],['2026-12-01','2026-12-09',signal,'sales',accrualLinks,['1','2']]);
+ assert.deepEqual(await loadUnitLossCount(runtime,{...scope,storeIds:['1']},signal),{count:1,pending:true});
+ assert.deepEqual(await loadUnitLossCount(runtime,{...scope,storeIds:['not-permitted']},signal),{count:0,pending:false});
+ assert.equal(calls.length,2);
 });
 
 test('minimum price periods include the first day and use the dashboard date by default', () => {

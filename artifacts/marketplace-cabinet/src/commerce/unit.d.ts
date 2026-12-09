@@ -1,5 +1,6 @@
 export function initUnitEconomics(root:HTMLElement,runtime:CommerceRuntime):()=>void;
 import type { CommerceRuntime } from './runtime';
-export function lossSkuCount(runtime: CommerceRuntime, snapshot: Record<string, unknown>, options: {
-  from:string; to:string; storeIds:string[]; links?:Record<string,string>; settings?:Record<string,unknown>;
-}):number;
+export function unitReportPeriod(today?: string): { from: string; to: string };
+export function loadUnitLossCount(runtime: CommerceRuntime, scope: {
+  from: string; to: string; storeIds: string[];
+}, signal: AbortSignal): Promise<{ count: number; pending: boolean }>;

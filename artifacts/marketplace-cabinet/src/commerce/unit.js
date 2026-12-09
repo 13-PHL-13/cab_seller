@@ -1,6 +1,7 @@
 // Approved prototype UI, with server persistence and scoped lifecycle.
 import {COST_KEY,loadCostState} from './costs-model.js';
-import {UNIT_KEY,unitRows,summarizeAvailable,dateRange,listingKey,groupKey,setMatch,detachMatch,unitWorkbookSheets,unitReportStatus,unitRowStatus,unitCostFor,unitRisks,normalizeSku} from './unit-model.js';
+import {UNIT_KEY,unitRows,summarizeAvailable,dateRange,listingKey,groupKey,setMatch,detachMatch,unitWorkbookSheets,unitReportStatus,unitRowStatus,unitCostFor,unitRisks} from './unit-model.js';
+import {moscowDate} from '../lib/dashboard-model.ts';
 
 import {xlsxWorkbook} from './unit-xlsx.js';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -21,13 +22,32 @@ function isUnitComplete(dataset,stores,{from,to,basis='sales',platform='all',sto
  const selected=stores.filter(store=>(platform==='all'||store.platform===platform)&&(!storeIds||storeIds.includes(store.id)));
  return basis==='sales'&&selected.length>0&&selected.every(store=>dataset.coverage.some(row=>row.storeId===store.id&&row.completeProductDays===expected));
 }
-export function lossSkuCount(runtime,snapshot,options) {
- const records=loadCostState(runtime.readScoped(COST_KEY)).records;
+export function unitReportPeriod(today=moscowDate()) {
+ return {from:today.slice(0,7)+'-01',to:today};
+}
+function readUnitState(runtime) {
+ try {
+  const state=JSON.parse(runtime.readScoped(UNIT_KEY));
+  if(state?.version===1&&state.links&&state.settings&&Array.isArray(state.columns))return state;
+ }catch{}
+ return {version:1,links:{},settings:{},columns:[]};
+}
+const isLoss=group=>group.total.profit<0;
+function reportGroups(dataset,stores,options,saved,costFor) {
+ return unitRows({...dataset,...options,stores,links:saved.links,settings:saved.settings,costFor});
+}
+export async function loadUnitLossCount(runtime,{from,to,storeIds},signal) {
+ const saved=readUnitState(runtime);
  const stores=runtime.sessionStores();
- const groups=unitRows({...snapshot,...options,stores,complete:isUnitComplete(snapshot,stores,options),byStore:true,
-  costFor:(listing,market,date)=>unitCostFor(records,snapshot.source,listing,market,date)});
- return new Set(groups.filter(group=>group.total.profit!==null&&group.total.profit<0)
-  .flatMap(group=>group.listings.map(listing=>normalizeSku(listing.sku)).filter(Boolean))).size;
+ const selected=stores.filter(store=>storeIds.includes(store.id)).map(store=>store.id);
+ if(!selected.length)return {count:0,pending:false};
+ const options={from,to,basis:'sales',storeIds:selected};
+ const dataset=await runtime.loadUnitSnapshot(from,to,signal,options.basis,saved.accrualLinks,selected);
+ const records=loadCostState(runtime.readScoped(COST_KEY)).records;
+ const complete=isUnitComplete(dataset,stores,options);
+ const costFor=(listing,market,date)=>unitCostFor(records,dataset.source,listing,market,date);
+ const count=reportGroups({...dataset,complete},stores,options,saved,costFor).filter(isLoss).length;
+ return {count,pending:Boolean(dataset.pending)};
 }
 export function initUnitEconomics(root,runtime){
  const {currentCompany,sessionStores,permitted,hasFinance,permission,scopedKey,readScoped,getUnitSnapshot}=runtime;
@@ -35,10 +55,9 @@ export function initUnitEconomics(root,runtime){
  const abort=new AbortController();
  const listen=(target,name,fn,options)=>target.addEventListener(name,fn,{...(typeof options==='boolean'?{capture:options}:options),signal:abort.signal});
  const $=s=>root.querySelector(s),stores=()=>sessionStores(),editable=()=>permission('editCosts');
- let saved={version:1,links:{},settings:{},columns:[]};try{const s=JSON.parse(readScoped(UNIT_KEY));if(s?.version===1&&s.links&&s.settings&&Array.isArray(s.columns))saved=s;}catch{}
- const today=new Date(Date.now()+3*3600000).toISOString().slice(0,10);
+ let saved=readUnitState(runtime);
  const params=new URLSearchParams(location.search);
- let from=today.slice(0,7)+'-01',to=today;
+ let {from,to}=unitReportPeriod();
  try { dateRange(params.get('from'),params.get('to')); from=params.get('from');to=params.get('to'); } catch {}
  const requestedStores=[...new Set([...params.getAll('store'),...(params.get('stores')??'').split(',')].filter(Boolean))];
  const platform=params.get('platform')==='wildberries'?'wb':params.get('platform');
@@ -109,7 +128,7 @@ export function initUnitEconomics(root,runtime){
  }
  function compute(){dataset=loadedUnit?.key===scopeKey()?loadedUnit.value:{...getUnitSnapshot(currentCompany()?.id),loading:!loadFailure};costState=loadCostState(readScoped(COST_KEY));const q=filters.query.trim().toLocaleLowerCase('ru');
   dataset={...dataset,complete:isUnitComplete(dataset,stores(),{...filters,storeIds:filters.stores})};
-  groups=unitRows({...dataset,...filters,stores:stores(),links:saved.links,settings:saved.settings,costFor,storeIds:filters.stores}).filter(g=>(!q||[g.sku,g.name,...g.listings.map(l=>l.sku)].join(' ').toLocaleLowerCase('ru').includes(q))&&(filters.condition==='all'||filters.condition==='loss'&&g.total.profit!==null&&g.total.profit<0||filters.condition==='missing'&&(g.total.missingCost>0||g.listings.some(l=>costFor(l,stores().find(s=>s.id===l.storeId).platform,filters.to).cost===null))));
+  groups=reportGroups(dataset,stores(),{...filters,storeIds:filters.stores},saved,costFor).filter(g=>(!q||[g.sku,g.name,...g.listings.map(l=>l.sku)].join(' ').toLocaleLowerCase('ru').includes(q))&&(filters.condition==='all'||filters.condition==='loss'&&isLoss(g)||filters.condition==='missing'&&(g.total.missingCost>0||g.listings.some(l=>costFor(l,stores().find(s=>s.id===l.storeId).platform,filters.to).cost===null))));
   groups.sort((a,b)=>{const av=sort==='sku'?a.sku:a.total[sort],bv=sort==='sku'?b.sku:b.total[sort];if(av===null)return bv===null?0:1;if(bv===null)return -1;return (typeof av==='string'?av.localeCompare(bv,'ru',{numeric:true}):av-bv)*(ascending?1:-1);});if(chartProduct&&loadedUnit?.key===scopeKey()&&!groups.some(g=>g.id===chartProduct))chartProduct=null;
  }
  function shell(){if(!permitted('unit')||!hasFinance()){root.innerHTML='<h1>Юнит-экономика</h1><p class="ue-note">Для просмотра нужны доступ к разделу и право видеть финансы.</p>';return;}
