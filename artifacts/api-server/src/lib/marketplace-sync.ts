@@ -1041,7 +1041,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
     const handler = handlers[job.kind];
     if (!handler) throw new Error('Нет обработчика для этого набора данных.');
     if (job.kind === 'inventory' && job.partial_result &&
-      ['ozon-pvz-returns', 'wb-pvz-returns', 'platform-stock', 'seller-stock', 'ozon-pickup-history', 'ozon-campaign-stock'].includes(job.params.inventorySource ?? '')) {
+      ['ozon-pvz-returns', 'wb-pvz-returns', 'platform-stock', 'seller-stock', 'ozon-pickup-history', 'ozon-campaign-stock', 'ozon-sellable-stock'].includes(job.params.inventorySource ?? '')) {
       context.inventoryProgress = unpackSyncResult(job.partial_result);
     }
     const value = await syncContext.run(context, () => handler(connection!, job.params));

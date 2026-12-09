@@ -815,6 +815,39 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     await ensureMarketplaceSyncSchema();
     assert.equal((await pool.query('SELECT next_allowed_at FROM marketplace_sync_budgets')).rows[0].next_allowed_at.getTime(), unrelated.getTime());
 
+    await t.test('Ozon in-sale stock resumes from the saved cursor after a wait', async () => {
+      const { loadInventory } = await import('./marketplace-inventory.ts');
+      await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');
+      const ciphertext = encryptCredentials({ clientId:'99', apiKey:'fixture-sellable' });
+      const row = (await pool.query(`INSERT INTO marketplace_connections(company_id,marketplace,store_name,credentials_ciphertext)
+        VALUES($1,'ozon','fixture-sellable',$2) RETURNING id`, [companyId,ciphertext])).rows[0];
+      const ozon = { ...connection, id:row.id, marketplace:'ozon', credentialsCiphertext:ciphertext };
+      const params = { inventorySource:'ozon-sellable-stock', sourceVersion:4 } as const;
+      const cursors: Array<string | undefined> = [];
+      const fetchMock = t.mock.method(globalThis, 'fetch', async (address:string, init:RequestInit) => {
+        assert.equal(new URL(address).pathname,'/v4/product/info/stocks');
+        const { cursor, filter } = JSON.parse(String(init.body));
+        assert.equal(filter.visibility,'IN_SALE');
+        cursors.push(cursor);
+        return Response.json({ total_items:2, cursor:cursor ? 'last' : 'second',
+          items:[{ offer_id:cursor ? 'second' : 'first', stocks:[{ type:'fbo', present:3, reserved:1 }] }] });
+      });
+      try {
+        await assert.rejects(sharedDataset(ozon,'inventory',params),SyncDeferred);
+        const inventory = { ...handlers, inventory: () => loadInventory('ozon',{ clientId:'99', apiKey:'fixture-sellable' },'ozon-sellable-stock','','') };
+        assert.equal(await workOne(inventory),true);
+        const saved = (await pool.query('SELECT state,partial_result FROM marketplace_sync_jobs')).rows[0];
+        assert.equal(saved.state,'waiting');
+        assert.ok(saved.partial_result);
+        await pool.query('TRUNCATE marketplace_sync_pages,marketplace_sync_budgets');
+        await pool.query('UPDATE marketplace_sync_jobs SET next_attempt_at=now()');
+        assert.equal(await workOne(inventory),true);
+        const result = await sharedDataset<Awaited<ReturnType<typeof loadInventory>>>(ozon,'inventory',params);
+        assert.deepEqual(cursors,[undefined,'second']);
+        assert.deepEqual(result.rows.map(item=>[item.article,item.available]),[['first',2],['second',2]]);
+      } finally { fetchMock.mock.restore(); }
+    });
+
     // On startup, a failed refresh must not prevent already queued work
     // from running. Jobs whose persisted deadline is in the future still wait.
     await pool.query('TRUNCATE marketplace_sync_jobs,marketplace_sync_pages,marketplace_sync_budgets');
