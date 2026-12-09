@@ -67,10 +67,14 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     finance: async () => ({ value: 1 }), catalog: async () => [], buyouts:async()=>({daily:new Map()}),subscription:async()=>({type:"UNKNOWN",isPremium:null,advancedAnalytics:null,label:"Unknown",checkedAt:null}),
   };
   try {
-    await t.test('Ozon status updates preserve confirmed campaign composition and old generic failures retry once', async () => {
+    await t.test('Ozon status updates preserve composition and interrupted campaign reads recover through the queue', async (scenario) => {
+      const { loadCampaignDetails } = await import('./marketplace-promotion.ts');
+      const credentials = { clientId: 'fixture-campaign-ozon', apiKey: 'fixture-key',
+        performance: { clientId: 'fixture-campaign-performance', clientSecret: 'fixture-secret' } };
+      const encrypted = encryptCredentials(credentials);
       const record = await pool.query(`INSERT INTO marketplace_connections(company_id,marketplace,store_name,credentials_ciphertext)
-        VALUES($1,'ozon','campaign-fixture',$2) RETURNING id`, [companyId, ciphertext]);
-      const ozon = { ...connection, id: record.rows[0].id, marketplace: 'ozon' } as typeof connection;
+        VALUES($1,'ozon','campaign-fixture',$2) RETURNING id`, [companyId, encrypted]);
+      const ozon = { ...connection, id: record.rows[0].id, marketplace: 'ozon', credentialsCiphertext: encrypted } as typeof connection;
       const params = { campaignId: '4321', campaignMode: 'products' };
       const reason = 'Не удалось обработать ответ площадки.';
       const composition = { items: [{ id: '89', settings: [] }] };
@@ -94,10 +98,37 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
         const fallback = await sharedDataset<typeof composition>(ozon, 'campaign-details', params);
         assert.equal(fallback.sync.stale, true);
         assert.deepEqual(fallback.items, composition.items);
-        assert.deepEqual((await jobs())[0], { kind: 'campaign-details', state: 'queued', version: '2' });
+        assert.deepEqual((await jobs())[0], { kind: 'campaign-details', state: 'queued', version: '3' });
         await block();
         await sharedDataset(ozon, 'campaign-details', params);
         assert.equal((await jobs())[0].state, 'blocked');
+
+        let productReads = 0;
+        scenario.mock.method(globalThis, 'fetch', async (request: Parameters<typeof fetch>[0]) => {
+          const url = new URL(String(request));
+          if (url.pathname === '/api/client/token') {
+            return Response.json({ access_token: 'fixture-bearer', expires_in: 60 });
+          }
+          assert.equal(url.pathname, '/api/client/campaign/4321/v2/products');
+          return ++productReads === 1 ? new Response('interrupted JSON') : Response.json({ products: [{ sku: '93' }] });
+        });
+        const run = () => workOne({ ...handlers, 'campaign-details': (store, job) =>
+          loadCampaignDetails('ozon', credentials, job.campaignId!, job.campaignMode) });
+        await pool.query(`UPDATE marketplace_sync_jobs SET state='queued',next_attempt_at=now()
+          WHERE connection_id=$1 AND kind='campaign-details'`, [ozon.id]);
+        assert.equal(await run(), true);
+        const interrupted = await sharedDataset<typeof composition>(ozon, 'campaign-details', params);
+        assert.equal(interrupted.sync.state, 'waiting');
+        assert.match(interrupted.sync.issue ?? '', /неожиданный формат ответа со списком товаров кампании/);
+        assert.deepEqual(interrupted.items, composition.items);
+        await delay(1100);
+        await pool.query(`UPDATE marketplace_sync_jobs SET next_attempt_at=now()
+          WHERE connection_id=$1 AND kind='campaign-details'`, [ozon.id]);
+        assert.equal(await run(), true);
+        const recovered = await sharedDataset<typeof composition>(ozon, 'campaign-details', params);
+        assert.equal(recovered.sync.stale, false);
+        assert.deepEqual(recovered.items, [{ id: '93', title: '', settings: [] }]);
+        assert.equal(productReads, 2);
       } finally {
         await pool.query('DELETE FROM marketplace_sync_jobs WHERE connection_id=$1', [ozon.id]);
         await pool.query('DELETE FROM marketplace_connections WHERE id=$1', [ozon.id]);

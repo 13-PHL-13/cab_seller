@@ -5,7 +5,7 @@ import { crc32 } from 'node:zlib';
 import sharp from 'sharp';
 import { loadWbPublicationErrors, safePublicationPage, wbPublicationIssue } from './product-publication-status.ts';
 import { loadAttention } from './marketplace-attention.ts';
-import { actionProductCommand, actionProductListReady, campaignCommand, loadActionProducts, loadOzonSearchTerms, loadWbCampaignBid, loadWbClusterSettings, wbClusterCommand, type Action, type ActionProduct, type Campaign } from './marketplace-promotion.ts';
+import { actionProductCommand, actionProductListReady, campaignCommand, loadActionProducts, loadOzonSearchTerms, loadWbCampaignBid, loadWbClusterSettings, performanceHeaders, wbClusterCommand, type Action, type ActionProduct, type Campaign } from './marketplace-promotion.ts';
 import { assertReplaySafe, SyncDeferred, syncContext, syncPolicy } from './sync-context.ts';
 import { loadInventory, loadOzonPickupBarcode, platformStockAmounts, safeInventoryPage, wbStockSummaryWindow } from './marketplace-inventory.ts';
 import { sellerActionCommand } from './ozon-seller-actions.ts';
@@ -13,6 +13,17 @@ import { inspectOzonRealizationReport, parseOzonTableAmounts, placementReportCol
 import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
 import { campaignActivityState, campaignEarlyMinutes, campaignOrderHours, campaignOrderSources, campaignScheduleAction, campaignScheduleHours, campaignScheduleTiming, latestCampaignStatus, moscowHourSlot, ozonPlanningWindow } from './wb-campaign-planning.ts';
 import { photoCatalogCard, photoPlan, photoRotation, timedPhotoSlot, photoTestDuration, photoUploadFormat, photoSize, photoStockCoverage, stockSupportedPhotoDays, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample, PHOTO_ROTATION_MINUTES } from './wb-photo-plan.ts';
+
+test('Ozon temporary token failures retain the provider retry time without exposing its response', async t => {
+  const credentials = { clientId: 'fixture', apiKey: 'fixture-key',
+    performance: { clientId: 'fixture-token-check', clientSecret: 'fixture-secret' } };
+  t.mock.method(globalThis, 'fetch', async () =>
+    new Response('fixture-secret', { status: 503, headers: { 'Retry-After': '90' } }));
+  const started = Date.now();
+  await assert.rejects(performanceHeaders(credentials), error =>
+    error instanceof SyncDeferred && error.retryAt >= started + 90_000 && error.problem === 'provider' &&
+    error.message.includes('HTTP 503') && !error.message.includes('fixture-secret'));
+});
 
 test('stock coverage needs separate boundary observations for the same photo', () => {
   const now = Date.parse('2026-12-05T10:00:00Z');
