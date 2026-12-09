@@ -5,3 +5,51 @@
 @media(max-width:620px){:where(.commerce-prototype) .ue-page-head{margin-top:22px;gap:10px}:where(.commerce-prototype) .ue-page-head h1{font-size:27px}:where(.commerce-prototype) .ue-page-head p{font-size:13px}:where(.commerce-prototype) .ue-badge{font-size:10px;padding:6px 8px}:where(.commerce-prototype) .ue-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}:where(.commerce-prototype) .ue-kpis>div{padding:13px 12px}:where(.commerce-prototype) .ue-kpis>div:last-child{grid-column:span 2}:where(.commerce-prototype) .ue-kpis strong{font-size:22px}:where(.commerce-prototype) .ue-filters>label{min-width:calc(50% - 8px)}:where(.commerce-prototype) .ue-store-picker{min-width:calc(50% - 8px)}:where(.commerce-prototype) .ue-filters .ue-search{min-width:100%}:where(.commerce-prototype) .ue-chart-card,:where(.commerce-prototype) .ue-table-card{padding:12px}:where(.commerce-prototype) .ue-section-head h2{font-size:19px}:where(.commerce-prototype) .ue-chart{height:155px}:where(.commerce-prototype) .ue-table tr>th:first-child{min-width:180px;max-width:200px}:where(.commerce-prototype) .ue-tree strong{font-size:12px}:where(.commerce-prototype) .ue-table td,:where(.commerce-prototype) .ue-table th{padding:11px 9px}:where(.commerce-prototype) .ue-match-list>div{grid-template-columns:1fr 1fr}:where(.commerce-prototype) .ue-match-list strong{grid-column:span 2}:where(.commerce-prototype) .ue-match-list label{grid-column:span 2}:where(.commerce-prototype) .ue-settings-list>div{grid-template-columns:1fr 1fr}:where(.commerce-prototype) .ue-settings-list strong{grid-column:span 2}:where(.commerce-prototype) .ue-dialog{padding:16px}:where(.commerce-prototype) .ue-dialog h2{font-size:21px}:where(.commerce-prototype) #ue-day>div{justify-content:flex-start;gap:14px 24px}:where(.commerce-prototype) .ue-segment button{padding:10px 11px}}
 .ue-table tr.ue-loss-row > :is(th,td) { background: #fff1f0; }
 .ue-scope .ue-risk, .ue-risk { color: #9f2530; font-weight: 650; }
+
+.ue-table-compact .ue-table-tools {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 10px;
+}
+.ue-table-compact .ue-table-tools > label { min-width: 0; }
+.ue-table-compact .ue-table-tools > .ue-segment { grid-column: 1 / -1; justify-self: start; }
+.ue-table-compact .ue-column-picker { grid-column: 1 / -1; margin: 0; }
+.ue-table-compact .ue-column-picker > div { position: static; width: auto; }
+.ue-card-products, .ue-card-markets, .ue-card-stores {
+  list-style: none;
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  margin: 0;
+}
+.ue-card-product, .ue-card-market, .ue-card-store, .ue-card-totals {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--ue-border);
+  border-radius: 10px;
+  background: white;
+}
+.ue-card-loss { border-inline-start: 3px solid #a63843; }
+.ue-card-market, .ue-card-totals { background: #f5faf7; }
+.ue-card-totals { margin-bottom: 10px; }
+.ue-card-totals > summary { min-height: 44px; align-content: center; font-weight: 650; }
+.ue-card-product .ue-tree, .ue-card-market .ue-tree { padding: 0; align-items: flex-start; }
+.ue-card-product .ue-tree > svg, .ue-card-market .ue-tree > svg { margin-top: 4px; }
+.ue-card-product .ue-tree > span, .ue-card-market .ue-tree > span { min-width: 0; overflow-wrap: anywhere; }
+.ue-card-product .ue-tree strong { font-size: 14px; }
+.ue-card-meta, .ue-card-stock { display: block; color: var(--ue-muted); font-size: 12px; line-height: 1.4; }
+.ue-card-stock { margin-top: 8px; }
+.ue-card-product > .ue-risk { display: inline-block; margin: 5px 0 0; }
+.ue-card-metrics { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px 12px; margin: 8px 0 0; }
+.ue-card-metrics > div { min-width: 0; border-top: 1px solid var(--ue-border); padding-top: 5px; }
+.ue-card-metrics dt { font-size: 12px; line-height: 1.35; color: var(--ue-muted); overflow-wrap: anywhere; }
+.ue-card-metrics dd { margin: 2px 0 0; color: var(--ue-ink); font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.ue-card-metrics dd.ue-negative { color: #9f2530; }
+.ue-card-metrics small { display: block; font-size: 11px; font-weight: 400; }
+.ue-card-expanded { display: grid; gap: 8px; margin-top: 10px; border-top: 1px solid var(--ue-border); }
+.ue-card-expanded > .ue-btn { justify-self: start; }
+.ue-card-expanded .ue-stock-note, .ue-card-explanation { font-size: 12px; line-height: 1.45; color: var(--ue-muted); margin: 0; }
+.ue-card-store h4 { font-size: 13px; font-weight: 650; margin: 0; overflow-wrap: anywhere; }
+.ue-card-store .ue-card-expand { margin-top: 10px; text-align: left; white-space: normal; }
+.ue-card-store .ue-link { white-space: normal; }
