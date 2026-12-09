@@ -4,14 +4,24 @@ import type { OrderLine, OrderSource } from "./marketplace-orders.ts";
 export type PhotoConfirmation = { variant: Photo; sent_at: Date | null; verified_at: Date };
 type Interval = { variant: "a" | "b"; from: number; to: number };
 
-export function confirmedPhotoIntervals(rows: PhotoConfirmation[], minutes: number): Interval[] {
+export function confirmedPhotoIntervals(rows: PhotoConfirmation[], minutes: number, lastBoundary?: Date | null): Interval[] {
   return rows.flatMap((row, index) => {
-    const following = rows[index + 1]?.sent_at;
+    const next = rows[index + 1];
+    const following = next ? next.sent_at ?? next.verified_at : lastBoundary;
     if (!following || row.variant === "original") return [];
     const from = row.verified_at.getTime();
     const to = Math.min(following.getTime(), from + minutes * 60_000);
     return to > from ? [{ variant:row.variant, from, to }] : [];
   });
+}
+
+export function summarizePhotoIntervals(rows: PhotoConfirmation[], intervals: Interval[]) {
+  const totals = { a: { durationSeconds: 0, confirmedChanges: 0 }, b: { durationSeconds: 0, confirmedChanges: 0 } };
+  for (const { variant, from, to } of intervals) totals[variant].durationSeconds += (to - from) / 1_000;
+  rows.forEach(({ variant, sent_at }, index) => {
+    if (variant !== "original" && (sent_at || index > 0)) totals[variant].confirmedChanges += 1;
+  });
+  return totals;
 }
 
 export function countPhotoIntervalOrders(intervals: Interval[], sources: OrderSource[], expected: string[],

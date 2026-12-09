@@ -24,6 +24,8 @@ type Test = {
   rotation_at?: string | null;
   rotation_started_at?: string | null;
   confirmedChanges?:number;
+  stock?: { quantity: number | null; stale: boolean; partial: boolean };
+  verified_at?: string | null;
   report: ({ a: Metrics; b: Metrics; higher: "a" | "b" | null; mode?: undefined } |
     { a: OrderMetrics; b: OrderMetrics; higher: "a" | "b" | null; mode: "orders" } |
     { a: IntervalMetrics; b: IntervalMetrics; higher: null; complete: boolean; mode: "interval-orders" }) | null; samples: Record<string, "a" | "b">;
@@ -40,6 +42,9 @@ const sourceLabels: Record<StockSource["state"], string> = {
   stale: "Выгрузка обновляется", ready: "Выгрузка подтверждена",
 };
 type Action = "stop" | "apply" | "restore" | "close";
+type PhotoVariant = "a" | "b";
+type Confirmation = { id: string } & ({ action: Action } | { action: "finish"; variant: PhotoVariant });
+const variantLetter = { a: "А", b: "Б" } as const;
 const path = "/api/marketplace/wb-photo-tests";
 const intervalLabels: Record<number,string> = {30:"30 минут",60:"1 час",120:"2 часа",1440:"1 день"};
 
@@ -494,7 +499,14 @@ function PhotoTestsScreen({ search }: { search: string }) {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
-  const [confirm, setConfirm] = useState<{ id: string; action: Action }>();
+  const [confirm, setConfirm] = useState<Confirmation>();
+  const finishDialog = useRef<HTMLDialogElement>(null);
+  const finishTitle = useId();
+  const finish = confirm?.action === "finish" ? confirm : undefined;
+  useEffect(() => {
+    const dialog = finishDialog.current;
+    if (finish && dialog && !dialog.open) dialog.showModal();
+  }, [finish]);
   const [settings,setSettings]=useState<{id:string;interval:number;duration:string}>();
   const [ready, setReady] = useState(false);
   const [interval,setIntervalMinutes]=useState(60);
@@ -630,10 +642,27 @@ function PhotoTestsScreen({ search }: { search: string }) {
     setError("");
     setFeedback("");
     try {
-      await workspaceRequest(path + "/" + confirm.id, { method: "PATCH", body: JSON.stringify({ action: confirm.action }) });
-      setConfirm(undefined);
-      setData(await workspaceRequest<Screen>(url));
-      setFeedback(confirm.action === "close" ? "Тест закрыт." : "Действие поставлено в очередь.");
+      const body = confirm.action === "finish"
+        ? { action: confirm.action, variant: confirm.variant } : { action: confirm.action };
+      const response = await workspaceRequest<{ state?: "done" | "applying" }>(path + "/" + confirm.id,
+        { method: "PATCH", body: JSON.stringify(body) });
+      if (confirm.action === "finish" && response.state) {
+        const state = response.state;
+        const detail = state === "done"
+          ? "Тест завершён. Фото " + variantLetter[confirm.variant] + " главное в карточке."
+          : "Ожидаем подтверждения выбранного фото от площадки.";
+        finishDialog.current?.close();
+        setData(previous => previous && ({
+          ...previous, tests: previous.tests.map(test => test.id === confirm.id
+            ? { ...test, state, variant: state === "done" ? confirm.variant : test.variant, detail } : test),
+        }));
+        setConfirm(undefined);
+        setLoadAttempt(value => value + 1);
+      } else {
+        setConfirm(undefined);
+        setData(await workspaceRequest<Screen>(url));
+        setFeedback(confirm.action === "close" ? "Тест закрыт." : "Действие поставлено в очередь.");
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не удалось изменить тест.");
     } finally { setBusy(false); }
@@ -725,12 +754,18 @@ function PhotoTestsScreen({ search }: { search: string }) {
           : "Проверяем, есть ли товар в продаже."}</p>)}
     </section>}
     {feedback && <p role="status">{feedback}</p>}
-    {error && <p role="alert">{error}</p>}
+    {error && !finish && <p role="alert">{error}</p>}
     {data && !cardMode && <div className="section-data-chart-head"><h2>Тесты и результаты</h2>
       {data.editable && <a href="#photo-test-picker">Выбрать товар для теста ↓</a>}
     </div>}
     {data && !tests.length && !cardMode && <p>В выбранных магазинах пока нет тестов.</p>}
-    {tests.map(test => <details className="card wb-photo-test" data-running={test.state==="running"} key={test.id}>
+    {tests.map(test => {
+      const quantity = test.stock?.quantity;
+      const stock = quantity == null || quantity === 0 && (test.stock?.partial || test.stock?.stale)
+        ? "остаток пока не подтверждён" : quantity === 0 ? "нет в наличии · 0 шт."
+        : "доступно · " + number.format(quantity) + " шт." +
+          (test.stock?.stale ? " по последней выгрузке" : test.stock?.partial ? " по доступным складам" : "");
+      return <details className="card wb-photo-test" data-running={test.state==="running"} key={test.id}>
       <summary className="photo-test-summary">
         <span className="photo-test-summary-copy">
           <strong>{test.title} · {test.sku}</strong>
@@ -739,6 +774,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
             {" · "}{test.interval_minutes ? "смена раз в " + intervalLabels[test.interval_minutes] : "смена по дням"}
             {" · "}смен подтверждено: {test.confirmedChanges ?? 0}
           </small>}
+          <small className="photo-test-stock">{test.marketplace === "ozon" ? "Склады Ozon · FBO" : "Склады ВБ · FBW"} · {stock}</small>
         </span>
         <span className="photo-test-status">{status[test.state] ?? test.state}</span>
       </summary>
@@ -752,7 +788,15 @@ function PhotoTestsScreen({ search }: { search: string }) {
       {test.interval_minutes && <p>Интервал смены · {intervalLabels[test.interval_minutes]} · Длительность {test.duration_days ?? 28} суток</p>}
       {test.detail && <p role="status">{test.detail}</p>}
       <div className="wb-photo-grid">{(["a", "b"] as const).map(variant => <figure key={variant}>
-        <img src={path + "/" + test.id + "/image/" + variant} alt={label[variant]} loading="lazy" />
+        <div className="photo-test-variant">
+          <img src={path + "/" + test.id + "/image/" + variant} alt={label[variant]} loading="lazy" />
+          {data?.editable && test.state === "running" && test.has_original &&
+            <button className="btn btn-outline photo-keep-button" type="button" disabled={busy} onClick={() => {
+              setError("");
+              setFeedback("");
+              setConfirm({ id: test.id, action: "finish", variant });
+            }}>Оставить фото {variantLetter[variant]} главным в карточке</button>}
+        </div>
         <figcaption>{label[variant]}</figcaption>
         {!test.interval_minutes && <p className="card-sub">Подтверждено для сравнения · {number.format(hoursFromSamples(test, variant))} ч.</p>}
         {test.report?.mode === "interval-orders" && <dl>
@@ -773,7 +817,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
         </details>}
       </figure>)}</div>
       {test.history && <PhotoWindows events={test.history} testId={test.id} storeId={test.connection_id} timed={Boolean(test.interval_minutes)}
-        nextChange={test.state==="running" ? test.rotation_at : null} issue={test.detail} />}
+        verifiedAt={test.verified_at} nextChange={test.state==="running" ? test.rotation_at : null} />}
       {test.history && <MarketplaceActivity events={test.history} photoTest />}
       {!test.interval_minutes && <details className="section-data-action">
         <summary>Покрытие по часам и остаткам</summary>
@@ -841,7 +885,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
           <button type="button" className="btn btn-outline" disabled={busy} onClick={()=>{setSettings(undefined);setError("");}}>Отмена</button>
         </div>
       </form>}
-      {confirm?.id === test.id && <div className="wb-photo-confirm" role="group" aria-label="Подтверждение действия">
+      {confirm?.id === test.id && confirm.action !== "finish" && <div className="wb-photo-confirm" role="group" aria-label="Подтверждение действия">
         <strong>{actionLabels[confirm.action]}?</strong>
         {confirm.action === "apply" && test.report && test.report.mode !== "interval-orders" && <p>
           Сопоставлено {Math.min(test.report.a.dates.length, test.report.b.dates.length)} из 7 пар дней.
@@ -853,7 +897,18 @@ function PhotoTestsScreen({ search }: { search: string }) {
           <button className="btn btn-outline" type="button" disabled={busy} onClick={() => setConfirm(undefined)}>Отмена</button>
         </div>
       </div>}
-    </details>)}
+    </details>;
+    })}
+    {finish && <dialog ref={finishDialog} className="card photo-finish-dialog" aria-labelledby={finishTitle}
+      onCancel={event => { if (busy) event.preventDefault(); }}
+      onClose={() => { setConfirm(undefined); setError(""); }}>
+      <h2 id={finishTitle}>Завершить тест и оставить фото {variantLetter[finish.variant]} главным в карточке?</h2>
+      {error && <p role="alert">{error}</p>}
+      <div className="header-actions">
+        <button type="button" className="btn btn-outline" disabled={busy} onClick={() => finishDialog.current?.close()}>Нет</button>
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void act()}>{busy ? "Завершаем…" : "Да"}</button>
+      </div>
+    </dialog>}
     {!cardMode && data?.editable && <div id="photo-test-picker"><PhotoTestPicker key={scopedStore} store={scopedStore}/></div>}
   </div>;
 }

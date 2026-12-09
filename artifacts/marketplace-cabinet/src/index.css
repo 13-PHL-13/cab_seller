@@ -719,7 +719,7 @@ button.metric-note-trigger:focus-visible { outline:2px solid #176b58; outline-of
   .preference-choice .shop-switch label { min-block-size:44px; }
 }
 
-/* Center the label across the full button, independent of icon placement. */
+/* Center the label and keep the collapse chevron at the edge. */
 .app .main :is(.task-heading-actions,.analytics-action-row) :is(button.toggle,button.ask-ai-button,button.task-from-analytics,[data-create-task],[data-ask-ai]),
 .app .main .section-data-chart-head button[aria-expanded] {
   position:relative; display:inline-flex; justify-content:center; padding-inline:21px;
@@ -730,3 +730,10 @@ button.metric-note-trigger:focus-visible { outline:2px solid #176b58; outline-of
 .app .main .task-heading-actions button.toggle > svg { inset-inline-start:auto; inset-inline-end:5px; }
 .app .main .task-heading-actions button.toggle[aria-expanded="true"] > svg { transform:translateY(-50%) rotate(180deg); }
 .app .main .preference-choice { color:#203e35; }
+
+.app .main :is(.task-heading-actions,.analytics-action-row) :is(button.ask-ai-button,button.task-from-analytics,[data-create-task],[data-ask-ai]) {
+  align-items:center; gap:4px; padding-inline:5px; white-space:nowrap;
+}
+.app .main :is(.task-heading-actions,.analytics-action-row) :is(button.ask-ai-button,button.task-from-analytics,[data-create-task],[data-ask-ai]) > svg {
+  position:static; flex:none; transform:none;
+}

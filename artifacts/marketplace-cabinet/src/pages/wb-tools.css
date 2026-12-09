@@ -139,7 +139,7 @@ button.wb-heat-cell { cursor: pointer; }
   background:#e5f4eb; color:#136447; padding:3px 8px; border-radius:6px; font-weight:650;
 }
 .photo-intervals { margin-block:1rem; }
-.photo-interval-totals { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; max-width:400px; margin-block:12px; }
+.photo-interval-totals { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; max-width:760px; margin-block:12px; }
 .photo-interval-totals > div { display:grid; gap:3px; padding:8px 10px; background:#f1f7f3; border:1px solid #b6d2c4; border-radius:8px; }
 .photo-interval-totals strong { font-size:1.12rem; font-variant-numeric:tabular-nums; }
 .photo-interval-table { border-collapse:separate; border-spacing:0; width:100%; max-width:840px; font-size:.85rem; margin-block:8px; }
@@ -156,4 +156,20 @@ button.wb-heat-cell { cursor: pointer; }
  .photo-interval-table td::before { content:attr(data-label); color:#486b60; font-weight:400; }
  .photo-interval-table time { text-align:end; }
  .wb-photo-test .photo-test-summary { gap:5px; }
+}
+
+.photo-interval-totals dl { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px 10px; margin:0; }
+.photo-interval-totals dd { margin:0; text-align:end; font-weight:600; font-variant-numeric:tabular-nums; }
+.photo-interval-totals dd small { display:block; font-weight:400; color:#486158; }
+.photo-test-stock { color:#315b4c; }
+.photo-test-variant { display:flex; flex-wrap:wrap; align-items:flex-end; gap:10px; }
+.photo-keep-button { min-height:44px; max-width:100%; white-space:normal; text-align:center; }
+.photo-finish-dialog { position:fixed; inset:0; width:min(28rem, calc(100% - 2rem)); margin:auto; padding:1.25rem; }
+.photo-finish-dialog::backdrop { background:rgba(14,38,32,.52); }
+.photo-finish-dialog h2 { margin:0 0 1rem; font-size:1.15rem; }
+.photo-finish-dialog .header-actions { justify-content:flex-end; }
+.photo-finish-dialog button { min-height:44px; min-width:64px; }
+@media (max-width:600px) {
+  .photo-interval-totals dl { grid-template-columns:minmax(0,1fr); gap:3px; }
+  .photo-interval-totals dd { text-align:start; margin-bottom:5px; }
 }

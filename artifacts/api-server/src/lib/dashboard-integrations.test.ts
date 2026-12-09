@@ -1,4 +1,4 @@
-import { confirmedPhotoIntervals, countPhotoIntervalOrders } from "./photo-interval-orders.ts";
+import { confirmedPhotoIntervals, countPhotoIntervalOrders, summarizePhotoIntervals, type PhotoConfirmation } from "./photo-interval-orders.ts";
 import assert from 'node:assert/strict';
 import { parseQuality } from './marketplace-quality.ts';
 import test from 'node:test';
@@ -906,4 +906,22 @@ test('photo timeline keeps confirmed zero, excludes transitions, and leaves unco
  assert.deepEqual(countPhotoIntervalOrders(intervals,[{source:'ВБ',lines}],['ВБ'],()=>true,at('09:00:00').getTime())
    .map(item=>item.units),[2,null]);
  assert.deepEqual(countPhotoIntervalOrders(intervals,[],['ВБ'],()=>true,snapshot).map(item=>item.units),[null,null]);
+});
+
+test('photo totals use verified duration and count changes per photo without counting the initial display', () => {
+  const at = (time: string) => new Date('2026-12-09T' + time + '+03:00');
+  const photos: PhotoConfirmation[] = [
+    { variant: 'a', sent_at: null, verified_at: at('08:00:00') },
+    { variant: 'b', sent_at: at('08:40:00'), verified_at: at('08:50:00') },
+    { variant: 'a', sent_at: at('09:30:00'), verified_at: at('09:45:00') },
+  ];
+  const intervals = confirmedPhotoIntervals(photos, 60, at('10:05:00'));
+  assert.deepEqual(summarizePhotoIntervals(photos, intervals), {
+    a: { durationSeconds: 3600, confirmedChanges: 1 },
+    b: { durationSeconds: 2400, confirmedChanges: 1 },
+  });
+  assert.deepEqual(summarizePhotoIntervals(photos.slice(0, 1), []), {
+    a: { durationSeconds: 0, confirmedChanges: 0 },
+    b: { durationSeconds: 0, confirmedChanges: 0 },
+  });
 });
