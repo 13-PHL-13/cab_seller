@@ -36,6 +36,16 @@ dialog#task-dialog,dialog#task-create-dialog{border:1px solid #bfd5c9;border-rad
 .task-optional-fields{border-top:1px solid #e1eae4;padding-top:12px;gap:10px}
 .task-fields-caption{font-size:12px;font-weight:600;color:#708276}
 .task-time-field{max-width:240px}
+.task-kind-picker{display:grid;grid-template-columns:1fr 1fr;gap:8px;min-width:0}
+.task-kind-picker legend{font-size:12px;font-weight:600;margin-bottom:8px}
+.task-create-form .task-kind-picker label{position:relative;display:block}
+.task-create-form .task-kind-picker input{position:absolute;width:1px;height:1px;margin:0;opacity:0}
+.task-kind-picker span{display:grid;place-items:center;min-height:44px;padding:8px;border:1px solid #bdd6c7;border-radius:8px;color:#245c4c;background:#fff}
+.task-kind-picker input:checked+span{border-color:#45806c;background:#e4f1ea;box-shadow:inset 0 0 0 1px #45806c}
+.task-kind-picker input:focus-visible+span{outline:2px solid #176b58;outline-offset:2px}
+.task-kind-picker label:has(input:not(:disabled)){cursor:pointer}
+.task-title-with-kind{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.task-kind-badge{display:inline-flex;align-items:center;width:max-content;padding:2px 8px;border:1px solid #bdcbe8;border-radius:999px;background:#edf3ff;color:#234d82;font-size:11px;font-weight:650;white-space:nowrap}
 @media(max-width:620px){.task-create-form .task-required-fields .task-form-row{grid-template-columns:1fr}.tasks-dock-head #task-quick-create{font-size:10px}.task-time-field{max-width:none}}
 .tasks-dock{display:flex;flex-direction:column;overflow:hidden}
 .tasks-dock-head{flex:none;flex-wrap:nowrap}

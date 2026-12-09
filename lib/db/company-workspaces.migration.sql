@@ -140,6 +140,8 @@ CREATE TABLE IF NOT EXISTS company_tasks (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS company_tasks_company_status_idx ON company_tasks(company_id,status,due_date);
+ALTER TABLE company_tasks ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'task' CHECK (kind IN ('task','request'));
+ALTER TABLE company_tasks ADD COLUMN IF NOT EXISTS request_unread boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS company_tasks_assignee_idx ON company_tasks(assignee_user_id);
 
 CREATE TABLE IF NOT EXISTS company_task_messages (

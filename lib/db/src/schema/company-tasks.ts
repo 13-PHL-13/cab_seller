@@ -1,4 +1,4 @@
-import { index, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { boolean, index, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { companiesTable } from "./workspace";
 import { usersTable } from "./auth";
 
@@ -9,6 +9,8 @@ export const companyTasksTable = pgTable("company_tasks", {
   id: uuid("id").defaultRandom().primaryKey(),
   companyId: uuid("company_id").notNull().references(() => companiesTable.id, { onDelete: "cascade" }),
   title: text("title").notNull(),
+  kind: text("kind").$type<"task" | "request">().notNull().default("task"),
+  requestUnread: boolean("request_unread").notNull().default(false),
   description: text("description").notNull().default(""),
   status: text("status").$type<CompanyTaskStatus>().notNull().default("open"),
   priority: text("priority").$type<CompanyTaskPriority>().notNull().default("normal"),

@@ -8,6 +8,8 @@ export async function ensureCollaborationSchema():Promise<void>{
   await client.query("SELECT pg_advisory_xact_lock(hashtext('navigator-collaboration-v1'))");
   await client.query(`
    ALTER TABLE company_tasks ADD COLUMN IF NOT EXISTS due_time text;
+   ALTER TABLE company_tasks ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'task' CHECK (kind IN ('task','request'));
+   ALTER TABLE company_tasks ADD COLUMN IF NOT EXISTS request_unread boolean NOT NULL DEFAULT false;
    ALTER TABLE company_tasks ADD COLUMN IF NOT EXISTS delegators text[] NOT NULL DEFAULT '{}';
    ALTER TABLE company_tasks ADD COLUMN IF NOT EXISTS context jsonb;
    ALTER TABLE seller_expenses ADD COLUMN IF NOT EXISTS request_key uuid;
