@@ -118,9 +118,13 @@
   .team-access-form > header, .team-access-form > footer, .team-access-dialog-body { padding-inline: 12px; }
   .team-access-section-options { grid-template-columns: minmax(0, 1fr); }
   .team-access-form > footer .btn { flex: 1 1 auto; }
-  .team-invite-dialog { inset: 0; inline-size: 100%; block-size: 100dvh; max-block-size: none; margin: 0; border: 0; border-radius: 0; }
-  .team-invite-dialog .team-access-form { block-size: 100%; }
-  .team-invite-dialog .team-access-form > footer { flex-wrap: nowrap; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .team-invite-dialog {
+    position: fixed; inset: 0; inline-size: 100%; max-inline-size: none; block-size: 100dvh; max-block-size: none;
+    margin: 0; border: 0; border-radius: 0;
+  }
+  .team-invite-dialog .team-access-form { block-size: 100dvh; }
+  .team-invite-dialog .team-access-dialog-body { flex: 1 1 auto; }
+  .team-invite-dialog .team-access-form > footer { flex: none; flex-wrap: nowrap; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
   .team-invite-dialog .team-access-dialog-body :is(input, textarea, select) { font-size: 16px; }
   .team-invite-action { min-block-size: 44px; }
 }
