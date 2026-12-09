@@ -165,6 +165,7 @@ router.post('/tasks',requireSameOrigin,async(req,res,next)=>{
   const assignee=req.body?.assigneeUserId;
   if(!title||!uuid(assignee)){res.status(400).json({error:isRequest?'Введите тему запроса и выберите руководителя.':'Укажите поручение и выберите исполнителя.'});return;}
   const self = assignee === req.userId;
+  if(isRequest&&self){res.status(403).json({error:'Выберите руководителя, который предоставил вам доступ к этой компании.'});return;}
   if(!isRequest&&!self&&!canIssue(req)){res.status(403).json({error:'У вашей роли нет права выдавать поручения.'});return;}
   let remindAt: Date | null = null;
   if (self || req.body?.reminderDate !== undefined || req.body?.reminderTime !== undefined) {
