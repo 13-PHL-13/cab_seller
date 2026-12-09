@@ -8,6 +8,7 @@ import DataNotice from '@/components/DataNotice';
 import ReportRefreshError from '@/components/ReportRefreshError';
 import { useSavedReport } from '@/lib/use-saved-report';
 import { WbSupplyDrafts } from './WbSupplyDrafts';
+import { WbFbsSupplies } from './WbFbsSupplies';
 import { OzonDirectDraft } from './OzonDirectDraft';
 
 type Row = Record<string, string | number | null>;
@@ -534,7 +535,7 @@ function FboReplenishment({ store, region, article }: { store: string; region?: 
   const draft = useReplenishmentDraft('ozon',store);
   const { workspace } = useCollaboration();
   const canDraft = workspace?.role === 'owner' || workspace?.role === 'admin';
-  const [draftProposal, setDraftProposal] = useState<{ shop: Shop; row: Replenishment }>();
+  const [draftProposal, setDraftProposal] = useState<{ shop: Shop; row?: Replenishment; choices: Replenishment[] }>();
   const [horizon, setHorizon] = useState('14');
   const [buffer, setBuffer] = useState('7');
   const [limit, setLimit] = useState(30);
@@ -559,6 +560,12 @@ function FboReplenishment({ store, region, article }: { store: string; region?: 
     {valid && shops?.map(shop => {
       const available = shop.rows?.filter(row => match(row.region, region) && match(row.article, article));
       const calculations = available ? replenishment(available, days) : [];
+      const choices = (shop.rows ?? []).flatMap(row => {
+        const sku = Number(row.sku), clusterId = Number(row.clusterId);
+        if (!Number.isSafeInteger(sku) || sku <= 0 || !Number.isSafeInteger(clusterId) || clusterId <= 0 || !row.region) return [];
+        return [{ article: String(row.article ?? sku), title: String(row.title ?? ''), region: String(row.region),
+          sku, clusterId, demand: 0, transit: 0, available: 0, quantity: 1 }];
+      });
       for (const row of calculations) estimates.set(shop.id + ':' + row.article + ':' + row.clusterId, {
         quantity: row.quantity, horizon: Number(horizon), buffer: Number(buffer), available: row.available,
         incoming: row.transit, sourceAt: shop.sync?.updatedAt, daily: row.demand,
@@ -567,6 +574,8 @@ function FboReplenishment({ store, region, article }: { store: string; region?: 
         .sort((a, b) => a.available / a.demand - b.available / b.demand || b.quantity - a.quantity);
       return <div className="section-data-action" key={shop.id}>
         <h4>Ozon · {shop.name}</h4>
+        {canDraft && choices.length > 0 && <button type="button" className="btn btn-primary"
+          onClick={() => setDraftProposal({ shop, choices })}>Новая прямая поставка Ozon</button>}
         {shop.error && <p role="status">{shop.error}</p>}
         {shop.sync?.stale && <p className="card-sub">Расчёт по последней доступной выгрузке.</p>}
         {available && !suggestions.length && <p>Для этого отбора нет рекомендаций. Они появляются при нехватке запаса и наличии данных о продажах, остатке и поставках в пути.</p>}
@@ -590,14 +599,14 @@ function FboReplenishment({ store, region, article }: { store: string; region?: 
             } },
             ...(canDraft ? [{ key: 'draft', title: 'Поставка', sortable: false, value: () => null, render: (row: Replenishment) =>
               row.sku > 0 && Number.isSafeInteger(row.sku) && row.clusterId > 0 && Number.isSafeInteger(row.clusterId) &&
-              <button type="button" className="btn btn-outline" onClick={() => setDraftProposal({ shop, row })}>Подготовить черновик</button> }] : []),
+              <button type="button" className="btn btn-outline" onClick={() => setDraftProposal({ shop, row, choices })}>Подготовить черновик</button> }] : []),
           ]} />}
         {shop.more && <p className="card-sub">Расчёт охватывает товары из доступной части выгрузки.</p>}
         {suggestions.length > limit && <button className="btn btn-card-action" type="button" onClick={() => setLimit(current => current + 30)}>Показать ещё</button>}
       </div>;
     })}
     <ReplenishmentDraft draft={draft} estimates={estimates} />
-    {draftProposal && <OzonDirectDraft store={draftProposal.shop} proposal={draftProposal.row} onClose={() => setDraftProposal(undefined)} />}
+    {draftProposal && <OzonDirectDraft store={draftProposal.shop} proposal={draftProposal.row} choices={draftProposal.choices} onClose={() => setDraftProposal(undefined)} />}
   </div>;
 }
 
@@ -686,7 +695,10 @@ export default function Inventory() {
       <ExpandReport source="supplies" store={store} />
       <WbSupplyDrafts key={store} stores={stores.filter(item => item.marketplace === 'wildberries' && (!store || String(item.id) === store))}
         canEdit={workspace?.role === 'owner' || workspace?.role === 'admin'} />
-      <a className="btn btn-card-action" href="https://seller.wildberries.ru/">Открыть кабинет ВБ для бронирования</a>
+      <WbFbsSupplies key={'fbs:' + store}
+        stores={stores.filter(item => item.marketplace === 'wildberries' && (!store || String(item.id) === store))}
+        canEdit={workspace?.role === 'owner' || workspace?.role === 'admin'} />
+      {selectedMarket !== 'ozon' && <a className="btn btn-card-action" href="https://seller.wildberries.ru/">Открыть кабинет ВБ для бронирования</a>}
     </section>}
     {selectedSection === "inventory-warehouses" && <section className="card" id="inventory-warehouses">
       <h2>Склады и фулфилмент</h2>

@@ -5,7 +5,7 @@ import { workspaceRequest as request,type Task } from '@/lib/collaboration-api';
 import { visibleTaskContext } from "../../../api-server/src/lib/task-block";
 import TaskDialogs from './TaskDialogs';
 import './collaboration.css';
-interface Collaboration {workspace:Workspace|null;tasks:Task[];loaded:boolean;loading:boolean;error:string;refresh:()=>Promise<void>;openTask:(id:string)=>void;createTask:(context?:BlockContext, opener?:HTMLElement)=>void;canCreate:boolean}
+interface Collaboration {workspace:Workspace|null;tasks:Task[];loaded:boolean;loading:boolean;error:string;refresh:()=>Promise<void>;openTask:(id:string,moveReminder?:boolean)=>void;createTask:(context?:BlockContext, opener?:HTMLElement)=>void;canCreate:boolean}
 const Context=createContext<Collaboration|null>(null);
 type Reminder = {taskId:string; remindAt:string; due:boolean};
 type EventNotice = {source:string; remindAt:string; due:boolean; context:BlockContext};
@@ -16,6 +16,7 @@ export default function CollaborationProvider({children}:{children:ReactNode}){
  const [loading, setLoading] = useState(true);
  const [reminders, setReminders] = useState<Reminder[]>([]);
  const [openedReminder, setOpenedReminder] = useState<Reminder | null>(null);
+ const [moveReminder, setMoveReminder] = useState(false);
  const [eventReminders, setEventReminders] = useState<EventNotice[]>([]);
  const [openedEvent, setOpenedEvent] = useState<EventNotice | null>(null);
  const dismissedReminders = useRef(new Set<string>());
@@ -116,11 +117,12 @@ export default function CollaborationProvider({children}:{children:ReactNode}){
   setOpenedEvent(null);
   setActive(null);
   setCreating(false);
+  setMoveReminder(false);
   setTaskOpener(undefined);
  }
  const task = tasks.find(t=>t.id===(openedReminder?.taskId ?? active));
- return <Context.Provider value={{workspace,tasks,loaded,loading,error,refresh,openTask:id=>{setTaskOpener(undefined);setActive(id);},createTask:(source, opener)=>{setContext(source??null);setTaskOpener(opener);setCreating(true);},canCreate}}>{children}<TaskDialogs context={context} task={task} creating={creating} opener={taskOpener} close={close}
-  reminder={Boolean(openedReminder)} eventReminder={openedEvent?.context} scheduledAt={reminders.find(item => item.taskId===task?.id)?.remindAt}
+ return <Context.Provider value={{workspace,tasks,loaded,loading,error,refresh,openTask:(id,move=false)=>{setMoveReminder(move);setTaskOpener(undefined);setActive(id);},createTask:(source, opener)=>{setContext(source??null);setTaskOpener(opener);setCreating(true);},canCreate}}>{children}<TaskDialogs context={context} task={task} creating={creating} opener={taskOpener} close={close}
+  reminder={Boolean(openedReminder)} eventReminder={openedEvent?.context} moveReminder={moveReminder}
   saved={async(id,open=true)=>{setCreating(false);setActive(open ? id : null);if(!open){setTaskOpener(undefined);setSavedReminder(Date.now());}await refresh().catch(() => undefined);}} />
   {savedReminder>0 && <p className="task-reminder-confirmation" role="status">Задача себе сохранена. Напоминание установлено.</p>}
  </Context.Provider>;

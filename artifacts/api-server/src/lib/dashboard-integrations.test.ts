@@ -12,7 +12,7 @@ import { sellerActionCommand } from './ozon-seller-actions.ts';
 import { inspectOzonRealizationReport, parseOzonTableAmounts, placementReportColumns } from './ozon-report-table.ts';
 import { directSupplyRequest, directSupplyTarget } from './ozon-direct-supply.ts';
 import { campaignActivityState, campaignEarlyMinutes, campaignOrderHours, campaignOrderSources, campaignScheduleAction, campaignScheduleHours, campaignScheduleTiming, latestCampaignStatus, moscowHourSlot, ozonPlanningWindow } from './wb-campaign-planning.ts';
-import { photoCatalogCard, photoPlan, photoRotation, photoSize, photoStockCoverage, stockSupportedPhotoDays, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample, PHOTO_ROTATION_MINUTES } from './wb-photo-plan.ts';
+import { photoCatalogCard, photoPlan, photoRotation, timedPhotoSlot, photoTestDuration, photoUploadFormat, photoSize, photoStockCoverage, stockSupportedPhotoDays, summarizePhotoOrders, summarizePhotoSamples, verifiedPhotoSample, PHOTO_ROTATION_MINUTES } from './wb-photo-plan.ts';
 
 test('stock coverage needs separate boundary observations for the same photo', () => {
   const now = Date.parse('2026-12-05T10:00:00Z');
@@ -72,7 +72,7 @@ test('photo uploads require decodable JPEG, PNG or WebP pixels', async () => {
   const rotated = await source.clone().jpeg().withMetadata({ orientation: 6 }).toBuffer();
   assert.deepEqual(await photoSize(rotated), { width: 900, height: 700 });
 });
-import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat } from './ozon-photo-contract.ts';
+import { ozonPhotoGallery, ozonPhotoImport, ozonPhotoStat, selectOzonPhotoCard } from './ozon-photo-contract.ts';
 import { loadMarketplaceOrders, orderUnitsByDay, type OrderLine } from './marketplace-orders.ts';
 import { applyOzonPostings } from './marketplace-data.ts';
 
@@ -813,4 +813,38 @@ test('photo rotation waits for its confirmed boundary and resumes once after dow
   assert.equal(photoRotation(start,due.getTime()+4*60*60_000,'a',due),'b');
  }
  assert.equal(photoRotation(start,Date.parse('2027-01-06T00:00:00+03:00'),'b',null),'original');
+});
+test('Ozon preview resolves a wrapped v3 card and a standalone primary image', () => {
+  const card = { product_id: 882, offer_id: 'sku-882', primary_image: 'primary', images: ['side'], color_image: '' };
+  assert.deepEqual(selectOzonPhotoCard({ result: { items: [card] } }, '882', 'sku-882'), card);
+  assert.equal(selectOzonPhotoCard({ items: [card] }, '882', 'different'), undefined);
+  assert.deepEqual(ozonPhotoGallery(card), { primary: 'primary', photos: ['side'], color: undefined });
+});
+
+test('photo tests retain their planned boundaries after an outage and accept one to 28 days', () => {
+  const start = new Date('2026-12-10T07:30:00Z');
+  const next = (mins: number) => start.getTime() + mins * 60_000;
+  assert.equal(photoTestDuration(undefined),28);
+  assert.equal(photoTestDuration('1'),1);
+  assert.equal(photoTestDuration('28'),28);
+  for (const invalid of ['0','29',' 7','3.5','01',['4']]) assert.equal(photoTestDuration(invalid), null);
+  assert.deepEqual(timedPhotoSlot(start,next(29),30,1), { target: 'a', next: new Date(next(30)) });
+  assert.deepEqual(timedPhotoSlot(start,next(30),30,1), { target: 'b', next: new Date(next(60)) });
+  assert.deepEqual(timedPhotoSlot(start,next(120),30,1), { target: 'a', next: new Date(next(150)) });
+  assert.equal(timedPhotoSlot(start,next(1440),30,1).target,'original');
+});
+
+test('A/B upload crosses the filename and MIME with the actual format', () => {
+  const buffer=Buffer.concat([Buffer.from([0xff,0xd8,0xff]),Buffer.alloc(40)]);
+  assert.equal(photoUploadFormat('card.jpg','image/jpeg',buffer,false),'image/jpeg');
+  assert.equal(photoUploadFormat('card.png','image/png',buffer,false),null);
+  assert.equal(photoUploadFormat('card.jpg','image/png',buffer,false),null);
+  assert.equal(photoUploadFormat('Главное фото карточки','image/jpeg',buffer,true),'image/jpeg');
+  assert.equal(photoUploadFormat('Главное фото карточки','image/jpeg',buffer,false),null);
+});
+
+test('direct Ozon supply supports multiple distinct items within one cluster', () => {
+  const prepared=directSupplyRequest({clusterId:11,items:[{sku:21,quantity:5},{sku:22,quantity:7}]});
+  assert.deepEqual(prepared?.cluster_info,{macrolocal_cluster_id:11,items:[{sku:21,quantity:5},{sku:22,quantity:7}]});
+  assert.equal(directSupplyRequest({clusterId:11,items:[{sku:21,quantity:5},{sku:21,quantity:7}]}),null);
 });

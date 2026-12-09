@@ -6,7 +6,7 @@ import { useEffect,useId,useRef,useState,type FormEvent,type ReactNode } from 'r
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useCollaboration } from './CollaborationProvider';
-import { workspaceRequest as request,deadline,taskStatuses,type Task } from '@/lib/collaboration-api';
+import { workspaceRequest as request,deadline,reminderDateTime,taskStatuses,type Task } from '@/lib/collaboration-api';
 import { mayReceiveBlock } from "../../../api-server/src/lib/task-block";
 import { formatMoscowDateTime } from '@/lib/format';
 
@@ -25,7 +25,7 @@ function Modal({children,close,creating,opener}:{children:ReactNode;close:()=>vo
  useEffect(()=>{const focus=opener??document.activeElement as HTMLElement|null;const element=ref.current;const overflow=document.body.style.overflow;element?.showModal();document.body.style.overflow='hidden';return()=>{element?.close();document.body.style.overflow=overflow;requestAnimationFrame(()=>focus?.focus());};},[]);
  return createPortal(<dialog id={creating?'task-create-dialog':'task-dialog'} className="prototype-dialog" aria-labelledby="task-modal-title" ref={ref} onCancel={e=>{e.preventDefault();close();}}>{children}</dialog>,document.body);
 }
-export default function TaskDialogs({task,creating,close,saved,context,opener,reminder,scheduledAt,eventReminder}:{context:BlockContext|null;task?:Task;creating:boolean;close:()=>void;saved:(id:string,open?:boolean)=>Promise<void>;opener?:HTMLElement;reminder:boolean;scheduledAt?:string;eventReminder?:BlockContext}){
+export default function TaskDialogs({task,creating,close,saved,context,opener,reminder,moveReminder,eventReminder}:{context:BlockContext|null;task?:Task;creating:boolean;close:()=>void;saved:(id:string,open?:boolean)=>Promise<void>;opener?:HTMLElement;reminder:boolean;moveReminder:boolean;eventReminder?:BlockContext}){
  if(eventReminder){
   const reference=internalReportReference(eventReminder.reference);
   return <Modal key={eventReminder.sourceKey} creating={false} close={close} opener={opener}>
@@ -40,15 +40,15 @@ export default function TaskDialogs({task,creating,close,saved,context,opener,re
   </Modal>;
  }
  if(!task&&!creating)return null;
- return <Modal key={creating?'create':task!.id} creating={creating} close={close} opener={opener}><TaskContents context={context} task={task} close={close} saved={saved} reminder={reminder} scheduledAt={scheduledAt}/></Modal>;
+ return <Modal key={creating?'create':task!.id} creating={creating} close={close} opener={opener}><TaskContents context={context} task={task} close={close} saved={saved} reminder={reminder} moveReminder={moveReminder}/></Modal>;
 }
-export function ReminderFields({enabled,required,onChange}:{
- enabled:boolean; required?:boolean; onChange:(enabled:boolean)=>void;
+export function ReminderFields({enabled,required,onChange,moving}:{
+ enabled:boolean; required?:boolean; onChange:(enabled:boolean)=>void; moving?:boolean;
 }){
  return <fieldset className="task-reminder-fields">
-  <legend>Напомнить</legend>
-  <label className="task-reminder-toggle"><input type="checkbox" checked={enabled} disabled={required} onChange={event=>onChange(event.target.checked)}/>
-   {required ? 'Обязательно для задачи себе' : 'Установить напоминание'}</label>
+  <legend>{moving ? 'Перенести на' : 'Напомнить'}</legend>
+  {!moving && <label className="task-reminder-toggle"><input type="checkbox" checked={enabled} disabled={required} onChange={event=>onChange(event.target.checked)}/>
+   {required ? 'Обязательно для задачи себе' : 'Установить напоминание'}</label>}
   <div className="task-form-row">
    <label>Дата напоминания<input type="date" name="reminderDate" disabled={!enabled} required={enabled}/></label>
    <label>Время напоминания<input type="time" name="reminderTime" step={60} disabled={!enabled} required={enabled}/></label>
@@ -56,12 +56,15 @@ export function ReminderFields({enabled,required,onChange}:{
   <p className="task-help">Время Екатеринбурга (UTC+5). Напоминание откроется в кабинете.</p>
  </fieldset>;
 }
-function TaskContents({task,close,saved,context,reminder,scheduledAt}:{context:BlockContext|null;task?:Task;close:()=>void;saved:(id:string,open?:boolean)=>Promise<void>;reminder:boolean;scheduledAt?:string}){
+function TaskContents({task,close,saved,context,reminder,moveReminder}:{context:BlockContext|null;task?:Task;close:()=>void;saved:(id:string,open?:boolean)=>Promise<void>;reminder:boolean;moveReminder:boolean}){
  const {workspace,refresh}=useCollaboration(),id=useId();
  const [comment,setComment]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false),[delegating,setDelegating]=useState(false),[target,setTarget]=useState('');
  const current=workspace?.currentUserId;
  const [assignee,setAssignee]=useState('');
  const [remind,setRemind]=useState(false);
+ const [moving,setMoving]=useState(moveReminder);
+ const reminderForm=useRef<HTMLFormElement>(null);
+ useEffect(()=>{if(moving){reminderForm.current?.scrollIntoView({block:'nearest'});reminderForm.current?.querySelector('input')?.focus({preventScroll:true});}},[moving]);
  const [reminderStatus,setReminderStatus]=useState('');
  const self=Boolean(assignee && assignee===current);
  const reminderEnabled=self||remind;
@@ -80,8 +83,9 @@ function TaskContents({task,close,saved,context,reminder,scheduledAt}:{context:B
   setBusy(true);setError('');setReminderStatus('');
   try {
    await request(`/api/tasks/${task!.id}/reminder`,{method:'PUT',body:JSON.stringify(Object.fromEntries(fields))});
-   setReminderStatus('Напоминание установлено.');
+   setReminderStatus(moving ? 'Напоминание перенесено.' : 'Напоминание установлено.');
    setRemind(false);
+   setMoving(false);
    void refresh().catch(()=>undefined);
   } catch(reason){setError((reason as Error).message);}
   finally{setBusy(false);}
@@ -100,14 +104,20 @@ function TaskContents({task,close,saved,context,reminder,scheduledAt}:{context:B
  <div className="task-dialog-tools"><span className={`task-status task-status-${task.status}`}>{taskStatuses[task.status]}</span>{working&&<button className="task-secondary" disabled={busy} onClick={()=>setDelegating(!delegating)}>Перепоручить</button>}{mine&&task.status==='open'&&<button className="task-secondary" disabled={busy} onClick={()=>void action('start')}>Взять в работу</button>}</div>
  {task.contextUnavailable&&<p className="task-help" role="status">Для вложенного отчёта нужны права на раздел и магазины. Запросите доступ у владельца компании.</p>}
  {delegating&&<form className="task-delegate" onSubmit={e=>{e.preventDefault();void action('delegate');}}><label>Новый исполнитель<select required value={target} onChange={e=>setTarget(e.target.value)}><option value="">Выберите исполнителя</option>{people.filter(p=>p.userId!==task.createdBy).map(p=><option value={p.userId} key={p.userId}>{p.email}</option>)}</select></label><button className="task-primary" disabled={busy||!target}>Перепоручить</button></form>}
- <div className="task-conversation" role="log" aria-label="Чат поручения">{task.context && <TaskContextPreview context={task.context} />}<article className="task-brief"><strong>Информация о поручении</strong><p>{task.description}</p><dl><div><dt>Постановщик</dt><dd>{task.creatorEmail??'Участник компании'}</dd></div><div><dt>Исполнитель</dt><dd>{task.assigneeEmail??'Не назначен'}</dd></div><div><dt>Срок выполнения</dt><dd>{deadline(task)}</dd></div>{task.context&&<><div><dt>Магазин</dt><dd>{task.context.stores}</dd></div><div><dt>Аналитика</dt><dd>{reportLink?<Link href={reportLink} onClick={close}>{task.context.section} · {task.context.period}</Link>:<>{task.context.section} · {task.context.period}</>}</dd></div></>}</dl></article>{task.messages.map(m=><article key={m.id} className={`task-message ${m.type==='status'?'task-system':m.authorUserId===current?'task-own':''}`}><div><strong>{m.authorEmail??'Участник'}</strong><time>{new Date(m.createdAt).toLocaleString('ru-RU',{timeZone:'Asia/Yekaterinburg'})}</time></div><p>{m.body}</p></article>)}</div>
+ <div className="task-conversation" role="log" aria-label="Чат поручения">{task.context && <TaskContextPreview context={task.context} />}<article className="task-brief"><strong>Информация о поручении</strong><p>{task.description}</p><dl><div><dt>Постановщик</dt><dd>{task.creatorEmail??'Участник компании'}</dd></div><div><dt>Исполнитель</dt><dd>{task.assigneeEmail??'Не назначен'}</dd></div><div><dt>Напоминание</dt><dd>{task.remindAt ? reminderDateTime.format(new Date(task.remindAt)) + ' по Екатеринбургу' : '—'}</dd></div><div><dt>Срок выполнения</dt><dd>{deadline(task)}</dd></div>{task.context&&<><div><dt>Магазин</dt><dd>{task.context.stores}</dd></div><div><dt>Аналитика</dt><dd>{reportLink?<Link href={reportLink} onClick={close}>{task.context.section} · {task.context.period}</Link>:<>{task.context.section} · {task.context.period}</>}</dd></div></>}</dl></article>{task.messages.map(m=><article key={m.id} className={`task-message ${m.type==='status'?'task-system':m.authorUserId===current?'task-own':''}`}><div><strong>{m.authorEmail??'Участник'}</strong><time>{new Date(m.createdAt).toLocaleString('ru-RU',{timeZone:'Asia/Yekaterinburg'})}</time></div><p>{m.body}</p></article>)}</div>
  <form className="task-composer" onSubmit={send}><label htmlFor={id}>Комментарий</label><textarea id={id} value={comment} onChange={e=>setComment(e.target.value)} rows={3} maxLength={4000} placeholder="Напишите сообщение или результат выполнения…" disabled={busy}/>{error&&<p role="alert" className="task-error">{error}</p>}<div className="task-compose-actions"><button className="task-secondary" disabled={busy||!comment.trim()}>Направить комментарий</button>{working&&<button className="task-primary" type="button" disabled={busy||!comment.trim()} onClick={()=>void action('submit')}>Выполнить поручение и направить комментарий</button>}</div>{working&&<p className="task-help">После выполнения поручение поступит постановщику на проверку.</p>}{review&&<><div className="task-review-actions"><button className="task-primary" type="button" disabled={busy} onClick={()=>void action('accept')}>Принять результат</button><button className="task-secondary" type="button" disabled={busy||!comment.trim()} onClick={()=>void action('revise')}>Вернуть на доработку</button></div><p className="task-help">Для возврата на доработку напишите, что нужно исправить.</p></>}</form>
- {!['completed','archived'].includes(task.status) && <form className="task-reminder-form" onSubmit={saveReminder}>
-  <ReminderFields enabled={remind} onChange={setRemind}/>
-  {scheduledAt && !reminder && <p className="task-help">Запланировано на {new Date(scheduledAt).toLocaleString('ru-RU',{timeZone:'Asia/Yekaterinburg',dateStyle:'short',timeStyle:'short'})} по Екатеринбургу.</p>}
-  <button className="task-secondary" disabled={!remind || busy}>Установить напоминание</button>
+ {!['completed','archived'].includes(task.status) && <div className="task-reminder-form">
+  {task.remindAt && !moving ? <button type="button" className="task-secondary" disabled={busy}
+    onClick={()=>{setError('');setMoving(true);}}>Перенести напоминание</button> :
+    <form ref={reminderForm} onSubmit={saveReminder}>
+      <ReminderFields enabled={moving||remind} onChange={setRemind} moving={moving}/>
+      <div className="task-compose-actions">
+        {moving && <button type="button" className="task-secondary" disabled={busy} onClick={()=>{setMoving(false);setError('');}}>Отмена</button>}
+        <button className="task-secondary" disabled={(!moving&&!remind)||busy}>{moving ? 'Сохранить время' : 'Установить напоминание'}</button>
+      </div>
+    </form>}
   {reminderStatus && <p className="task-help" role="status">{reminderStatus}</p>}
- </form>}
+ </div>}
  </>}
  </>;
 }

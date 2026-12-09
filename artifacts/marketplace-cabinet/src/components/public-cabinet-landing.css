@@ -136,3 +136,11 @@
   .landing-feature-grid { grid-template-columns: minmax(0, 1fr); }
   .landing-connect .public-cabinet-form { padding: 14px; }
 }
+
+.landing-examples { margin-block: clamp(28px, 6vw, 72px); scroll-margin-top: 16px; }
+.landing-examples > h2 { margin-block-end: .25rem; }
+.landing-example-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 16px; margin-block-start: 16px; }
+.landing-example-grid > section { min-width: 0; margin: 0; }
+.landing-example-list { list-style: none; padding: 0; margin-block: 12px; }
+.landing-example-list li { display: flex; justify-content: space-between; gap: 8px; padding-block: 6px; }
+@media (max-width: 700px) { .landing-example-grid { grid-template-columns: minmax(0, 1fr); } }

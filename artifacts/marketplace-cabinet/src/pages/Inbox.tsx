@@ -7,7 +7,7 @@ import ReportRefreshError from '@/components/ReportRefreshError';
 import { ChevronDown, CircleHelp, ExternalLink, MessagesSquare, Star } from 'lucide-react';
 import './inbox.css';
 
-import WbReviewReplies from './WbReviewReplies';
+import WbReviewReplies, { WbReviewRepliesSummary } from './WbReviewReplies';
 
 const tabs = { feedbacks: 'Отзывы ВБ', questions: 'Вопросы ВБ', chats: 'Чаты ВБ' } as const;
 type Tab = keyof typeof tabs;
@@ -560,7 +560,7 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
         </select>
       </label>}
     </div>
-    {tab === 'feedbacks' && <Link className="btn btn-card-action" href="/inbox/wb-auto-replies">Настроить автоответы ВБ на 5 звёзд →</Link>}
+    {tab === 'feedbacks' && <WbReviewRepliesSummary key={storageKey} />}
     {replies ? <WbReviewReplies stores={available} /> : ozon ? <section className="card">
       <h2>Доступ к счётчику по магазинам</h2>
       <ReportRefreshError report={ozonReport} />
@@ -572,7 +572,7 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
       ? <InboxList key={[storageKey, store, search.toString()].join(':')} tab={tab} store={store} storageKey={storageKey + ':' + store} />
       : <p role="status">{workspaceError || 'Получаем настройки рабочего списка…'}</p> : <>
       <section><h2>ВБ</h2><Overview store={store} />
-        <Link className="btn btn-card-action" href="/inbox/wb-auto-replies">Автоответы ВБ на 5 звёзд →</Link>
+        <WbReviewRepliesSummary key={storageKey} />
       </section>
       <section><h2>Ozon</h2>
         <ReportRefreshError report={ozonReport} />

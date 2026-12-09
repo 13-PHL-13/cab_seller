@@ -114,7 +114,7 @@
 .prototype-dashboard .store-panel .expense-line>span:first-child{min-width:0}
 .prototype-dashboard .store-finance-note{font-size:12px;line-height:1.5;color:#526c60;margin:10px 0}
 .prototype-dashboard .finance-period-label { margin-block: 2px 7px; }
-.cost-warning { color: #a0272b; font-size: .9em; }
+.cost-warning { color: #73531f; font-size: .875rem; line-height: 1.45; font-weight: 500; }
 .cost-warning svg { display: inline-block; vertical-align: text-bottom; }
 .prototype-dashboard .store-panels { align-items: start; }
 .prototype-dashboard .store-finance-chart{max-width:100%;container-type:inline-size}

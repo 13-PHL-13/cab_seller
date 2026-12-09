@@ -88,9 +88,7 @@ function DailyActivity({ metric, report }: {
       <HeatGrid label={metricLabel[metric] + " · покрытие по дням"} dayTotals={weekdays}>
         {(cell, day, hour) => <span key={cell} className="wb-heat-cell wb-heat-unavailable"
           title={day + " " + timeLabel(hour) + " · ВБ не передаёт данные за час"}>—</span>}
-      </HeatGrid>
-        <DashboardChart title={metricLabel[metric] + " по дням · ВБ"} dates={dates} metricOnly bar
-          series={[{ key:metric,label:metricLabel[metric],color:"#227c70",values }]} /></> :
+      </HeatGrid></> :
       data && !waiting && <p>По этому набору товаров пока нет подтверждённых дней.</p>}
   </div>;
 }

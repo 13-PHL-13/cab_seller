@@ -4,7 +4,7 @@ import { Link, Redirect, Route, Switch, useLocation, useSearch } from 'wouter';
 import CollaborationProvider, { useCollaboration } from '@/components/CollaborationProvider';
 import { InvitationLink, InvitationProvider, ReceivedInvitations } from "@/components/InvitationInbox";
 import ChatsPage, { AiProvider, AiPanel, useAiWorkspace } from '@/components/AiWorkspace';
-import { ArrowLeft, BarChart3, ChevronDown, CircleUserRound, LayoutGrid, LifeBuoy, LogOut, Menu, Settings, Store, Wallet, Package, UsersRound, ListTodo, Sparkles, Megaphone, MessagesSquare, Boxes, ShieldCheck, Bell, X } from 'lucide-react';
+import { ArrowLeft, BarChart3, ChevronDown, CircleUserRound, LayoutGrid, LifeBuoy, LogOut, Menu, Settings, Wallet, Package, UsersRound, ListTodo, Sparkles, Megaphone, MessagesSquare, Boxes, ShieldCheck, Bell, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { BrandLogo } from '@/components/Logo';
 import DashboardPage from '@/pages/Dashboard';
@@ -23,8 +23,6 @@ import { supportRequest } from '@/lib/support-api';
 import { EMPTY_SUB_NAV, isSidebarPath, SUB_NAV, useCurrentSubsection } from '@/components/sidebar-navigation';
 import './index.css';
 
-const MarketplacesPage = lazy(() => import('@/pages/Marketplaces'));
-const MarketplaceDetailPage = lazy(() => import('@/pages/MarketplaceDetail'));
 const ProductsPage = lazy(() => import('@/pages/Products'));
 const Promotion = lazy(() => import('@/pages/Promotion'));
 const Inbox = lazy(() => import('@/pages/Inbox'));
@@ -70,8 +68,7 @@ const SERVICE_NAV: NavItem[] = [
   { href: '/settings', label: 'Подключения API', icon: Settings, sections: ['settings'] },
   { href: '/team', label: 'Компания и команда', icon: UsersRound },
   { href: '/tasks', label: 'Поручения', icon: ListTodo, sections: ['tasks'] },
-  { href: '/chats', label: 'Чаты с ИИ', icon: Sparkles, sections: ['dashboard'] },
-  { href: '/marketplaces', label: 'Маркетплейсы', icon: Store, sections: ['marketplaces'], aliases: ['/marketplace'] },
+  { href: '/chats', label: 'Чаты с ИИ', icon: Sparkles },
 ];
 
 const MOBILE_NAVIGATION = '(max-width: 900px)';
@@ -144,7 +141,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   const browserBack = useRef(false);
   const [mobile, setMobile] = useState(() => window.matchMedia(MOBILE_NAVIGATION).matches);
   const [open, setOpen] = useState(false);
-  const { allowed: aiAllowed, panelOpen, setPanelOpen } = useAiWorkspace();
+  const { panelOpen, setPanelOpen } = useAiWorkspace();
   const requestedPanel = panelOpen ? 'assistant' : open ? 'navigation' : undefined;
   const activePanel = mobile ? requestedPanel : undefined;
   const navigationButton = useRef<HTMLButtonElement>(null);
@@ -163,7 +160,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   const pinnedStore = pinnedRoute ? stores.find(store => String(store.id) === pinnedRoute[2]) : undefined;
   const pinnedParent = pinnedRoute?.[1] === 'dashboard' ? '/' : pinnedRoute ? '/' + pinnedRoute[1] : '';
   const showGlobalStore = stores.length > 0 && location !== '/' && !location.startsWith('/dashboard/')
-    && location !== '/sales' && location !== '/promotion/funnel' && !pinnedRoute;
+    && location !== '/sales' && location !== '/promotion/funnel' && location !== '/products/barcodes' && !pinnedRoute;
   useEffect(() => {
     const query = window.matchMedia(MOBILE_NAVIGATION);
     const resize = (event: MediaQueryListEvent) => {
@@ -329,7 +326,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
       <div className="mobile-controls" inert={!!activePanel}>
         <button ref={assistantButton} type="button" className="mobile-panel-open" aria-controls="workspace-assistant"
           aria-expanded={activePanel === 'assistant'} onClick={() => { setOpen(false); setPanelOpen(true); }}>
-          <Sparkles size={18} aria-hidden="true" />{aiAllowed ? 'ИИ и поручения' : 'Поручения'}
+          <Sparkles size={18} aria-hidden="true" />ИИ и поручения
         </button>
       </div>
       {activePanel && <div className="mobile-panel-backdrop" aria-hidden="true" onClick={closePanel} />}
@@ -466,8 +463,8 @@ export default function App({ onLogout }: { onLogout: () => void }) {
     <Route path="/promotion/actions"><Promotion view="actions" /></Route>
     <Route path="/promotion/search"><Promotion view="search" /></Route>
     <Route path="/promotion/funnel"><DashboardPage view="funnel" /></Route>
-    <Route path="/marketplaces" component={MarketplacesPage} />
-    <Route path="/marketplace/:id" component={MarketplaceDetailPage} />
+    <Route path="/marketplaces"><Redirect to="/settings" /></Route>
+    <Route path="/marketplace/:id"><Redirect to="/settings" /></Route>
     <Route path="/products"><StoreCatalog key="overview" view="overview" /></Route>
     <Route path="/products/catalog"><StoreCatalog key="catalog" /></Route>
     <Route path="/products/barcodes" component={ProductBarcodes} />

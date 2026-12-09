@@ -9,6 +9,7 @@ import { downloadCostTemplate } from "@/commerce/costs-controls.js";
 
 type EditableCampaign = {
   id: string; name: string; type?: string; payment?: string; strategy?: string; commands?: CampaignAction[]; placements?: string[]; budgetMode?: "daily" | "weekly";
+  scheduleEnabled?: boolean;
   details?: { items?: { id: string; title?: string; sellerSku?: string }[] };
 };
 type Result = { accepted: boolean; campaignId: string | null; message: string };
@@ -34,6 +35,8 @@ type EditorProps = {
   shop: { id: number; name: string; marketplace: string }; campaign?: EditableCampaign;
   historyCampaigns?: Pick<EditableCampaign, "id" | "name">[];
   onCreated?: (id: string) => void;
+  initialProducts?: string[];
+  onAccepted?: () => void;
 };
 
 function DraftScheduleHistory({ shop, campaigns, onCopy }: { shop: EditorProps["shop"]; campaigns: NonNullable<EditorProps["historyCampaigns"]>;
@@ -281,18 +284,22 @@ function CampaignManagement(props: EditorProps & { commands: CampaignAction[]; i
 }
 
 export function InlineCampaignField(props: EditorProps & { command: CampaignAction; defaults?: { amount?: string; from?: string; to?: string; placement?: string; product?: string } }) {
-  return <details className="campaign-inline-field"><summary>{actions[props.command]}</summary>
-    <CampaignForm {...props} inline />
-  </details>;
+  const needsScheduleNote = props.command === "start" && props.campaign?.scheduleEnabled;
+  return <div className={needsScheduleNote ? "campaign-start-scheduled" : undefined}>
+    <details className="campaign-inline-field"><summary>{actions[props.command]}{needsScheduleNote ? " *" : ""}</summary>
+      <CampaignForm {...props} inline />
+    </details>
+    {needsScheduleNote && <p className="card-sub">* Кампания работает по расписанию и может быть на паузе. Ручной запуск отключит расписание, выбранные часы сохранятся.</p>}
+  </div>;
 }
 
-function CampaignForm({ shop, campaign, onCreated, command, defaults, inline, historyCampaigns }: EditorProps & {
+export function CampaignForm({ shop, campaign, onCreated, onAccepted, initialProducts, command, defaults, inline, historyCampaigns }: EditorProps & {
   command: CampaignAction | "create";
   defaults?: { amount?: string; from?: string; to?: string; placement?: string; product?: string };
   inline?: boolean;
 }) {
   const wb = shop.marketplace === "wildberries";
-  const [selected, setSelected] = useState<string[]>(defaults?.product ? [defaults.product] : []);
+  const [selected, setSelected] = useState<string[]>(defaults?.product ? [defaults.product] : initialProducts ?? []);
   const [zone, setZone] = useState("search-and-category");
   const [limitEnabled, setLimitEnabled] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -352,6 +359,7 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline, hi
       });
       setResult(next);
       setReview(undefined);
+      if (next.accepted) onAccepted?.();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Проверьте кампанию в кабинете площадки.");
     } finally { setBusy(false); }
@@ -359,6 +367,9 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline, hi
 
   return <form className="form-grid campaign-edit-form" onSubmit={submit} onChange={() => setReview(undefined)}>
       {campaign && !inline && <h4>{actionLabel}</h4>}
+      {command === "start" && campaign?.scheduleEnabled && !inline && <p className="card-sub">
+        * Кампания работает по расписанию и сейчас может быть на паузе. Ручной запуск отключит расписание, выбранные часы сохранятся.
+      </p>}
       {(command === "create" || command === "rename") && <label className="form-field campaign-title-field"><strong>Название кампании</strong>
         <input className="input" name={command === "create" ? "campaignTitle" : "title"} autoComplete="off" maxLength={100}
           placeholder="Например, Чехлы · поиск · декабрь" defaultValue={campaign?.name}
@@ -419,7 +430,7 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline, hi
         {Array.isArray(review.body.placements) && review.body.placements.length > 0 &&
           <p>Места показов · {review.body.placements.map(key => placementLabels[String(key)] ?? String(key)).join(' · ')}</p>}
         {command === "dates" && <p>{[review.body.from, review.body.to].filter(Boolean).map(String).join(' — ')}</p>}
-        {command === "create" && !wb && <p className="card-sub">После создания откройте кампанию и добавьте товары.</p>}
+        {command === "create" && !wb && <p className="card-sub">{review.products ? "Ozon создаёт кампанию отдельно. Выбранные товары будут готовы к добавлению в её настройках." : "После создания откройте кампанию и добавьте товары."}</p>}
         <div className="header-actions">
           <button type="button" disabled={busy} className="btn btn-outline" onClick={() => setReview(undefined)}>Вернуться к настройкам</button>
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void send()}>
@@ -437,6 +448,7 @@ function CampaignForm({ shop, campaign, onCreated, command, defaults, inline, hi
       </>}
       {result?.accepted && result.campaignId && onCreated && <button type="button" className="btn btn-outline" onClick={() => {
         if (scheduleDraft) sessionStorage.setItem(`campaign-draft:${shop.id}:${result.campaignId}`, JSON.stringify(scheduleDraft));
+        if (!wb && selected.length) sessionStorage.setItem(`campaign-products:${shop.id}:${result.campaignId}`, JSON.stringify(selected));
         onCreated(result.campaignId!);
       }}>Открыть созданную кампанию</button>}
       {result && (campaign || result.campaignId === null) && <button type="button" className="btn btn-outline" onClick={() => setResult(undefined)}>Подготовить новое действие</button>}

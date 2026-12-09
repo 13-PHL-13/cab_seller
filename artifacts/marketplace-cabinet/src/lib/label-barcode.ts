@@ -45,9 +45,20 @@ export function labelModules(value: string, format: LabelFormat) {
     }).join("0") + "0".repeat(10);
   }
   if (!/^[\x20-\x7e]{1,48}$/.test(value)) throw Error("CODE 128 принимает до 48 печатных символов ASCII.");
-  const packed = /^\d+$/.test(value) && value.length % 2 === 0;
-  const data = packed ? (value.match(/../g) ?? []).map(Number) : [...value].map(char => char.charCodeAt(0) - 32);
+  const digits = (offset: number) => value.slice(offset).match(/^\d+/)?.[0].length ?? 0;
+  const firstRun = digits(0);
+  let packed = firstRun >= 4 && firstRun % 2 === 0;
   const start = packed ? 105 : 104;
+  const data: number[] = [];
+  for (let offset = 0; offset < value.length;) {
+    const run = digits(offset);
+    if (packed && run < 2) { data.push(100); packed = false; }
+    else if (!packed && run >= 4 && run % 2 === 0 && (run === value.length - offset || run >= 6)) {
+      data.push(99); packed = true;
+    }
+    if (packed) { data.push(Number(value.slice(offset, offset + 2))); offset += 2; }
+    else { data.push(value.charCodeAt(offset) - 32); offset++; }
+  }
   const checksum = data.reduce((sum, digit, index) => sum + digit * (index + 1), start) % 103;
   return "0".repeat(10) + [start, ...data, checksum, 106].map(index => modules(code128[index])).join("") + "0".repeat(10);
 }

@@ -30,6 +30,7 @@ export interface Workspace {
   companies: Array<{ id: string; name: string; role: CompanyRole }>;
   activeCompanyId: string; currentUserId: string; role: CompanyRole; members: WorkspaceMember[]; invitations: WorkspaceInvitation[];
   stores?: WorkspaceStore[];
+  aiPilot?: boolean;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

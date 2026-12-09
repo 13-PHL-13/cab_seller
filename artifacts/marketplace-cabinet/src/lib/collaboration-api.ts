@@ -25,6 +25,8 @@ export async function workspaceRequest<T>(path:string,init?:RequestInit):Promise
 }
 export const taskStatuses:Record<TaskStatus,string>={open:'Назначено',in_progress:'В работе',review:'На проверке',revision:'На доработке',completed:'Выполнено',archived:'Выполнено'};
 export const finished=(t:Task)=>t.status==='completed'||t.status==='archived';
+export const taskDeadlineOrder=(t:Task)=>t.dueDate ? t.dueDate+'T'+(t.dueTime || '23:59:59') : '9999';
+export const reminderDateTime=new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Yekaterinburg'});
 function taskDeadline(t: Pick<Task, 'dueDate' | 'dueTime'>) {
   return t.dueDate ? new Date(`${t.dueDate}T${t.dueTime || '23:59:59'}+05:00`) : null;
 }

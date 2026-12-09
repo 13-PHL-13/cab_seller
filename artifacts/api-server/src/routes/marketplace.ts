@@ -22,7 +22,7 @@ import { campaignEarlyMinutes, campaignOrderCoverage, campaignOrderHours, campai
 import { campaignEarlyMinutesSql, campaignScheduleTable, canScheduleCampaign, disableCampaignSchedule, saveCampaignSchedule, withCampaignScheduleLock, type SchedulePlatform } from '../lib/campaign-schedule';
 import { nextCampaignInterval } from '../lib/campaign-schedule-timing';
 import { campaignActivity, isCampaignTimeCommand, latestCampaignStates, observeCampaignActivity, observedCampaignChanges, recordCampaignCommand } from '../lib/campaign-activity';
-import { PHOTO_BYTES, PHOTO_ROTATION_MINUTES, photoCatalogCard, photoHash, photoSize, photoTestDay, photoType, validWbPhotoId } from '../lib/wb-photo-plan';
+import { PHOTO_BYTES, PHOTO_ROTATION_MINUTES, photoCatalogCard, photoHash, photoSize, photoTestDay, photoTestDuration, photoType, photoUploadFormat, validWbPhotoId } from '../lib/wb-photo-plan';
 import type { loadOzonPhotoCategories } from '../lib/marketplace-catalog';
 import { loadPhotoTestPrimary, ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
 import type { loadAttention } from '../lib/marketplace-attention';
@@ -32,6 +32,7 @@ import { isInboxTab, wbReply, type loadInbox, type loadChatEvents } from '../lib
 import { readWbReviewReplySettings, writeWbReviewReplySettings } from '../lib/wb-review-replies';
 import { inventorySources, platformStockAmounts, loadOzonPickupBarcode, ozonPickupBarcodeUrl, supplyDetailSources, wbDeliverySources, wbPickupReturnWindow, wbStockSummaryWindow, type InventorySource, type SupplyDetailSource, type loadInventory, type loadSupplyDetail } from '../lib/marketplace-inventory';
 import { changeMarketplaceStock, validateStockChange } from '../lib/marketplace-stock-edit';
+import { readWbFbsSupply, changeWbFbsSupply } from '../lib/wb-fbs-supply';
 import { WbDraftError, changeWbSupplyDraft, checkWbDraftChange, listWbSupplyDrafts, validWbDraftId } from '../lib/wb-supply-drafts';
 import { isQualitySource, qualitySources, wbQualityAccrual, type loadQuality } from '../lib/marketplace-quality';
 import type { loadMarketplaceNotices } from '../lib/marketplace-notices';
@@ -42,7 +43,7 @@ import { actionProductBatch, actionProductCommand, actionProductCommands, action
 import { checkOzonRealizationReport, downloadReport, loadOzonGeneratedReport, loadOzonFinanceDocument, loadOzonPlacementFile, ozonFinanceDocumentTypes, ozonPlacementReportParams, ozonReportWindow } from '../lib/ozon-generated-reports';
 import { placementReportColumns } from '../lib/ozon-report-table';
 import { createOzonDirectDraft, directSupplyRequest, directSupplyTarget, getOzonDirectDraft, getOzonDirectSupplyStatus,
-  getOzonDirectTimeslots, requestOzonDirectSupply } from '../lib/ozon-direct-supply';
+  getOzonDirectTimeslots, requestOzonDirectSupply, getOzonSupplySlots, changeOzonSupplySlot, getOzonSupplySlotStatus } from '../lib/ozon-direct-supply';
 import type { loadOzonAdvertisingPhrases } from '../lib/ozon-ad-phrases';
 import type { MarketplaceConnection } from '@workspace/db';
 import { cogsProductMarketplacesTable } from "@workspace/db/schema";
@@ -52,6 +53,7 @@ import multer from 'multer';
 import { randomUUID } from 'node:crypto';
 import { requireSameOrigin } from './auth';
 import { AI_CONNECTION_ID, createAiChatRouter, type AiAssistantCredentials } from './ai-chat';
+import { requireAiPilot } from '../lib/ai-pilot';
 import { requireUser } from "../middlewares/requireUser";
 import { canReadCompanyFinance, requireCompanyFinance, requireCompanySection, requireMarketplaceAccess } from "../middlewares/requireCompanyAccess";
 import {
@@ -91,6 +93,7 @@ router.use("/marketplace/stores", (req, res, next) => {
   if (req.method === "GET" && req.path === "/" && sections.some(section => ["analytics", "finance", "funnel", "products", "inbox", "inventory", "quality", "events", "settings"].includes(section))) return next();
   return requireMarketplaceAccess(req, res, next);
 });
+router.use(["/marketplace/ai-config", "/marketplace/ai-models", "/marketplace/ai-status", "/marketplace/ai-chat"], requireAiPilot);
 router.use("/marketplace/ai-config", requireCompanySection("settings"));
 router.use("/marketplace/ai-models", requireCompanySection("settings"));
 router.use("/marketplace/ai-status", requireCompanySection("dashboard"));
@@ -566,6 +569,62 @@ async function placementCatalog(connection: MarketplaceConnection) {
   return rows;
 }
 
+router.get('/marketplace/promotion/unpromoted', requireCompanyFinance, async (req, res) => {
+  if (!['owner', 'admin'].includes(req.companyRole ?? '')) { res.sendStatus(403); return; }
+  const storeId = storeIdFromRequest(req);
+  if (!storeId) { res.sendStatus(400); return; }
+  const [store] = (await Promise.all((['ozon', 'wildberries'] as const).map(platform =>
+    findConnections(companyIdFromRequest(req), platform, storeId, allowedStoreIds(req))))).flatMap(row => row ?? []);
+  if (!store) { res.sendStatus(404); return; }
+  res.setHeader('Cache-Control', 'private, no-store');
+  const ozon = store.marketplace === 'ozon', platform = ozon ? 'ozon' : 'wildberries';
+  try {
+    const { from, to } = dashboardWindow('current');
+    const [promotion, stock, catalog, schedules] = await Promise.all([
+      sharedPromotion(store, from, to), sharedPlatformStock(store), placementCatalog(store),
+      pool.query<{ campaign_id: string }>(
+        'SELECT campaign_id FROM ' + campaignScheduleTable(platform) + ' WHERE connection_id=$1 AND enabled', [store.id]),
+    ]);
+    if (promotion.sync.stale || promotion.errors.some(error => /^Кампании(?:\s|$)/u.test(error)) || stock.more || stock.sync.stale) {
+      res.status(202).json({ message: 'Обновляем список кампаний и складские остатки. Проверьте ещё раз через несколько минут.' }); return;
+    }
+    const scheduled = new Set(schedules.rows.map(row => row.campaign_id));
+    const campaigns = promotion.campaigns.filter(campaign => {
+      if (ozon && (!isOzonClickCampaign(campaign) || !campaign.name.trim() ||
+          /^(?:(?:кампания\s+)?\d+|REF_(?:VK|BLOGGER)(?:[\s_.\d-].*)?)$/iu.test(campaign.name.trim()))) return false;
+      if (['-1','7','8','CAMPAIGN_STATE_FINISHED','CAMPAIGN_STATE_ARCHIVED'].includes(campaign.status)) return false;
+      return ['9','CAMPAIGN_STATE_RUNNING'].includes(campaign.status) || scheduled.has(campaign.id);
+    });
+    const included = new Set<string>();
+    let pending = false;
+    for (let offset = 0; offset < campaigns.length; offset += 6) {
+      const results = await Promise.all(campaigns.slice(offset, offset + 6).map(async campaign => {
+        if (!ozon) return campaign.items;
+        const data = await sharedDataset<CampaignDetailsData>(store, 'campaign-details',
+          { campaignId: campaign.id, campaignMode: 'products', ...(campaign.strategy ? { strategy: campaign.strategy } : {}) })
+          .catch(() => undefined);
+        return data?.sync.stale ? undefined : data?.items;
+      }));
+      for (const products of results) {
+        if (!products) pending = true;
+        for (const product of products ?? []) included.add(product.id);
+      }
+    }
+    if (pending) { res.status(202).json({ message: 'Ждём подтверждённый состав действующих кампаний и кампаний с расписанием.' }); return; }
+    const quantities = platformStockAmounts(stock, platform);
+    const products = new Map(catalog.flatMap(card => {
+      const id = ozon ? card.sku : card.nmId;
+      const quantity = quantities.get('sku:' + id) ?? (ozon ? quantities.get('offer:' + card.sellerSku) : undefined);
+      return card.archived || !validWbPhotoId(id) || included.has(id) || quantity == null || quantity <= 0 ? [] :
+        [[id, { id, name: card.name, sku: card.sellerSku, quantity }] as const];
+    }));
+    res.json({ products: [...products.values()], campaigns: campaigns.filter(campaign => campaignActions(platform, campaign).includes('add'))
+      .map(({ id, name }) => ({ id, name })) });
+  } catch (err) {
+    res.status(err instanceof SyncDeferred ? 202 : 502).json({ message: errorMessage(err) });
+  }
+});
+
 router.get('/marketplace/promotion/campaign-candidates', requireCompanyFinance, async (req, res) => {
   if (!['owner', 'admin'].includes(req.companyRole ?? '')) { res.sendStatus(403); return; }
   const storeId = storeIdFromRequest(req);
@@ -770,9 +829,9 @@ router.route('/marketplace/promotion/:planning/:campaignId')
     }
   });
 
-const photoForm = multer({ limits: { files: 2, fileSize: PHOTO_BYTES, fields: 3, fieldSize: 256 } })
+const photoForm = multer({ limits: { files: 2, fileSize: PHOTO_BYTES, fields: 4, fieldSize: 256 } })
   .fields([{ name: 'a', maxCount: 1 }, { name: 'b', maxCount: 1 }]);
-const photoTestFields = 'id,connection_id,nm_id,sku,title,campaign_name,(campaign_id IS NULL) AS by_orders,state,variant,start_day,created_at,detail,report,samples,hourly_coverage,interval_minutes,rotation_at,' +
+const photoTestFields = 'id,connection_id,nm_id,sku,title,campaign_name,(campaign_id IS NULL) AS by_orders,state,variant,start_day,created_at,detail,report,samples,hourly_coverage,interval_minutes,duration_days,rotation_at,' +
   "CASE WHEN ozon_sku IS NULL THEN 'wildberries' ELSE 'ozon' END AS marketplace,original IS NOT NULL AS has_original";
 const photoTestId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const photoCanEdit = (req: Express.Request) => req.companyRole === 'owner' || req.companyRole === 'admin';
@@ -941,9 +1000,14 @@ router.post('/marketplace/wb-photo-tests', requireSameOrigin, async (req, res, n
       if (!PHOTO_ROTATION_MINUTES.some(minutes=>minutes===interval)) {
         res.status(400).json({ error: 'Выберите интервал смены фото.' }); return;
       }
+      const duration = photoTestDuration(req.body?.durationDays);
+      if (duration === null) { res.status(400).json({ error: 'Укажите длительность теста от 1 до 28 суток.' }); return; }
       const files = req.files as Record<string, Express.Multer.File[]> | undefined;
-      const a = files?.a?.[0]?.buffer, b = files?.b?.[0]?.buffer;
-      if (!validWbPhotoId(nmId) || !a || !b || !photoType(a) || !photoType(b) ||
+      const fileA = files?.a?.[0], fileB = files?.b?.[0];
+      const a = fileA?.buffer, b = fileB?.buffer;
+      if (!validWbPhotoId(nmId) || !fileA || !fileB || !a || !b ||
+        !photoUploadFormat(fileA.originalname, fileA.mimetype, a, !!originalHash) ||
+        !photoUploadFormat(fileB.originalname, fileB.mimetype, b, false) ||
         (originalHash !== undefined && (typeof originalHash !== 'string' || photoHash(a) !== originalHash)) ||
         (ozon && [photoType(a), photoType(b)].includes('image/webp')) || photoHash(a) === photoHash(b)) {
         res.status(400).json({ error: 'Выберите карточку и два разных фото ' + formats + '.' }); return;
@@ -985,9 +1049,9 @@ router.post('/marketplace/wb-photo-tests', requireSameOrigin, async (req, res, n
         }
         const id = randomUUID();
         const result = await pool.query(`
-          INSERT INTO wb_photo_tests(id,connection_id,nm_id,sku,title,campaign_id,campaign_name,start_day,image_a,image_b,ozon_sku,before_hash,interval_minutes)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING
-        `, [id, store.id, productId, card.sellerSku, card.name, null, store.storeName, photoTestDay(), a, b, ozon ? campaignItemId : null, originalHash ?? null, interval]);
+          INSERT INTO wb_photo_tests(id,connection_id,nm_id,sku,title,campaign_id,campaign_name,start_day,image_a,image_b,ozon_sku,before_hash,interval_minutes,duration_days)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT DO NOTHING
+        `, [id, store.id, productId, card.sellerSku, card.name, null, store.storeName, photoTestDay(), a, b, ozon ? campaignItemId : null, originalHash ?? null, interval, duration]);
         if (!result.rowCount) { res.status(409).json({ error: 'Для этой карточки уже есть незавершённый тест.' }); return; }
         res.status(201).json({ id });
       } catch (error) {
@@ -1287,6 +1351,81 @@ router.get(['/marketplace/inventory', '/marketplace/sales/delivery'], async (req
   }));
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ shops, ...(wbReturns ?? dates) });
+});
+
+router.route('/marketplace/inventory/wb-fbs-supplies')
+  .all(async (req, res, next) => {
+    if (!['owner', 'admin'].includes(req.companyRole ?? '')) { res.sendStatus(403); return; }
+    const storeId = storeIdFromRequest(req);
+    if (!storeId) { res.sendStatus(400); return; }
+    const [store] = await findConnections(companyIdFromRequest(req), 'wildberries', storeId, allowedStoreIds(req)) ?? [];
+    if (!store) { res.sendStatus(404); return; }
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.locals.wbFbsStore = store;
+    next();
+  })
+  .get(async (req, res) => {
+    const id = req.query.supply;
+    if (id !== undefined && typeof id !== 'string') { res.sendStatus(400); return; }
+    try { res.json(await readWbFbsSupply(res.locals.wbFbsStore, id)); }
+    catch (error) {
+      res.status(error instanceof SyncDeferred ? 429 : 409).json({ error: error instanceof SyncRejected && [401,402,403].includes(error.status) ?
+        'ВБ не предоставил доступ. Проверьте токен категории «Маркетплейс» и условия доступа.' : 'ВБ не подтвердил данные поставок FBS.' });
+    }
+  })
+  .post(requireSameOrigin, async (req, res) => {
+    try { res.json(await changeWbFbsSupply(res.locals.wbFbsStore, req.body)); }
+    catch (error) {
+      res.status(error instanceof SyncDeferred ? 429 : error instanceof SyncRejected && error.status < 500 ? 409 : 502)
+        .json({ error: 'ВБ не подтвердил изменение. Сверьте поставку и права токена «Маркетплейс» перед повтором.' });
+    }
+  });
+
+router.get('/marketplace/inventory/ozon-supply-slots/:id', async (req, res) => {
+  if (!['owner', 'admin'].includes(req.companyRole ?? '')) { res.sendStatus(403); return; }
+  const id = Number(req.params.id), storeId = storeIdFromRequest(req);
+  const operation = req.query.operation;
+  if (!storeId || !Number.isSafeInteger(id) || id <= 0 ||
+      (operation !== undefined && (typeof operation !== 'string' || !/^[a-z0-9_-]{1,100}$/i.test(operation)))) {
+    res.sendStatus(400); return;
+  }
+  const [store] = await findConnections(companyIdFromRequest(req), 'ozon', storeId, allowedStoreIds(req)) ?? [];
+  if (!store) { res.sendStatus(404); return; }
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    const reserve = (url: string) => reserveMarketplaceRequest(store, url);
+    res.json(typeof operation === 'string' ? await getOzonSupplySlotStatus(store, operation, reserve) :
+      await getOzonSupplySlots(store, id, reserve));
+  } catch (error) {
+    res.status(error instanceof SyncDeferred ? 429 : 409).json({
+      error: error instanceof SyncRejected && [401,403].includes(error.status) ?
+        'Проверьте права Seller API на поставки Ozon.' : 'Ozon пока не предоставил интервалы или статус. Проверьте состояние заявки.',
+    });
+  }
+});
+
+router.post('/marketplace/inventory/ozon-supply-slots/:id', requireSameOrigin, async (req, res) => {
+  if (!['owner', 'admin'].includes(req.companyRole ?? '')) { res.sendStatus(403); return; }
+  const id = Number(req.params.id), storeId = storeIdFromRequest(req);
+  const { from, to, confirmed } = req.body ?? {};
+  if (!storeId || !Number.isSafeInteger(id) || id <= 0 || confirmed !== true ||
+      typeof from !== 'string' || typeof to !== 'string' || from.length > 48 || to.length > 48) {
+    res.sendStatus(400); return;
+  }
+  const [store] = await findConnections(companyIdFromRequest(req), 'ozon', storeId, allowedStoreIds(req)) ?? [];
+  if (!store) { res.sendStatus(404); return; }
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    const result = await changeOzonSupplySlot(store, id, from, to, url => reserveMarketplaceRequest(store, url));
+    if (!result.operationId) {
+      res.status(409).json({ error: 'Ozon не подтвердил изменение интервала. Сверьте заявку перед повтором.', reasons: result.reasons }); return;
+    }
+    res.json(result);
+  } catch (error) {
+    res.status(error instanceof SyncDeferred ? 429 : error instanceof SyncRejected && error.status < 500 ? 409 : 502)
+      .json({ error: error instanceof SyncRejected && error.status === 409 ? 'Интервал уже недоступен. Обновите список.' :
+        'Изменение не подтверждено. Проверьте интервал заявки перед повтором.' });
+  }
 });
 
 router.post('/marketplace/inventory/ozon-direct-draft', async (req, res): Promise<void> => {
@@ -2412,6 +2551,48 @@ router.get('/marketplace/promotion/actions/:actionId', async (req, res): Promise
   } catch (error) {
     if (error instanceof SyncDeferred) { res.status(202).json({ products: [], errors: [], nextAttemptAt: new Date(error.retryAt).toISOString() }); return; }
     res.status(502).json({ error: errorMessage(error) });
+  }
+});
+
+router.get('/marketplace/promotion/action-opportunities', requireCompanyFinance, async (req, res) => {
+  if (!['owner', 'admin'].includes(req.companyRole ?? '')) { res.sendStatus(403); return; }
+  const storeId = storeIdFromRequest(req);
+  if (!storeId) { res.sendStatus(400); return; }
+  const [store] = (await Promise.all((['ozon', 'wildberries'] as const).map(platform =>
+    findConnections(companyIdFromRequest(req), platform, storeId, allowedStoreIds(req))))).flatMap(value => value ?? []);
+  if (!store) { res.sendStatus(404); return; }
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    const { from, to } = dashboardWindow('current');
+    const source = await sharedPromotion(store, from, to);
+    const platform = store.marketplace as 'ozon' | 'wildberries';
+    const scheduled = source.actions.filter(action => action.to.slice(0, 10) >= to);
+    const supported = scheduled.filter(action => platform !== 'wildberries' || action.type !== 'auto');
+    if (source.sync.stale || source.errors.some(error => /^Акции(?:\s|$)/u.test(error))) {
+      res.status(202).json({ message: 'Ждём обновления списка акций магазина.' }); return;
+    }
+    const [reports, catalog] = await Promise.all([readActionReports(store, supported), placementCatalog(store)]);
+    if (!reports.every(({ value }) => value && actionProductListReady(value))) {
+      res.status(202).json({ message: 'Ждём полные списки участников и кандидатов по акциям магазина.' }); return;
+    }
+    const participating = new Set(reports.flatMap(report => report.value?.products.filter(product => product.inAction).map(product => product.id) ?? []));
+    const cards = new Map(catalog.filter(card => !card.archived).map(card => [platform === 'ozon' ? card.productId : card.externalId, card]));
+    const products = new Map<string, { id: string; name: string; sku: string; actions: string[] }>();
+    supported.forEach((action, index) => {
+      if (action.voucher || /промокод|voucher|promo.?code/i.test(action.type + ' ' + action.name)) return;
+      for (const product of reports[index]?.value?.products ?? []) {
+        if (participating.has(product.id) || !actionProductCommands(platform, action, product).includes('add')) continue;
+        const card = cards.get(product.id);
+        if (!card) continue;
+        const entry = products.get(product.id) ?? { id: product.id, name: card.name, sku: card.sellerSku, actions: [] };
+        if (!entry.actions.includes(action.id)) entry.actions.push(action.id);
+        products.set(product.id, entry);
+      }
+    });
+    res.json({ products: [...products.values()], actions: supported.map(({ id, name }) => ({ id, name })),
+      excludedAuto: supported.length !== scheduled.length });
+  } catch (err) {
+    res.status(err instanceof SyncDeferred ? 202 : 502).json({ message: errorMessage(err) });
   }
 });
 

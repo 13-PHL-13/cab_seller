@@ -5,7 +5,7 @@ import DataNotice from "@/components/DataNotice";
 import ReportRefreshError from "@/components/ReportRefreshError";
 import SortableTable, { type SortColumn } from "@/components/SortableTable";
 import { OzonSellerActions } from "./OzonSellerActions";
-import CampaignEditor, { InlineCampaignField, type CampaignAction } from "./CampaignEditor";
+import CampaignEditor, { CampaignForm, InlineCampaignField, type CampaignAction } from "./CampaignEditor";
 import DashboardPage from "./Dashboard";
 import WbBidRecommendation, { campaignParameterNumber, type SavedBidRecommendation } from "./WbBidRecommendation";
 import WbCampaignPlanning from "./WbCampaignPlanning";
@@ -53,6 +53,12 @@ type ActionProduct = {
   addMode?: string; minElastic?: number | null; maxElastic?: number | null;
   otherActions?: Array<{ id: string; name: string }>;
 };
+function actionIsRunning(action: Action, now = Date.now()) {
+  const from = Date.parse(action.from.length === 10 ? action.from + "T00:00:00+03:00" : action.from);
+  const to = Date.parse(action.to.length === 10 ? action.to + "T23:59:59.999+03:00" : action.to);
+  return from <= now && now <= to;
+}
+
 function actionReadiness(item: ActionProduct, fresh: boolean, showPrice: boolean) {
   if (!fresh) return "Ждём полную выгрузку";
   if (item.inAction) return "Товар уже участвует";
@@ -113,6 +119,21 @@ const campaignOrder = (campaign: Campaign) => isActiveCampaign(campaign) ? 0 : i
 const isOrderPayment = (campaign: Campaign) => [campaign.payment, campaign.type]
   .some(value => value && /^(cpo|search_promo)$|оплата за заказ/i.test(value));
 const isPausedOzon = (campaign: Campaign) => ["CAMPAIGN_STATE_INACTIVE", "CAMPAIGN_STATE_STOPPED"].includes(campaign.status);
+
+function CampaignProductAddition({ shop, campaign }: { shop: Shop; campaign: Campaign }) {
+  const key = "campaign-products:" + shop.id + ":" + campaign.id;
+  const [initial] = useState<string[]>(() => {
+    try {
+      const value: unknown = JSON.parse(sessionStorage.getItem(key) ?? "[]");
+      return Array.isArray(value) ? value.filter(id => typeof id === "string" && /^[1-9]\d{0,19}$/.test(id)) : [];
+    } catch { return []; }
+  });
+  return <details className="campaign-inline-field" open={initial.length > 0 || undefined}>
+    <summary>Добавить товары{initial.length ? " · выбрано " + initial.length : ""}</summary>
+    <CampaignForm shop={shop} campaign={campaign} command="add" inline initialProducts={initial}
+      onAccepted={() => sessionStorage.removeItem(key)} />
+  </details>;
+}
 
 function PauseCampaign({ shop, campaign }: { shop: Shop; campaign: Campaign }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -354,7 +375,7 @@ function CampaignSettings({ shop, campaign, finance, canManage }: { shop: Shop; 
       {(["rename", "start", "pause", "stop"] as const).filter(can).map(command =>
         <InlineCampaignField key={command} shop={shop} campaign={campaign} command={command} />)}
     </div>
-    {settings.length > 0 ? <dl className="campaign-settings-grid">{settings.map((item, index) => {
+    {settings.length > 0 ? <dl className="campaign-settings-grid campaign-settings-details">{settings.map((item, index) => {
       const command = settingField(item.name);
       return <div key={item.name + index}><dt>{item.name}</dt><dd>{item.value}
         {command && can(command) && <InlineCampaignField shop={shop} campaign={campaign} command={command}
@@ -376,7 +397,7 @@ function CampaignSettings({ shop, campaign, finance, canManage }: { shop: Shop; 
     {campaign.details?.stockIssue && <p className="card-sub" role="status">Остатки · {campaign.details.stockIssue}</p>}
     {shop.marketplace === "wildberries" && finance && !!details?.items?.length &&
       <WbClusterSettings storeId={shop.id} campaignId={campaign.id} products={details.items} editable={Boolean(canManage)} />}
-    {can("add") && <InlineCampaignField shop={shop} campaign={campaign} command="add" />}
+    {can("add") && <CampaignProductAddition shop={shop} campaign={campaign} />}
     {can("remove") && <InlineCampaignField shop={shop} campaign={campaign} command="remove" />}
     {(["budget", "daily-limit", "dates", "placements"] as const).filter(command =>
       can(command) && !settings.some(item => settingField(item.name) === command)).map(command =>
@@ -747,7 +768,7 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period, c
                 </span></>}</span>
               <span>{dayCount === null ? "Ждём отчёт площадки" :
                 priorDay === null ? "За вчера данных пока нет" : "Вчера " + quantity(priorDay) +
-                  (priorDay === 0 && dayCount > 0 ? " · рост с нуля" : "")}</span>
+                  (priorDay === 0 && dayCount > 0 ? " · +" + quantity(dayCount) + " шт. роста с нуля" : "")}</span>
             </span>
           </dd></div>;
           return <div key={key}><dt>{title}</dt><dd>{value === null ? "—" : key === "drr" ? quantity(value) + "%" : money(value)}
@@ -838,6 +859,119 @@ function CampaignList({ shop, previous, finance, dates, previousDates, period, c
 }
 
 const actionProductLabels = { price: "Изменить цену", add: "Добавить в акцию", remove: "Убрать из акции" };
+
+type Opportunity = { id: string; name: string; sku: string; quantity?: number; actions?: string[] };
+type OpportunityResult = { products?: Opportunity[]; campaigns?: Array<{id: string; name: string}>;
+  actions?: Array<{id: string; name: string}>; excludedAuto?: boolean; message?: string };
+
+function StoreProductChoice({ shop, mode, period, onOpenCampaign }: {
+  shop: Shop; mode: "campaigns" | "actions"; period: "current" | "previous"; onOpenCampaign?: (id: string) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const actionDialog = useRef<HTMLDialogElement>(null);
+  const [loaded, setLoaded] = useState<OpportunityResult>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [query, setQuery] = useState("");
+  const [selection, setSelection] = useState<string[]>([]);
+  const [step, setStep] = useState<"list" | "existing" | "create">("list");
+  const [target, setTarget] = useState("");
+  const [actionDetail, setActionDetail] = useState<ActionDetail>();
+  const campaigns = mode === "campaigns";
+  const title = campaigns ? "Товары в наличии, не участвующие в продвижении" : "Товары, не участвующие в акциях";
+  const params = new URLSearchParams({ storeId: String(shop.id), period });
+  const products = loaded?.products ?? [];
+  const targets = campaigns ? loaded?.campaigns ?? [] : (loaded?.actions ?? [])
+    .filter(action => selection.every(id => products.find(product => product.id === id)?.actions?.includes(action.id)));
+  const chosenCampaign = shop.campaigns.find(item => item.id === target);
+  const detailUrl = "/api/marketplace/promotion/actions/" + target;
+  const cap = campaigns ? 50 : 20;
+
+  async function load() {
+    setLoading(true);
+    setError("");
+    try {
+      setLoaded(await workspaceRequest<OpportunityResult>("/api/marketplace/promotion/" +
+        (campaigns ? "unpromoted" : "action-opportunities") + "?" + params));
+    } catch (err) { setError((err as Error).message || "Список пока недоступен."); }
+    finally { setLoading(false); }
+  }
+
+  async function prepareAction() {
+    if (!target || loading) return;
+    setLoading(true);
+    setError("");
+    try {
+      const details = await workspaceRequest<ActionDetail>(detailUrl + "?" + params);
+      if (details.sync?.stale || details.nextAttemptAt || details.errors.length ||
+        selection.some(id => !details.products.some(item => item.id === id && item.commands?.includes("add"))))
+        throw Error("Площадка обновила список кандидатов. Обновите список и проверьте выбор.");
+      setActionDetail(details);
+      dialog.current?.close();
+    } catch (err) { setError((err as Error).message); }
+    finally { setLoading(false); }
+  }
+
+  useEffect(() => {
+    if (actionDetail) actionDialog.current?.showModal();
+  }, [actionDetail]);
+
+  return <>
+    <button className="btn btn-primary" type="button" onClick={() => {
+      setSelection([]); setStep("list"); setTarget(""); setQuery(""); setActionDetail(undefined);
+      dialog.current?.showModal(); void load();
+    }}>{title}</button>
+    <dialog ref={dialog} className="campaign-picker" aria-label={title}>
+      <h3>{title}</h3><p className="card-sub">{shopLabel(shop)}</p>
+      {loaded?.excludedAuto && <p className="card-sub">ВБ не передаёт участников автоакций. Их участие можно проверить в календаре ВБ.</p>}
+      {loading && <p role="status">Проверяем выгрузку площадки…</p>}
+      {(error || loaded?.message) && <p role="status">{error || loaded?.message}{" "}
+        <button type="button" className="btn btn-outline" disabled={loading} onClick={() => void load()}>Обновить список</button></p>}
+      {step === "list" && !!products.length && <>
+        <label>Найти товар <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название или артикул" /></label>
+        <p className="card-sub">Выбрано {selection.length} из {cap} за одну операцию.</p>
+        <ul>{products.filter(item => (item.name + " " + item.sku).toLocaleLowerCase("ru").includes(query.trim().toLocaleLowerCase("ru")))
+          .map(item => <li key={item.id}><label><input type="checkbox" checked={selection.includes(item.id)}
+            disabled={selection.length >= cap && !selection.includes(item.id)} onChange={event => setSelection(current =>
+              event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id))} />
+            <span>{item.name || item.sku} · {item.sku}{item.quantity !== undefined && " · " + quantity(item.quantity) + " шт."}</span></label></li>)}</ul>
+        <div className="header-actions">
+          <button type="button" className="btn btn-primary" disabled={!selection.length || loading} onClick={() => setStep("existing")}>
+            {campaigns ? "Добавить в действующую рекламную кампанию" : "Выбрать акцию"}</button>
+          {campaigns && <button type="button" className="btn btn-outline" disabled={!selection.length || loading} onClick={() => setStep("create")}>
+            Создать новую рекламную кампанию</button>}
+        </div>
+      </>}
+      {!loading && loaded?.products?.length === 0 && <p>{campaigns ? "Товаров с подтверждённым остатком вне таких кампаний нет." :
+        "Среди подтверждённых кандидатов нет товаров вне текущих и запланированных акций."}</p>}
+      {step === "existing" && <>
+        <p>Выбрано товаров · {selection.length}</p>
+        <label>{campaigns ? "Кампания" : "Акция"} <select value={target} onChange={event => { setTarget(event.target.value); setError(""); }}>
+          <option value="">Выберите {campaigns ? "кампанию" : "акцию"}</option>
+          {targets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select></label>
+        {!targets.length && <p className="card-sub">Нет доступной {campaigns ? "кампании" : "акции"} для выбранных товаров.</p>}
+        {campaigns && chosenCampaign && <CampaignForm key={target} shop={shop} campaign={chosenCampaign} command="add"
+          initialProducts={selection} onAccepted={() => { dialog.current?.close(); onOpenCampaign?.(target); }} />}
+        {!campaigns && <button type="button" className="btn btn-primary" disabled={!target || loading} onClick={() => void prepareAction()}>Проверить и добавить</button>}
+      </>}
+      {step === "create" && <>
+        <p>Выбранные товары · {products.filter(item => selection.includes(item.id)).map(item => item.sku).join(", ")}</p>
+        <CampaignForm shop={shop} command="create" initialProducts={selection} historyCampaigns={shop.campaigns} onCreated={id => {
+          dialog.current?.close(); onOpenCampaign?.(id);
+        }} />
+      </>}
+      <div className="header-actions">
+        {step !== "list" && <button type="button" className="btn btn-outline" disabled={loading}
+          onClick={() => { setStep("list"); setTarget(""); }}>К выбору товаров</button>}
+        <button type="button" className="btn btn-outline" onClick={() => dialog.current?.close()}>Закрыть</button>
+      </div>
+    </dialog>
+    {actionDetail && <ActionBatchPicker dialog={actionDialog} shop={shop}
+      products={actionDetail.products.filter(item => selection.includes(item.id))} initialSelection={selection} finance
+      url={detailUrl + "/batch-add?" + params} readUrl={detailUrl + "?" + params} onSaved={() => { setActionDetail(undefined); setLoaded(undefined); }} />}
+  </>;
+}
 
 function ActionProductEditor({ product, voucher, wb, url, onSaved, initialCommand }: {
   product: ActionProduct; voucher?: boolean; wb: boolean; url: string; onSaved: () => void; initialCommand?: keyof typeof actionProductLabels;
@@ -1044,11 +1178,11 @@ function ActionProducts({ shop, actionId, period, finance, article }: { shop: Sh
   </>;
 }
 
-function ActionBatchPicker({ dialog, shop, products, url, readUrl, onSaved, loadedAt, finance }: {
-  dialog: { current: HTMLDialogElement | null }; shop: Shop; products: ActionProduct[]; url: string; readUrl: string; onSaved: () => void; loadedAt?: number; finance: boolean;
+function ActionBatchPicker({ dialog, shop, products, url, readUrl, onSaved, loadedAt, finance, initialSelection = [] }: {
+  dialog: { current: HTMLDialogElement | null }; shop: Shop; products: ActionProduct[]; url: string; readUrl: string; onSaved: () => void; loadedAt?: number; finance: boolean; initialSelection?: string[];
 }) {
   const wb = shop.marketplace === "wildberries";
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string[]>(initialSelection);
   const [query, setQuery] = useState("");
   const [review, setReview] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1306,7 +1440,11 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
     {view === "campaigns" && storeId && !campaignId && shops[0]?.marketplace === "wildberries" &&
       <section className="card" id="promotion-wb-funnel"><DashboardPage storeId={storeId} view="funnel" embedded /></section>}
     {view === "campaigns" && storeId && !campaignId && shops[0] && data?.canManageCampaigns &&
-      <CampaignEditor shop={shops[0]} historyCampaigns={shops[0].campaigns} onCreated={id => navigate(promotionLink(`/promotion/campaigns/${shops[0].id}/${id}`, period))} />}
+      <div className="promotion-create-actions">
+        <CampaignEditor shop={shops[0]} historyCampaigns={shops[0].campaigns} onCreated={id => navigate(promotionLink(`/promotion/campaigns/${shops[0].id}/${id}`, period))} />
+        <StoreProductChoice shop={shops[0]} mode="campaigns" period={period}
+          onOpenCampaign={id => navigate(promotionLink(`/promotion/campaigns/${shops[0].id}/${id}`, period))} />
+      </div>}
     {view === "campaigns" && storeId && shops[0] && (campaignId
       ? campaign ? <CampaignDetails key={campaign.id} shop={shops[0]} previous={previousShops.get(shops[0].id)} campaign={campaign} full
           finance={Boolean(data?.canSeeFinance)} canManage={data?.canManageCampaigns} dates={dates} previousDates={previousDates} period={period} /> : <p>Кампания недоступна.</p>
@@ -1334,6 +1472,7 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
         <Link href={`/inventory/ozon-placement/${shop.id}`}>К стоимости размещения →</Link>
         <Link href={promotionLink(`/promotion/actions/${shop.id}`, period)}>Все акции магазина</Link>
       </div>}
+      {!placement && !actionId && period === "current" && data?.canManageCampaigns && <StoreProductChoice shop={shop} mode="actions" period={period} />}
       {shop.marketplace === "ozon" && !placement && !actionId && <OzonSellerActions storeId={shop.id} />}
       {shop.placementNote && <p role="status">{shop.placementNote}</p>}
       {!shop.actions.length && !shop.placementNote && <p>{placement ? "Нет акций, в которые можно добавить товары с платным размещением." : "Нет доступных акций."}</p>}
@@ -1344,7 +1483,12 @@ export default function Promotion({ view = "overview", storeId, campaignId, acti
         const open = event.currentTarget.open;
         setOpenActions(current => { const next = new Set(current); if (open) next.add(key); else next.delete(key); return next; });
       }}>
-        <summary>{action.name}{(action.participating ?? 0) > 0 && <span className="card-sub"> · Участвуем</span>}</summary>
+        <summary>{action.name}
+          {actionIsRunning(action) && <span className="campaign-schedule-badge">Идёт</span>}
+          <span className="action-summary-meta">{action.from.slice(0, 10)} — {action.to.slice(0, 10)}
+            {action.participating !== null && " · " + (action.from.slice(0, 10) > moscowDate() ? "Запланировано " : "Участвует ") + quantity(action.participating) + " шт."}
+          </span>
+        </summary>
         {action.placementParticipating && <p className="dashboard-coverage">Участвуют товары с платным размещением</p>}
         {action.placementEligible && <p className="dashboard-coverage">Можно добавить товар с платным размещением</p>}
         <p>{action.from.slice(0, 10)} — {action.to.slice(0, 10)}</p>

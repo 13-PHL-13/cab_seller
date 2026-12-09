@@ -8,9 +8,19 @@ const statuses: Record<string, string> = {
   SUCCESS: 'Черновик готов', IN_PROGRESS: 'Ozon проверяет состав', FAILED: 'Ozon не смог подготовить черновик',
 };
 
-export function OzonDirectDraft({ store, proposal, onClose }: { store: { id: number; name: string }; proposal: Proposal; onClose: () => void }) {
+export function OzonDirectDraft({ store, proposal, choices, onClose }: {
+  store: { id: number; name: string }; proposal?: Proposal; choices: Proposal[]; onClose: () => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [quantity, setQuantity] = useState(String(proposal.quantity));
+  const [cluster, setCluster] = useState(proposal ? String(proposal.clusterId) : '');
+  const [picked, setPicked] = useState<Record<number, string>>(() => proposal ? { [proposal.sku]: String(proposal.quantity) } : {});
+  const [query, setQuery] = useState('');
+  const clusters = new Map(choices.map(item => [item.clusterId, item.region]));
+  if (proposal) clusters.set(proposal.clusterId, proposal.region);
+  const cards = new Map(choices.filter(item => String(item.clusterId) === cluster).map(item => [item.sku, item]));
+  if (proposal && String(proposal.clusterId) === cluster && !cards.has(proposal.sku)) cards.set(proposal.sku, proposal);
+  const visibleCards = [...cards.values()].filter(item => (item.article + ' ' + item.title).toLowerCase().includes(query.trim().toLowerCase()));
+  const items = Object.entries(picked).map(([sku, quantity]) => ({ sku: Number(sku), quantity: Number(quantity) }));
   const [draftId, setDraftId] = useState<number>();
   const [draft, setDraft] = useState<Draft>();
   const [issue, setIssue] = useState('');
@@ -66,13 +76,14 @@ export function OzonDirectDraft({ store, proposal, onClose }: { store: { id: num
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || (unconfirmed && !draftId)) return;
+    if (busy || (!draftId && (unconfirmed || !cluster || !items.length ||
+          items.some(item => !Number.isSafeInteger(item.quantity) || item.quantity <= 0 || item.quantity > 2147483647)))) return;
     setBusy(true);
     setIssue('');
     try {
       if (draftId) { await load(draftId); return; }
       const result = await request<{ draftId: number | null; message: string; reasons: string[] }>({
-        sku: proposal.sku, clusterId: proposal.clusterId, quantity: Number(quantity),
+        items, clusterId: Number(cluster),
       });
       if (result.draftId) {
         setDraftId(result.draftId);
@@ -90,12 +101,29 @@ export function OzonDirectDraft({ store, proposal, onClose }: { store: { id: num
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <form onSubmit={submit}>
       <h2 id="ozon-direct-draft-title">Черновик прямой поставки Ozon FBO</h2>
-      <p>Ozon · {store.name} · {proposal.region}</p>
-      <p>{proposal.title || proposal.article} · SKU {proposal.sku}</p>
-      <label className="form-field">Количество, шт.
-        <input name="quantity" type="number" min="1" max="2147483647" step="1" required
-          value={quantity} disabled={Boolean(draftId || unconfirmed)} onChange={event => setQuantity(event.target.value)} />
-      </label>
+      <p>Ozon · {store.name}</p>
+      <label className="form-field">Кластер размещения <select value={cluster} required disabled={Boolean(draftId || unconfirmed || busy)}
+        onChange={event => { setCluster(event.target.value); setPicked({}); setQuery(''); }}>
+        <option value="">Выберите кластер</option>{[...clusters].map(([id,label]) => <option key={id} value={id}>{label}</option>)}
+      </select></label>
+      {cluster && <>
+        <label className="form-field">Найти товар <input type="search" value={query}
+          onChange={event => setQuery(event.target.value)} placeholder="Название или артикул" /></label>
+        <p className="card-sub">Позиций в черновике · {items.length}</p>
+        <ul className="ozon-draft-items">{[...visibleCards.filter(item => !draftId || item.sku in picked)].map(item => <li key={item.sku}>
+          <label><input type="checkbox" checked={item.sku in picked}
+            disabled={Boolean(draftId || unconfirmed || busy || items.length >= 100 && !(item.sku in picked))}
+            onChange={event => setPicked(current => {
+              const next = { ...current };
+              if (event.target.checked) next[item.sku] = String(Math.max(1,item.quantity));
+              else delete next[item.sku];
+              return next;
+            })} />{item.title || item.article} · {item.article} · SKU {item.sku}</label>
+          {item.sku in picked && <label>Количество, шт. <input type="number" min="1" max="2147483647" step="1" required
+            disabled={Boolean(draftId || unconfirmed || busy)} value={picked[item.sku]}
+            onChange={event => setPicked(current => ({ ...current, [item.sku]: event.target.value }))} /></label>}
+        </li>)}</ul>
+      </>}
       {draftId && <p role="status">Черновик №{draftId} · {statuses[draft?.status ?? ''] ?? 'Состояние уточняется'}</p>}
       {issue && <p role="status">{issue}</p>}
       {draft?.reasons.length ? <p className="card-sub">{draft.reasons.join(' · ')}</p> : null}
@@ -134,7 +162,8 @@ export function OzonDirectDraft({ store, proposal, onClose }: { store: { id: num
       </div>}
       <div className="toolbar">
         <button type="button" className="btn btn-outline" onClick={onClose} disabled={busy}>Закрыть</button>
-        <button className="btn btn-primary" disabled={busy || (unconfirmed && !draftId)}>
+        <button className="btn btn-primary" disabled={busy || (!draftId && (unconfirmed || !cluster || !items.length ||
+          items.some(item => !Number.isSafeInteger(item.quantity) || item.quantity <= 0 || item.quantity > 2147483647)))}>
           {busy ? 'Ждём ответ Ozon…' : draftId ? 'Проверить состояние черновика' : 'Создать черновик в Ozon'}
         </button>
       </div>

@@ -134,6 +134,8 @@ export async function ensureCollaborationSchema():Promise<void>{
    ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS stock_observation jsonb;
    ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS interval_minutes smallint;
    ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS rotation_at timestamptz;
+   ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS rotation_started_at timestamptz;
+   ALTER TABLE wb_photo_tests ADD COLUMN IF NOT EXISTS duration_days integer NOT NULL DEFAULT 28 CHECK (duration_days BETWEEN 1 AND 28);
    CREATE TABLE IF NOT EXISTS ozon_campaign_schedules (
      connection_id integer NOT NULL REFERENCES marketplace_connections(id) ON DELETE CASCADE,
      campaign_id text NOT NULL,

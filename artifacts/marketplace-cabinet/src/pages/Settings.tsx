@@ -101,12 +101,13 @@ export default function SettingsPage() {
   const [showAiKey, setShowAiKey] = useState(false);
 
   useEffect(() => {
+    if (!workspace?.aiPilot || tab !== 'ai') return;
     void getAiAssistantConfig().then((config) => {
       const provider = AI_PROVIDERS.find((item) => item.baseUrl && config.baseUrl.startsWith(item.baseUrl));
       setAiProvider(provider?.id ?? 'custom');
       setAiConfig((current) => ({ ...current, ...config }));
     }).catch((error) => setAiError(formatApiError(error)));
-  }, []);
+  }, [workspace?.aiPilot, tab]);
 
   const loadAiModels = async () => {
     setAiBusy(true); setAiError(''); setAiMessage('');
@@ -163,7 +164,8 @@ export default function SettingsPage() {
         <Link href="/settings/integrations" className="btn btn-card-action">Открыть состояние интеграций</Link>
       </>}
 
-      {tab === 'ai' && (
+      {tab === 'ai' && workspace && !workspace.aiPilot && <section className="card"><h2>ИИ-помощник в разработке</h2></section>}
+      {tab === 'ai' && workspace?.aiPilot && (
         <section className="card ai-settings-card">
           <div className="card-head">
             <div><h2 className="card-title">Подключение ИИ-помощника</h2><div className="card-sub">Выберите провайдера и модель для чата на дашборде</div></div>

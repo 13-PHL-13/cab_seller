@@ -17,6 +17,7 @@ type Test = {
   variant: "a" | "b" | "original" | null; start_day: string; detail: string | null; has_original: boolean;
   priceChanged?: boolean | null;
   interval_minutes?: number | null;
+  duration_days?: number;
   rotation_at?: string | null;
   report: ({ a: Metrics; b: Metrics; higher: "a" | "b" | null; mode?: undefined } |
     { a: OrderMetrics; b: OrderMetrics; higher: "a" | "b" | null; mode: "orders" } |
@@ -36,6 +37,13 @@ const sourceLabels: Record<StockSource["state"], string> = {
 type Action = "stop" | "apply" | "restore" | "close";
 const path = "/api/marketplace/wb-photo-tests";
 const intervalLabels: Record<number,string> = {30:"30 минут",60:"1 час",120:"2 часа",1440:"1 день"};
+
+function PhotoDuration({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return <label>Длительность теста, суток
+    <input type="number" min={1} max={28} step={1} required value={value} onChange={event => onChange(event.target.value)} />
+    <small>От 1 до 28 суток с первого подтверждённого показа.</small>
+  </label>;
+}
 
 function PhotoInterval({value,onChange}:{value:number;onChange:(value:number)=>void}) {
   return <label>Интервал смены фото
@@ -155,6 +163,7 @@ function PhotoTestPicker() {
       ozon && stock?.saleChecked && !Object.hasOwn(stock.inSale ?? {}, "offer:" + card.sellerSku) ? "Карточка Ozon вне продажи" :
       !confirmed || units === null ? stock?.detail ?? "Остаток пока не подтверждён" :
       ozon && !stock?.saleChecked ? "Статус продажи Ozon ещё не подтверждён" : null;
+    const canPreview = !card.archived && !!sku && /^[1-9]\d{0,15}$/.test(card.externalId);
     const checkedAt = typeof saleUnits === "number" ? stock?.saleUpdatedAt : stock?.updatedAt;
     const outsideSale = ozon && stock?.saleChecked && saleUnits === undefined;
     const pending = !outsideSale && !!stock && ((!stock.saleChecked && ozon && !stock.detail) || !stock.confirmed || units === null) && !card.archived &&
@@ -162,7 +171,7 @@ function PhotoTestPicker() {
     const saleLabel = ozon ? 'Продажа Ozon (IN_SALE) · ' + (stock?.saleChecked
       ? Object.hasOwn(stock.inSale ?? {}, 'offer:' + card.sellerSku) ? 'подтверждена' : 'карточка вне продажи'
       : 'уточняется') + (stock?.saleUpdatedAt ? ' · ' + moscowTime.format(new Date(stock.saleUpdatedAt)) + ' МСК' : '') : undefined;
-    return { card, reason, pending, marketplace: shop?.marketplace, ozonApparel, stockLabel: (ozon ? "Ozon FBO" : "ВБ FBW") + " · " + (shop?.name ?? "Магазин") + " · " +
+    return { card, reason, pending, canPreview, marketplace: shop?.marketplace, ozonApparel, stockLabel: (ozon ? "Ozon FBO" : "ВБ FBW") + " · " + (shop?.name ?? "Магазин") + " · " +
       (units === null ? "Остаток неизвестен" : number.format(units) + " шт." + (confirmed ? "" : " по последней выгрузке")) + (stock?.aggregate ? ' · резервная сводка ВБ' : '') +
       (checkedAt ? " · выгрузка " + moscowTime.format(new Date(checkedAt)) + " МСК" : ""), saleLabel, sku };
   });
@@ -235,9 +244,11 @@ function PhotoTestPicker() {
             <button type="button" className="btn btn-outline" onClick={() => void refreshShop(shop.id)} disabled={checkingShop !== undefined}>
               {checkingShop === shop.id ? "Проверяем…" : "Проверить снова"}
             </button>
-            <ul className="photo-picker-list">{pendingProducts.filter(item => item.card.storeId === shop.id).map(({ card, reason, stockLabel, saleLabel, sku }) =>
+            <ul className="photo-picker-list">{pendingProducts.filter(item => item.card.storeId === shop.id).map(({ card, reason, stockLabel, saleLabel, sku, canPreview }) =>
               <li key={card.externalId}><div><strong>{card.productName ?? card.cardName} · {card.sellerSku}</strong>
-                <small>Код площадки {sku} · {stockLabel}</small>{saleLabel && <small>{saleLabel}</small>}</div><span>{reason}</span></li>)}</ul>
+                <small>Код площадки {sku} · {stockLabel}</small>{saleLabel && <small>{saleLabel}</small>}</div><span>{reason}</span>
+                {canPreview && <Link className="btn btn-outline" href={"/products/photo-tests?" +
+                  new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId })}>Посмотреть главное фото</Link>}</li>)}</ul>
           </div>;
         })}
       </section>}
@@ -350,6 +361,7 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
   const [outcomes, setOutcomes] = useState<Record<string, string>>({});
   const [allowed, setAllowed] = useState(false);
   const [interval,setIntervalMinutes]=useState(60);
+  const [duration, setDuration] = useState("28");
   const [busy, setBusy] = useState(false);
   const selected = products.filter(item => checked.includes(keyOf(item)));
   const formats = "image/jpeg,image/png";
@@ -401,6 +413,7 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
         const body = new FormData();
         body.append("nmId", item.card.externalId);
         body.append("intervalMinutes", String(interval));
+        body.append("durationDays", duration);
         body.append("a", file);
         body.append("b", photoB.file);
         if (!photoA && primary) body.append("originalHash", primary.hash);
@@ -450,6 +463,7 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
       </div>
       {photoRestrictions.length > 0 && <ul role="status">{photoRestrictions.map((message, index) => <li key={index}>{message}</li>)}</ul>}
       <PhotoInterval value={interval} onChange={setIntervalMinutes} />
+          <PhotoDuration value={duration} onChange={setDuration} />
       <label className="wb-photo-check"><input type="checkbox" checked={allowed} onChange={event => setAllowed(event.target.checked)} />
         Разрешаю менять первое фото в выбранных карточках</label>
     </fieldset>
@@ -483,6 +497,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
   const [confirm, setConfirm] = useState<{ id: string; action: Action }>();
   const [ready, setReady] = useState(false);
   const [interval,setIntervalMinutes]=useState(60);
+  const [duration, setDuration] = useState("28");
   const [primary, setPrimary] = useState<{ file: File; hash: string }>();
   const [primaryState, setPrimaryState] = useState<"loading" | "failed">();
   const [primaryRetry, setPrimaryRetry] = useState(0);
@@ -530,8 +545,9 @@ function PhotoTestsScreen({ search }: { search: string }) {
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [url, loadAttempt]);
 
+  const canPreview = Boolean(cardMode && data?.editable && data?.card && !loadError);
   useEffect(() => {
-    if (!permitted || !nmId || !storeId) return;
+    if (!canPreview || !nmId || !storeId) return;
     const controller = new AbortController();
     setPrimaryState("loading");
     void (async () => {
@@ -550,7 +566,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
       }
     })();
     return () => controller.abort();
-  }, [permitted, nmId, storeId, primaryRetry]);
+  }, [canPreview, nmId, storeId, primaryRetry]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -565,6 +581,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
       form.append("b", b.file);
       form.append("nmId", nmId);
       form.append("intervalMinutes", String(interval));
+      form.append("durationDays", duration);
       if (!a && primary) form.append("originalHash", primary.hash);
       const response = await fetch(url, { method: "POST", credentials: "include", body: form });
       const reply = await response.json().catch(() => null);
@@ -617,6 +634,12 @@ function PhotoTestsScreen({ search }: { search: string }) {
       <p>{platform} · {data.card.storeName} · {data.card.quantity === null ? "Остаток неизвестен" : number.format(data.card.quantity) + " шт. на складах площадки"}{!data.card.confirmed && data.card.quantity !== null && " по последней выгрузке"}</p>
       {data.card.updatedAt && <p className="card-sub">Данные об остатке получены · {moscowTime.format(new Date(data.card.updatedAt))} МСК</p>}
       <p className="card-sub">Интервал отсчитывается после подтверждения фото площадкой. В журнале показано московское время.</p>
+      {!permitted && canPreview && <div className="photo-current-preview">
+        {primary && <FilePreview file={primary.file} title="Главное фото карточки" />}
+        {primaryState === "loading" && <p role="status">Загружаем главное фото карточки…</p>}
+        {primaryState === "failed" && <p>Главное фото пока недоступно. <button type="button" className="btn btn-outline"
+          onClick={() => setPrimaryRetry(value => value + 1)}>Проверить ещё раз</button></p>}
+      </div>}
       {active ? <p>У этой карточки уже идёт тест.</p>
         : data.editable && (data.card.sale && data.card.confirmed && (data.card.quantity ?? 0) > 0 ? <form className="wb-photo-form" onSubmit={submit}>
           <div className="wb-photo-grid">
@@ -640,8 +663,9 @@ function PhotoTestsScreen({ search }: { search: string }) {
           <p className="card-sub">{ozon ? ("JPG или PNG, до 10 МБ на файл. " + (ozonApparel === true
             ? "От 900 × 1200 пикселей для одежды, обуви и аксессуаров." : ozonApparel === false
               ? "От 200 × 200 до 4320 × 7680 пикселей." : "Проверяем общие требования Ozon. Если категория уточнится, проверим файлы повторно."))
-            : "JPG, PNG или WebP, от 700 × 900 пикселей, до 10 МБ на файл."} Тест длится 28 дней. По завершении вернём исходное фото.</p>
+            : "JPG, PNG или WebP, от 700 × 900 пикселей, до 10 МБ на файл."} По завершении теста вернём исходное фото.</p>
           <PhotoInterval value={interval} onChange={setIntervalMinutes} />
+          <PhotoDuration value={duration} onChange={setDuration} />
           <label className="wb-photo-check"><input type="checkbox" checked={ready} onChange={event => {
             setReady(event.target.checked);
             if (event.target.checked && selectedA && b) trackSupportAction("photo-ready");
@@ -664,7 +688,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
           && " Во время теста менялось состояние рекламы. Учитывайте это при сравнении."}</p>
       {test.priceChanged && <p className="card-sub">Во время теста в журнале зафиксированы разные цены продавца. Результат зависит и от условий продажи.</p>}
       {test.variant && <p>Последнее подтверждённое фото · {label[test.variant]}</p>}
-      {test.interval_minutes && <p>Интервал смены · {intervalLabels[test.interval_minutes]}</p>}
+      {test.interval_minutes && <p>Интервал смены · {intervalLabels[test.interval_minutes]} · Длительность {test.duration_days ?? 28} суток</p>}
       {test.detail && <p role="status">{test.detail}</p>}
       <div className="wb-photo-grid">{(["a", "b"] as const).map(variant => <figure key={variant}>
         <img src={path + "/" + test.id + "/image/" + variant} alt={label[variant]} loading="lazy" />

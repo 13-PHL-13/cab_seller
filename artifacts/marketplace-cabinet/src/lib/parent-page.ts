@@ -55,7 +55,6 @@ export function parentPage(path: string, search: string): string | undefined {
       platform: query.get("platform") ?? "all", store: query.get("store") ?? "", block: "finance-summary", period,
     });
   }
-  if (section === "marketplace" && detail) return "/marketplaces";
   if (section === "settings" && detail === "integrations") return "/settings";
   if (section === "invitations" && detail === "accept") return "/team";
   if (section === "invitations") return "/";
