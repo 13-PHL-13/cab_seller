@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { providerFetch, retryAtFromHeaders, SyncDeferred, SyncRejected, syncContext } from './sync-context.ts';
+import { providerFetch, providerTransportFailure, retryAtFromHeaders, SyncDeferred, SyncRejected, syncContext } from './sync-context.ts';
 import { parsePerformanceCredentials, type OzonStoreCredentials } from './ozon-performance.ts';
 
 type Json = Record<string, unknown>;
@@ -211,7 +211,7 @@ async function request(url: string, headers: Record<string, string>, accessDetai
 const bearer = new Map<string, { token: string; expires: number }>();
 export async function performanceHeaders(credentials: OzonStoreCredentials) {
   const input = parsePerformanceCredentials(credentials.performance);
-  if (!input) throw new Error('Подключите Ozon Performance API в настройках магазина.');
+  if (!input) throw new Error('Ozon: подключите Performance API в настройках магазина.');
   const key = createHash('sha256').update(JSON.stringify(input)).digest('hex');
   let entry = bearer.get(key);
   if (!entry || entry.expires <= Date.now()) {
@@ -219,13 +219,22 @@ export async function performanceHeaders(credentials: OzonStoreCredentials) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ client_id: input.clientId, client_secret: input.clientSecret, grant_type: 'client_credentials' }),
       signal: AbortSignal.timeout(15_000), redirect: 'error',
+    }).catch((error: unknown) => {
+      throw new SyncDeferred(Date.now() + 60_000, 'network', 'Ozon: соединение для выдачи токена Performance API. ' + providerTransportFailure(error) + '.');
     });
-    if (response.status === 429) throw new SyncDeferred(retryAtFromHeaders(response.headers, Date.now(), 60_000), 'provider', 'Ozon Performance API ограничил запросы.');
-    if (response.status === 401 || response.status === 403) throw new SyncRejected(response.status);
-    if (!response.ok) throw new Error('Performance API не подтвердил ключ магазина.');
-    const body = record(await response.json());
+    if (response.status === 429 || response.status === 408 || response.status >= 500) {
+      const status = response.status;
+      const retryAt = retryAtFromHeaders(response.headers, Date.now(), 60_000);
+      await response.body?.cancel().catch(() => undefined);
+      throw new SyncDeferred(retryAt, 'provider', 'Ozon: выдача токена Performance API вернула HTTP ' + status + '.',
+        status === 429 ? 'rate-limit' : 'provider');
+    }
+    if (!response.ok) throw new SyncRejected(response.status, 'other', 'Проверьте доступ к Ozon Performance API.');
+    const body = record(await response.json().catch(() => {
+      throw new Error('Ozon: неожиданный формат ответа при выдаче токена Performance API.');
+    }));
     const token = text(body.access_token);
-    if (!token) throw new Error('Ozon Performance API не вернул токен.');
+    if (!token) throw new Error('Ozon: Performance API не вернул токен.');
     entry = { token, expires: Date.now() + Math.max(1_000, (number(body.expires_in) ?? 60) * 1000 - 15_000) };
     for (const [id, item] of bearer) if (item.expires <= Date.now()) bearer.delete(id);
     bearer.set(key, entry);

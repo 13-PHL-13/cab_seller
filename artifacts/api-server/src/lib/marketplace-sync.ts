@@ -714,10 +714,10 @@ export async function sharedDataset<T>(connection: MarketplaceConnection, kind: 
     RETURNING state,result,partial_result,updated_at,next_attempt_at,last_error,params->>'sourceVersion' AS source_version`, [id, connection.id, revision, kind, connection.marketplace==='ozon' && kind==='snapshot'?{...params,sourceVersion:3}:params, Boolean(connection.pausedAt)]);
   const row = rows[0];
   if (!connection.pausedAt && connection.marketplace === 'ozon' && kind === 'campaign-details' && params.campaignMode === 'products'
-      && row.state === 'blocked' && row.source_version !== '2' && row.last_error === 'Не удалось обработать ответ площадки.') {
+      && row.state === 'blocked' && row.source_version !== '3' && row.last_error === 'Не удалось обработать ответ площадки.') {
     await pool.query(`UPDATE marketplace_sync_jobs SET state='queued',next_attempt_at=now(),generation=now(),
-      last_error=NULL,last_problem=NULL,failures=0,params=params||'{"sourceVersion":2}'::jsonb
-      WHERE id=$1 AND state='blocked' AND (params->>'sourceVersion') IS DISTINCT FROM '2'`, [id]);
+      last_error=NULL,last_problem=NULL,failures=0,params=params||'{"sourceVersion":3}'::jsonb
+      WHERE id=$1 AND state='blocked' AND (params->>'sourceVersion') IS DISTINCT FROM '3'`, [id]);
     row.state = 'queued';
     row.next_attempt_at = new Date();
     row.last_error = 'Обновляем сохранённый состав кампании Ozon.';
@@ -857,6 +857,7 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   const policy = syncPolicy(url);
   const path = new URL(url).pathname;
   const csv = path === '/api/client/statistics/daily';
+  const ozonCampaignProducts = job.kind === 'campaign-details' && connection.marketplace === 'ozon' && path.endsWith('/v2/products');
   const responseHeaders = { 'Content-Type': csv ? 'text/csv; charset=utf-8' : 'application/json' };
   const sourceLabel:Record<string,string>={'wb:funnel':'ВБ — воронка','wb:sales':'ВБ — продажи','wb:finance':'ВБ — финансовый отчёт','wb:prices':'ВБ — цены','ozon:analytics':'Ozon — аналитика','ozon:subscription':'Ozon — тариф'};
   const source=sourceLabel[policy.group]??(connection.marketplace==='ozon'?'Ozon':'ВБ');
@@ -944,6 +945,8 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   catch (error) {
     if (ozonPickupReturns) throw new SyncDeferred(Date.now() + 60_000, 'network',
       `Ozon · возвраты к получению · HTTP ${response.status}, сбой при чтении выгрузки через ${Math.round(performance.now() - requestStarted)} мс. ${providerTransportFailure(error)}.`);
+    if (ozonCampaignProducts) throw new SyncDeferred(Date.now() + 60_000, 'network',
+      'Ozon: сбой при чтении ответа со списком товаров кампании. ' + providerTransportFailure(error) + '.');
     throw error;
   }
   if (response.status !== 204 && !csv) {
@@ -951,6 +954,8 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
     try { parsed = JSON.parse(payload); }
     catch (error) {
       if (ozonPickupReturns) throw new SyncDeferred(Date.now() + 60_000, 'network', 'Ozon · возвраты к получению: получен неполный ответ.');
+      if (ozonCampaignProducts) throw new SyncDeferred(Date.now() + 60_000, 'provider',
+        'Ozon: неожиданный формат ответа со списком товаров кампании.', 'response-shape');
       if (wbDelivery) throw new Error('ВБ: площадка не передала читаемый список заказов по этой схеме доставки.');
       throw error;
     }
@@ -1002,6 +1007,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
     },
   };
   let connection: MarketplaceConnection | undefined;
+  let resultLoaded = false;
   try {
     const result = await pool.query('SELECT * FROM marketplace_connections WHERE id=$1', [job.connection_id]);
     const raw = result.rows[0];
@@ -1035,6 +1041,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
       context.inventoryProgress = unpackSyncResult(job.partial_result);
     }
     const value = await syncContext.run(context, () => handler(connection!, job.params));
+    resultLoaded = true;
     const sourceAt = new Date(context.sourceTimes?.length ? Math.min(...context.sourceTimes) : Date.now());
     if (job.kind === 'promotion') {
       await observeCampaignActivity(connection.id, connection.marketplace, (value as MarketingData).campaigns ?? [])
@@ -1106,6 +1113,9 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
     const pending = context.deferredErrors?.at(-1) ?? (error instanceof SyncDeferred ? error : undefined);
     const problem = subscription ? error.problem : deferred ? pending?.problem ?? 'rate-limit'
       : error instanceof SyncRejected ? error.problem : error instanceof Error ? savedSyncProblem(error.message) ?? 'provider' : 'provider';
+    const ozonCampaign = connection?.marketplace === 'ozon' && job.kind === 'campaign-details' && job.params.campaignMode === 'products';
+    const fallback = ozonCampaign ? 'Ozon: не удалось ' + (resultLoaded ? 'сохранить' : 'получить') + ' состав кампании №' + job.params.campaignId + '.'
+      : 'Не удалось обработать ответ площадки.';
     await pool.query(`
       WITH written AS (
         UPDATE marketplace_sync_jobs SET state=$3,next_attempt_at=$4,lease_until=NULL,lease_token=NULL,failures=$5,last_error=$6,last_problem=$8
@@ -1121,7 +1131,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
       SELECT (now() AT TIME ZONE 'Europe/Moscow')::date,connection_id,kind,1 FROM written WHERE $7::boolean
       ON CONFLICT (day,connection_id,kind) DO UPDATE SET incomplete=health.incomplete+1`,
       [job.id, token, deferred ? 'waiting' : 'blocked', new Date(retryAt), failures,
-        subscription ? error.message : deferred ? pending?.message ?? 'Ожидание доступного интервала площадки.' : error instanceof SyncRejected ? error.message : error instanceof Error && /^(Ozon|ВБ)(:| ·)/.test(error.message) ? error.message : 'Не удалось обработать ответ площадки.',
+        subscription ? error.message : deferred ? pending?.message ?? 'Ожидание доступного интервала площадки.' : error instanceof SyncRejected ? error.message : error instanceof Error && /^(Ozon|ВБ)(:| ·)/.test(error.message) ? error.message : fallback,
         !subscription && (!deferred || (error instanceof SyncDeferred && error.reason === 'network')), problem]);
   } finally { clearInterval(heartbeat); }
   return true;
