@@ -337,7 +337,9 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
   if (current.gallery !== job.gallery) throw new PhotoTestNeedsReview('Галерея карточки изменилась. Проверьте её перед восстановлением фото.');
   if (job.target) {
     if (job.attempt_confirmed && current.hash !== job.before_hash && (!ozon || await ozonImportFinished(connection, job))) {
-      const finished = job.state === 'applying', restored = job.target === 'original';
+      const applying = job.state === 'applying';
+      const finished = applying && job.target === job.requested_photo;
+      const restored = job.target === 'original';
       const anchor = job.rotation_started_at ?? (job.variant === 'original' && job.interval_minutes ? new Date(now) : null);
       const slot = anchor && job.interval_minutes ? timedPhotoSlot(anchor, now, job.interval_minutes, job.duration_days) : null;
       await pool.query(`
@@ -358,8 +360,8 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
         )
         INSERT INTO marketplace_photo_activity(test_id,variant,sent_at,verified_at)
         SELECT id,variant,attempt_at,verified_at FROM confirmed
-      `, [job.id, finished ? 'done' : restored ? 'report' : 'running', current.hash,
-        restored && !finished && !ozon ? 24 * 60 : slot && slot.target !== job.target ? 0 : Math.min(20, job.interval_minutes ?? 20),
+      `, [job.id, applying ? (finished ? 'done' : 'applying') : restored ? 'report' : 'running', current.hash,
+        applying || (slot && slot.target !== job.target) ? 0 : restored && !ozon ? 24 * 60 : Math.min(20, job.interval_minutes ?? 20),
         finished ? job.target === 'original' ? 'Исходное фото возвращено.' : 'Выбранное фото опубликовано.' : null,
         job.target, job.attempt_at, anchor, slot?.next ?? null]);
       return;
@@ -442,6 +444,14 @@ async function checkPhoto(connection: MarketplaceConnection, job: PhotoRow) {
       INSERT INTO marketplace_photo_activity(test_id,variant,verified_at)
       SELECT id,variant,verified_at FROM verified WHERE variant IS DISTINCT FROM previous_variant
     `, [job.id, job.state === 'applying' ? 'done' : 'running', target, anchor, next]);
+    return;
+  }
+  if (job.state === 'applying' && target && target === job.variant) {
+    await pool.query(`
+      UPDATE wb_photo_tests SET state='done',rotation_at=NULL,verified_at=now(),
+        finished_at=COALESCE(finished_at,now()),detail='Выбранное фото осталось главным в карточке.'
+      WHERE id=$1
+    `, [job.id]);
     return;
   }
   if (!target || target === job.variant) {

@@ -19,19 +19,35 @@ const commandLabels: Record<string, string> = { start: "Команда запу�
 const stateLabels: Record<string, string> = { running: "Кампания активна", paused: "Кампания на паузе",
   ended: "Кампания завершена", budget: "Кампания остановлена по бюджету", ready: "Кампания готова к запуску" };
 
-type IntervalOrders = { counts?: { at:string; variant:"a"|"b"; units:number|null }[]; updatedAt?:string; pending?:boolean };
+type PhotoIntervalTotal = { durationSeconds: number; confirmedChanges: number };
+type IntervalOrders = {
+  counts?: { at: string; variant: "a" | "b"; units: number | null }[];
+  summary?: Record<"a" | "b", PhotoIntervalTotal>;
+  updatedAt?: string;
+  pending?: boolean;
+};
+const photoDuration = (seconds: number) => {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  if (hours) return hours + " ч" + (minutes ? " " + minutes + " мин" : "");
+  if (minutes) return minutes + " мин";
+  return Math.floor(seconds) + " с";
+};
+const photoShare = new Intl.NumberFormat("ru-RU", { style: "percent", maximumFractionDigits: 1 });
 const intervalsNeedRefresh = (value: IntervalOrders) => Boolean(value.pending);
 
-export function PhotoWindows({ events, nextChange, issue, testId, storeId, timed }: {
-  events: MarketplaceActivityEvent[]; nextChange?: string | null; issue?: string | null;
+export function PhotoWindows({ events, nextChange, verifiedAt, testId, storeId, timed }: {
+  events: MarketplaceActivityEvent[]; nextChange?: string | null; verifiedAt?: string | null;
   testId:string; storeId?:number; timed:boolean;
 }) {
   const [limit,setLimit] = useState(20);
   const [open,setOpen] = useState(false);
   const photos = events.filter(event => event.kind==="photo").sort((a,b)=>b.at.localeCompare(a.at));
-  const report = useSavedReport<IntervalOrders>(open && timed && storeId && photos.length>1
+  const report = useSavedReport<IntervalOrders>(open && storeId
     ? "/api/marketplace/wb-photo-tests/" + testId + "/interval-orders?storeId=" + storeId : "",
-    intervalsNeedRefresh, Date.parse(photos[0]?.at ?? "") || 0);
+    intervalsNeedRefresh, Date.parse(verifiedAt ?? photos[0]?.at ?? "") || 0);
+  const totals = report?.data?.summary;
+  const totalDuration = totals ? totals.a.durationSeconds + totals.b.durationSeconds : 0;
   const counts = new Map(report?.data?.counts?.map(item => [Date.parse(item.at),item.units]));
   const pending = events.find(event=>event.kind==="photo-request");
   const count = (variant:"a"|"b") => {
@@ -42,16 +58,26 @@ export function PhotoWindows({ events, nextChange, issue, testId, storeId, timed
   const display = (value?:number|null) => value == null ? "—" : value.toLocaleString("ru-RU");
   return <details className="marketplace-activity photo-intervals" onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary>Интервалы показа фото</summary>
-    <div className="photo-interval-totals" aria-label="Заказано за подтверждённые интервалы">
-      <div><span>Фото А · заказано, шт.</span><strong>{display(count("a"))}</strong></div>
-      <div><span>Фото Б · заказано, шт.</span><strong>{display(count("b"))}</strong></div>
+    <div className="photo-interval-totals" aria-label="Итоги подтверждённых показов">
+      {(["a", "b"] as const).map(variant => {
+        const total = totals?.[variant];
+        return <div key={variant}>
+          <strong>{variant === "a" ? "Фото А" : "Фото Б"}</strong>
+          <dl>
+            <dt>Заказано, шт.</dt><dd>{display(count(variant))}</dd>
+            <dt>Подтверждённое время</dt>
+            <dd>{total ? photoDuration(total.durationSeconds) : "—"}{total && totalDuration > 0 &&
+              <small>{photoShare.format(total.durationSeconds / totalDuration)} времени А и Б</small>}</dd>
+            <dt>Подтверждённые смены</dt><dd>{display(total?.confirmedChanges)}</dd>
+          </dl>
+        </div>;
+      })}
     </div>
-    <p className="card-sub">Московское время. Считаем заказы с подтверждения фото до следующей отправки в пределах выбранного интервала.
+    <p className="card-sub">Московское время. Учитываем время с подтверждения фото до следующей отправки или последней проверки в пределах выбранного интервала.
       {report?.data?.updatedAt && <> Данные о заказах на {time.format(new Date(report.data.updatedAt))} МСК.</>}</p>
-    {timed && photos.length>1 && (!report?.data || report.data.pending) &&
+    {open && (report?.error || (timed && photos.length > 1 && (!report?.data || report.data.pending))) &&
       <p className="card-sub" role="status">{report?.error ?? "Обновляем заказы. Прочерк означает, что данные за интервал ещё не подтверждены."}</p>}
     {nextChange && <p>Следующая смена по плану · {time.format(new Date(nextChange))} МСК</p>}
-    {issue && <p>{issue}</p>}
     {photos.length===0 ? <p>Подтверждения появятся после первой проверки фото на площадке.</p>
       : <table role="table" className="photo-interval-table" aria-label="Интервалы показа и заказы">
         <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Фото</th><th role="columnheader" scope="col">Отправлено</th><th role="columnheader" scope="col">Подтверждено</th>

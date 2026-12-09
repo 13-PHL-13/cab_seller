@@ -917,6 +917,46 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       await pool.query("UPDATE wb_photo_tests SET state='queued' WHERE id=$1",[id]);
       assert.equal((await settings('photo-editor',30,10)).status,200);
       assert.equal((await list('photo-owner',wb.id)).tests[0].interval_minutes,30);
+      const finish = (token: string, testId: string, variant: string) => request(reports + '/' + testId, token,
+        { method: 'PATCH', body: JSON.stringify({ action: 'finish', variant }) });
+      const testState = async (testId: string) => (await pool.query(`
+        SELECT state,variant,target,requested_photo,(finished_at IS NOT NULL) AS finished,
+          (rotation_at IS NOT NULL) AS rotating,(attempt_at IS NOT NULL) AS sent
+        FROM wb_photo_tests WHERE id=$1
+      `, [testId])).rows[0];
+      await pool.query(`
+        UPDATE wb_photo_tests SET state='running',variant='a',original=decode('01','hex'),
+          verified_at=now(),rotation_at=now()+interval '30 minutes'
+        WHERE id=$1
+      `, [id]);
+      assert.equal((await finish('photo-viewer', id, 'a')).status, 403);
+      assert.equal((await finish('photo-editor', id, 'original')).status, 400);
+      assert.equal((await responseJson<{state:string}>(finish('photo-editor', id, 'a'))).state, 'done');
+      assert.deepEqual(await testState(id), {
+        state:'done', variant:'a', target:null, requested_photo:'a', finished:true, rotating:false, sent:false,
+      });
+      assert.equal((await responseJson<{state:string}>(finish('photo-owner', id, 'a'))).state, 'done');
+      assert.equal((await finish('photo-owner', id, 'b')).status, 409);
+
+      const ozonId = randomUUID();
+      await pool.query(`
+        INSERT INTO wb_photo_tests(id,connection_id,nm_id,sku,ozon_sku,title,campaign_name,start_day,
+          state,interval_minutes,variant,original,verified_at,rotation_at)
+        VALUES($1,$2,'1002','OZ-2','2002','Товар','Ozon','2026-12-09','running',60,'b',
+          decode('01','hex'),now(),now()+interval '1 hour')
+      `, [ozonId, ozon.id]);
+      assert.equal((await responseJson<{state:string}>(finish('photo-owner', ozonId, 'a'))).state, 'applying');
+      assert.deepEqual(await testState(ozonId), {
+        state:'applying', variant:'b', target:null, requested_photo:'a', finished:false, rotating:false, sent:false,
+      });
+      await pool.query(`
+        UPDATE wb_photo_tests SET state='running',target='a',requested_photo=NULL,attempt_at=now(),attempt_confirmed=true
+        WHERE id=$1
+      `, [ozonId]);
+      assert.equal((await responseJson<{state:string}>(finish('photo-owner', ozonId, 'b'))).state, 'applying');
+      assert.deepEqual(await testState(ozonId), {
+        state:'applying', variant:'b', target:'a', requested_photo:'b', finished:false, rotating:false, sent:true,
+      });
     });
 
     await t.test('manager requests use access history and the existing task lifecycle', async () => {

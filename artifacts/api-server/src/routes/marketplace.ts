@@ -1,4 +1,4 @@
-import { confirmedPhotoIntervals, countPhotoIntervalOrders, type PhotoConfirmation } from "../lib/photo-interval-orders";
+import { confirmedPhotoIntervals, countPhotoIntervalOrders, summarizePhotoIntervals, type PhotoConfirmation } from "../lib/photo-interval-orders";
 import { SyncDeferred, SyncRejected, marketplaceSyncTime, mergeSyncStatuses, savedSyncProblem } from '../lib/sync-context';
 import { auditSignalHistory, savedReplenishmentSignals } from '../lib/audit-signal-history';
 import { ozonOrdersToday, sharedSalesOrders, sharedPlatformStock, sharedDataset, sharedPromotion, sharedSnapshot, sharedWbCampaignOrders, savedFinanceWindows, savedFinanceWindowSnapshots, savedWbCampaignBidRecommendations, savedMarketplaceActions, datasetStatuses, marketplaceWorkerStatus, reserveMarketplaceRequest, sellerDatasetRevision, queueSellerStockRefresh, queueSellerActionsRefresh, queueCampaignRefresh, queueActionProductsRefresh, queueWbClusterRefresh, type CampaignOrders, type SyncStatus } from '../lib/marketplace-sync';
@@ -857,7 +857,7 @@ router.route('/marketplace/promotion/:planning/:campaignId')
 
 const photoForm = multer({ limits: { files: 2, fileSize: PHOTO_BYTES, fields: 4, fieldSize: 256 } })
   .fields([{ name: 'a', maxCount: 1 }, { name: 'b', maxCount: 1 }]);
-const photoTestFields = 'id,connection_id,nm_id,sku,title,campaign_name,(campaign_id IS NULL) AS by_orders,state,variant,start_day,created_at,rotation_started_at,detail,report,samples,hourly_coverage,interval_minutes,duration_days,rotation_at,' +
+const photoTestFields = 'id,connection_id,nm_id,ozon_sku,sku,title,campaign_name,(campaign_id IS NULL) AS by_orders,state,variant,start_day,created_at,rotation_started_at,verified_at,detail,report,samples,hourly_coverage,interval_minutes,duration_days,rotation_at,' +
   "CASE WHEN ozon_sku IS NULL THEN 'wildberries' ELSE 'ozon' END AS marketplace,original IS NOT NULL AS has_original";
 const photoTestId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const photoCanEdit = (req: Express.Request) => req.companyRole === 'owner' || req.companyRole === 'admin';
@@ -1007,7 +1007,25 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
   `, [stores.map(store => store.id), historyId, campaignHistoryAllowed,
     ['owner', 'admin'].includes(req.companyRole ?? '') || Boolean(req.companyPermissions?.canSeeFinance)]);
   res.setHeader('Cache-Control', 'private, no-store');
-  res.json({ tests: rows, stores: availableStores.map(({ id, storeName, marketplace }) => ({ id, name: storeName, marketplace })),
+  const testShopIds = new Set(rows.map(row => row.connection_id));
+  const testStock = new Map(await Promise.all(stores.filter(connection => testShopIds.has(connection.id))
+    .map(async connection => {
+      const report = await sharedPlatformStock(connection).catch(() => undefined);
+      return [connection.id, report && {
+        amounts: platformStockAmounts(report, connection.marketplace),
+        stale: report.sync.stale,
+        partial: report.more,
+      }] as const;
+    })));
+  const tests = rows.map(({ ozon_sku, ...row }) => {
+    const stock = testStock.get(row.connection_id);
+    const quantity = stock?.amounts.get('sku:' + (ozon_sku ?? row.nm_id))
+      ?? (ozon_sku ? stock?.amounts.get('offer:' + row.sku) : null);
+    return { ...row, stock: {
+      quantity: quantity ?? null, stale: Boolean(stock?.stale), partial: Boolean(stock?.partial),
+    } };
+  });
+  res.json({ tests, stores: availableStores.map(({ id, storeName, marketplace }) => ({ id, name: storeName, marketplace })),
     card, detail, marketplace: storeId ? store?.marketplace : undefined, editable: photoCanEdit(req) });
 });
 
@@ -1017,23 +1035,29 @@ router.get('/marketplace/wb-photo-tests/:id/interval-orders', async (req, res): 
   const [connection] = await photoStores(req, storeId);
   if (!connection) { res.sendStatus(404); return; }
   res.setHeader('Cache-Control', 'private, no-store');
-  const { rows:[test] } = await pool.query<{ nm_id:string; sku:string; ozon_sku:string | null; interval_minutes:number | null }>(
-    'SELECT nm_id,sku,ozon_sku,interval_minutes FROM wb_photo_tests WHERE id=$1 AND connection_id=$2', [id,storeId]);
+  const { rows:[test] } = await pool.query<{
+    nm_id: string; sku: string; ozon_sku: string | null; interval_minutes: number | null;
+    boundary: Date | null;
+  }>(`
+    SELECT nm_id,sku,ozon_sku,interval_minutes,
+      CASE WHEN target IS NOT NULL THEN attempt_at ELSE LEAST(verified_at, finished_at) END AS boundary
+    FROM wb_photo_tests WHERE id=$1 AND connection_id=$2
+  `, [id,storeId]);
   if (!test) { res.sendStatus(404); return; }
-  if (!test.interval_minutes) { res.json({ counts:[] }); return; }
   const { rows } = await pool.query<PhotoConfirmation>(
     'SELECT variant,sent_at,verified_at FROM marketplace_photo_activity WHERE test_id=$1 ORDER BY verified_at,id', [id]);
-  const intervals = confirmedPhotoIntervals(rows,test.interval_minutes);
+  const intervals = confirmedPhotoIntervals(rows, test.interval_minutes ?? 1440, test.boundary);
+  const summary = summarizePhotoIntervals(rows, intervals);
   const first = intervals[0], last = intervals.at(-1);
-  if (!first || !last) { res.json({ counts:[] }); return; }
+  if (!test.interval_minutes || !first || !last) { res.json({ counts:[], summary }); return; }
   const from = photoTestDay(first.from), to = photoTestDay(last.to);
   const data = await sharedSalesOrders(connection,from,to).catch(() => undefined);
-  if (!data?.sync.updatedAt) { res.status(202).json({ pending:true, counts:[] }); return; }
+  if (!data?.sync.updatedAt) { res.status(202).json({ pending:true, counts:[], summary }); return; }
   const ozon = connection.marketplace==='ozon';
   const counts = countPhotoIntervalOrders(intervals,data.sources,ozon?['Ozon FBO','Ozon FBS']:['ВБ'],
     line => ozon ? (line.ozonSku ? line.ozonSku===test.ozon_sku : line.sku===test.sku) : line.wbItemId===test.nm_id,
     Date.parse(data.sync.updatedAt));
-  res.json({ counts, updatedAt:data.sync.updatedAt, pending:data.sync.stale || counts.some(item=>item.units===null) });
+  res.json({ counts, summary, updatedAt:data.sync.updatedAt, pending:data.sync.stale || counts.some(item=>item.units===null) });
 });
 
 router.get('/marketplace/wb-photo-tests/primary', async (req, res) => {
@@ -1157,10 +1181,37 @@ router.patch('/marketplace/wb-photo-tests/:id', requireSameOrigin, async (req, r
   if (!photoCanEdit(req)) { res.sendStatus(403); return; }
   const id = String(req.params.id);
   const action: unknown = req.body?.action;
-  if (!photoTestId.test(id) || !['stop', 'restore', 'apply', 'close', 'settings'].includes(String(action))) { res.sendStatus(400); return; }
+  if (!photoTestId.test(id) || !['stop', 'restore', 'apply', 'close', 'settings', 'finish'].includes(String(action))) { res.sendStatus(400); return; }
   const stores = await photoStores(req, null);
   const allowed = stores.map(store => store.id);
   try {
+    if (action === 'finish') {
+      const variant: unknown = req.body?.variant;
+      if (variant !== 'a' && variant !== 'b') { res.sendStatus(400); return; }
+      const { rows:[test] } = await pool.query<{ state: string }>(`
+        WITH candidate AS (
+          SELECT id, target IS NULL AND variant=$3 AND verified_at IS NOT NULL AS already_main
+          FROM wb_photo_tests
+          WHERE id=$1 AND connection_id=ANY($2::int[]) AND state='running'
+            AND original IS NOT NULL AND NOT stop_requested AND lease_until IS NULL
+          FOR UPDATE
+        ), updated AS (
+          UPDATE wb_photo_tests AS test SET requested_photo=$3, rotation_at=NULL,next_at=now(),
+            state=CASE WHEN candidate.already_main THEN 'done' ELSE 'applying' END,
+            finished_at=CASE WHEN candidate.already_main THEN now() ELSE NULL END,
+            detail=CASE WHEN candidate.already_main THEN 'Выбранное фото осталось главным в карточке.'
+              ELSE 'Завершаем тест. Ожидаем подтверждения выбранного фото.' END
+          FROM candidate WHERE test.id=candidate.id RETURNING test.state
+        )
+        SELECT state FROM updated
+        UNION ALL
+        SELECT state FROM wb_photo_tests
+          WHERE NOT EXISTS (SELECT 1 FROM updated) AND id=$1 AND connection_id=ANY($2::int[])
+            AND requested_photo=$3 AND state IN ('applying','done')
+      `, [id, allowed, variant]);
+      if (!test) { res.status(409).json({ error: 'Тест сейчас обновляется или уже завершён. Если он ещё идёт, повторите через несколько секунд.' }); return; }
+      res.json({ ok:true, state:test.state }); return;
+    }
     if (action === 'settings') {
       const interval = Number(req.body?.intervalMinutes);
       const rawDuration = req.body?.durationDays;
