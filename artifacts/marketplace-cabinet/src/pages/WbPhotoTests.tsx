@@ -500,6 +500,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
   const [duration, setDuration] = useState("28");
   const [primary, setPrimary] = useState<{ file: File; hash: string }>();
   const [primaryState, setPrimaryState] = useState<"loading" | "failed">();
+  const [primaryIssue, setPrimaryIssue] = useState("");
   const [primaryRetry, setPrimaryRetry] = useState(0);
   const selectedA = a?.file ?? primary?.file;
   const [matchesPrimary, setMatchesPrimary] = useState<boolean>();
@@ -553,23 +554,35 @@ function PhotoTestsScreen({ search }: { search: string }) {
     const url = path + "/primary?" + new URLSearchParams({ storeId, nmId });
     let retryTimer: number | undefined;
     setPrimaryState("loading");
+    setPrimaryIssue("");
     async function loadPrimary(retry: boolean) {
       try {
         const response = await fetch(url, { credentials: "same-origin", signal: controller.signal });
         if (controller.signal.aborted) return;
-        if (retry && [409, 502, 503, 504].includes(response.status)) {
-          retryTimer = window.setTimeout(() => void loadPrimary(false), 1200);
-          return;
+        if (!response.ok) {
+          const seconds = Number(response.headers.get("Retry-After"));
+          const wait = response.status === 429 && seconds > 0 ? seconds * 1000
+            : [502, 503, 504].includes(response.status) ? 1200 : 0;
+          if (retry && wait > 0 && wait <= 15_000) {
+            retryTimer = window.setTimeout(() => void loadPrimary(false), wait);
+            return;
+          }
+          const detail = await response.json().catch(() => null);
+          if (typeof detail?.error === "string") throw new Error(detail.error);
+          throw new Error("Главное фото пока недоступно.");
         }
         const hash = response.headers.get("X-Photo-Hash");
-        if (!response.ok || !hash) throw new Error();
+        if (!hash) throw new Error("Не удалось подтвердить главное фото карточки.");
         const image = await response.blob();
         if (controller.signal.aborted) return;
         setPrimary({ file: new File([image], "Главное фото карточки", { type: image.type }), hash });
         setPrimaryState(undefined);
         setReady(false);
-      } catch {
-        if (!controller.signal.aborted) setPrimaryState("failed");
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setPrimaryIssue(error instanceof Error && !(error instanceof TypeError) ? error.message : "Главное фото пока недоступно.");
+          setPrimaryState("failed");
+        }
       }
     }
     void loadPrimary(retryOzonPreview);
@@ -648,7 +661,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
       {!permitted && canPreview && <div className="photo-current-preview">
         {primary && <FilePreview file={primary.file} title="Главное фото карточки" />}
         {primaryState === "loading" && <p role="status">Загружаем главное фото карточки…</p>}
-        {primaryState === "failed" && <p>Главное фото пока недоступно. <button type="button" className="btn btn-outline"
+        {primaryState === "failed" && <p>{primaryIssue} <button type="button" className="btn btn-outline"
           onClick={() => setPrimaryRetry(value => value + 1)}>Проверить ещё раз</button></p>}
       </div>}
       {active ? <p>У этой карточки уже идёт тест.</p>
@@ -658,7 +671,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
               ozonApparel={ozonApparel} onChoose={(file, dimensions) => { setA(file && dimensions ? { file, dimensions } : undefined); setReady(false); }}>
               {!a && primaryState === "loading" && <p className="card-sub" role="status">Загружаем главное фото карточки…</p>}
               {!a && primaryState === "failed" && <div>
-                <p className="card-sub">Главное фото пока недоступно. Можно выбрать новое фото А.</p>
+                <p className="card-sub">{primaryIssue} Можно выбрать новое фото А.</p>
                 <button className="btn btn-outline btn-sm" type="button" onClick={() => setPrimaryRetry(value => value + 1)}>Проверить ещё раз</button>
               </div>}
               {!a && primary && <p className="card-sub">Текущее главное фото этой карточки</p>}

@@ -711,8 +711,17 @@ export async function sharedDataset<T>(connection: MarketplaceConnection, kind: 
     ON CONFLICT(id) DO UPDATE SET accessed_at=now(),
       state=CASE WHEN NOT $6::boolean AND marketplace_sync_jobs.state='ready' AND marketplace_sync_jobs.next_attempt_at<=now() THEN 'queued' ELSE marketplace_sync_jobs.state END,
       generation=CASE WHEN NOT $6::boolean AND marketplace_sync_jobs.state='ready' AND marketplace_sync_jobs.next_attempt_at<=now() THEN now() ELSE marketplace_sync_jobs.generation END
-    RETURNING state,result,partial_result,updated_at,next_attempt_at,last_error`, [id, connection.id, revision, kind, connection.marketplace==='ozon' && kind==='snapshot'?{...params,sourceVersion:3}:params, Boolean(connection.pausedAt)]);
+    RETURNING state,result,partial_result,updated_at,next_attempt_at,last_error,params->>'sourceVersion' AS source_version`, [id, connection.id, revision, kind, connection.marketplace==='ozon' && kind==='snapshot'?{...params,sourceVersion:3}:params, Boolean(connection.pausedAt)]);
   const row = rows[0];
+  if (!connection.pausedAt && connection.marketplace === 'ozon' && kind === 'campaign-details' && params.campaignMode === 'products'
+      && row.state === 'blocked' && row.source_version !== '2' && row.last_error === 'Не удалось обработать ответ площадки.') {
+    await pool.query(`UPDATE marketplace_sync_jobs SET state='queued',next_attempt_at=now(),generation=now(),
+      last_error=NULL,last_problem=NULL,failures=0,params=params||'{"sourceVersion":2}'::jsonb
+      WHERE id=$1 AND state='blocked' AND (params->>'sourceVersion') IS DISTINCT FROM '2'`, [id]);
+    row.state = 'queued';
+    row.next_attempt_at = new Date();
+    row.last_error = 'Обновляем сохранённый состав кампании Ozon.';
+  }
   const value = row.result ?? row.partial_result;
   if (connection.pausedAt && !value) throw new Error(pausedMessage);
   if (!value) {
@@ -817,11 +826,12 @@ export async function queueSellerActionsRefresh(connection: MarketplaceConnectio
   `, [connection.id, sellerDatasetRevision(connection)]);
 }
 
-export async function queueCampaignRefresh(connection: MarketplaceConnection) {
+export async function queueCampaignRefresh(connection: MarketplaceConnection, scope: 'all' | 'status' = 'all') {
   await pool.query(`
     UPDATE marketplace_sync_jobs SET state='queued',next_attempt_at=now(),generation=now(),last_error=NULL
-    WHERE connection_id=$1 AND revision=$2 AND kind IN ('promotion','campaign-details') AND state IN ('ready','queued','waiting')
-  `, [connection.id, revisionOf(connection.credentialsCiphertext)]);
+    WHERE connection_id=$1 AND revision=$2 AND (kind='promotion' OR ($3::boolean AND kind='campaign-details'))
+      AND state IN ('ready','queued','waiting')
+  `, [connection.id, revisionOf(connection.credentialsCiphertext), scope === 'all']);
 }
 
 export async function queueWbClusterRefresh(connection: MarketplaceConnection, campaignId: string, sku: string) {

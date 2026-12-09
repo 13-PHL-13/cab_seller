@@ -24,7 +24,7 @@ import { nextCampaignInterval } from '../lib/campaign-schedule-timing';
 import { campaignActivity, isCampaignTimeCommand, latestCampaignStates, observeCampaignActivity, observedCampaignChanges, recordCampaignCommand } from '../lib/campaign-activity';
 import { PHOTO_BYTES, PHOTO_ROTATION_MINUTES, photoCatalogCard, photoHash, photoSize, photoTestDay, photoTestDuration, photoType, photoUploadFormat, validWbPhotoId } from '../lib/wb-photo-plan';
 import type { loadOzonPhotoCategories } from '../lib/marketplace-catalog';
-import { loadPhotoTestPrimary, ozonPhotoDeliveryAvailable } from '../lib/wb-photo-tests';
+import { loadPhotoTestPrimary, ozonPhotoDeliveryAvailable, PhotoSourceUnavailable, PhotoTestNeedsReview } from '../lib/wb-photo-tests';
 import type { loadAttention } from '../lib/marketplace-attention';
 import type { loadOzonInboxCounter } from '../lib/ozon-subscription';
 import { confirmedOzonInboxReply, isOzonInboxCursor, isOzonInboxFeature, prepareOzonInboxReply, type loadOzonInboxEntries } from '../lib/ozon-inbox';
@@ -978,8 +978,15 @@ router.get('/marketplace/wb-photo-tests/primary', async (req, res) => {
     const photo = await loadPhotoTestPrimary(store, listing.productId, listing.card.sellerSku);
     res.set('Cache-Control', 'private, no-store').set('X-Content-Type-Options', 'nosniff')
       .set('X-Photo-Hash', photo.hash).type(photoType(photo.bytes)!).send(photo.bytes);
-  } catch {
-    res.status(409).json({ error: 'Главное фото пока недоступно. Повторите проверку или выберите новое фото А.' });
+  } catch (error) {
+    if (error instanceof SyncDeferred) {
+      res.set('Retry-After', String(Math.max(1, Math.ceil((error.retryAt - Date.now()) / 1000))))
+        .status(429).json({ error: 'Фото ожидает разрешённого запроса. Следующая проверка с ' + marketplaceSyncTime(error.retryAt) + '.' });
+    } else if (error instanceof PhotoTestNeedsReview) {
+      res.status(409).json({ error: error.message });
+    } else {
+      res.status(502).json({ error: error instanceof PhotoSourceUnavailable ? error.message : 'Главное фото пока недоступно.' });
+    }
   }
 });
 
@@ -2250,7 +2257,7 @@ router.post('/marketplace/promotion/campaign-command', requireCompanyFinance, as
         await disableCampaignSchedule(platform, store.id, campaign.id);
         return submit();
       }) : await submit();
-    await queueCampaignRefresh(store).catch(() => undefined);
+    await queueCampaignRefresh(store, isCampaignTimeCommand(body.command) ? 'status' : 'all').catch(() => undefined);
     const scheduleDetail = campaign && isCampaignTimeCommand(body.command) ? ' Автоматические запуски отключены, часы сохранены.' : '';
     res.json({ ...result, message: (result.accepted ? 'Площадка приняла запрос. Настройки обновятся после сверки.'
       : 'Площадка не подтвердила результат. Проверьте состояние кампании перед повторной отправкой.') + scheduleDetail });
