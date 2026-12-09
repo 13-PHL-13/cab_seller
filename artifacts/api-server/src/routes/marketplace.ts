@@ -631,13 +631,15 @@ router.get('/marketplace/promotion/unpromoted', requireCompanyFinance, async (re
       }
     }
     const quantities = platformStockAmounts(stock, platform);
-    const products = new Map(catalog.flatMap(card => {
+    const stocked = new Map(catalog.flatMap(card => {
       const id = ozon ? card.sku : card.nmId;
       const quantity = quantities.get('sku:' + id) ?? (ozon ? quantities.get('offer:' + card.sellerSku) : undefined);
-      return card.archived || !validWbPhotoId(id) || included.has(id) || quantity == null || quantity <= 0 ? [] :
+      return card.archived || !validWbPhotoId(id) || quantity == null || quantity <= 0 ? [] :
         [[id, { id, name: card.name, sku: card.sellerSku, quantity }] as const];
     }));
-    res.json({ products: [...products.values()], provisional: pending || staleLists,
+    const products = [...stocked.values()].filter(card=>!included.has(card.id));
+    res.json({ products, stockCount:stocked.size, includedStockCount:stocked.size-products.length, awaitingComposition:pending,
+      provisional: pending || staleLists,
       ...(pending && { message: 'Часть составов кампаний ещё загружается. Участие отмеченных позиций пока проверяется.' }),
       ...(!pending && staleLists && { message: 'Показан список по последней полной выгрузке. Составы и остатки обновляются.' }),
       campaigns: campaigns.filter(campaign => campaignActions(platform, campaign).includes('add'))
@@ -2094,13 +2096,13 @@ router.get('/marketplace/promotion/ozon-paid-orders', async (req,res): Promise<v
   res.setHeader('Cache-Control','private, no-store');
   try {
     const [report,orders]=await Promise.all([
-      sharedDataset<{rows:PaidOrder[];partial?:boolean}>(store,'ozon-paid-orders',{from,to}),
+      sharedDataset<{rows:PaidOrder[];issues?:string[]}>(store,'ozon-paid-orders',{from,to,sourceVersion:2}),
       sharedDataset<{sources:OrderSource[]}>(store,'orders',{from,to,calendar:'moscow'}),
     ]);
     const usable=orders.sources.filter(source => source.source==='Ozon FBO'||source.source==='Ozon FBS');
     const complete=Boolean(report.sync.updatedAt && orders.sync.updatedAt && usable.length===2 && usable.every(source=>!source.error));
     if (!complete) { res.status(202).json({ detail:'Сверяем рекламный отчёт с отправлениями Ozon.', pending:true }); return; }
-    res.json({ ...matchOzonPaidOrders(report.rows,usable), partial:report.partial, stale:report.sync.stale||orders.sync.stale });
+    res.json({ ...matchOzonPaidOrders(report.rows,usable), issues:report.issues, stale:report.sync.stale||orders.sync.stale });
   } catch(error) {
     const pending=error instanceof SyncDeferred;
     res.status(pending ? 202 : 200).json({ detail:errorMessage(error),pending });

@@ -1274,7 +1274,7 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       }
       add('wb-inbox', { inboxTab: 'chats' });
     } else {
-      add('ozon-paid-orders', current);
+      add('ozon-paid-orders', { ...current,sourceVersion:2 });
       add('orders', ozonPlanningWindow().query);
       add('placement', ozonPlacementReportParams());
       add('buyer-price', ozonReportWindow());
