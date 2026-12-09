@@ -1095,8 +1095,9 @@ router.patch('/marketplace/wb-photo-tests/:id', requireSameOrigin, async (req, r
   try {
     if (action === 'settings') {
       const interval = Number(req.body?.intervalMinutes);
-      const duration = photoTestDuration(req.body?.durationDays);
-      if (req.body?.durationDays == null || duration === null || !PHOTO_ROTATION_MINUTES.some(minutes => minutes === interval)) {
+      const rawDuration = req.body?.durationDays;
+      const duration = photoTestDuration(typeof rawDuration === 'number' ? String(rawDuration) : rawDuration);
+      if (rawDuration == null || duration === null || !PHOTO_ROTATION_MINUTES.some(minutes => minutes === interval)) {
         res.status(400).json({ error: 'Укажите интервал смены и длительность от 1 до 28 суток.' }); return;
       }
       const saved = await pool.query(`
