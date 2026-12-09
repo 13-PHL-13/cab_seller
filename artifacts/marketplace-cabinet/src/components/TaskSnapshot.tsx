@@ -54,7 +54,7 @@ export default function TaskSnapshot({
               <h2>{title}</h2>
               <button
                 type="button"
-                className="task-close"
+                className="task-close window-close"
                 onClick={close}
                 aria-label="Закрыть снимок"
               >

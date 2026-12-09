@@ -352,7 +352,7 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
               <BrandLogo width={222} />
             </Link>
           ) : <BrandLogo width={222} />}
-          <button type="button" className="mobile-panel-close" aria-label="Закрыть левое меню" onClick={closePanel}>
+          <button type="button" className="mobile-panel-close window-close" aria-label="Закрыть левое меню" onClick={closePanel}>
             <X size={20} aria-hidden="true" />
           </button>
         </div>

@@ -1,3 +1,4 @@
+import WindowClose from "@/components/WindowClose";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { getStoreCatalog, type StoreCatalog } from "@/lib/cogs-api";
@@ -139,7 +140,7 @@ function CampaignPicker({ shop, campaign, selected, onSelect }: {
       dialog.current?.showModal(); setOpen(true);
     }}>{selected.length ? `Выбрано товаров: ${selected.length}` : "Выбрать товары"}</button>
     <dialog ref={dialog} className="campaign-picker" aria-label="Выбор товаров для кампании" onClose={() => setOpen(false)}>
-      <h3>{campaign ? "Добавить товары в кампанию" : "Товары для новой кампании"}</h3>
+      <div className="window-title"><h3>{campaign ? "Добавить товары в кампанию" : "Товары для новой кампании"}</h3><WindowClose onClose={()=>dialog.current?.close()}/></div>
       <p className="card-sub">Подбор из каталога магазина. Возможность добавления площадка проверяет при подтверждении.</p>
       <input className="input" type="search" aria-label="Название или артикул товара" placeholder="Название или артикул товара" value={search} onChange={event => setSearch(event.target.value)} />
       {error ? <p role="alert">{error}</p> : !candidates ? <p role="status">Загружаем каталог магазина…</p> :

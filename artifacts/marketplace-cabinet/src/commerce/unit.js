@@ -16,6 +16,11 @@ const metricLabels={...columns,...Object.fromEntries(sortColumns)};
 const expenseColumns=[['commission','Комиссия'],['logistics','Логистика и возвраты'],['ads','Реклама'],
  ['other','Прочие удержания'],['tax','Налоги'],['extra','Доп. расходы']];
 const option=(id,label,value)=>`<option value="${esc(id)}"${id===value?' selected':''}>${esc(label)}</option>`;
+let noteIndex=0;
+function unitNote(label,message){
+ const id='unit-note-'+(++noteIndex);
+ return `<span class="metric-note"><button type="button" class="metric-note-trigger" popovertarget="${id}" aria-label="${esc(label)}">!</button><span class="metric-note-panel" role="note" id="${id}" popover="auto">${esc(message)}</span></span>`;
+}
 function isUnitComplete(dataset,stores,{from,to,basis='sales',platform='all',storeIds}){
  if(!dataset.coverage)return dataset.complete;
  const expected=dateRange(from,to).length;
@@ -68,7 +73,8 @@ export function initUnitEconomics(root,runtime){
   (filters.stores===null||filters.stores.includes(store.id)));
  const scopeKey=()=>[filters.from,filters.to,filters.basis,scopedStores().map(store=>store.id).join(',')].join(':');
  let opened=new Set(),marketOpened=new Set(),details=new Set(),unit=false,sort='profit',ascending=false,metric='revenue',chartProduct=params.get('product'),groups=[],dataset=null,costState=null,days=[],message='',availability,selectedStores=[];
- let compact=root.clientWidth>0&&root.clientWidth<660;
+ const compactWidth=760;
+ let compact=root.clientWidth>0&&root.clientWidth<compactWidth;
  function status(text,error=false){message=text;const s=$('#ue-status');if(s){s.textContent=text;s.classList.toggle('ue-error',error);}}
  function persist(){try{runtime.persist('unit',saved);return true;}catch{status('Не удалось сохранить изменения на сервере.',true);return false;}}
  function costFor(l,market,date){return unitCostFor(costState.records,dataset.source,l,market,date);}
@@ -145,13 +151,13 @@ export function initUnitEconomics(root,runtime){
  }
  function costHint(total,key){
   if(key==='cost'&&total.missingCost)return '<small class="ue-error">Укажите себестоимость!</small>';
-  if(key==='cost'&&total.estimatedCost)return '<small>Оценка по текущей себестоимости</small>';
-  if(key==='margin'&&total.missingCost)return '<small class="ue-error">Без учета себестоимости товаров</small>';
+  if(key==='cost'&&total.estimatedCost)return unitNote('Как учтена себестоимость','Оценка по текущей себестоимости.');
+  if(key==='margin'&&total.missingCost)return unitNote('Как рассчитана маржа','Без учёта себестоимости товаров.');
   return '';
  }
  function cells(t,extras,listings,byStore=false){
   const rowState=unitRowStatus(t,{availability,unit});
-  const explanation=rowState.reason?'<small>'+esc(rowState.reason)+'</small>':'';
+  const explanation=rowState.reason?unitNote('О расчёте показателей по этой строке',rowState.reason):'';
   return [...sortColumns.slice(1).map(([key])=>key),...extras].map(key=>`<td${key==='profit'?(' class="ue-profit'+(t.profit<0?' ue-negative':'')+'"'):''}>${esc(metricValue(t,key,listings,byStore))}${key==='bought'?explanation:''}${costHint(t,key)}</td>`).join('');
  }
  function riskLabels(total){return unitRisks(total).map(label=>'<small class="ue-risk">'+esc(label)+'</small>').join('');}
@@ -181,7 +187,7 @@ export function initUnitEconomics(root,runtime){
  }
  function rowExplanation(total){
   const reason=unitRowStatus(total,{availability,unit}).reason;
-  return reason?`<p class="ue-card-explanation">${esc(reason)}</p>`:'';
+  return reason?`<p class="ue-card-explanation">О расчёте показателей ${unitNote('О расчёте показателей по товару',reason)}</p>`:'';
  }
  function expenseRows(total){
   return expenseColumns.map(([key,label])=>[label,money(unit?(total.bought&&total[key]!=null?total[key]/total.bought:null):total[key])]);
@@ -283,14 +289,19 @@ export function initUnitEconomics(root,runtime){
    ? dataset.end<filters.from ? 'Финансовые начисления за выбранные даты ещё не закрыты.' :
      'Начисления учитываются по '+new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeZone:'UTC'}).format(new Date(dataset.end))+' включительно.'
    : '';
-  $('#ue-source-note').textContent=[availability.label,availability.reason,cutoff,loadFailure,...scope].filter(Boolean).join(' ');
+  const reportNotes=[availability.reason,cutoff,loadFailure,...scope].filter(Boolean).join(' ');
+  $('#ue-source-note').innerHTML=esc(availability.label)+(reportNotes?' '+unitNote('Как загружены данные отчёта',reportNotes):'');
   for(const l of root.querySelectorAll('[data-store-platform]'))l.hidden=filters.platform!=='all'&&l.dataset.storePlatform!==filters.platform;
   const checks=[...root.querySelectorAll('[data-ue-store]')];$('#ue-all-stores').checked=filters.stores===null||checks.every(c=>c.checked);$('#ue-all-stores').indeterminate=checks.some(c=>c.checked)&&!checks.every(c=>c.checked);
   const active=document.activeElement,fa=['data-ue-group','data-ue-market','data-ue-detail','data-ue-sort','data-ue-unit','data-ue-chart-product','data-ue-column'].find(a=>active?.hasAttribute(a)),fv=fa?active.getAttribute(fa):null,fi=active?.closest('#ue-content')?active.id:null;
   const expandedTools=['ue-columns','ue-card-totals'].filter(id=>$('#'+id)?.open);
   const activeSummary=active?.matches('summary')&&expandedTools.includes(active.parentElement?.id)?active.parentElement.id:null;
   const total=summarizeAvailable(groups.flatMap(g=>g.rows),dataset.complete!==true),extras=['abc','xyz','margin',...saved.columns.filter(k=>k in columns&&!['abc','xyz','margin'].includes(k))];
-  $('#ue-content').innerHTML=`<div class="ue-kpis">${[['Выручка',money(total.revenue)],['Выкуплено',total.bought===null?'—':num(total.bought)+' шт.'],['Расходы площадок и налоги',money(total.expenses)],['Прибыль',money(total.profit)],['Прибыль на единицу',money(total.unitProfit)]].map(([label,value],i)=>`<div${i===3?' class="ue-kpi-main"':''}><span>${label}</span><strong>${value}</strong></div>`).join('')}</div>${total.estimatedCost?'<p class="ue-warning">Для части продаж показана текущая себестоимость. Для расчёта прибыли нужна себестоимость на дату покупки.</p>':''}${total.missingTax?'<p class="ue-warning">Не задана налоговая ставка магазина. Прибыль после налогов не рассчитана. Настройте её в «Расходы и налоги».</p>':''}${total.missingCost?`<p class="ue-warning ue-error">Маржа до налогов · <strong>${money(total.margin)}</strong>. Без учета себестоимости товаров. <a href="/products/minimum">Укажите себестоимость!</a></p>`:''}
+  const profitNotes=[
+   total.estimatedCost?'Для части продаж показана текущая себестоимость. Для расчёта прибыли нужна себестоимость на дату покупки.':'',
+   total.missingTax?'Не задана налоговая ставка магазина. Прибыль после налогов не рассчитана. Настройте её в «Расходы и налоги».':'',
+  ].filter(Boolean).join(' ');
+  $('#ue-content').innerHTML=`<div class="ue-kpis">${[['Выручка',money(total.revenue)],['Выкуплено',total.bought===null?'—':num(total.bought)+' шт.'],['Расходы площадок и налоги',money(total.expenses)],['Прибыль',money(total.profit)],['Прибыль на единицу',money(total.unitProfit)]].map(([label,value],i)=>`<div${i===3?' class="ue-kpi-main"':''}><span>${label}</span><strong>${value}</strong>${i===3&&profitNotes?unitNote('Как рассчитана прибыль',profitNotes):''}</div>`).join('')}</div>${total.missingCost?`<p class="ue-warning ue-error">Маржа до налогов · <strong>${money(total.margin)}</strong>. Без учета себестоимости товаров. <a href="/products/minimum">Укажите себестоимость!</a></p>`:''}
   ${unassignedDetails(coverage)}
   <section class="ue-chart-card" data-task-block><div class="ue-section-head" data-task-heading><div><h2>Динамика ${chartProduct?'товара':'всех товаров'}</h2><p>${chartProduct?esc(groups.find(g=>g.id===chartProduct)?.name):'По выбранным магазинам и товарам'} · ${filters.from} — ${filters.to}</p></div></div><div class="ue-chart-tools"><label>Показатель<select id="ue-chart-metric">${[['revenue','Выручка, ₽'],['profit','Прибыль, ₽'],['margin','Маржа до налогов, ₽'],['orders','Заказы, шт.'],['bought','Выкупы, шт.'],['returns','Возвраты, шт.']].map(([id,n])=>option(id,n,metric)).join('')}</select></label>${chartProduct?'<button class="ue-btn" id="ue-chart-reset">Все товары</button>':''}</div><div id="ue-chart"></div><div id="ue-day" hidden></div></section>
   <section class="ue-table-card${compact?' ue-table-compact':''}"><div class="ue-section-head"><div><h2>Товары <span class="ue-count">${groups.length}</span></h2><p>${filters.byStore?'Итоги по каждому товару в конкретном магазине.':'Общий итог по товару. Раскройте товар, чтобы увидеть площадки и магазины.'}</p></div><div class="ue-actions"><button class="ue-btn" id="ue-match">Связи товаров</button><button class="ue-btn" id="ue-settings">Расходы и налоги</button><button class="ue-btn" id="ue-export">Скачать Excel</button></div></div><div class="ue-table-tools"><div class="ue-segment" role="group" aria-label="Единицы таблицы"><button data-ue-unit="total" aria-pressed="${!unit}">Всего</button><button data-ue-unit="unit" aria-pressed="${unit}">На единицу</button></div><label>Показать<select id="ue-condition">${[['all','Все товары'],['loss','Убыточные'],['missing','Без себестоимости']].map(([k,n])=>option(k,n,filters.condition)).join('')}</select></label>${compact?mobileSorting():''}<button class="ue-btn" id="ue-expand">${opened.size?'Свернуть товары':'Развернуть товары'}</button><details class="ue-column-picker" id="ue-columns"><summary>${compact?'Показатели':'Столбцы'}</summary><div>${Object.entries(columns).filter(([key])=>!['abc','xyz','margin'].includes(key)).map(([k,n])=>`<label class="ue-check"><input type="checkbox" data-ue-column="${k}"${extras.includes(k)?' checked':''}>${n}</label>`).join('')}</div></details></div><p class="ue-unit-note">${unit?'Денежные показатели — на одну выкупленную единицу. Количества — за период.':'Денежные показатели и количества — за выбранный период.'} Рентабельность — прибыль / выручка.</p><p class="ue-unit-note">${esc(ratingNotice)} <a href="/sales/abc-xyz">${ratings?.from?'Как считаются группы':'ABC/XYZ-анализ'}</a></p>${productReport(total,extras)}</section><details class="ue-definitions"><summary>Как считаются показатели</summary><p>Расходы = комиссия + логистика + реклама + прочие удержания + налоги + дополнительные расходы. Прибыль = выручка − себестоимость выкупленных товаров − расходы. Возвраты в снимке уже учтены в выручке и выкупах. Расходы на возвраты входят в логистику.</p><p>Рентабельность = прибыль / выручка. Прибыль к себестоимости = прибыль / себестоимость. Проценты групп рассчитываются из сумм. Без выкупов показатели на единицу не рассчитываются.</p><p>Расходы на поставку уже включены в себестоимость и повторно не добавляются. Дополнительные расходы магазина за месяц распределяются по выручке полного месяца. Расходы без связи с товаром сверяются со сводкой по финансам.</p><p>Налог рассчитывается от выручки по указанной ставке магазина. Себестоимость берётся из истории на дату заказа. Для иной системы налогообложения нужен соответствующий источник данных.</p></details>`;
@@ -304,7 +315,7 @@ export function initUnitEconomics(root,runtime){
   $('#ue-chart').innerHTML=`<div class="ue-plot"><svg class="ue-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc($('#ue-chart-metric').selectedOptions[0].text)} по дням"><title>Наведите на день или выберите его клавишей Tab, чтобы увидеть данные.</title>${[0,.5,1].map(f=>{const v=low+span*f;return `<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="#dfeae5"/><text x="${L-10}" y="${y(v)+4}" text-anchor="end">${valid.length?num(Math.abs(v)>=10000?v/1000:v,0):''}${Math.abs(v)>=10000?' тыс.':''}</text>`;}).join('')}${days.map((d,i)=>{const v=d.total[metric],x=L+i*step;return `<g data-ue-day="${i}" tabindex="0" role="button" aria-label="${d.date}: ${v===null?esc(statusText(unitRowStatus(d.total,{availability,unit}))):num(v)}"><rect class="ue-hit" x="${x}" y="0" width="${step}" height="${H}" fill="transparent"/>${v===null?`<text x="${x+step/2}" y="${y(0)-8}" text-anchor="middle">—</text>`:`<rect class="ue-bar${v<0?' ue-bar-negative':''}" x="${x+step*.22}" y="${Math.min(y(v),y(0))}" width="${step*.56}" height="${Math.max(1,Math.abs(y(v)-y(0)))}" rx="3"/>`}${i%Math.max(1,Math.ceil(dates.length/Math.max(1,Math.floor((W-L-R)/42))))===0?`<text x="${x+step/2}" y="${H-8}" text-anchor="middle">${d.date.slice(8)}.${d.date.slice(5,7)}</text>`:''}</g>`;}).join('')}</svg></div>`;$('.ue-chart').style.minWidth=W+'px';
  }
  function showDay(el){const day=days[Number(el.dataset.ueDay)];if(!day)return;const t=day.total;$('#ue-day').innerHTML=`<strong>${new Date(day.date+'T12:00:00Z').toLocaleDateString('ru-RU',{day:'numeric',month:'long'})}</strong><div>${[['Заказы',t.orders===null?'—':num(t.orders)+' шт.'],['Выкупы',t.bought===null?'—':num(t.bought)+' шт.'],['Возвраты',t.returns===null?'—':num(t.returns)+' шт.'],['Выручка',money(t.revenue)],['Расходы',money(t.expenses)],['Прибыль',money(t.profit)]].map(([n,v])=>`<span>${n}<b>${v}</b></span>`).join('')}</div>`;const state=unitRowStatus(t,{availability,unit});if(state.reason)$('#ue-day').insertAdjacentHTML('beforeend','<p>'+esc(state.reason)+'</p>');if(t.missingCost&&metric==='margin')$('#ue-day').insertAdjacentHTML('beforeend','<p class="ue-error">Без учета себестоимости товаров</p>');$('#ue-day').hidden=false;}
- function dialog(title,body){const d=$('#ue-dialog');d.innerHTML=`<div class="ue-dialog-head"><h2 id="ue-dialog-title">${title}</h2><button class="ue-btn" data-ue-close aria-label="Закрыть окно">×</button></div>${body}<p id="ue-dialog-error" role="alert"></p>`;d.showModal();}
+ function dialog(title,body){const d=$('#ue-dialog');d.innerHTML=`<div class="ue-dialog-head"><h2 id="ue-dialog-title">${title}</h2><button type="button" class="window-close" data-ue-close aria-label="Закрыть окно"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>${body}<p id="ue-dialog-error" role="alert"></p>`;d.showModal();}
  function accrualMatch(key){
   for(const row of selectedCoverage()){
    const item=row.unmatchedArticles?.find(entry=>entry.key===key&&entry.possible);
@@ -429,7 +440,7 @@ export function initUnitEconomics(root,runtime){
   const width=entries[0].contentRect.width;
   if(width<=0||Math.abs(width-observedWidth)<=1)return;
   observedWidth=width;
-  const nextCompact=width<660;
+  const nextCompact=width<compactWidth;
   if(nextCompact!==compact){compact=nextCompact;if($('#ue-content'))refresh();}
   else if(!root.hidden&&$('#ue-chart'))drawChart();
  });

@@ -1,3 +1,4 @@
+import WindowClose from "@/components/WindowClose";
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 type Proposal = { article: string; title: string; region: string; clusterId: number; sku: number; quantity: number };
@@ -100,7 +101,7 @@ export function OzonDirectDraft({ store, proposal, choices, onClose }: {
   return <dialog ref={dialog} className="card" aria-labelledby="ozon-direct-draft-title"
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <form onSubmit={submit}>
-      <h2 id="ozon-direct-draft-title">Черновик прямой поставки Ozon FBO</h2>
+      <div className="window-title"><h2 id="ozon-direct-draft-title">Черновик прямой поставки Ozon FBO</h2><WindowClose onClose={onClose} disabled={busy}/></div>
       <p>Ozon · {store.name}</p>
       <label className="form-field">Кластер размещения <select value={cluster} required disabled={Boolean(draftId || unconfirmed || busy)}
         onChange={event => { setCluster(event.target.value); setPicked({}); setQuery(''); }}>

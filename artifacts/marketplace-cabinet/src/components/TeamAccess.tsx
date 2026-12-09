@@ -247,7 +247,7 @@ export function AccessEditor({ actor, stores, companyName, member, review, opene
       <header>
         <div><p className="card-sub">{companyName}{member ? " · " + member.email : stage === "edit" ? " · Шаг 1 из 2" : " · Шаг 2 из 2"}</p>
           <h2 id="access-dialog-title" ref={headline} tabIndex={-1}>{title}</h2></div>
-        <button type="button" className="btn team-access-close" disabled={busy} onClick={onClose} aria-label="Закрыть окно доступа"><X size={20} /></button>
+        <button type="button" className="btn team-access-close window-close" disabled={busy} onClick={onClose} aria-label="Закрыть окно доступа"><X size={20} /></button>
       </header>
       <div className="team-access-dialog-body" ref={body}>
         {review && <blockquote className="team-access-request-note"><strong>Запрос сотрудника</strong><p>{review.reason}</p></blockquote>}

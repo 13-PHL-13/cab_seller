@@ -887,7 +887,9 @@ async function savedOzonPhotoCategories(store: MarketplaceConnection) {
 router.get('/marketplace/wb-photo-tests', async (req, res) => {
   const nmId = req.query.nmId;
   const storeId = storeIdFromRequest(req);
-  const stores = await photoStores(req, storeId);
+  const availableStores = await photoStores(req, null);
+  const stores = storeId ? availableStores.filter(store => store.id === storeId) : availableStores;
+  if (storeId && !stores.length) { res.status(403).json({ error: 'У вашей роли нет доступа к этому магазину.' }); return; }
   if (req.query.picker === '1') {
     res.setHeader('Cache-Control', 'private, no-store');
     const shops = await Promise.all(stores.map(async connection => {
@@ -958,11 +960,12 @@ router.get('/marketplace/wb-photo-tests', async (req, res) => {
     ) AS history
     FROM wb_photo_tests
     WHERE connection_id=ANY($1::int[]) AND ($2::text IS NULL OR nm_id=$2)
-    ORDER BY created_at DESC LIMIT 100
+    ORDER BY (state IN ('done','review')) ASC, created_at DESC LIMIT 100
   `, [stores.map(store => store.id), historyId, campaignHistoryAllowed,
     ['owner', 'admin'].includes(req.companyRole ?? '') || Boolean(req.companyPermissions?.canSeeFinance)]);
   res.setHeader('Cache-Control', 'private, no-store');
-  res.json({ tests: rows, card, detail, marketplace: storeId ? store?.marketplace : undefined, editable: photoCanEdit(req) });
+  res.json({ tests: rows, stores: availableStores.map(({ id, storeName, marketplace }) => ({ id, name: storeName, marketplace })),
+    card, detail, marketplace: storeId ? store?.marketplace : undefined, editable: photoCanEdit(req) });
 });
 
 router.get('/marketplace/wb-photo-tests/primary', async (req, res) => {
@@ -1086,10 +1089,27 @@ router.patch('/marketplace/wb-photo-tests/:id', requireSameOrigin, async (req, r
   if (!photoCanEdit(req)) { res.sendStatus(403); return; }
   const id = String(req.params.id);
   const action: unknown = req.body?.action;
-  if (!photoTestId.test(id) || !['stop', 'restore', 'apply', 'close'].includes(String(action))) { res.sendStatus(400); return; }
+  if (!photoTestId.test(id) || !['stop', 'restore', 'apply', 'close', 'settings'].includes(String(action))) { res.sendStatus(400); return; }
   const stores = await photoStores(req, null);
   const allowed = stores.map(store => store.id);
   try {
+    if (action === 'settings') {
+      const interval = Number(req.body?.intervalMinutes);
+      const rawDuration = req.body?.durationDays;
+      const duration = photoTestDuration(typeof rawDuration === 'number' ? String(rawDuration) : rawDuration);
+      if (rawDuration == null || duration === null || !PHOTO_ROTATION_MINUTES.some(minutes => minutes === interval)) {
+        res.status(400).json({ error: 'Укажите интервал смены и длительность от 1 до 28 суток.' }); return;
+      }
+      const saved = await pool.query(`
+        UPDATE wb_photo_tests SET interval_minutes=$3,duration_days=$4,
+          next_at=CASE WHEN duration_days<>$4 THEN LEAST(next_at,now()) ELSE next_at END
+        WHERE id=$1 AND connection_id=ANY($2::int[]) AND interval_minutes IS NOT NULL
+          AND (state='queued' OR (state='running' AND interval_minutes=$3))
+          AND NOT stop_requested AND (lease_until IS NULL OR lease_until<now())
+      `, [id, allowed, interval, duration]);
+      if (!saved.rowCount) { res.status(409).json({ error: 'Тест изменился или сейчас обновляется. Перезагрузите карточку и повторите.' }); return; }
+      res.json({ ok: true }); return;
+    }
     const result = action === 'stop' ? await pool.query(`
       UPDATE wb_photo_tests SET stop_requested=true,next_at=now()
       WHERE id=$1 AND connection_id=ANY($2::int[]) AND state IN ('queued','running','restoring')

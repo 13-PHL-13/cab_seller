@@ -22,6 +22,7 @@ import { formatExactMoney, formatMoscowDateTime } from "@/lib/format";
 import { getDashboardWindow } from "@/lib/dashboard-api";
 import { reportReference, type ReportPath } from "@/lib/report-reference";
 import SourceCoverage from "@/components/SourceCoverage";
+import MetricNote from "@/components/MetricNote";
 import { useInvitationCount } from "@/components/InvitationInbox";
 import SalesDetails from "./SalesDetails";
 import SalesAttention from "./SalesAttention";
@@ -1602,22 +1603,20 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                       title={financeComparisonTitle}
                       inverse={["expenses", "cost", "ads", "extra"].includes(key)}
                     />}
-                  </div>
-                  {key === "cost" && totalMargin?.cost == null &&
-                    <p className="card-sub"><CostCoverage result={totalMargin} /></p>}
-                  {(key === "margin" || key === "profitability") && totalMargin?.margin != null && totalMargin.cost === null &&
-                    <p className="cost-warning"><CostCoverage result={totalMargin} /></p>}
-                  {(key === "margin" || key === "profitability") && <p className="card-sub">
-                    {key === "margin" && <>Маржа магазинов до собственных расходов компании. <Link href={financeLink("overview", platform, store)}>Открыть финансовый результат →</Link><br /></>}
-                    {financeComparisonTitle}{marginChange?.reason && " " + marginChange.reason}
-                    {marginChange?.reason && <>{' '}<Link href={financeLink("cost", platform, store)}>Проверить покрытие данных →</Link></>}
-                  </p>}
-                  {key !== "margin" && key !== "profitability" && <p className="card-sub">{financeComparisonTitle}</p>}
-                  {key === "extra" && <p className="card-sub">
-                    {financeOverview && !financeOverview.includeOwn
+                    <MetricNote label={"Пояснение · "+label}>
+                      {key === "margin" && <span>Маржа магазинов до собственных расходов компании. <Link href={financeLink("overview", platform, store)}>Открыть финансовый результат →</Link></span>}
+                      <span>{financeComparisonTitle}</span>
+                      {(key === "margin" || key === "profitability") && marginChange?.reason && <span>
+                        {marginChange.reason} <Link href={financeLink("cost", platform, store)}>Проверить покрытие данных →</Link>
+                      </span>}
+                      {(key === "cost" || key === "margin" || key === "profitability") && financeCostCoverage(totalMargin) && <span>
+                        <CostCoverageText result={totalMargin}/>
+                      </span>}
+                      {key === "extra" && <span>{financeOverview && !financeOverview.includeOwn
                       ? "Собственные расходы ведутся по компании целиком. В отчёте по отдельному магазину они не распределены."
-                      : "Расходы, внесённые в сервис по компании. Услуги Ozon FBO показаны в карточке магазина."}
-                  </p>}
+                      : "Расходы, внесённые в сервис по компании. Услуги Ozon FBO показаны в карточке магазина."}</span>}
+                    </MetricNote>
+                  </div>
                   {key === "extra" && financeOpen.has(key) && companyExtra && <div className="finance-breakdown">
                     {companyExtra.categories.length ? <dl>{companyExtra.categories.map(row =>
                       <div className="finance-row" key={row.category}><dt>{row.category}</dt><dd><FinanceValue value={row.amount} /></dd></div>)}</dl>
@@ -1641,14 +1640,17 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
                             {key !== "margin" && key !== "profitability" && (key !== "cost" || balance?.cost != null) && <Change value={value} previous={financeBaseline(own,key)}
                               inverse={['expenses','cost','ads','extra'].includes(key)} title={financeComparisonTitle} />}
                             {balance?.margin != null && balance.cost === null && (key !== "cost" || value !== null) &&
-                              <p className="cost-warning"><CostCoverage result={balance} /></p>}
+                              <CostCoverage result={balance} />}
                           </div>
                         </div>
                         );
                       })}
                     </div>
                   )}
-                  {key !== 'extra' && selected.some(s=>finances[s.id]?.[key]===null || finances[s.id]?.[key]===undefined) && <p className="dashboard-coverage">Показатель пока недоступен: {selected.filter(s=>finances[s.id]?.[key]==null).map(s=>`${platformName(s.marketplace)} · ${s.storeName}`).join(', ')}.</p>}
+                  {key !== 'extra' && selected.some(s=>finances[s.id]?.[key]==null) && <div className="finance-coverage-label">
+                    <span>Часть данных недоступна</span>
+                    <MetricNote label={"Покрытие данных · "+label}>Показатель пока недоступен по магазинам {selected.filter(s=>finances[s.id]?.[key]==null).map(s=>`${platformName(s.marketplace)} · ${s.storeName}`).join(', ')}.</MetricNote>
+                  </div>}
                 </Block>
               ))}
             </div>
@@ -1813,6 +1815,10 @@ function CostWarning() {
 }
 
 function CostCoverage({ result }: { result: ReturnType<typeof financeMarginForRange> }) {
+  return financeCostCoverage(result) && <MetricNote label="Как учтена себестоимость"><CostCoverageText result={result}/></MetricNote>;
+}
+
+function CostCoverageText({ result }: { result: ReturnType<typeof financeMarginForRange> }) {
   const message = financeCostCoverage(result);
   return message && (result?.missingCosts ? <Link href="/products/minimum?tab=upload">{message}</Link> : message);
 }

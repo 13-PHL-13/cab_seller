@@ -1,3 +1,4 @@
+import WindowClose from "@/components/WindowClose";
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { workspaceRequest } from '@/lib/collaboration-api';
 import type { StoreCatalogCard } from '@/lib/cogs-api';
@@ -64,7 +65,7 @@ export default function WholesaleEditor({ card, shop, onClose }: { card: StoreCa
   return <dialog ref={dialog} className="card catalog-price-dialog" aria-labelledby="wholesale-title"
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <form onSubmit={submit} className="catalog-price-form">
-      <h2 id="wholesale-title">Оптовые скидки ВБ для бизнеса</h2>
+      <div className="window-title"><h2 id="wholesale-title">Оптовые скидки ВБ для бизнеса</h2><WindowClose onClose={onClose} disabled={busy}/></div>
       <p>{card.productName ?? card.cardName} · {card.sellerSku} · {shop}</p>
       {!quote && !status && <p role="status">Загружаем скидки и текущую цену…</p>}
       {quote?.detail && <p role="status">{quote.detail}</p>}

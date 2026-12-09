@@ -1,3 +1,4 @@
+import WindowClose from "@/components/WindowClose";
 import { useEffect, useRef, useState } from "react";
 import { getStorePriceQuote, setMarketplacePrice, type StoreCatalog, type StoreCatalogCard, type StorePriceQuote } from "@/lib/cogs-api";
 import { trackSupportAction, useSupportOperation } from "@/lib/support-engagement";
@@ -89,7 +90,7 @@ export default function BulkPrices({ shop, cards, onClose }: { shop: StoreCatalo
   return <dialog ref={dialog} className="card catalog-price-dialog" aria-labelledby="bulk-price-title"
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <div className="catalog-price-form">
-      <h2 id="bulk-price-title">Массовое изменение цен</h2>
+      <div className="window-title"><h2 id="bulk-price-title">Массовое изменение цен</h2><WindowClose onClose={onClose} disabled={busy}/></div>
       <p>{shop.marketplace === "ozon" ? "Ozon" : "ВБ"} · {shop.name}</p>
       <label>Найти товар<input className="input" type="search" value={search} onChange={event => setSearch(event.target.value)} /></label>
       <fieldset disabled={busy}>

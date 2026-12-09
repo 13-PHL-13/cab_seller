@@ -1,3 +1,4 @@
+import WindowClose from "@/components/WindowClose";
 import { createContext,useContext,useEffect,useRef,useState,type ReactNode,type FormEvent } from 'react';
 import { Link } from 'wouter';
 import { chatReportReference } from '@/lib/report-reference';
@@ -151,7 +152,7 @@ export function AiPanel({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
       role={mobileOpen ? 'dialog' : undefined} aria-modal={mobileOpen || undefined}
       aria-label="ИИ и поручения">
       <div className={`ai-header${ai.allowed ? '' : ' ai-header-tasks-only'}`}>
-        <button type="button" className="mobile-panel-close" aria-label="Закрыть правую панель" onClick={onClose}>
+        <button type="button" className="mobile-panel-close window-close" aria-label="Закрыть правую панель" onClick={onClose}>
           <X size={20} aria-hidden="true" />
         </button>
         <h2><Sparkles size={19} aria-hidden="true" />{ai.status?.model || 'ИИ-помощник'}</h2>
@@ -191,5 +192,5 @@ export default function ChatsPage(){const ai=useAiWorkspace(),[archive,setArchiv
 
 function RenameDialog({title,setTitle,save,close}:{title:string;setTitle:(s:string)=>void;save:()=>Promise<void>;close:()=>void}){
  const ref=useRef<HTMLDialogElement>(null);useEffect(()=>{const previous=document.activeElement as HTMLElement|null;ref.current?.showModal();return()=>{ref.current?.close();previous?.focus();};},[]);
- return createPortal(<dialog ref={ref} className="gpt-dialog prototype-ai" aria-labelledby="gpt-rename-title" onCancel={e=>{e.preventDefault();close();}}><h2 id="gpt-rename-title">Название чата</h2><form onSubmit={e=>{e.preventDefault();void save();}}><label htmlFor="gpt-name">Название</label><input id="gpt-name" value={title} onChange={e=>setTitle(e.target.value)} required maxLength={120}/><footer><button className="task-secondary" type="button" onClick={close}>Отмена</button><button className="task-primary">Сохранить</button></footer></form></dialog>,document.body);
+ return createPortal(<dialog ref={ref} className="gpt-dialog prototype-ai" aria-labelledby="gpt-rename-title" onCancel={e=>{e.preventDefault();close();}}><div className="window-title"><h2 id="gpt-rename-title">Название чата</h2><WindowClose onClose={close}/></div><form onSubmit={e=>{e.preventDefault();void save();}}><label htmlFor="gpt-name">Название</label><input id="gpt-name" value={title} onChange={e=>setTitle(e.target.value)} required maxLength={120}/><footer><button className="task-secondary" type="button" onClick={close}>Отмена</button><button className="task-primary">Сохранить</button></footer></form></dialog>,document.body);
 }

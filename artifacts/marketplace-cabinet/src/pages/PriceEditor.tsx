@@ -1,3 +1,4 @@
+import WindowClose from "@/components/WindowClose";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getStorePriceQuote, setMarketplacePrice, type StoreCatalogCard, type StorePriceQuote } from "@/lib/cogs-api";
 
@@ -54,7 +55,7 @@ export default function PriceEditor({ card, storeName, onClose }: { card: StoreC
   return <dialog ref={dialog} className="card catalog-price-dialog" aria-labelledby="catalog-price-title"
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <form onSubmit={submit} className="catalog-price-form">
-      <h2 id="catalog-price-title">Изменить цену продавца</h2>
+      <div className="window-title"><h2 id="catalog-price-title">Изменить цену продавца</h2><WindowClose onClose={onClose} disabled={busy}/></div>
       <p>{card.productName ?? card.cardName} · {card.sellerSku} · {storeName}</p>
       {quote?.sizes?.some(size => size.id) && <label>Размер
         <select className="select" value={sizeId} disabled={busy} onChange={event => {

@@ -31,7 +31,7 @@ export default function TaskDialogs({task,creating,close,saved,context,opener,re
   return <Modal key={eventReminder.sourceKey} creating={false} close={close} opener={opener}>
    <header className="task-dialog-head"><div><span className="task-id">Напоминание о задаче</span>
     <h2 id="task-modal-title">{eventReminder.section}</h2></div>
-    <button type="button" className="task-close" aria-label="Закрыть напоминание" onClick={close}><X size={20}/></button>
+    <button type="button" className="task-close window-close" aria-label="Закрыть напоминание" onClick={close}><X size={20}/></button>
    </header>
    <div className="task-conversation">
     <TaskContextPreview context={eventReminder}/>
@@ -131,7 +131,7 @@ function TaskContents({task,close,saved,context,reminder,moveReminder}:{context:
   <span className={task&&isRequest?'task-kind-badge':'task-id'}>{reminder?(isRequest?'Напоминание о запросе':'Напоминание о задаче'):task?(isRequest?'Запрос':chatLabel):context?'Из аналитики':'Без привязки к аналитике'}</span>
   <h2 id="task-modal-title">{task?.title??(isRequest?'Новый запрос':'Новое поручение')}</h2>
   <p>{workspace?.companies.find(c=>c.id===companyId)?.name}</p>
- </div><button type="button" className="task-close" onClick={close} aria-label={isRequest?'Закрыть запрос':'Закрыть поручение'} disabled={busy}><X size={20}/></button></header>
+ </div><button type="button" className="task-close window-close" onClick={close} aria-label={isRequest?'Закрыть запрос':'Закрыть поручение'} disabled={busy}><X size={20}/></button></header>
  {!task?<form className="task-create-form" onSubmit={create} autoComplete="off">
   <fieldset className="task-kind-picker" disabled={busy}>
    <legend>Тип задачи</legend>

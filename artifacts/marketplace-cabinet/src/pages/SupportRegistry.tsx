@@ -200,7 +200,7 @@ function ActivityDetails({ period, initialRange, onClose }: { period: string; in
   return <>
     <header className="support-dialog-heading">
       <h2 id="support-activity-heading">Активность по пользователям</h2>
-      <button type="button" className="support-dialog-close" aria-label="Закрыть активность" title="Закрыть" onClick={onClose}>
+      <button type="button" className="support-dialog-close window-close" aria-label="Закрыть активность" title="Закрыть" onClick={onClose}>
         <X size={21} aria-hidden="true" />
       </button>
     </header>

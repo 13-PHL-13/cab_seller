@@ -1,3 +1,4 @@
+import WindowClose from "@/components/WindowClose";
 import SortableTable, { type SortColumn } from '@/components/SortableTable';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
@@ -210,7 +211,7 @@ function StockEdit({ shop, row, close, refresh }: { shop: Shop; row: Row; close:
   }
   return <dialog ref={dialog} className="card" onCancel={event => { event.preventDefault(); if (!busy) close(); }} aria-labelledby="stock-edit-title">
     <form onSubmit={submit}>
-      <h2 id="stock-edit-title">Изменить доступный остаток</h2>
+      <div className="window-title"><h2 id="stock-edit-title">Изменить доступный остаток</h2><WindowClose onClose={close} disabled={busy}/></div>
       <p>{shop.marketplace === 'ozon' ? 'Ozon' : 'ВБ'} · {shop.name} · {row.warehouse}</p>
       <p>Артикул {row.article}{row.size && ' · Размер ' + row.size}</p>
       <p>Доступно {row.available} шт.{row.reserved != null && ' · В резерве ' + row.reserved + ' шт.'}</p>
