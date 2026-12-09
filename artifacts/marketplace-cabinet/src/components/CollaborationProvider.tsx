@@ -20,6 +20,7 @@ export default function CollaborationProvider({children}:{children:ReactNode}){
  const [eventReminders, setEventReminders] = useState<EventNotice[]>([]);
  const [openedEvent, setOpenedEvent] = useState<EventNotice | null>(null);
  const dismissedReminders = useRef(new Set<string>());
+ const dismissedRequests = useRef(new Set<string>());
  const workspaceScope = useRef('');
  const requestVersion = useRef(0);
  const refresh = useCallback(async () => {
@@ -31,6 +32,7 @@ export default function CollaborationProvider({children}:{children:ReactNode}){
    if (version !== requestVersion.current) return;
    const scope = ws.currentUserId + ':' + ws.activeCompanyId;
    const sameScope = workspaceScope.current === scope;
+   const changedCompany = !sameScope && Boolean(workspaceScope.current);
    workspaceScope.current = scope;
    setWorkspace(ws);
    const member = ws.members.find(m => m.userId === ws.currentUserId);
@@ -45,6 +47,11 @@ export default function CollaborationProvider({children}:{children:ReactNode}){
     setReminders([]);
     setOpenedReminder(null);
     setLoaded(!allowed);
+    if(changedCompany||!allowed){
+     setActive(null);
+     setCreating(false);
+     dismissedRequests.current.clear();
+    }
    } else {
     setTasks(existing => existing.map(task => task.context ? {...task, ...visibleTaskContext(member, task.context)} : task));
    }
@@ -74,6 +81,7 @@ export default function CollaborationProvider({children}:{children:ReactNode}){
  }, [refresh]);
  const member=workspace?.members.find(m=>m.userId===workspace.currentUserId);
  const canCreate=!!workspace&&(workspace.role==='owner'||workspace.role==='admin'||!!member?.sections.includes('tasks'));
+ const requestKey=(task:Task)=>task.id+':'+(task.updatedAt??'');
  const [taskOpener, setTaskOpener] = useState<HTMLElement>();
  const [savedReminder, setSavedReminder] = useState(0);
  useEffect(()=>{
@@ -93,13 +101,16 @@ export default function CollaborationProvider({children}:{children:ReactNode}){
   const personal = eventReminders.filter(item=>!dismissedReminders.current.has(item.source+item.remindAt));
   const event = personal.find(item=>item.due);
   if(event){setTaskOpener(undefined);setOpenedEvent(event);return;}
+  const incoming = tasks.find(task=>task.kind==='request'&&task.requestUnread&&task.status==='open'&&
+   task.assigneeUserId===workspace?.currentUserId&&!dismissedRequests.current.has(requestKey(task)));
+  if(incoming){setTaskOpener(undefined);setMoveReminder(false);setActive(incoming.id);return;}
   if (!pending.length && !personal.length) return;
   const first = Math.min(...[...pending,...personal].map(item=>Date.parse(item.remindAt)));
   const delay = first - Date.now();
   if (delay < 0 || delay > 45_000) return;
   const timer = window.setTimeout(() => void refresh().catch(() => undefined), delay + 300);
   return () => window.clearTimeout(timer);
- }, [active,creating,openedReminder,openedEvent,reminders,eventReminders,refresh]);
+ }, [active,creating,openedReminder,openedEvent,reminders,eventReminders,tasks,workspace?.currentUserId,refresh]);
  function close() {
   if (openedReminder) {
    const {taskId,remindAt} = openedReminder;
@@ -112,6 +123,11 @@ export default function CollaborationProvider({children}:{children:ReactNode}){
    const {source,remindAt}=openedEvent;
    dismissedReminders.current.add(source+remindAt);
    void request('/api/event-reminders/acknowledge',{method:'POST',body:JSON.stringify({source,remindAt})}).catch(()=>undefined);
+  }
+  if(task?.kind==='request'&&task.requestUnread&&task.assigneeUserId===workspace?.currentUserId){
+   const key=requestKey(task);
+   dismissedRequests.current.add(key);
+   void request('/api/tasks/'+task.id+'/request-seen',{method:'POST'}).catch(()=>dismissedRequests.current.delete(key));
   }
   setOpenedReminder(null);
   setOpenedEvent(null);

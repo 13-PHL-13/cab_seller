@@ -2,8 +2,9 @@ import SortableTable from '@/components/SortableTable';
 import { Link, useSearch } from 'wouter';
 import { ClipboardPen,ChevronDown } from 'lucide-react';
 import { useCollaboration } from '@/components/CollaborationProvider';
-import { finished,deadline,overdue,reminderDateTime,taskDeadlineOrder,taskStatuses,type Task } from '@/lib/collaboration-api';
-export function TaskBadge({task}:{task:Task}){return <span className={`task-status task-status-${task.status}`}>{taskStatuses[task.status]}</span>;}
+import { finished,deadline,overdue,reminderDateTime,taskDeadlineOrder,taskStatusLabel,type Task } from '@/lib/collaboration-api';
+export function TaskBadge({task}:{task:Task}){return <span className={`task-status task-status-${task.status}`}>{taskStatusLabel(task)}</span>;}
+function RequestBadge({task}:{task:Task}){return task.kind==='request'?<span className="task-kind-badge">Запрос</span>:null;}
 const byDeadline=(a:Task,b:Task)=>taskDeadlineOrder(a).localeCompare(taskDeadlineOrder(b));
 function useGroups(archive=false){
   const {tasks,workspace}=useCollaboration(),user=workspace?.currentUserId;
@@ -19,7 +20,7 @@ function ReminderDate({task}:{task:Task}){
 function TaskTile({task}:{task:Task}){
   const {openTask}=useCollaboration();
   return <div className="task-mini task-tile">
-    <button className="task-title-link" type="button" onClick={()=>openTask(task.id)}>{task.title}</button>
+    <div className="task-title-with-kind"><RequestBadge task={task}/><button className="task-title-link" type="button" onClick={()=>openTask(task.id)}>{task.title}</button></div>
     <TaskBadge task={task}/>
     <dl className="task-tile-dates">
       <div><dt>Напоминание</dt><dd><ReminderDate task={task}/></dd></div>
@@ -106,10 +107,10 @@ export default function TasksPage() {
         <div className="task-table-heading"><h2>{title} <span className="task-count">{rows.length}</span></h2></div>
         {rows.length ? <SortableTable label={title} rows={rows} rowKey={task => task.id} initialSort={{ key: 'deadline', ascending: true }}
           columns={[
-            { key: 'task', title: 'Поручение', value: task => task.title, render: task => <>
-              <button className="task-title-link" onClick={() => openTask(task.id)}>{task.title}</button>
-              <small>{task.contextUnavailable ? 'Поручение с ограниченным доступом к отчёту' : task.context?.section ?? 'Свободное поручение'}</small></> },
-            { key: 'person', title: key === 'received' ? 'Кто поручил' : 'Исполнитель',
+            { key: 'task', title: 'Тема', value: task => task.title, render: task => <>
+              <div className="task-title-with-kind"><RequestBadge task={task}/><button className="task-title-link" type="button" onClick={() => openTask(task.id)}>{task.title}</button></div>
+              <small>{task.contextUnavailable ? 'Доступ к отчёту ограничен' : task.context?.section ?? (task.kind==='request'?'':'Свободное поручение')}</small></> },
+            { key: 'person', title: key === 'received' ? 'Отправитель' : 'Получатель',
               value: task => (key === 'received' ? task.creatorEmail : task.assigneeEmail) ?? 'Участник' },
             { key: 'store', title: 'Магазин', value: task => task.context?.stores },
             { key: 'period', title: 'Период отчёта', value: task => task.context?.period },
@@ -121,11 +122,11 @@ export default function TasksPage() {
                 Перенести напоминание
               </button>}
             </> },
-            { key: 'status', title: 'Статус', value: task => taskStatuses[task.status], render: task => <TaskBadge task={task} /> },
+            { key: 'status', title: 'Статус', value: taskStatusLabel, render: task => <TaskBadge task={task} /> },
             { key: 'next', title: 'Действие', value: () => null, sortable: false, render: task => <button className="btn btn-outline"
               type="button" onClick={() => openTask(task.id)}>
-              {finished(task) ? 'Посмотреть' : task.status === 'review' && key === 'issued' ? 'Проверить работу'
-                : task.status === 'revision' && key === 'received' ? 'Открыть доработку' : 'Открыть поручение'}
+              {finished(task) ? 'Посмотреть' : task.status === 'review' && key === 'issued' ? (task.kind==='request'?'Проверить ответ':'Проверить работу')
+                : task.status === 'revision' && key === 'received' ? 'Открыть доработку' : task.kind==='request'?'Открыть запрос':'Открыть поручение'}
             </button> },
           ]} /> : <p className="task-empty">Поручений пока нет</p>}
       </section>;

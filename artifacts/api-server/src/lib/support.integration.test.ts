@@ -134,6 +134,75 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       await pool.query("INSERT INTO sessions(id,user_id,active_company_id,token_hash,expires_at) VALUES($1,$2,$3,$4,now()+interval '1 hour')",
         [randomUUID(), id, companyId, hashToken(token)]);
     }
+
+    await t.test('manager requests use access history and the existing task lifecycle', async () => {
+      const requestCompany=randomUUID();
+      const employee=randomUUID(), inviter=randomUUID(), grantor=randomUUID(), colleague=randomUUID();
+      await pool.query("INSERT INTO companies(id,name) VALUES($1,'Запросы учебной компании')",[requestCompany]);
+      for(const [token,id,role] of [
+        ['requester',employee,'employee'],['inviter',inviter,'owner'],['grantor',grantor,'admin'],['other-manager',colleague,'admin'],
+      ]) {
+        await pool.query("INSERT INTO users(id,email,status,email_verified_at) VALUES($1,$2,'active',now())",[id,token+'@example.invalid']);
+        await pool.query(`INSERT INTO company_memberships(user_id,company_id,role,sections,can_issue_tasks)
+          VALUES($1,$2,$3,'["tasks"]',false)`,[id,requestCompany,role]);
+        await pool.query("INSERT INTO sessions(user_id,active_company_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')",
+          [id,requestCompany,hashToken(token)]);
+      }
+      await pool.query(`INSERT INTO company_invitations(company_id,email,role,token_hash,expires_at,accepted_at,created_by)
+        VALUES($1,'requester@example.invalid','employee','request-test',now()+interval '1 hour',now(),$2),
+          ($1,'requester@example.invalid','employee','pending-test',now()+interval '1 hour',NULL,$3)`,
+        [requestCompany,inviter,colleague]);
+      const prior={role:'employee',sections:['dashboard'],storeAccess:['1'],canSeeFinance:false};
+      await pool.query(`INSERT INTO company_access_changes(membership_id,actor_user_id,actor_role,previous_access,applied_access)
+        SELECT id,$2::uuid,'admin',$4::jsonb,$5::jsonb FROM company_memberships WHERE user_id=$1 AND company_id=$6
+        UNION ALL SELECT id,$3::uuid,'admin',$5::jsonb,$4::jsonb FROM company_memberships WHERE user_id=$1 AND company_id=$6`,
+        [employee,grantor,colleague,JSON.stringify(prior),JSON.stringify({...prior,sections:['dashboard','tasks']}),requestCompany]);
+      const recipients=await responseJson<{recipients:{userId:string}[]}>(request('/tasks/request-recipients','requester'));
+      assert.deepEqual(recipients.recipients.map(person=>person.userId),[grantor,inviter]);
+      const payload={kind:'request',companyId:requestCompany,title:'Проверить отчёт',dueDate:'2099-12-30',dueTime:'09:30'};
+      const post=(data:object, token='requester')=>request('/tasks',token,{method:'POST',body:JSON.stringify(data)});
+      for(const target of [colleague,employee,outsider]){
+        assert.equal((await post({...payload,assigneeUserId:target})).status,403);
+      }
+      assert.equal((await post({...payload,companyId:otherCompany,assigneeUserId:inviter})).status,409);
+      assert.equal((await post({...payload,kind:'task',assigneeUserId:inviter})).status,403);
+      assert.equal((await post({...payload,dueDate:'',assigneeUserId:inviter})).status,400);
+      const created=await post({...payload,assigneeUserId:inviter,reminderDate:'2099-12-28',reminderTime:'08:15'});
+      assert.equal(created.status,201);
+      const {id}=await created.json() as {id:string};
+      const inbox=(token:string)=>responseJson<{
+        tasks:{id:string;kind:string;requestUnread:boolean;status:string;assigneeUserId:string;dueTime:string;messages:{body:string}[]}[];
+        reminders:{taskId:string}[];
+      }>(request('/tasks',token));
+      const requesterTasks=await inbox('requester');
+      assert.equal(requesterTasks.tasks.find(task=>task.id===id)?.kind,'request');
+      const incoming=await inbox('inviter');
+      const entry=incoming.tasks.find(task=>task.id===id);
+      assert.equal(entry?.requestUnread,true);
+      assert.equal(entry?.dueTime,'09:30');
+      assert.deepEqual(entry?.messages.map(message=>message.body),['Отправлен запрос']);
+      assert.ok(incoming.reminders.some(reminder=>reminder.taskId===id));
+      assert.equal((await inbox('other-manager')).tasks.length,0);
+      const seen=(token:string)=>request(`/tasks/${id}/request-seen`,token,{method:'POST'});
+      assert.equal((await seen('requester')).status,404);
+      assert.equal((await seen('inviter')).status,204);
+      assert.equal((await inbox('inviter')).tasks.find(task=>task.id===id)?.requestUnread,false);
+      assert.ok((await inbox('inviter')).reminders.some(reminder=>reminder.taskId===id));
+      const patch=(token:string,action:string,body='',assigneeUserId?:string)=>request(`/tasks/${id}`,token,
+        {method:'PATCH',body:JSON.stringify({action,body,assigneeUserId})});
+      assert.equal((await patch('inviter','start')).status,200);
+      assert.equal((await request(`/tasks/${id}/messages`,'inviter',{method:'POST',body:JSON.stringify({body:'Начал проверку'})})).status,201);
+      assert.equal((await patch('inviter','delegate','',grantor)).status,200);
+      assert.equal((await inbox('grantor')).tasks.find(task=>task.id===id)?.requestUnread,true);
+      assert.equal((await patch('grantor','submit','Результат проверки')).status,200);
+      assert.equal((await patch('requester','revise','Уточните период')).status,200);
+      assert.equal((await patch('grantor','submit','Период уточнён')).status,200);
+      assert.equal((await patch('requester','accept')).status,200);
+      assert.equal((await inbox('requester')).tasks.find(task=>task.id===id)?.status,'completed');
+      const ordinary=await post({title:'Обычное поручение',assigneeUserId:employee,dueDate:'2099-12-30'},'inviter');
+      assert.equal(ordinary.status,201);
+      assert.equal((await ordinary.json() as {kind:string}).kind,'task');
+    });
     const store = (await pool.query("INSERT INTO marketplace_connections(company_id,owner_id,marketplace,store_name,last_sync_at) VALUES($1,$2,'ozon','Тестовый магазин',now()) RETURNING id", [company, reporter])).rows[0];
     await t.test('invitation delivery starts immediately and an overlapping resend keeps the original link', async mail => {
       const email = 'invitation-fixture@example.invalid';

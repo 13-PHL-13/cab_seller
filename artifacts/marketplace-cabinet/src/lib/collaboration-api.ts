@@ -1,7 +1,8 @@
 import type { BlockContext } from './dashboard-model';
 export type TaskStatus='open'|'in_progress'|'review'|'revision'|'completed'|'archived';
+export type TaskKind='task'|'request';
 export interface TaskMessage {id:string;authorUserId:string;authorEmail?:string;body:string;type:string;createdAt:string}
-export interface Task {id:string;title:string;description:string;createdBy:string;creatorEmail?:string;assigneeUserId:string|null;assigneeEmail?:string;delegators:string[];dueDate:string|null;dueTime:string|null;remindAt?:string;updatedAt?:string;status:TaskStatus;context:BlockContext|null;contextUnavailable?:boolean;messages:TaskMessage[]}
+export interface Task {id:string;kind?:TaskKind;requestUnread?:boolean;title:string;description:string;createdBy:string;creatorEmail?:string;assigneeUserId:string|null;assigneeEmail?:string;delegators:string[];dueDate:string|null;dueTime:string|null;remindAt?:string;updatedAt?:string;status:TaskStatus;context:BlockContext|null;contextUnavailable?:boolean;messages:TaskMessage[]}
 export interface Chat {id:string;title:string;archived:boolean;context:string;updatedAt:string;contextUnavailable?:boolean}
 export interface ChatMessage {role:'user'|'assistant';content:string;createdAt?:string}
 export interface AiStatus {configured:boolean;model:string;balance:number|null;currency:string|null;tokensRemaining:number|null;expiresAt:string|null;tokenLimit?:number|null}
@@ -24,6 +25,8 @@ export async function workspaceRequest<T>(path:string,init?:RequestInit):Promise
  return data as T;
 }
 export const taskStatuses:Record<TaskStatus,string>={open:'Назначено',in_progress:'В работе',review:'На проверке',revision:'На доработке',completed:'Выполнено',archived:'Выполнено'};
+const requestStatuses:Record<TaskStatus,string>={...taskStatuses,open:'Ожидает ответа',review:'Ответ на проверке',completed:'Закрыт',archived:'Закрыт'};
+export const taskStatusLabel=(task:Task)=>(task.kind==='request'?requestStatuses:taskStatuses)[task.status];
 export const finished=(t:Task)=>t.status==='completed'||t.status==='archived';
 export const taskDeadlineOrder=(t:Task)=>t.dueDate ? t.dueDate+'T'+(t.dueTime || '23:59:59') : '9999';
 export const reminderDateTime=new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Yekaterinburg'});
