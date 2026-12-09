@@ -663,9 +663,9 @@ button.window-close:disabled { opacity: .55; cursor: default; }
 button.metric-note-trigger {
   display:inline-grid; place-items:center; anchor-name:--report-note;
   width:28px; height:28px; flex:none; padding:0; margin:0;
-  border:1px solid transparent; border-radius:7px; background:transparent; color:#456b60;
+  border:1px solid transparent; border-radius:7px; background:transparent; color:#6e7775;
 }
-button.metric-note-trigger:hover { background:#e8f3ed; color:#176b58; }
+button.metric-note-trigger:hover { background:#edf0ef; color:#495653; }
 .metric-heading { display:inline-flex; align-items:center; gap:4px; }
 button.metric-note-trigger:focus-visible { outline:2px solid #176b58; outline-offset:2px; }
 .metric-note-panel[popover] {
@@ -718,3 +718,15 @@ button.metric-note-trigger:focus-visible { outline:2px solid #176b58; outline-of
   .app .main .section-data-chart-head button[aria-expanded] { height:44px; min-height:44px; }
   .preference-choice .shop-switch label { min-block-size:44px; }
 }
+
+/* Center the label across the full button, independent of icon placement. */
+.app .main :is(.task-heading-actions,.analytics-action-row) :is(button.toggle,button.ask-ai-button,button.task-from-analytics,[data-create-task],[data-ask-ai]),
+.app .main .section-data-chart-head button[aria-expanded] {
+  position:relative; display:inline-flex; justify-content:center; padding-inline:21px;
+}
+.app .main :is(.task-heading-actions,.analytics-action-row) :is(button.toggle,button.ask-ai-button,button.task-from-analytics,[data-create-task],[data-ask-ai]) > svg {
+  position:absolute; inset-inline-start:5px; top:50%; width:13px; height:13px; transform:translateY(-50%);
+}
+.app .main .task-heading-actions button.toggle > svg { inset-inline-start:auto; inset-inline-end:5px; }
+.app .main .task-heading-actions button.toggle[aria-expanded="true"] > svg { transform:translateY(-50%) rotate(180deg); }
+.app .main .preference-choice { color:#203e35; }

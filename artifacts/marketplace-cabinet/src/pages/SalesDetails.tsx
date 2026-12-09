@@ -1,3 +1,5 @@
+import PreferenceChoice from "@/components/PreferenceChoice";
+import PlatformChoice from "@/components/PlatformChoice";
 import { abcPeriodKey as periodKey, abcPeriods as periods, abcPeriodDays, orderRatingKey } from "@/lib/abc-preferences";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
@@ -385,9 +387,7 @@ function Reasons({ items, preview }: { items: Row[]; preview?: boolean }) {
       return { key: marketplace + category + summary.key, marketplace: marketplace === "ozon" ? "Ozon" : "ВБ", product: summary.name, units: summary.units, reasons: ordered.map(label),
         event: category === "cancelled" ? "Отмена" : category === "refusal" ? "Невыкуп" : "Возврат" };
     })));
-  return <><label>Площадка <select value={platform} onChange={event => setPlatform(event.target.value)}>
-    <option value="all">Все площадки</option><option value="ozon">Ozon</option><option value="wildberries">ВБ</option>
-  </select></label>
+  return <><PlatformChoice value={platform} onChange={setPlatform} />
   {rows.length ? <SortableTable label="Причины отмен, невыкупов и возвратов" rows={rows} rowKey={row => row.key} limit={preview ? 5 : undefined}
     initialSort={{ key: "units", ascending: false }} columns={[
       { key: "marketplace", title: "Площадка", value: row => row.marketplace },
@@ -702,19 +702,19 @@ function AbcXyz({ filters, full = false, initialDays, initialMode, salesPeriod =
         <ul><li>X · до 10% включительно</li><li>Y · свыше 10% до 25% включительно</li><li>Z · свыше 25%</li></ul>
       </details>
       <div className="header-actions">
-        <select className="select" aria-label="Период ABC и XYZ" value={period} onChange={event => {
-          setPeriod(Number(event.target.value));
-          setAsk(localStorage.getItem(noPromptKey) !== "yes");
-        }}>{periods.map(item => <option key={item.days} value={item.days}>{item.title}</option>)}</select>
-        <select className="select" aria-label="Таблица анализа" value={mode} onChange={event => { setMode(event.target.value); setClassFilter(""); }}>
-          {["ABC/XYZ", "ABC", "XYZ"].map(item => <option key={item}>{item}</option>)}
-        </select>
+        <PreferenceChoice label="Период ABC и XYZ" value={period} choices={periods.map(item=>({value:item.days,label:item.title}))}
+          onChange={value=>{
+            setPeriod(value);
+            setAsk(localStorage.getItem(noPromptKey)!=="yes");
+          }} />
+        <PreferenceChoice label="Таблица анализа" value={mode}
+          choices={["ABC/XYZ","ABC","XYZ"].map(value=>({value,label:value}))}
+          onChange={value=>{ setMode(value); setClassFilter(""); }} />
       </div>
       <details className="section-data-action">
         <summary>Настройки</summary>
-        <label>Выбрать основной период <select className="select" value={defaultPeriod} onChange={event => setDefaultPeriod(Number(event.target.value))}>
-          {periods.map(item => <option key={item.days} value={item.days}>{item.title}</option>)}
-        </select></label>
+        <PreferenceChoice<number> label="Основной период" value={defaultPeriod} onChange={setDefaultPeriod}
+          choices={periods.map(item=>({value:item.days,label:item.title}))} />
         <button className="btn" onClick={() => { localStorage.setItem(periodKey, String(defaultPeriod)); setPeriod(defaultPeriod); setAsk(false); }}>Сохранить основной период</button>
       </details>
       {ask && <div className="info-banner">Сохранить выбранный период как основной?
@@ -862,9 +862,7 @@ export function SalesAbcXyzPage() {
     navigate("/sales/abc-xyz?" + next);
   }
   return <><div className="header-actions abc-scope">
-    <label>Площадка <select className="select" value={platform} onChange={event => changeScope("platform", event.target.value)}>
-      <option value="all">Все площадки</option><option value="ozon">Ozon</option><option value="wildberries">ВБ</option>
-    </select></label>
+    <PlatformChoice value={platform} onChange={value => changeScope("platform", value)} />
     <label>Магазин <select className="select" value={store} onChange={event => changeScope("store", event.target.value)}>
       <option value="">Все магазины</option>
       {store && !stores.some(item => String(item.id) === store) && <option value={store}>Выбранный магазин</option>}

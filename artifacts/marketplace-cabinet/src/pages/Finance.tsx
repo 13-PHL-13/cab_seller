@@ -1,3 +1,4 @@
+import PlatformChoice from "@/components/PlatformChoice";
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import DashboardChart, { Change } from '@/components/DashboardChart';
@@ -706,7 +707,6 @@ export default function Finance() {
         <Link className="btn btn-card-action" href={overviewDetails(section ? 'finance-accruals' : 'finance-overview')}>{section ? 'Открыть расшифровку →' : 'Подробнее →'}</Link>
     </>;
   }
-  const platformChoices = <><option value="all">Все площадки</option><option value="ozon">Ozon</option><option value="wildberries">ВБ</option></>;
   const storeChoices = (marketplace: string, selected: string) => <><option value="">Все магазины</option>
     {selected && !stores.some(item => String(item.id) === selected) && <option value={selected}>Выбранный магазин</option>}
     {stores.filter(item => marketplace === 'all' || item.marketplace === marketplace).map(item =>
@@ -716,7 +716,7 @@ export default function Finance() {
     <header className="page-header">
       <div><h1>Финансы</h1>{data && <p className="card-sub">{from && to ? 'Период сверки' : 'Последние 30 завершённых дней'} · {windowLabel(data.current)}</p>}</div>
       <div className="header-actions">
-        <label className="form-field">Площадка<select value={platform} onChange={event => changeFilter('platform', event.target.value)}>{platformChoices}</select></label>
+        <PlatformChoice value={platform} onChange={value => changeFilter('platform', value)} />
         <label className="form-field">Магазин<select value={store} onChange={event => changeFilter('store', event.target.value)}>{storeChoices(platform, store)}</select></label>
       </div>
     </header>
@@ -725,8 +725,8 @@ export default function Finance() {
     {(!section || section === 'finance-overview') && <section className="card" id="finance-overview">
       <h2>Обзор и прибыль</h2>
       <div className="header-actions" role="group" aria-label="Фильтры обзора прибыли">
-        <label className="form-field">Площадка в обзоре<select value={overviewScope.platform} onChange={event =>
-          setLocalScope({ parent: parentScope, platform: event.target.value, store: '' })}>{platformChoices}</select></label>
+        <PlatformChoice label="Площадка в обзоре" value={overviewScope.platform}
+          onChange={value => setLocalScope({ parent: parentScope, platform:value, store:'' })} />
         <label className="form-field">Магазин в обзоре<select value={overviewScope.store} onChange={event =>
           setLocalScope({ ...overviewScope, store: event.target.value })}>{storeChoices(overviewScope.platform, overviewScope.store)}</select></label>
       </div>

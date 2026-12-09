@@ -362,7 +362,7 @@ export default function WbCampaignPlanning({ storeId, campaignId, ozon = false, 
         setDraft(copied.hours); setEarlyDraft(copied.earlyMinutes);
       }} />}
       {(plan.canEnable || earlyMinutes > 0) && <div className="campaign-start-option">
-        <PreferenceChoice label="Время запуска" value={earlyMinutes} disabled={busy || !plan.editable || !plan.canEnable}
+        <PreferenceChoice<number> label="Время запуска" value={earlyMinutes} disabled={busy || !plan.editable || !plan.canEnable}
           onChange={setEarlyDraft} choices={startChoices.map(choice => ({ value:choice.minutes, label:choice.label }))} />
         <details className="campaign-start-help">
           <summary>Как работает ранний запуск</summary>

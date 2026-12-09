@@ -26,7 +26,7 @@ export function matchOzonPaidOrders(rows: PaidOrder[], sources: OrderSource[]) {
   const orders = new Map<string,{ byDate: Map<string, number>; key: string }>();
   const postings = new Set<string>();
   for (const line of sources.flatMap(source => source.lines)) {
-    if (!line.ozonSku || line.category === 'return' || postings.has(line.id)) continue;
+    if (!line.ozonSku || line.category !== 'order' || postings.has(line.id)) continue;
     const day = moscowOrderDate(line);
     if (!day) continue;
     postings.add(line.id);

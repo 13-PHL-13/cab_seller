@@ -1,3 +1,4 @@
+import { confirmedPhotoIntervals, countPhotoIntervalOrders } from "./photo-interval-orders.ts";
 import assert from 'node:assert/strict';
 import { parseQuality } from './marketplace-quality.ts';
 import test from 'node:test';
@@ -503,19 +504,19 @@ test('campaign stock uses available Ozon FBO units and keeps unknown stock disti
   ], more: false });
 });
 
-test('photo test sale status follows all pages of the Ozon product list independently of stock', async () => {
+test('Ozon photo selection takes sale status and FBO quantities from the same paginated report', async () => {
   const cursors: Array<string | undefined> = [];
   const result = await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
-    assert.equal(new URL(url).pathname, '/v3/product/list');
+    assert.equal(new URL(url).pathname, '/v4/product/info/stocks');
     const request = JSON.parse(String(init.body));
     assert.equal(request.filter.visibility, 'IN_SALE');
-    cursors.push(request.last_id);
-    return Response.json({ result: request.last_id
-      ? { items: [{ offer_id: 'second' }], last_id: 'done', total_items: 2 }
-      : { items: [{ offer_id: 'first' }], last_id: 'next', total_items: 2 } });
+    cursors.push(request.cursor);
+    return Response.json(request.cursor
+      ? { items: [{ offer_id: 'second', stocks: [{ type:'fbs', present:12, reserved:0 }] }], cursor: 'done', total_items: 2 }
+      : { items: [{ offer_id: 'first', stocks: [{ type:'fbo', sku:123, present:7, reserved:2 }] }], cursor: 'next', total_items: 2 });
   } }, () => loadInventory('ozon', { clientId: 'fixture', apiKey: 'fixture' }, 'ozon-sellable-stock', '', ''));
   assert.deepEqual(cursors, [undefined, 'next']);
-  assert.deepEqual(result, { rows: [{ article: 'first' }, { article: 'second' }] });
+  assert.deepEqual(result, { rows: [{ article: 'first', sku:'123', available:5 }, { article: 'second', sku:null, available:0 }], more:false });
 });
 
 test('WB sends a unified CPM campaign without manual placements and preserves manual campaigns', () => {
@@ -885,4 +886,24 @@ test('direct Ozon supply supports multiple distinct items within one cluster', (
   const prepared=directSupplyRequest({clusterId:11,items:[{sku:21,quantity:5},{sku:22,quantity:7}]});
   assert.deepEqual(prepared?.cluster_info,{macrolocal_cluster_id:11,items:[{sku:21,quantity:5},{sku:22,quantity:7}]});
   assert.equal(directSupplyRequest({clusterId:11,items:[{sku:21,quantity:5},{sku:21,quantity:7}]}),null);
+});
+
+test('photo timeline keeps confirmed zero, excludes transitions, and leaves uncovered intervals blank', () => {
+ const at = (time: string) => new Date("2026-12-09T"+time+"+03:00");
+ const intervals = confirmedPhotoIntervals([
+   {variant:'a',sent_at:null,verified_at:at('08:00:00')},
+   {variant:'b',sent_at:at('08:40:00'),verified_at:at('08:50:00')},
+   {variant:'a',sent_at:at('09:30:00'),verified_at:at('09:45:00')},
+ ],60);
+ const order = (time:string,id:string) => ({
+   source:'ВБ' as const,id,orderNumber:id,date:'2026-12-09',orderedAt:'2026-12-09T'+time,
+   sku:'fixture',name:'Товар',units:2,amount:null,location:'',status:'',category:'order' as const,reason:'',
+ });
+ const lines = [order('08:01:00','1'),order('08:01:00','1'),order('08:40:00','2')];
+ const snapshot = at('09:45:00').getTime();
+ assert.deepEqual(countPhotoIntervalOrders(intervals,[{source:'ВБ',lines}],['ВБ'],()=>true,snapshot)
+   .map(item=>item.units),[2,0]);
+ assert.deepEqual(countPhotoIntervalOrders(intervals,[{source:'ВБ',lines}],['ВБ'],()=>true,at('09:00:00').getTime())
+   .map(item=>item.units),[2,null]);
+ assert.deepEqual(countPhotoIntervalOrders(intervals,[],['ВБ'],()=>true,snapshot).map(item=>item.units),[null,null]);
 });

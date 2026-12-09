@@ -386,15 +386,17 @@ function OzonPaidOrders({shop,period,dates}:{shop:Shop;period:"current"|"previou
     + new URLSearchParams({storeId:String(shop.id),period}),refreshPaidOrders);
   const matched = new Map(report?.data?.days?.map(row=>[row.date,row.orders]));
   return <details className="section-data-action">
-    <summary>Оплата за заказ · по дате оформления</summary>
-    <p className="card-sub">Дата оформления берётся из отправления Ozon по номеру заказа и SKU и показана по Москве. Для оплаты за клик доступны сводные данные в «Атрибуции рекламы Ozon».</p>
+    <summary>Сверка оплаты за заказ с продажами</summary>
+    <p className="card-sub">Дата оформления берётся из той же выгрузки отправлений, что и в «Продажах». Сверяем номер заказа и SKU. Отчёт по оплате за клик даёт сводные показатели без номеров заказов.</p>
     {report?.data?.days && <>
       {report.data.stale && <p className="card-sub">Показана последняя сверка. Обновляем отчёт.</p>}
       {report.data.issues?.map(issue=><p className="card-sub" key={issue}>{issue}</p>)}
       {!!report.data.unmatched && <p className="card-sub">Без подтверждённой даты оформления · {quantity(report.data.unmatched)} шт.</p>}
       {matched.size>0 || !report.data.issues?.length
         ? <Chart title="Заказанные единицы с подтверждённой датой" dates={dates}
-          data={dates.map(date=>matched.get(date) ?? (report.data?.unmatched || report.data?.issues?.length ? null : 0))} />
+          data={dates.map(date=>matched.get(date) ?? (report.data?.unmatched || report.data?.issues?.length ? null : 0))}
+          storeOrders={!report.data.unmatched && !report.data.issues?.length && !report.data.stale ? orderBase(shop, dates) : undefined}
+          orderScope="магазина по дате оформления" />
         : <p>В полученном отчёте нет заказов с подтверждённой датой оформления за этот период.</p>}
     </>}
     {!report?.data?.days && <p role="status">{report?.data?.detail ?? report?.error ?? "Готовим сверку с отправлениями Ozon…"}</p>}

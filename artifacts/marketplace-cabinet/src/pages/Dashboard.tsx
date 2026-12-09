@@ -1,3 +1,4 @@
+import PreferenceChoice from "@/components/PreferenceChoice";
 import { FinanceWaterfall } from "@/components/FinanceWaterfall";
 import {
   Fragment,
@@ -1238,41 +1239,20 @@ export default function DashboardPage({ storeId, view = "dashboard", embedded = 
         </div>
         <div className="toolbar">
           <div className="filters">
-            <label className="filter">
-              <span>Период графиков</span>
-              <select
-                value={period}
-                onChange={(e) => setPeriod(e.target.value as typeof period)}
-              >
-                <option value="current">
-                  {datesLabel(windows.current ?? fallbackWindow(today, false))}
-                </option>
-                <option value="previous">
-                  {windows.previous
-                    ? datesLabel(windows.previous)
-                    : "Предыдущие 2 недели"}
-                </option>
-              </select>
-            </label>
-            {!storeId && view !== "funnel" && <label className="filter">
-              <span>Площадки</span>
-              <select
-                value={platform}
-                onChange={(e) => {
-                  setPlatform(e.target.value);
-                  setStore("");
-                  localStorage.removeItem("navigator-active-store-id");
-                  window.dispatchEvent(new Event("dashboard-store-changed"));
-                }}
-              >
-                <option value="all">Все площадки</option>
-                {[...new Set(stores.map((s) => s.marketplace))].map((p) => (
-                  <option key={p} value={p}>
-                    {platformName(p)}
-                  </option>
-                ))}
-              </select>
-            </label>}
+            <PreferenceChoice<"current" | "previous"> label="Период графиков" value={period} onChange={setPeriod}
+              choices={[
+                {value:"current",label:datesLabel(windows.current ?? fallbackWindow(today,false))},
+                {value:"previous",label:windows.previous ? datesLabel(windows.previous) : "Предыдущие 2 недели"},
+              ]} />
+            {!storeId && view!=="funnel" && <PreferenceChoice label="Площадки" value={platform}
+              choices={[{value:"all",label:"Все площадки"}, ...[...new Set(stores.map(item=>item.marketplace))]
+                .map(value=>({value,label:platformName(value)}))]}
+              onChange={value=>{
+                setPlatform(value);
+                setStore("");
+                localStorage.removeItem("navigator-active-store-id");
+                window.dispatchEvent(new Event("dashboard-store-changed"));
+              }} />}
             {!storeId && <label className="filter">
               <span>Магазины</span>
               <select

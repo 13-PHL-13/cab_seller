@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <style>.cabinet-boot { min-height:85vh; display:grid; place-items:center; color:#576b78; font:500 15px system-ui; }</style>
     <title>Навигатор продаж — единый кабинет продавца</title>
     <meta name="description" content="Навигатор продаж — единый кабинет продавца: аналитика Ozon и Wildberries, воронка продаж, финансы и управление API-подключениями в одном месте." />
     <link rel="icon" type="image/svg+xml" href="/favicon-approved.svg?v=20261120" />
@@ -10,14 +11,11 @@
   </head>
   <body>
     <div id="root">
-      <main class="public-start">
-        <p>Навигатор продаж</p>
-        <h1 id="landing-hero-title">Продажи Ozon и ВБ в одном кабинете</h1>
-        <p>Проверьте, что осталось после расходов, следите за запасами и управляйте рекламой по расписанию.</p>
-        <p>Результат за период на учебных данных Ozon · −10 000 ₽</p>
-        <p><a href="/?auth=register#cabinet-auth">Создать аккаунт</a> · <a href="/?view=report#cabinet-report">Посмотреть пример отчёта</a></p>
-      </main>
+      <div role="status" class="cabinet-boot">Открываем «Навигатор продаж»…</div>
     </div>
+    <noscript><style>.cabinet-boot { display:none }</style>
+      <main><h1>Навигатор продаж</h1><p>Включите JavaScript, чтобы открыть кабинет или посмотреть пример отчёта.</p></main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

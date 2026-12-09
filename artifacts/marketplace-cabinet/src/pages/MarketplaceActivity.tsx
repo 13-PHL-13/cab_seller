@@ -1,3 +1,4 @@
+import { useSavedReport } from "@/lib/use-saved-report";
 export type MarketplaceActivityEvent = {
   kind: "photo" | "photo-request" | "campaign-command" | "campaign-state";
   value: string;
@@ -18,26 +19,55 @@ const commandLabels: Record<string, string> = { start: "Команда запу�
 const stateLabels: Record<string, string> = { running: "Кампания активна", paused: "Кампания на паузе",
   ended: "Кампания завершена", budget: "Кампания остановлена по бюджету", ready: "Кампания готова к запуску" };
 
-export function PhotoWindows({ events, nextChange, issue }: {
+type IntervalOrders = { counts?: { at:string; variant:"a"|"b"; units:number|null }[]; updatedAt?:string; pending?:boolean };
+const intervalsNeedRefresh = (value: IntervalOrders) => Boolean(value.pending);
+
+export function PhotoWindows({ events, nextChange, issue, testId, storeId, timed }: {
   events: MarketplaceActivityEvent[]; nextChange?: string | null; issue?: string | null;
+  testId:string; storeId?:number; timed:boolean;
 }) {
-  const [limit,setLimit]=useState(20);
-  const photos=events.filter(event=>event.kind==="photo").sort((a,b)=>b.at.localeCompare(a.at));
-  return <details className="marketplace-activity">
+  const [limit,setLimit] = useState(20);
+  const [open,setOpen] = useState(false);
+  const photos = events.filter(event => event.kind==="photo").sort((a,b)=>b.at.localeCompare(a.at));
+  const report = useSavedReport<IntervalOrders>(open && timed && storeId && photos.length>1
+    ? "/api/marketplace/wb-photo-tests/" + testId + "/interval-orders?storeId=" + storeId : "",
+    intervalsNeedRefresh, Date.parse(photos[0]?.at ?? "") || 0);
+  const counts = new Map(report?.data?.counts?.map(item => [Date.parse(item.at),item.units]));
+  const pending = events.find(event=>event.kind==="photo-request");
+  const count = (variant:"a"|"b") => {
+    const received = report?.data?.counts?.filter(item=>item.variant===variant && item.units!==null) ?? [];
+    return received.length ? received.reduce((total,item)=>total+item.units!,0) : null;
+  };
+  const when = (value?:string|null) => value ? <time dateTime={value}>{time.format(new Date(value))}</time> : "—";
+  const display = (value?:number|null) => value == null ? "—" : value.toLocaleString("ru-RU");
+  return <details className="marketplace-activity photo-intervals" onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary>Интервалы показа фото</summary>
-    <p className="card-sub">Московское время. Интервал начинается с первой проверки, которая подтвердила фото. После отправки следующей замены площадке нужно время на обновление карточки.</p>
+    <div className="photo-interval-totals" aria-label="Заказано за подтверждённые интервалы">
+      <div><span>Фото А · заказано, шт.</span><strong>{display(count("a"))}</strong></div>
+      <div><span>Фото Б · заказано, шт.</span><strong>{display(count("b"))}</strong></div>
+    </div>
+    <p className="card-sub">Московское время. Считаем заказы с подтверждения фото до следующей отправки в пределах выбранного интервала.
+      {report?.data?.updatedAt && <> Данные о заказах на {time.format(new Date(report.data.updatedAt))} МСК.</>}</p>
+    {timed && photos.length>1 && (!report?.data || report.data.pending) &&
+      <p className="card-sub" role="status">{report?.error ?? "Обновляем заказы. Прочерк означает, что данные за интервал ещё не подтверждены."}</p>}
     {nextChange && <p>Следующая смена по плану · {time.format(new Date(nextChange))} МСК</p>}
     {issue && <p>{issue}</p>}
-    {!photos.length && <p>Подтверждения появятся после первой проверки фото на площадке.</p>}
-    <ol>{photos.slice(0,limit).map((photo,index)=>{
-      const following=photos[index-1];
-      return <li key={photo.at+photo.value}><div>
-        <strong>{photoLabels[photo.value]}</strong>
-        <p>Подтверждено · {time.format(new Date(photo.at))}</p>
-        {photo.sentAt && <p>Отправлено · {time.format(new Date(photo.sentAt))}</p>}
-        {following && <p>{following.sentAt ? "Следующая замена отправлена" : "Следующее фото подтверждено"} · {time.format(new Date(following.sentAt ?? following.at))}</p>}
-      </div></li>;
-    })}</ol>
+    {photos.length===0 ? <p>Подтверждения появятся после первой проверки фото на площадке.</p>
+      : <table role="table" className="photo-interval-table" aria-label="Интервалы показа и заказы">
+        <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Фото</th><th role="columnheader" scope="col">Отправлено</th><th role="columnheader" scope="col">Подтверждено</th>
+          <th role="columnheader" scope="col">Следующая замена отправлена</th><th role="columnheader" scope="col">Заказано, шт.</th></tr></thead>
+        <tbody role="rowgroup">{photos.slice(0,limit).map((photo,index)=>{
+          const following = photos[index-1];
+          const sent = following?.sentAt ?? (!following && pending && Date.parse(pending.at)>Date.parse(photo.at) ? pending.at : null);
+          return <tr role="row" key={photo.at+photo.value}>
+            <th role="rowheader" scope="row">{photo.value==="a" ? "Фото А" : photo.value==="b" ? "Фото Б" : "Исходное фото"}</th>
+            <td role="cell" data-label="Отправлено">{when(photo.sentAt)}</td>
+            <td role="cell" data-label="Подтверждено">{when(photo.at)}</td>
+            <td role="cell" data-label="Следующая замена отправлена">{when(sent)}</td>
+            <td role="cell" data-label="Заказано, шт.">{display(counts.get(Date.parse(photo.at)))}</td>
+          </tr>;
+        })}</tbody>
+      </table>}
     {photos.length>limit && <button type="button" className="btn btn-outline btn-sm" onClick={()=>setLimit(value=>value+20)}>Показать более ранние записи</button>}
   </details>;
 }
