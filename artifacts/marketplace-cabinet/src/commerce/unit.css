@@ -53,3 +53,13 @@
 .ue-card-store h4 { font-size: 13px; font-weight: 650; margin: 0; overflow-wrap: anywhere; }
 .ue-card-store .ue-card-expand { margin-top: 10px; text-align: left; white-space: normal; }
 .ue-card-store .ue-link { white-space: normal; }
+.commerce-prototype .ue-kpis .metric-note-panel { color:#fff; font-size:13px; }
+.commerce-prototype .ue-table .metric-note { margin-inline-start:5px; }
+.commerce-prototype .ue-kpis > div { min-width:0; }
+.commerce-prototype .ue-kpis strong { font-size:clamp(17px,2.15cqi,26px); white-space:normal; overflow-wrap:anywhere; }
+@container workspace-content (max-width: 1000px) {
+  .commerce-prototype .ue-kpis { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+@container workspace-content (max-width: 510px) {
+  .commerce-prototype .ue-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}

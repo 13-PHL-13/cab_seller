@@ -874,6 +874,51 @@ test('support registry and temporary screens enforce account access in PostgreSQ
       }
     });
 
+    await t.test('photo tests belong to a store and editors preserve an active test cadence', async () => {
+      const photoCompany=randomUUID(), photographer=randomUUID(), owner=randomUUID(), viewer=randomUUID();
+      await pool.query("INSERT INTO companies(id,name) VALUES($1,'Компания A/B-тестов')",[photoCompany]);
+      const [wb,ozon]=(await pool.query<{id:number}>(`
+        INSERT INTO marketplace_connections(company_id,marketplace,store_name)
+        VALUES($1,'wildberries','ВБ'),($1,'ozon','Ozon') RETURNING id
+      `,[photoCompany])).rows;
+      for (const [id,token,role,scope] of [
+        [photographer,'photo-editor','admin','"all"'],[owner,'photo-owner','owner','"all"'],
+        [viewer,'photo-viewer','employee',JSON.stringify([String(wb.id)])],
+      ]) {
+        await pool.query("INSERT INTO users(id,email,status,email_verified_at) VALUES($1,$2,'active',now())",[id,token+'@example.invalid']);
+        await pool.query("INSERT INTO company_memberships(user_id,company_id,role,sections,store_access) VALUES($1,$2,$3,'[\"products\"]',$4::jsonb)",
+          [id,photoCompany,role,scope]);
+        await pool.query("INSERT INTO sessions(user_id,active_company_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')",
+          [id,photoCompany,hashToken(token as string)]);
+      }
+      const id=randomUUID();
+      await pool.query(`INSERT INTO wb_photo_tests(id,connection_id,nm_id,sku,title,campaign_name,start_day,state,interval_minutes,duration_days)
+        VALUES($1,$2,'1001','WB-1','Товар','ВБ','2026-12-09','running',60,28)`,[id,wb.id]);
+      const reports='/marketplace/wb-photo-tests';
+      const list=(token:string,storeId?:number)=>responseJson<{
+        editable:boolean; stores:{id:number}[]; tests:{id:string;connection_id:number;duration_days:number;interval_minutes:number}[];
+      }>(request(reports+(storeId?'?storeId='+storeId:''),token));
+      assert.deepEqual((await list('photo-editor',wb.id)).tests.map(test=>test.id),[id]);
+      const all=await list('photo-owner');
+      assert.equal(all.editable,true);
+      assert.ok(all.tests.some(test=>test.connection_id===wb.id));
+      assert.equal((await list('photo-owner',ozon.id)).tests.length,0);
+      const visible=await list('photo-viewer');
+      assert.deepEqual(visible.stores.map(store=>store.id),[wb.id]);
+      assert.equal(visible.editable,false);
+      assert.equal((await request(reports+'?storeId='+ozon.id,'photo-viewer')).status,403);
+      const settings=(token:string,intervalMinutes:number,durationDays:number)=>request(reports+'/'+id,token,
+        {method:'PATCH',body:JSON.stringify({action:'settings',intervalMinutes,durationDays})});
+      assert.equal((await settings('photo-viewer',60,10)).status,403);
+      assert.equal((await settings('photo-owner',30,10)).status,409);
+      assert.equal((await settings('photo-owner',60,0)).status,400);
+      assert.equal((await settings('photo-owner',60,10)).status,200);
+      assert.equal((await list('photo-editor',wb.id)).tests[0].duration_days,10);
+      await pool.query("UPDATE wb_photo_tests SET state='queued' WHERE id=$1",[id]);
+      assert.equal((await settings('photo-editor',30,10)).status,200);
+      assert.equal((await list('photo-owner',wb.id)).tests[0].interval_minutes,30);
+    });
+
     await t.test('manager requests use access history and the existing task lifecycle', async () => {
       const requestCompany=randomUUID();
       const employee=randomUUID(), inviter=randomUUID(), grantor=randomUUID(), colleague=randomUUID();

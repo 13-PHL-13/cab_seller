@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useSearch } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import { workspaceRequest } from "@/lib/collaboration-api";
 import { getStoreCatalog, type StoreCatalog } from "@/lib/cogs-api";
 import { trackSupportAction, useSupportOperation } from "@/lib/support-engagement";
@@ -10,6 +10,7 @@ type Metrics = { dates: string[]; views: number; clicks: number; ctr: number | n
 type OrderMetrics = { dates: string[]; units: number };
 type IntervalMetrics = { units: number; hours: number };
 type Test = {
+  connection_id?: number;
   history?: MarketplaceActivityEvent[];
   hourly_coverage?: Record<string, { variant: "a" | "b"; stock: "available" | "empty" | "unknown"; seconds: number; bounded?: true }>;
   id: string; sku: string; title: string; campaign_name: string; by_orders?: boolean; state: string;
@@ -23,7 +24,7 @@ type Test = {
     { a: OrderMetrics; b: OrderMetrics; higher: "a" | "b" | null; mode: "orders" } |
     { a: IntervalMetrics; b: IntervalMetrics; higher: null; complete: boolean; mode: "interval-orders" }) | null; samples: Record<string, "a" | "b">;
 };
-type Screen = { tests: Test[]; card: { name: string; sellerSku: string; storeName: string; quantity: number | null; confirmed: boolean; sale: boolean | null;
+type Screen = { tests: Test[]; stores?: { id:number; name:string; marketplace:string }[]; card: { name: string; sellerSku: string; storeName: string; quantity: number | null; confirmed: boolean; sale: boolean | null;
   updatedAt?: string | null; ozonApparel?: boolean } | null;
   marketplace?: "ozon" | "wildberries"; editable: boolean; detail?: string };
 type Stock = { id: number; amounts: Record<string, number | null>; confirmed: boolean; saleChecked: boolean; aggregate?: boolean; inSale?: Record<string, number | null>;
@@ -62,11 +63,10 @@ const label = { a: "Фото А", b: "Фото Б", original: "Исходное 
 const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 const moscowTime = new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short", timeZone: "Europe/Moscow" });
 
-function PhotoTestPicker() {
+function PhotoTestPicker({ store }: { store:string }) {
   const [catalog, setCatalog] = useState<StoreCatalog>();
   const [eligibility, setEligibility] = useState<Stock[]>();
   const [query, setQuery] = useState("");
-  const [store, setStore] = useState("");
   const [marketplace, setMarketplace] = useState("");
   const [catalogError, setCatalogError] = useState("");
   const [stockError, setStockError] = useState("");
@@ -99,7 +99,7 @@ function PhotoTestPicker() {
       if (retryRequest.current) { schedule(); return; }
       const sequence = ++stockSequence.current;
       try {
-        const data = await workspaceRequest<{ shops: Stock[] }>(path + "?picker=1", { signal: controller.signal });
+        const data = await workspaceRequest<{ shops: Stock[] }>(path + "?picker=1" + (store ? "&storeId=" + encodeURIComponent(store) : ""), { signal: controller.signal });
         if (!controller.signal.aborted && sequence === stockSequence.current) {
           setEligibility(data.shops);
           setStockError("");
@@ -112,7 +112,7 @@ function PhotoTestPicker() {
     }
     void refreshStock();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [stockAttempt]);
+  }, [stockAttempt,store]);
   async function refreshShop(id: number) {
     if (retryRequest.current) return;
     const controller = new AbortController();
@@ -139,7 +139,7 @@ function PhotoTestPicker() {
     }
   }
   const needle = query.trim().toLocaleLowerCase("ru");
-  const visibleShops = (catalog?.shops ?? []).filter(shop => !marketplace || shop.marketplace === marketplace);
+  const visibleShops = (catalog?.shops ?? []).filter(shop => (!store || String(shop.id)===store) && (!marketplace || shop.marketplace === marketplace));
   const cards = (catalog?.cards ?? []).filter(card => visibleShops.some(shop => shop.id === card.storeId) && (!store || String(card.storeId) === store) &&
     (!needle || [card.cardName, card.productName ?? "", card.sellerSku, card.externalId].some(word => word.toLocaleLowerCase("ru").includes(needle))));
   const evaluated = cards.map(card => {
@@ -203,13 +203,9 @@ function PhotoTestPicker() {
     {ready && <>
       <div className="header-actions">
         <label>Товар <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Название, артикул или SKU" /></label>
-        <label>Площадка <select value={marketplace} onChange={event => { setMarketplace(event.target.value); setStore(""); }}>
+        {!store && <label>Площадка <select value={marketplace} onChange={event => setMarketplace(event.target.value)}>
           <option value="">Все площадки</option><option value="ozon">Ozon</option><option value="wildberries">ВБ</option>
-        </select></label>
-        <label>Магазин <select value={store} onChange={event => setStore(event.target.value)}>
-          <option value="">Все магазины</option>
-          {visibleShops.map(shop => <option key={shop.id} value={shop.id}>{shop.marketplace === "ozon" ? "Ozon" : "ВБ"} · {shop.name}</option>)}
-        </select></label>
+        </select></label>}
       </div>
       {!products.length && <p>По этим фильтрам пока нет товаров, доступных для теста.</p>}
       <ul className="photo-picker-list">
@@ -224,7 +220,7 @@ function PhotoTestPicker() {
                 {saleLabel && <small>{saleLabel}</small>}</div>
             </div>
             <Link className="btn btn-outline" href={"/products/photo-tests?" +
-              new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId })}>Выбрать</Link>
+              new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId, ...(store?{testStore:store}:{}) })}>Выбрать</Link>
             {card.productId && matches.length > 1 && matches[0].card === card && <button className="btn btn-outline" type="button"
               onClick={() => setGroup(card.productId!)}>Выбрать несколько магазинов</button>}
           </li>;
@@ -248,7 +244,7 @@ function PhotoTestPicker() {
               <li key={card.externalId}><div><strong>{card.productName ?? card.cardName} · {card.sellerSku}</strong>
                 <small>Код площадки {sku} · {stockLabel}</small>{saleLabel && <small>{saleLabel}</small>}</div><span>{reason}</span>
                 {canPreview && <Link className="btn btn-outline" href={"/products/photo-tests?" +
-                  new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId })}>Посмотреть главное фото</Link>}</li>)}</ul>
+                  new URLSearchParams({ storeId: String(card.storeId), nmId: card.externalId, ...(store?{testStore:store}:{}) })}>Посмотреть главное фото</Link>}</li>)}</ul>
           </div>;
         })}
       </section>}
@@ -477,15 +473,19 @@ function MultiStorePhotoSetup({ products, onClose }: { products: LinkedPhotoCard
 export default function WbPhotoTests() {
   const search = useSearch();
   const query = new URLSearchParams(search);
-  return <PhotoTestsScreen key={(query.get("storeId") ?? "") + ":" + (query.get("nmId") ?? "")} search={search} />;
+  return <PhotoTestsScreen key={[query.get("storeId"),query.get("nmId"),query.get("testStore")].join(":")} search={search} />;
 }
 
 function PhotoTestsScreen({ search }: { search: string }) {
+  const [,navigate]=useLocation();
   const beginPhotoTest = useSupportOperation("photo");
   const query = new URLSearchParams(search);
   const nmId = query.get("nmId"), storeId = query.get("storeId");
   const cardMode = Boolean(nmId && storeId);
-  const url = path + (cardMode ? "?" + query.toString() : "");
+  const scopedStore=query.get("testStore") ?? "";
+  const url = path + (cardMode ? "?" + query.toString() : scopedStore ? "?storeId=" + encodeURIComponent(scopedStore) : "");
+  const listPath="/products/photo-tests";
+  const listHref=listPath+(scopedStore?"?"+new URLSearchParams({testStore:scopedStore}):"");
   const [data, setData] = useState<Screen>();
   const [a, setA] = useState<CheckedPhoto>();
   const [b, setB] = useState<CheckedPhoto>();
@@ -495,6 +495,7 @@ function PhotoTestsScreen({ search }: { search: string }) {
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
   const [confirm, setConfirm] = useState<{ id: string; action: Action }>();
+  const [settings,setSettings]=useState<{id:string;interval:number;duration:string}>();
   const [ready, setReady] = useState(false);
   const [interval,setIntervalMinutes]=useState(60);
   const [duration, setDuration] = useState("28");
@@ -638,21 +639,44 @@ function PhotoTestsScreen({ search }: { search: string }) {
     } finally { setBusy(false); }
   }
 
+  async function saveSettings(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!settings || busy) return;
+    setBusy(true);setError("");setFeedback("");
+    try {
+      await workspaceRequest(path + "/" + settings.id, {method:"PATCH",body:JSON.stringify({
+        action:"settings",intervalMinutes:settings.interval,durationDays:settings.duration,
+      })});
+      setSettings(undefined);
+      setData(await workspaceRequest<Screen>(url));
+      setFeedback("Настройки теста сохранены.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Не удалось сохранить настройки.");
+    } finally { setBusy(false); }
+  }
+
   const tests = data?.tests ?? [];
   const active = tests.some(test => !["done", "report"].includes(test.state));
   const platform = ozon ? "Ozon" : "ВБ";
   const formats = ozon ? "image/jpeg,image/png" : "image/jpeg,image/png,image/webp";
   return <div className="section-data-page">
     <header className="page-header"><h1>{cardMode ? "Сравнить два фото" : "A/B-тест главного фото"}</h1>
-      <Link className="btn btn-outline" href={cardMode ? "/products/photo-tests" : "/products/catalog"}>{cardMode ? "Все тесты" : "К каталогу"}</Link>
+      <Link className="btn btn-outline" href={cardMode ? listHref : "/products/catalog"}>{cardMode ? "К списку тестов" : "К каталогу"}</Link>
     </header>
+    {!cardMode && <div className="photo-test-scope">
+      <label>Магазин для A/B-тестов <select value={scopedStore} onChange={event=>navigate(listPath+(event.target.value
+        ? "?"+new URLSearchParams({testStore:event.target.value}) : ""))}>
+        <option value="">Все магазины</option>
+        {scopedStore&&!data?.stores?.some(store=>String(store.id)===scopedStore)&&<option value={scopedStore}>Выбранный магазин</option>}
+        {data?.stores?.map(store=><option key={store.id} value={store.id}>{store.marketplace==="ozon"?"Ozon":"ВБ"} · {store.name}</option>)}
+      </select></label>
+    </div>}
     {!data && !loadError && <p role="status">Загружаем тесты…</p>}
     {loadError && <div className="section-data-action">
       <p role="alert">{loadError}</p>
       <button className="btn btn-outline" type="button" onClick={() => setLoadAttempt(value => value + 1)}>Повторить загрузку тестов</button>
     </div>}
     {data?.detail && <p role="status">{data.detail}</p>}
-    {!cardMode && data?.editable && <PhotoTestPicker />}
     {cardMode && data?.card && <section className="card">
       <h2>{data.card.name} · {data.card.sellerSku}</h2>
       <p>{platform} · {data.card.storeName} · {data.card.quantity === null ? "Остаток неизвестен" : number.format(data.card.quantity) + " шт. на складах площадки"}{!data.card.confirmed && data.card.quantity !== null && " по последней выгрузке"}</p>
@@ -702,10 +726,13 @@ function PhotoTestsScreen({ search }: { search: string }) {
     </section>}
     {feedback && <p role="status">{feedback}</p>}
     {error && <p role="alert">{error}</p>}
-    {data && !tests.length && !cardMode && <section className="card"><h2>История тестов</h2><p>Созданных тестов пока нет.</p></section>}
+    {data && !cardMode && <div className="section-data-chart-head"><h2>Тесты и результаты</h2>
+      {data.editable && <a href="#photo-test-picker">Выбрать товар для теста ↓</a>}
+    </div>}
+    {data && !tests.length && !cardMode && <p>В выбранных магазинах пока нет тестов.</p>}
     {tests.map(test => <details className="card wb-photo-test" key={test.id}>
       <summary><strong>{test.title} · {test.sku}</strong><span>{status[test.state] ?? test.state}</span></summary>
-      <p>{test.marketplace === "ozon" ? "Ozon" : "ВБ"} · {test.campaign_name} · Старт {test.start_day}</p>
+      <p>{test.marketplace === "ozon" ? "Ozon" : "ВБ"} · {data?.stores?.find(store=>store.id===test.connection_id)?.name ?? test.campaign_name} · Старт {test.start_day}</p>
       <p className="card-sub">Метрика теста · {test.by_orders || test.interval_minutes || test.report?.mode === "orders" ? "Заказанные штуки" : "CTR рекламы"}</p>
       <p className="card-sub">{test.interval_minutes ? "Сопоставляем время заказов с подтверждёнными интервалами показа фото." : "В расчёт входят только полные дни с подтверждённым фото."}
         {test.history?.some(event => event.kind === "campaign-state" && event.at.slice(0, 10) >= test.start_day)
@@ -779,6 +806,10 @@ function PhotoTestsScreen({ search }: { search: string }) {
       </p>}
       <div className="header-actions">
         {test.has_original && <a className="btn btn-outline" href={path + "/" + test.id + "/image/original"} download>Скачать исходное фото</a>}
+        {data?.editable && test.interval_minutes && ["queued","running"].includes(test.state) &&
+          <button type="button" className="btn btn-outline" disabled={busy} onClick={()=>{
+            setError("");setConfirm(undefined);setSettings({id:test.id,interval:test.interval_minutes!,duration:String(test.duration_days??28)});
+          }}>Изменить настройки</button>}
         {data?.editable && (["queued", "running", "restoring"].includes(test.state) ? ["stop"]
           : test.state === "review" ? ["close"] : test.state === "done" && test.variant === "original" && test.report?.higher ? ["apply"]
           : test.state === "done" && test.variant && test.variant !== "original" && test.has_original ? ["restore"] : []).map(value =>
@@ -786,6 +817,19 @@ function PhotoTestsScreen({ search }: { search: string }) {
             {actionLabels[value as Action]}
           </button>)}
       </div>
+      {settings?.id===test.id && <form className="wb-photo-confirm" onSubmit={saveSettings}>
+        <fieldset disabled={busy}>
+          <legend>Настройки теста</legend>
+          {test.state==="queued" && <PhotoInterval value={settings.interval} onChange={interval=>setSettings({...settings,interval})}/>}
+          <PhotoDuration value={settings.duration} onChange={duration=>setSettings({...settings,duration})}/>
+        </fieldset>
+        {test.state==="running" && <p className="card-sub">Интервал смены закреплён с первого показа. Для текущего теста можно изменить длительность.</p>}
+        {error && <p role="alert">{error}</p>}
+        <div className="header-actions">
+          <button type="submit" className="btn btn-primary" disabled={busy}>Сохранить настройки</button>
+          <button type="button" className="btn btn-outline" disabled={busy} onClick={()=>{setSettings(undefined);setError("");}}>Отмена</button>
+        </div>
+      </form>}
       {confirm?.id === test.id && <div className="wb-photo-confirm" role="group" aria-label="Подтверждение действия">
         <strong>{actionLabels[confirm.action]}?</strong>
         {confirm.action === "apply" && test.report && test.report.mode !== "interval-orders" && <p>
@@ -799,5 +843,6 @@ function PhotoTestsScreen({ search }: { search: string }) {
         </div>
       </div>}
     </details>)}
+    {!cardMode && data?.editable && <div id="photo-test-picker"><PhotoTestPicker key={scopedStore} store={scopedStore}/></div>}
   </div>;
 }

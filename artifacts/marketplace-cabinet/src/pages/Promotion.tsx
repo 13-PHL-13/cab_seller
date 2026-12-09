@@ -1,3 +1,4 @@
+import WindowClose from "@/components/WindowClose";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import DashboardChart from "@/components/DashboardChart";
@@ -170,7 +171,7 @@ function PauseCampaign({ shop, campaign }: { shop: Shop; campaign: Campaign }) {
     {receipts && <p role="status" className="card-sub">{receipts.message}</p>}
     <dialog ref={dialog} className="campaign-picker" aria-label={actionLabel}
       onCancel={event => { if (busy) event.preventDefault(); }}>
-      <h3>{campaign.name}</h3>
+      <div className="window-title"><h3>{campaign.name}</h3><WindowClose onClose={()=>dialog.current?.close()} disabled={busy}/></div>
       <p>{shopLabel(shop)}. {pause ? "Поставим кампанию на паузу и отключим автоматические запуски. Выбранные часы сохранятся."
         : "Отключим автоматические запуски этой кампании. Выбранные часы сохранятся."}</p>
       {error && <p role="alert">{error}</p>}
@@ -223,8 +224,9 @@ function orderBase(shop: Shop, dates: string[]) {
 function OrderComparisonDetails({ shops }: { shops: Shop[] }) {
   return <details className="section-data-action">
     <summary>Как сравниваются заказы</summary>
-    <p className="card-sub">Даты по Москве. Рекламные и общие показатели берём из отчётов площадки за совпадающие дни.
-      Если общая цифра за день ещё не пришла, рекламный показатель остаётся на графике. Такой день исключается из расчёта.</p>
+    <p className="card-sub">Даты по Москве. График показывает заказы, которые площадка отнесла к рекламе. Сводка магазина показывает штуки по дате оформления.
+      Площадки могут засчитать заказ в рекламу после клика, оплаты или добавления в корзину. При выборе даты видны обе цифры.
+      Доля учитывает дни, когда в обоих отчётах есть данные и число рекламных заказов укладывается в общий итог.</p>
     {shops.map(shop => <div key={shop.id}>
       <strong>{shopLabel(shop)}</strong>
       {shop.orderComparisonSources ? Object.entries(shop.orderComparisonSources).map(([key, source]) =>
@@ -261,13 +263,25 @@ function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, rat
   const previousTotal = ratioTotals ? ratioTotals.previous : canCompare ? completeSum(known.map(index => previous[index])) : null;
   const delta = unit === "percent" && total !== null && previousTotal !== null ? total - previousTotal : change(total, previousTotal);
   const last = dates.at(-1);
-  const pairs = storeOrders ? known.filter(index => storeOrders[index] != null) : [];
+  const pairs = storeOrders ? known.filter(index => {
+    const all=storeOrders[index];
+    return all!==null && all>0 && data[index]!<=all;
+  }) : [];
+  const discrepant = storeOrders ? known.filter(index => storeOrders[index]!==null && data[index]!>storeOrders[index]!).length : 0;
   const base = storeOrders ? completeSum(pairs.map(index => storeOrders[index])) : null;
   const attributed = completeSum(pairs.map(index => data[index]));
   const ratioText = (orders: number | null, all: number | null) => orders !== null && all !== null && all > 0 && orders <= all
-    ? quantity(orders) + " по рекламе, " + quantity(all) + " по " + (orderScope === "магазина" ? "магазину" : "выбранным магазинам") + " · " + quantity(orders / all * 100) + "%"
+    ? quantity(orders / all * 100) + "%"
     : null;
   const share = ratioText(attributed, base);
+  const dailyComparison = (orders:number|null,all:number|null) => {
+    if(orders===null || all===null)return null;
+    const counts="По отчёту рекламы · "+quantity(orders)+" шт. Сводка "+orderScope+" · "+quantity(all)+" шт. ";
+    const dailyShare=ratioText(orders,all);
+    return counts+(dailyShare?"Доля · "+dailyShare:orders>all
+      ? "Рекламный отчёт и сводка используют разные правила учёта. Доля за день не рассчитывается."
+      : "В сводке за день 0 шт. Доля не рассчитывается.");
+  };
   const expenseDays = expenseShare ? known.filter(index => expenseShare.total[index] != null) : [];
   const shareOfSpend = (values: Array<number | null>, totals: Array<number | null>) => {
     const amount = completeSum(expenseDays.map(index => values[index]));
@@ -289,10 +303,10 @@ function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, rat
       <strong>{format(total)}</strong>{delta !== null && <> <MetricDelta value={delta} suffix={unit === "percent" ? " п. п." : "%"} inverse={inverse} /></>}
     </p>}
     {visible && storeOrders && <p className="card-sub">{share
-      ? <>{share} от общего показателя заказов по отчётам площадки · {pairs.length} из {dates.length} дн. МСК</>
-      : base === 0 ? "Доля не рассчитывается. За сопоставимые дни всего 0 заказов."
-        : attributed !== null && base !== null && attributed > base ? "Площадка отнесла к рекламе больше заказов, чем учтено в общей сводке за эти дни."
-          : "Для доли нужны заказы из рекламы и все заказы " + orderScope + " за одни и те же дни."}</p>}
+      ? <>Доля от заказов {orderScope} · <strong>{share}</strong> · {pairs.length} из {dates.length} дн. МСК</>
+      : "Для доли нужны сопоставимые данные рекламного отчёта и сводки "+orderScope+"."}
+      {discrepant>0 && <> Дней с превышением в рекламном отчёте · {discrepant}. Выберите дату, чтобы сравнить цифры.</>}
+    </p>}
     {visible && !categoryLabels && dates[0] && last && <p className="card-sub">
       Период {shortDate(dates[0])} — {shortDate(last)} · учтено {ratioTotals?.days ?? known.length} из {dates.length} дн.
       {delta !== null && " · изменение к предыдущему периоду"}
@@ -307,7 +321,7 @@ function Chart({ title, dates, data, previous, categoryLabels, unit, toggle, rat
         <span className="legend-item"><span className="legend-line previous" />Предыдущий период</span>
       </div>}
       {dates.length ? <DashboardChart key={dates[0]} title={title} dates={dates} categoryLabels={categoryLabels} unit={unit} height={136} bar metricOnly
-        metricNotes={storeOrders?.map((all, index) => ratioText(data[index], all))}
+        metricNotes={storeOrders?.map((all, index) => dailyComparison(data[index], all))}
         series={comparison ? [...chartSeries, { key: "previous", label: "Предыдущий период", color: "#9baaa6", values: comparison, previous: true }] : chartSeries}
       /> : <DataNotice state="unavailable" text="Для этого графика ещё нет подтверждённых показателей." />}
     </div>}
@@ -922,7 +936,7 @@ function StoreProductChoice({ shop, mode, period, onOpenCampaign }: {
       dialog.current?.showModal(); void load();
     }}>{title}</button>
     <dialog ref={dialog} className="campaign-picker" aria-label={title}>
-      <h3>{title}</h3><p className="card-sub">{shopLabel(shop)}</p>
+      <div className="window-title"><h3>{title}</h3><WindowClose onClose={()=>dialog.current?.close()}/></div><p className="card-sub">{shopLabel(shop)}</p>
       {loaded?.excludedAuto && <p className="card-sub">ВБ не передаёт участников автоакций. Их участие можно проверить в календаре ВБ.</p>}
       {loading && <p role="status">Проверяем выгрузку площадки…</p>}
       {(error || loaded?.message) && <p role="status">{error || loaded?.message}{" "}
@@ -1095,7 +1109,7 @@ function ActionProducts({ shop, actionId, period, finance, article }: { shop: Sh
     {finance && !!products.length && <PromotionThreshold key={shop.id + ":" + actionId} shop={shop}
       products={products} stale={!operationsReady} />}
     <dialog ref={picker} className="campaign-picker" aria-label="Добавить товары в акцию">
-      <h3>Товары, подходящие для акции</h3>
+      <div className="window-title"><h3>Товары, подходящие для акции</h3><WindowClose onClose={()=>picker.current?.close()}/></div>
       <input type="search" className="input" aria-label="Поиск товара для акции" placeholder="Название или артикул" value={query} onChange={event => setQuery(event.target.value)} />
       <ul>{candidates.filter(product => [product.name, product.sku, product.id].join(" ").toLowerCase().includes(query.trim().toLowerCase())).map(product =>
         <li key={product.id}><label><input type="radio" name="actionCandidate" checked={candidate === product.id} onChange={() => setCandidate(product.id)} />
@@ -1251,7 +1265,7 @@ function ActionBatchPicker({ dialog, shop, products, url, readUrl, onSaved, load
   }
   return <dialog ref={dialog} className="campaign-picker" aria-label="Добавить несколько товаров в акцию"
     onClose={close} onCancel={event => { if (busy || checking) event.preventDefault(); }}>
-    <h3>{review ? "Проверьте цены перед добавлением" : "Добавить несколько товаров"}</h3>
+    <div className="window-title"><h3>{review ? "Проверьте цены перед добавлением" : "Добавить несколько товаров"}</h3><WindowClose onClose={()=>dialog.current?.close()} disabled={busy||checking}/></div>
     <p className="card-sub">{shopLabel(shop)} · выбрано {selected.length} из 20</p>
     {review && <p className="card-sub">По подтверждённым условиям готовы {ready} из {chosen.length}. Остаток и пересечения с акциями показаны по доступным данным.
       {loadedAt && " Список получен " + formatMoscowDateTime(loadedAt) + "."}</p>}

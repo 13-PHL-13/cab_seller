@@ -71,7 +71,7 @@ function ConnectionDialog({ platform, store, existingNames, onSaved, onClose, on
     return () => { element?.close(); document.body.style.overflow = overflow; previous?.focus(); };
   }, []);
   return createPortal(<dialog ref={dialog} className="api-connections store-connect-dialog" aria-labelledby={title} onCancel={event => { event.preventDefault(); onClose(); }}>
-    <header className="store-connect-dialog-header"><h2 id={title}>{store ? 'Performance API магазина' : 'Добавить магазин'}</h2><button className="btn" type="button" onClick={onClose} aria-label="Закрыть окно подключения"><X size={22} /></button></header>
+    <header className="store-connect-dialog-header"><h2 id={title}>{store ? 'Performance API магазина' : 'Добавить магазин'}</h2><button className="window-close" type="button" onClick={onClose} aria-label="Закрыть окно подключения"><X size={22} /></button></header>
     <div className="store-connect-layout">
       <div className="store-connect-form-pane"><ConnectForm key={store?.id ?? platform} platform={platform} store={store} existingNames={existingNames} onSaved={onSaved} onCancel={onClose} onPlatformChange={onPlatformChange} /></div>
       <aside className="store-connect-guide-pane"><ApiGuide key={platform} platform={platform} embedded /></aside>

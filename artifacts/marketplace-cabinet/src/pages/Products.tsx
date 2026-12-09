@@ -1,3 +1,4 @@
+import WindowClose from "@/components/WindowClose";
 import SortableTable from "@/components/SortableTable";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link, useLocation } from "wouter";
@@ -812,7 +813,7 @@ export default function ProductsPage({ productId, newProduct }: { productId?: st
     </section>}
     {publishTarget && <div className="publish-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget && !publishBusy) setPublishTarget(null); }}>
       <section className="publish-dialog" role="dialog" aria-modal="true" aria-labelledby="publish-dialog-title">
-        <header><div><h2 id="publish-dialog-title">Публикация на {publishTarget.marketplace === "ozon" ? "Ozon" : "Wildberries"}</h2><p>{publishTarget.product.productName}</p></div><button className="btn btn-outline btn-sm" disabled={publishBusy} onClick={() => setPublishTarget(null)}>Закрыть</button></header>
+        <header><div><h2 id="publish-dialog-title">Публикация на {publishTarget.marketplace === "ozon" ? "Ozon" : "Wildberries"}</h2><p>{publishTarget.product.productName}</p></div><WindowClose disabled={publishBusy} onClose={() => setPublishTarget(null)}/></header>
         {publishTarget.storeId && <label className="field">
           Цена продажи, ₽ * · {storeCatalog?.shops.find(item => item.id === publishTarget.storeId)?.name}
           <input className="input" inputMode="decimal" value={targetPrice} aria-required="true"

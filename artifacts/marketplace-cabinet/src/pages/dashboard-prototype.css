@@ -90,6 +90,31 @@
 .prototype-dashboard .dashboard-shortcuts{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
 .prototype-dashboard .dashboard-shortcuts .btn{white-space:normal;text-align:center}
 .prototype-dashboard :is(#sales-attention,#orders-breakdown,#finance-summary,#stores-section){scroll-margin-top:90px}
+
+.prototype-dashboard .finance-grid {
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));
+  grid-auto-rows:1fr;
+  align-items:stretch;
+}
+.prototype-dashboard .finance-grid > .finance-card {
+  grid-column:auto;
+  align-self:stretch;
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  min-width:0;
+}
+.prototype-dashboard .finance-card-head { align-items:flex-start; flex-wrap:wrap; gap:8px; }
+.prototype-dashboard .finance-card h3 { white-space:normal; font-size:14px; font-weight:650; }
+.prototype-dashboard .finance-card .task-heading-actions { flex-wrap:wrap; justify-content:flex-start; }
+.prototype-dashboard .finance-card .analytics-action-row { flex-wrap:wrap; justify-content:flex-start; }
+.prototype-dashboard .finance-card .finance-value { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }
+.prototype-dashboard .finance-card .finance-value strong { white-space:nowrap; font-variant-numeric:tabular-nums; }
+.prototype-dashboard .finance-card .finance-market-values { display:flex; justify-content:flex-end; align-items:center; gap:4px; flex-wrap:wrap; }
+.prototype-dashboard .finance-coverage-label { color:#745b2d; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; }
+@container workspace-content (max-width: 560px) {
+  .prototype-dashboard .finance-grid { grid-template-columns:1fr; grid-auto-rows:auto; }
+}
 .prototype-dashboard .sales-details :is(section,details,h2)[id]{scroll-margin-top:90px}
 @media(max-width:620px){.prototype-dashboard .platform-heading,.prototype-dashboard .chart-heading{flex-wrap:wrap}.prototype-dashboard .orders-metrics{flex-basis:100%}.prototype-dashboard .task-heading-actions{max-width:100%}.prototype-dashboard .finance-row{flex-wrap:wrap}.prototype-dashboard .store-panels{grid-template-columns:1fr}}
 .prototype-dashboard .dashboard-coverage { color: #806020; background: #fff8e8; border: 1px solid #eadbb7; border-radius: 6px; padding: 6px 9px; margin: 8px 0; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
