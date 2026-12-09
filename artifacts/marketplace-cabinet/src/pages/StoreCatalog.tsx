@@ -1,6 +1,7 @@
 import SortableTable from '@/components/SortableTable';
 import { useCollaboration } from "@/components/CollaborationProvider";
 import DataNotice from '@/components/DataNotice';
+import CommerceHistory from '@/components/CommerceHistory';
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { LabelList, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -130,6 +131,7 @@ function StoreMinimumForm({ card, store }: { card: StoreCatalogCard; store: Cata
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [historyRevision, setHistoryRevision] = useState(0);
   const [margin, setMargin] = useState("0");
   const [calculating, setCalculating] = useState(false);
   const windows = completedFinanceWindows(moscowDate());
@@ -190,7 +192,8 @@ function StoreMinimumForm({ card, store }: { card: StoreCatalogCard; store: Cata
     setError("");
     try {
       await setStoreMinimum(card.storeId, card.sellerSku, value);
-      setMessage("Минимальная цена сохранена для этого товара и магазина.");
+      setMessage(value.trim() ? "Минимальная цена сохранена для этого товара и магазина." : "Внутренний минимум для товара снят.");
+      setHistoryRevision(previous => previous + 1);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не удалось сохранить минимальную цену.");
     } finally {
@@ -198,9 +201,10 @@ function StoreMinimumForm({ card, store }: { card: StoreCatalogCard; store: Cata
     }
   }
 
-  return <form className="card" onSubmit={save}>
+  return <><form className="card" onSubmit={save}>
     <h2>Минимальная цена товара в магазине</h2>
     <p>{card.productName ?? card.cardName} · {card.sellerSku} · {store.name}</p>
+    <p className="card-sub">Введите свой минимум или подставьте рассчитанный. Пустое поле при сохранении снимает внутренний минимум. Цена продажи на площадке задаётся в разделе «Цены».</p>
     <p className="card-sub">Выручка магазина берётся после возвратов. По умолчанию используются последние 30 завершённых дней, включая вчера.</p>
     <label><input type="checkbox" checked={compare} disabled={calculating} onChange={event => {
       setCompare(event.target.checked); setEstimates([]);
@@ -249,7 +253,7 @@ function StoreMinimumForm({ card, store }: { card: StoreCatalogCard; store: Cata
     </div>
     {message && <p role="status">{message}</p>}
     {error && <p role="alert">{error}</p>}
-  </form>;
+  </form><CommerceHistory revision={historyRevision} store={{ id: card.storeId, sku: card.sellerSku }} /></>;
 }
 
 function CatalogPhoto({ image }: { image?: string | null }) {

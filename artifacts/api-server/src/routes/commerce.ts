@@ -26,6 +26,7 @@ import {
   costCatalogCodes,
   validateCommerceState,
 } from "../lib/commerce-policy";
+import { commerceHistoryCursor, diffCommerceValues, ensureCommerceHistorySchema, listCommerceHistory, saveCommerceHistory } from "../lib/commerce-history";
 const router: IRouter = Router();
 router.use(
   "/commerce",
@@ -47,6 +48,7 @@ router.use("/commerce", (req, res, next) => {
 });
 
 export async function ensureCommerceSchema() {
+  await ensureCommerceHistorySchema();
   await pool.query(`CREATE TABLE IF NOT EXISTS commerce_state (
  company_id uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
  kind text NOT NULL, state jsonb NOT NULL, revision integer NOT NULL DEFAULT 0,
@@ -58,6 +60,12 @@ export async function ensureCommerceSchema() {
     PRIMARY KEY(product_id,marketplace,barcode)
   )`);
 }
+router.get("/commerce/history", async (req, res) => {
+  const kind = req.query.kind === 'cost' || req.query.kind === 'minimum' ? req.query.kind : undefined;
+  const sku = typeof req.query.sku === 'string' ? req.query.sku.trim().slice(0, 250) : undefined;
+  res.set("Cache-Control", "private, no-store");
+  res.json(await listCommerceHistory(req.companyId!, { kind, sku, before: commerceHistoryCursor(req.query.before) }));
+});
 router.get("/commerce/bootstrap", async (req, res, next) => {
   try {
     const companyId = req.companyId!;
@@ -418,8 +426,21 @@ router.put("/commerce/:kind", async (req, res, next) => {
       "INSERT INTO commerce_state(company_id,kind,state,revision) VALUES($1,$2,$3,1) ON CONFLICT(company_id,kind) DO UPDATE SET state=$3,revision=commerce_state.revision+1,updated_at=now() RETURNING revision",
       [req.companyId, kind, JSON.stringify(state)],
     );
+    let historyChanges = 0;
+    if (kind === "costs") {
+      const previous = old?.state ?? { records: (await client.query(
+        `SELECT seller_sku AS sku,unit_cost::float AS cost,
+          CASE marketplace WHEN 'both' THEN 'all' WHEN 'wildberries' THEN 'wb' ELSE 'ozon' END AS scope,
+          'Каталог товаров' AS source
+         FROM cogs_products WHERE company_id=$1 AND NOT (unit_cost=0 AND publication_status='imported')`,
+        [req.companyId],
+      )).rows };
+      const changes = diffCommerceValues(previous, state);
+      await saveCommerceHistory(client, req.companyId!, req.userId!, changes);
+      historyChanges = changes.length;
+    }
     await client.query("COMMIT");
-    res.json({ revision: result.rows[0].revision });
+    res.json({ revision: result.rows[0].revision, historyChanges });
   } catch (e) {
     await client.query("ROLLBACK");
     next(e);

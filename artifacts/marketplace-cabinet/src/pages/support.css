@@ -5,6 +5,14 @@
 .support-engagement-totals small{color:var(--text-muted,#526962)}
 .support-engagement-totals strong{font-size:1.25rem}
 .support-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; color: var(--text); }
+.support-feedback-fields { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 12px; }
+.support-feedback-fields legend { font-weight: 600; margin-bottom: 8px; }
+.support-feedback-fields button { justify-self: start; }
+.support-feedback-selects { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 12px; }
+.support-feedback-entries { display: grid; gap: 8px; padding-left: 22px; margin: 8px 0; }
+.support-feedback-entries > li { padding: 6px 0; border-bottom: 1px solid var(--border); }
+.support-feedback-entries p { margin: 4px 0; }
+.support-feedback-message { white-space: pre-wrap; overflow-wrap: anywhere; }
 .support-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .support-heading h1 { margin: 0; font-size: clamp(1.35rem, 3vw, 1.85rem); font-weight: 750; overflow-wrap: anywhere; }
 .support-heading p { margin: 4px 0 0; color: #456259; }

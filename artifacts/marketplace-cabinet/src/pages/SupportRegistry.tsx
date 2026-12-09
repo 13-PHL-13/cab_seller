@@ -5,6 +5,7 @@ import { CalendarRange, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import DashboardChart, { Change } from '@/components/DashboardChart';
 import { type SupportShare, type SupportView, supportRequest, formatSupportDate } from '../lib/support-api';
 import { sectionNames } from '../lib/support-engagement';
+import { SupportFeedbackRanking } from './SupportFeedback';
 import { datasetName, sourceName, integrationProblemLabel } from '@/lib/integration-labels';
 import './support.css';
 
@@ -413,6 +414,7 @@ export function SupportRegistry() {
         </p>}
       </section>
     </div>
+    <SupportFeedbackRanking key={'feedback:' + period} period={period} />
     <SupportActivity key={'activity:' + period} period={Number(period)} initialRange={reopenActivity} />
     <SupportEngagement period={period} />
     <SupportActivation key={'activation:' + period} period={period} />

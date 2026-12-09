@@ -14,6 +14,7 @@ import { coveredPricingDays, estimateNegativePayout, minimumFinanceWindows, pric
 import { getOzonFinanceReport, ozonFinanceDashboardVersion } from "../lib/marketplace-finance-ozon";
 import { requireUser } from "../middlewares/requireUser";
 import { requireSameOrigin } from "./auth";
+import { commerceHistoryCursor, listCommerceHistory, saveCommerceHistory } from "../lib/commerce-history";
 import { canApproveCompanyPrices, requireCompanySection, requireCogsEditor, requireCompanyFinance } from "../middlewares/requireCompanyAccess";
 import { decryptCredentials } from "../lib/marketplace-credentials";
 import { applyCatalogSnapshot } from "../lib/store-catalog";
@@ -1036,7 +1037,21 @@ router.patch("/cogs/store-catalog/:storeId/link", async (req, res): Promise<void
   res.status(204).end();
 });
 
-router.put("/cogs/store-catalog/:storeId/minimum", requireCompanyFinance, async (req, res): Promise<void> => {
+router.get("/cogs/store-catalog/:storeId/minimum/history", requireCompanyFinance, async (req, res): Promise<void> => {
+  const storeId = Number(req.params.storeId);
+  const sku = typeof req.query.sku === "string" ? req.query.sku.trim() : "";
+  if (!Number.isSafeInteger(storeId) || storeId <= 0 || storeId > 2147483647 || !sku || sku.length > 250) {
+    res.status(400).json({ error: "Укажите магазин и артикул." }); return;
+  }
+  const allowed = req.companyPermissions?.storeAccess;
+  if (Array.isArray(allowed) && !allowed.includes(String(storeId))) {
+    res.status(403).json({ error: "У вашей роли нет доступа к этому магазину." }); return;
+  }
+  res.set("Cache-Control", "private, no-store");
+  res.json(await listCommerceHistory(companyId(req), { kind: 'minimum', storeId, sku, before: commerceHistoryCursor(req.query.before) }));
+});
+
+router.put("/cogs/store-catalog/:storeId/minimum", requireCompanyFinance, requireSameOrigin, async (req, res, next): Promise<void> => {
   const storeId = Number(req.params.storeId);
   const sellerSku = typeof req.body?.sellerSku === "string" ? req.body.sellerSku.trim() : "";
   const minimum = typeof req.body?.minimum === "string" ? req.body.minimum.replace(",", ".").trim() : "";
@@ -1048,19 +1063,45 @@ router.put("/cogs/store-catalog/:storeId/minimum", requireCompanyFinance, async 
   if (Array.isArray(allowed) && !allowed.includes(String(storeId))) {
     res.status(403).json({ error: "У вашей роли нет доступа к этому магазину." }); return;
   }
-  const { rows } = await pool.query(`
-    SELECT p.id FROM marketplace_product_links l JOIN marketplace_connections c ON c.id=l.connection_id
+  const { rows: [card] } = await pool.query(`
+    SELECT p.id,c.marketplace,c.store_name AS "storeName"
+    FROM marketplace_product_links l JOIN marketplace_connections c ON c.id=l.connection_id
     JOIN cogs_products p ON p.id=l.product_id AND p.company_id=c.company_id
     WHERE c.id=$1 AND c.company_id=$2 AND l.seller_sku=$3
   `, [storeId, companyId(req), sellerSku]);
-  if (!rows[0]) { res.status(404).json({ error: "Сначала свяжите карточку с товаром." }); return; }
-  await (minimum ? pool.query(`
-    INSERT INTO product_store_prices(product_id,connection_id,minimum_price) VALUES($1,$2,$3)
-    ON CONFLICT(product_id,connection_id) DO UPDATE SET minimum_price=EXCLUDED.minimum_price
-  `, [rows[0].id, storeId, minimum]) : pool.query(
-    "DELETE FROM product_store_prices WHERE product_id=$1 AND connection_id=$2", [rows[0].id, storeId],
-  ));
-  res.status(204).end();
+  if (!card) { res.status(404).json({ error: "Сначала свяжите карточку с товаром." }); return; }
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`store-minimum:${storeId}:${card.id}`]);
+    const { rows: [old] } = await client.query(
+      "SELECT minimum_price::float AS amount FROM product_store_prices WHERE product_id=$1 AND connection_id=$2 FOR UPDATE",
+      [card.id, storeId],
+    );
+    const amount = minimum ? Number(minimum) : null;
+    if ((old?.amount ?? null) !== amount) {
+      if (minimum) {
+        await client.query(`
+          INSERT INTO product_store_prices(product_id,connection_id,minimum_price) VALUES($1,$2,$3)
+          ON CONFLICT(product_id,connection_id) DO UPDATE SET minimum_price=EXCLUDED.minimum_price
+        `, [card.id, storeId, minimum]);
+      } else {
+        await client.query("DELETE FROM product_store_prices WHERE product_id=$1 AND connection_id=$2", [card.id, storeId]);
+      }
+      await saveCommerceHistory(client, companyId(req), req.userId!, [{
+        kind: "minimum", sku: sellerSku, scope: card.marketplace === "wildberries" ? "wb" : "ozon",
+        storeId, storeName: card.storeName, before: old ? { amount: old.amount, basis: "Минимум магазина" } : null,
+        after: amount === null ? null : { amount, basis: "Минимум магазина" },
+      }]);
+    }
+    await client.query("COMMIT");
+    res.status(204).end();
+  } catch (error) {
+    await client.query("ROLLBACK");
+    next(error);
+  } finally {
+    client.release();
+  }
 });
 
 router.get("/cogs/store-catalog/:storeId/price", requireCompanyFinance, handleStorePrice);

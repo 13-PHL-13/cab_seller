@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useCollaboration } from "@/components/CollaborationProvider";
 import { useAiWorkspace } from "@/components/AiWorkspace";
+import CommerceHistory from "@/components/CommerceHistory";
 import { workspaceRequest as request } from "@/lib/collaboration-api";
 import { captureDashboardBlock } from "@/lib/dashboard-snapshot";
 import type { BlockContext } from "@/lib/dashboard-model";
@@ -28,6 +29,7 @@ function CommercePage({ kind }: { kind: "costs" | "unit" }) {
   const [status, setStatus] = useState("Загружаем расчёты компании…"),
     [error, setError] = useState(false);
   const companyId = workspace?.activeCompanyId;
+  const [historyRevision, setHistoryRevision] = useState(0);
   const [purchaseRuntime, setPurchaseRuntime] = useState<{ companyId: string; runtime: CommerceRuntime }>();
   useEffect(() => {
     if (!companyId || !root.current) return;
@@ -54,6 +56,7 @@ function CommercePage({ kind }: { kind: "costs" | "unit" }) {
           boot,
           companyName,
           notify,
+          () => setHistoryRevision(value => value + 1),
         );
         cleanup = (kind === "costs" ? initCosts : initUnitEconomics)(
           element,
@@ -193,6 +196,9 @@ function CommercePage({ kind }: { kind: "costs" | "unit" }) {
         {status}
       </p>
       <div id={kind === "costs" ? "costs-view" : "unit-view"} ref={root} />
+      {kind === "costs" && purchaseRuntime?.companyId === companyId && <div id="commerce-value-history">
+        <CommerceHistory key={companyId} revision={historyRevision} />
+      </div>}
       {kind === "costs" && purchaseRuntime?.companyId === companyId && purchaseRuntime && <CurrencyPurchase key={companyId} runtime={purchaseRuntime.runtime} />}
     </div>
   );

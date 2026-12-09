@@ -118,6 +118,15 @@ export async function ensureSupportSchema(): Promise<void> {
         day date NOT NULL, status integer NOT NULL, amount integer NOT NULL DEFAULT 0,
         PRIMARY KEY (day,status)
       );
+      CREATE TABLE IF NOT EXISTS support_feedback (
+        id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        company_id uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+        kind text NOT NULL CHECK (kind IN ('issue','idea')),
+        section text NOT NULL, category text NOT NULL, message text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS support_feedback_period_idx ON support_feedback(created_at DESC);
+      CREATE INDEX IF NOT EXISTS support_feedback_author_idx ON support_feedback(company_id,user_id,created_at DESC);
     `);
     await client.query('COMMIT');
   } catch (error) {

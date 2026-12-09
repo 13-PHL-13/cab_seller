@@ -19,3 +19,9 @@
 @media (max-width: 620px) {
   .cost-mobile-price { display: block; max-width: 10rem; margin-top: 6px; white-space: normal; }
 }
+.cost-history { margin-top: 14px; }
+.cost-history summary { cursor: pointer; font-weight: 600; padding-block: 6px; }
+.cost-history-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 10px 0; }
+.cost-history-filters label { min-width: min(170px,100%); }
+.cost-history-filters label .input { display: block; width: 100%; }
+.cost-history td, .cost-history th { overflow-wrap: anywhere; }
