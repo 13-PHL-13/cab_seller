@@ -18,9 +18,11 @@ const expenseColumns=[['commission','Комиссия'],['logistics','Логис
  ['other','Прочие удержания'],['extra','Доп. расходы']];
 const option=(id,label,value)=>`<option value="${esc(id)}"${id===value?' selected':''}>${esc(label)}</option>`;
 let noteIndex=0;
-function unitNote(label,message){
+function unitNote(label,message,{attention=false,detail,link}={}){
  const id='unit-note-'+(++noteIndex);
- return `<span class="metric-note"><button type="button" class="metric-note-trigger" popovertarget="${id}" aria-label="${esc(label)}"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><circle cx="8" cy="8" r="6.3"/><path d="M8 7.2v4" stroke-linecap="round"/><circle cx="8" cy="5" r=".65" fill="currentColor" stroke="none"/></svg></button><span class="metric-note-panel" role="note" id="${id}" popover="auto">${esc(message)}</span></span>`;
+ const icon=attention?'M8 4.4v4.3':'M8 7.2v4';
+ const dot=attention?'11.2':'5';
+ return `<span class="metric-note"><button type="button" class="metric-note-trigger${attention?' unit-note-attention':''}" popovertarget="${id}" aria-label="${esc(label)}"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><circle cx="8" cy="8" r="6.3"/><path d="${icon}" stroke-linecap="round"/><circle cx="8" cy="${dot}" r=".65" fill="currentColor" stroke="none"/></svg></button><span class="metric-note-panel" role="note" id="${id}" popover="auto">${esc(message)}${detail?`<span>${esc(detail)}</span>`:''}${link?` <a href="${esc(link.href)}">${esc(link.text)}</a>`:''}</span></span>`;
 }
 function isUnitComplete(dataset,stores,{from,to,basis='sales',platform='all',storeIds}){
  if(!dataset.coverage)return dataset.complete;
@@ -167,7 +169,7 @@ export function initUnitEconomics(root,runtime){
  }
  function reportNote(total){
   const reason=unitRowStatus(total,{availability,unit}).reason;
-  return reason?unitNote('О расчёте показателей по товару',reason):'';
+  return reason?unitNote('О расчёте показателей по товару',reason,{attention:true}):'';
  }
  function riskLabels(total){return unitRisks(total).map(label=>'<small class="ue-risk">'+esc(label)+'</small>').join('');}
  function stockNote(total, listings, brief=false){
@@ -194,10 +196,6 @@ export function initUnitEconomics(root,runtime){
     <dt>${metricLabels[key]}</dt><dd${key==='profit'&&total.profit<0?' class="ue-negative"':''}>
     ${esc(metricValue(total,key,listings,byStore))}${costHint(total,key)}</dd></div>`).join('')}</dl>`;
  }
- function rowExplanation(total){
-  const reason=unitRowStatus(total,{availability,unit}).reason;
-  return reason?`<p class="ue-card-explanation">О расчёте показателей ${esc(reason)}</p>`:'';
- }
  function expenseRows(total){
   return expenseColumns.map(([key,label])=>[label,money(unit?(total.bought&&total[key]!=null?total[key]/total.bought:null):total[key])]);
  }
@@ -208,7 +206,7 @@ export function initUnitEconomics(root,runtime){
     <button type="button" class="ue-btn ue-card-expand" data-ue-detail="${esc(key)}" aria-expanded="${show}">${show?'Скрыть расходы':'Показатели и расходы магазина'}</button>
     ${show?`<div class="ue-card-expanded">
      ${mobileMetrics(entry.total,[...detailColumns,...extras],entry.listings,true)}
-     ${stockNote(entry.total,entry.listings)}${rowExplanation(entry.total)}
+     ${stockNote(entry.total,entry.listings)}${reportNote(entry.total)}
      <dl class="ue-card-metrics">${expenseRows(entry.total).map(([label,value])=>`<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>
      <a class="ue-link" href="/products/minimum">Себестоимость и минимальные цены →</a>
     </div>`:stockNote(entry.total,entry.listings,true)}</li>`;
@@ -219,7 +217,7 @@ export function initUnitEconomics(root,runtime){
     ${arrow}<span><strong>${PLATFORMS[market.platform]}</strong><small class="ue-card-meta">Магазинов · ${market.stores.length}</small></span>
     </button>${mobileMetrics(market.total,summaryColumns)}
     ${show?`<div class="ue-card-expanded">${mobileMetrics(market.total,[...detailColumns,...extras],market.stores.flatMap(store=>store.listings),Boolean(group.store))}
-      ${rowExplanation(market.total)}<ul class="ue-card-stores">${market.stores.map(entry=>mobileStore(group,entry,extras)).join('')}</ul></div>`:''}</li>`;
+      ${reportNote(market.total)}<ul class="ue-card-stores">${market.stores.map(entry=>mobileStore(group,entry,extras)).join('')}</ul></div>`:''}</li>`;
  }
  function mobileProduct(group,extras){
   const show=opened.has(group.id),byStore=Boolean(group.store);
@@ -227,13 +225,20 @@ export function initUnitEconomics(root,runtime){
     <button type="button" class="ue-tree" data-ue-group="${esc(group.id)}" aria-expanded="${show}">${arrow}<span>
      <strong>${esc(group.name)}</strong><small class="ue-card-meta">Арт. ${esc(group.sku)} · ${byStore?esc(shopLabel(group.store)):`Площадок ${group.markets.length} · предложений ${group.listings.length}`}</small>
     </span></button>
-    ${riskLabels(group.total)}${mobileMetrics(group.total,summaryColumns,group.listings,byStore)}${rowExplanation(group.total)}
+    ${riskLabels(group.total)}${mobileMetrics(group.total,summaryColumns,group.listings,byStore)}${reportNote(group.total)}
     ${show?`<div class="ue-card-expanded">
       ${mobileMetrics(group.total,[...detailColumns,...extras],group.listings,byStore)}
       ${stockNote(group.total,group.listings)}
       <button type="button" class="ue-btn" data-ue-chart-product="${esc(group.id)}">График товара</button>
       <ul class="ue-card-markets">${group.markets.map(market=>mobileMarket(group,market,extras)).join('')}</ul>
     </div>`:stockNote(group.total,group.listings,true)}</li>`;
+ }
+ function periodExplanation(ratingNotice){
+  const units=unit?'Денежные показатели — на одну выкупленную единицу. Количества — за период.':'Денежные показатели и количества — за выбранный период.';
+  const search=new URLSearchParams({to:filters.to, ...(selectedStores.length===1?{store:selectedStores[0].id}:{})});
+  return unitNote('О периоде, рентабельности и ABC/XYZ', units+' Рентабельность до налогов — маржа до налогов / выручка.', {
+   attention:true, detail:ratingNotice, link:{href:'/sales/abc-xyz?'+search,text:ratings?.from?'Как считаются группы':'ABC/XYZ-анализ'},
+  });
  }
  function emptyProducts(){
   return esc(statusText(availability))+(availability.label==='Пустой отбор'?'<br><button class="ue-btn" id="ue-reset-filters">Сбросить фильтры</button>'
@@ -242,7 +247,7 @@ export function initUnitEconomics(root,runtime){
  function productReport(total,extras){
   if(compact)return groups.length?`<section class="ue-mobile-products" aria-label="Прибыльность товаров">
     <details class="ue-card-totals" id="ue-card-totals"><summary>Итого · ${groups.length} товаров</summary>
-     ${mobileMetrics(total,[...summaryColumns,...detailColumns,...extras])}${rowExplanation(total)}</details>
+     ${mobileMetrics(total,[...summaryColumns,...detailColumns,...extras])}${reportNote(total)}</details>
     <ul class="ue-card-products">${groups.map(group=>mobileProduct(group,extras)).join('')}</ul>
    </section>`:`<div class="ue-empty">${emptyProducts()}</div>`;
   const headings=sortColumns.map(([key,label])=>`<th scope="col"${sort===key?` aria-sort="${ascending?'ascending':'descending'}"`:''}>
@@ -314,7 +319,7 @@ export function initUnitEconomics(root,runtime){
   $('#ue-content').innerHTML=`<div class="ue-kpis">${[['Выручка',money(total.revenue)],['Выкуплено',total.bought===null?'—':num(total.bought)+' шт.'],['Расходы до налогов',money(total.expenses)],['Маржа до налогов',money(total.profit)],['Маржа до налогов / шт.',money(total.unitProfit)]].map(([label,value],i)=>`<div${i===3?' class="ue-kpi-main"':''}><span class="metric-heading">${label}${i===3&&profitNotes?unitNote('Как рассчитана маржа',profitNotes):''}</span><strong>${value}</strong></div>`).join('')}</div>${total.missingCost?`<p class="ue-warning ue-error">Маржа до налогов · <strong>${money(total.margin)}</strong>. Учтена только доступная себестоимость. <a href="/products/minimum">Укажите себестоимость!</a></p>`:''}
   ${unassignedDetails(coverage)}
   <section class="ue-chart-card" data-task-block><div class="ue-section-head" data-task-heading><div><h2>Динамика ${chartProduct?'товара':'всех товаров'}</h2><p>${chartProduct?esc(groups.find(g=>g.id===chartProduct)?.name):'По выбранным магазинам и товарам'} · ${filters.from} — ${filters.to}</p></div></div><div class="ue-chart-tools"><label>Показатель<select id="ue-chart-metric">${[['revenue','Выручка, ₽'],['profit','Маржа до налогов, ₽'],['margin','Маржа с доступной себестоимостью, ₽'],['orders','Заказы, шт.'],['bought','Выкупы, шт.'],['returns','Возвраты, шт.']].map(([id,n])=>option(id,n,metric)).join('')}</select></label>${chartProduct?'<button class="ue-btn" id="ue-chart-reset">Все товары</button>':''}</div><div id="ue-chart"></div><div id="ue-day" hidden></div></section>
-  <section class="ue-table-card${compact?' ue-table-compact':''}"><div class="ue-section-head"><div><h2>Товары <span class="ue-count">${groups.length}</span></h2><p>${filters.byStore?'Итоги по каждому товару в конкретном магазине.':'Общий итог по товару. Раскройте товар, чтобы увидеть площадки и магазины.'}</p></div><div class="ue-actions"><button class="ue-btn" id="ue-match">Связи товаров</button><button class="ue-btn" id="ue-settings">Доп. расходы</button><button class="ue-btn" id="ue-export">Скачать Excel</button></div></div><div class="ue-table-tools"><div class="ue-segment" role="group" aria-label="Единицы таблицы"><button data-ue-unit="total" aria-pressed="${!unit}">Всего</button><button data-ue-unit="unit" aria-pressed="${unit}">На единицу</button></div><label>Показать<select id="ue-condition">${[['all','Все товары'],['loss','Убыточные'],['missing','Без себестоимости']].map(([k,n])=>option(k,n,filters.condition)).join('')}</select></label>${compact?mobileSorting():''}<button class="ue-btn" id="ue-expand">${opened.size?'Свернуть товары':'Развернуть товары'}</button><details class="ue-column-picker" id="ue-columns"><summary>${compact?'Показатели':'Столбцы'}</summary><div>${Object.entries(columns).filter(([key])=>!['abc','xyz','margin'].includes(key)).map(([k,n])=>`<label class="ue-check"><input type="checkbox" data-ue-column="${k}"${extras.includes(k)?' checked':''}>${n}</label>`).join('')}</div></details></div><p class="ue-unit-note">${unit?'Денежные показатели — на одну выкупленную единицу. Количества — за период.':'Денежные показатели и количества — за выбранный период.'} Рентабельность до налогов — маржа до налогов / выручка.</p><p class="ue-unit-note">${esc(ratingNotice)} <a href="/sales/abc-xyz?${esc(new URLSearchParams({to:filters.to, ...(selectedStores.length===1 ? {store:selectedStores[0].id} : {})}))}">${ratings?.from?'Как считаются группы':'ABC/XYZ-анализ'}</a></p>${productReport(total,extras)}</section><details class="ue-definitions"><summary>Как считаются показатели</summary><p>Расходы = комиссия + логистика + реклама + прочие удержания + дополнительные расходы. Маржа до налогов = выручка − себестоимость выкупленных товаров − расходы. Возвраты в снимке уже учтены в выручке и выкупах. Расходы на возвраты входят в логистику.</p><p>Рентабельность до налогов = маржа до налогов / выручка. Маржа к себестоимости = маржа до налогов / себестоимость. Проценты групп рассчитываются из сумм. Без выкупов показатели на единицу не рассчитываются.</p><p>Расходы на поставку уже включены в себестоимость и повторно не добавляются. Дополнительные расходы магазина за месяц распределяются по выручке полного месяца. Расходы без связи с товаром сверяются со сводкой по финансам.</p><p>Юнит-экономика показывает результат до налогов. Себестоимость берётся из истории на дату заказа, при её отсутствии показывается оценка по текущей себестоимости, когда она есть.</p></details>`;
+  <section class="ue-table-card${compact?' ue-table-compact':''}"><div class="ue-section-head"><div><h2 class="metric-heading">Товары <span class="ue-count">${groups.length}</span>${periodExplanation(ratingNotice)}</h2><p>${filters.byStore?'Итоги по каждому товару в конкретном магазине.':'Общий итог по товару. Раскройте товар, чтобы увидеть площадки и магазины.'}</p></div><div class="ue-actions"><button class="ue-btn" id="ue-match">Связи товаров</button><button class="ue-btn" id="ue-settings">Доп. расходы</button><button class="ue-btn" id="ue-export">Скачать Excel</button></div></div><div class="ue-table-tools"><div class="ue-segment" role="group" aria-label="Единицы таблицы"><button data-ue-unit="total" aria-pressed="${!unit}">Всего</button><button data-ue-unit="unit" aria-pressed="${unit}">На единицу</button></div><label>Показать<select id="ue-condition">${[['all','Все товары'],['loss','Убыточные'],['missing','Без себестоимости']].map(([k,n])=>option(k,n,filters.condition)).join('')}</select></label>${compact?mobileSorting():''}<button class="ue-btn" id="ue-expand">${opened.size?'Свернуть товары':'Развернуть товары'}</button><details class="ue-column-picker" id="ue-columns"><summary>${compact?'Показатели':'Столбцы'}</summary><div>${Object.entries(columns).filter(([key])=>!['abc','xyz','margin'].includes(key)).map(([k,n])=>`<label class="ue-check"><input type="checkbox" data-ue-column="${k}"${extras.includes(k)?' checked':''}>${n}</label>`).join('')}</div></details></div>${productReport(total,extras)}</section><details class="ue-definitions"><summary>Как считаются показатели</summary><p>Расходы = комиссия + логистика + реклама + прочие удержания + дополнительные расходы. Маржа до налогов = выручка − себестоимость выкупленных товаров − расходы. Возвраты в снимке уже учтены в выручке и выкупах. Расходы на возвраты входят в логистику.</p><p>Рентабельность до налогов = маржа до налогов / выручка. Маржа к себестоимости = маржа до налогов / себестоимость. Проценты групп рассчитываются из сумм. Без выкупов показатели на единицу не рассчитываются.</p><p>Расходы на поставку уже включены в себестоимость и повторно не добавляются. Дополнительные расходы магазина за месяц распределяются по выручке полного месяца. Расходы без связи с товаром сверяются со сводкой по финансам.</p><p>Юнит-экономика показывает результат до налогов. Себестоимость берётся из истории на дату заказа, при её отсутствии показывается оценка по текущей себестоимости, когда она есть.</p></details>`;
   for(const id of expandedTools){const entry=$('#'+id);if(entry)entry.open=true;}
   drawChart();
   const ft=fa?[...root.querySelectorAll('['+fa+']')].find(e=>e.getAttribute(fa)===fv)

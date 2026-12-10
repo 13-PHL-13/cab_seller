@@ -64,3 +64,29 @@
     transform: rotate(135deg);
   }
 }
+
+
+.commerce-prototype .cost-month-open { min-height: 44px; }
+.commerce-prototype .cost-month-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(28rem, calc(100% - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
+  margin: auto;
+  padding: 1rem;
+  border: 1px solid #b9d1c5;
+  border-radius: 12px;
+  color: #203e35;
+  background: #fff;
+  box-shadow: 0 14px 36px #143a3033;
+}
+.cost-month-dialog::backdrop { background: #15392355; }
+.cost-month-heading, .cost-month-year { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
+.cost-month-heading h2 { margin: 0; font-size: 1.15rem; }
+.cost-month-year { margin: .65rem 0; }
+.cost-month-dialog .window-close, .cost-month-year button { width: 44px; min-height: 44px; }
+.cost-month-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .4rem; }
+.commerce-prototype .cost-month-choices button { min-height: 44px; padding-inline: .25rem; text-transform: capitalize; }
+.commerce-prototype .cost-month-choices button[aria-pressed="true"] { background: #176b58; color: #fff; border-color: #176b58; }
+.commerce-prototype .cost-month-dialog button:disabled { opacity: .55; cursor: default; }
+.commerce-prototype .cost-month-dialog button:focus-visible { outline: 2px solid #176b58; outline-offset: 2px; }

@@ -100,3 +100,10 @@ export function downloadCostTemplate(rows, name, separateTab = false) {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
+
+
+export function minimumPriceMonth(year, month) {
+  const from = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10);
+  const to = new Date(Date.UTC(year, month + 1, 0)).toISOString().slice(0, 10);
+  return { from, to };
+}

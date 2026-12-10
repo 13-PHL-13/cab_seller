@@ -49,7 +49,7 @@
 .ue-card-metrics small { display: block; font-size: 11px; font-weight: 400; }
 .ue-card-expanded { display: grid; gap: 8px; margin-top: 10px; border-top: 1px solid var(--ue-border); }
 .ue-card-expanded > .ue-btn { justify-self: start; }
-.ue-card-expanded .ue-stock-note, .ue-card-explanation { font-size: 12px; line-height: 1.45; color: var(--ue-muted); margin: 0; }
+.ue-card-expanded .ue-stock-note { font-size: 12px; line-height: 1.45; color: var(--ue-muted); margin: 0; }
 .ue-card-store h4 { font-size: 13px; font-weight: 650; margin: 0; overflow-wrap: anywhere; }
 .ue-card-store .ue-card-expand { margin-top: 10px; text-align: left; white-space: normal; }
 .ue-card-store .ue-link { white-space: normal; }
@@ -63,3 +63,9 @@
 @container workspace-content (max-width: 510px) {
   .commerce-prototype .ue-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
+
+
+.commerce-prototype button.unit-note-attention { color: #805516; }
+.commerce-prototype button.unit-note-attention:hover { color: #633f0a; background: #fff2d8; }
+.ue-mobile-products button.unit-note-attention { width: 44px; height: 44px; }
+.ue-section-head .metric-heading { flex-wrap: wrap; }
