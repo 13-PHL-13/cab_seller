@@ -5,7 +5,7 @@ import {validateManualImport,MANUAL_HEADERS,priceCosts} from '../src/commerce/co
 import {unitRows,summarize,summarizeAvailable,groupKey,setMatch,detachMatch,dateRange,exportRows,unitReportStatus,unitRowStatus,unitWorkbookSheets,unitRisks,unitCostFor} from '../src/commerce/unit-model.js';
 import {xlsxBytes,xlsxWorkbook} from '../src/commerce/unit-xlsx.js';
 import {costTemplateRows, validateCatalogCostImport} from '../src/commerce/costs-catalog.js';
-import {minimumPriceDates} from '../src/commerce/costs-controls.js';
+import {minimumPriceDates,minimumPriceMonth} from '../src/commerce/costs-controls.js';
 import {loadUnitLossCount,unitReportPeriod} from '../src/commerce/unit.js';
 
 test('a profitable overall SKU can hide a loss in one store',()=>{
@@ -232,4 +232,10 @@ test('unit economics uses before-tax amounts with or without legacy tax settings
  assert.equal(group.total.expenses,40);
  assert.equal(group.total.estimatedCost,2);
  assert.match(unitRowStatus(group.total).reason,/Себестоимость на дату покупки/);
+});
+
+test('minimum price month selection covers a whole month across leap years and year changes', () => {
+  assert.deepEqual(minimumPriceMonth(2024, 1), { from: '2024-02-01', to: '2024-02-29' });
+  assert.deepEqual(minimumPriceMonth(2026, 3), { from: '2026-04-01', to: '2026-04-30' });
+  assert.deepEqual(minimumPriceMonth(2026, -1), { from: '2025-12-01', to: '2025-12-31' });
 });

@@ -3,7 +3,7 @@ import {COST_KEY,COMPONENTS,AVITO_COMPONENTS,SCENARIOS,round,number,effectiveCos
 import {readTabularFile} from './costs-file.js';
 import {MANUAL_HEADERS,validateManualImport,priceCosts} from './costs-manual.js';
 import {costProducts,costTemplateRows,findCostProduct,validateCatalogCostImport} from './costs-catalog.js';
-import {costDiagram,costDatalist,directCostForm,downloadCostTemplate,missingCostProducts,minimumPriceDates} from './costs-controls.js';
+import {costDiagram,costDatalist,directCostForm,downloadCostTemplate,missingCostProducts,minimumPriceDates,minimumPriceMonth} from './costs-controls.js';
 import {createSupportOperation} from '../lib/support-engagement';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>Number(n).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' ₽';
@@ -42,7 +42,20 @@ export function initCosts(root,runtime){
    }
   } finally {saving=false;}
  }
- function shell(){root.innerHTML=`<header class="cost-page-head"><div><h1>Себестоимость и минимальные цены</h1><p>От затрат на товар — к цене с нужной прибылью</p></div><span class="cost-local-badge">Расчёты компании</span></header><nav class="cost-tabs" aria-label="Разделы себестоимости">${[['minimum','Минимальные цены'],['upload','Загрузить себестоимость товаров'],['manual','Рассчитать себестоимость вручную']].map(([id,label])=>`<button type="button" data-cost-tab="${id}" aria-current="${tab===id?'page':'false'}">${label}</button>`).join('')}</nav><p class="cost-demo-note">Себестоимость и выбранные цены сохраняются на сервере компании. Период выплат и выручки можно выбрать в минимальных ценах. Выбор цены не отправляет её на маркетплейс.</p><p id="cost-status" class="cost-status" role="status" aria-live="polite">${esc(notice)}</p><div id="cost-content"></div><dialog id="cost-column-dialog" class="cost-column-dialog" aria-labelledby="cost-column-title"><form id="cost-column-form" autocomplete="off"><div class="window-title"><h2 id="cost-column-title">Добавить расход</h2><button type="button" class="window-close" data-cost-column-close aria-label="Закрыть окно"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><p>Столбец появится в таблице, а общая сумма и способ распределения — над ней.</p><label>Название столбца<input name="columnName" id="cost-column-name" required maxlength="60" autocomplete="off" placeholder="Например, Упаковка"></label><p id="cost-column-error" class="cost-status is-error" role="alert"></p><div class="cost-actions"><button type="button" class="cost-secondary" id="cost-column-cancel">Отменить</button><button type="submit" class="cost-primary">Добавить столбец</button></div></form></dialog>`;renderContent();}
+ function shell(){root.innerHTML=`<header class="cost-page-head"><div><h1>Себестоимость и минимальные цены</h1><p>От затрат на товар — к цене с нужной прибылью</p></div><span class="cost-local-badge">Расчёты компании</span></header><nav class="cost-tabs" aria-label="Разделы себестоимости">${[['minimum','Минимальные цены'],['upload','Загрузить себестоимость товаров'],['manual','Рассчитать себестоимость вручную']].map(([id,label])=>`<button type="button" data-cost-tab="${id}" aria-current="${tab===id?'page':'false'}">${label}</button>`).join('')}</nav><p class="cost-demo-note">Себестоимость и выбранные цены сохраняются на сервере компании. Период выплат и выручки можно выбрать в минимальных ценах. Выбор цены не отправляет её на маркетплейс.</p><p id="cost-status" class="cost-status" role="status" aria-live="polite">${esc(notice)}</p><div id="cost-content"></div><dialog id="cost-column-dialog" class="cost-column-dialog" aria-labelledby="cost-column-title"><form id="cost-column-form" autocomplete="off"><div class="window-title"><h2 id="cost-column-title">Добавить расход</h2><button type="button" class="window-close" data-cost-column-close aria-label="Закрыть окно"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><p>Столбец появится в таблице, а общая сумма и способ распределения — над ней.</p><label>Название столбца<input name="columnName" id="cost-column-name" required maxlength="60" autocomplete="off" placeholder="Например, Упаковка"></label><p id="cost-column-error" class="cost-status is-error" role="alert"></p><div class="cost-actions"><button type="button" class="cost-secondary" id="cost-column-cancel">Отменить</button><button type="submit" class="cost-primary">Добавить столбец</button></div></form></dialog>
+  <dialog class="cost-dialog cost-month-dialog" id="cost-month-dialog" aria-labelledby="cost-month-title">
+   <div class="cost-month-heading">
+    <h2 id="cost-month-title">Выберите месяц</h2>
+    <button type="button" id="cost-month-close" class="window-close" aria-label="Закрыть выбор месяца">×</button>
+   </div>
+   <p>Доступны завершённые месяцы.</p>
+   <div class="cost-month-year">
+    <button type="button" class="cost-secondary" id="cost-month-previous" data-price-month-year="-1" aria-label="Предыдущий год">‹</button>
+    <strong id="cost-month-year" aria-live="polite"></strong>
+    <button type="button" class="cost-secondary" id="cost-month-next" data-price-month-year="1" aria-label="Следующий год">›</button>
+   </div>
+   <div class="cost-month-choices" id="cost-month-choices" role="group" aria-label="Месяцы"></div>
+  </dialog>`;renderContent();}
  function renderContent(){for(const b of root.querySelectorAll('[data-cost-tab]'))b.setAttribute('aria-current',b.dataset.costTab===tab?'page':'false');if(tab==='upload')uploadView();else if(tab==='manual')manualView();else minimumView();}
  function scopeControl(id='cost-scope'){return `<label>Куда сохранить себестоимость<select id="${id}">${options(scope)}</select></label><p class="cost-hint">Общая применяется ко всем площадкам. Отдельная себестоимость площадки имеет приоритет; общая загрузка её не перезаписывает.</p>`;}
  const tableSorts = new Map();
@@ -150,10 +163,14 @@ export function initCosts(root,runtime){
  function pricePeriodControls(market){
   const windows=priceWindows(),shops=marketStores(market),key=periodKey(market);
   const values=priceDrafts.get(key)??pricePeriods.get(key)??{...windows[2],preset:'30'};
+  if(values.preset.startsWith('month-')&&!windows.some(window=>window.key===values.preset)){
+   windows.push({key:values.preset,label:monthLabel(values.from)});
+  }
   const storeControl=shops.length>1?'<label>Магазин<select data-price-store="'+market+'"><option value="">Все магазины '+esc(names[market])+'</option>'+
    shops.map(shop=>'<option value="'+esc(shop.id)+'"'+(priceStores[market]===String(shop.id)?' selected':'')+'>'+esc(shop.name)+'</option>').join('')+'</select></label>':'';
   return '<form data-price-period="'+market+'" class="cost-entry-form">'+storeControl+'<label>Период для расчёта<select name="preset">'+
    '<option value="">Свой период</option>'+windows.map(item=>'<option value="'+esc(item.key)+'"'+(item.key===values.preset?' selected':'')+'>'+esc(item.label)+'</option>').join('')+'</select></label>'+
+   '<button type="button" class="cost-secondary cost-month-open" data-open-price-month="'+market+'">Выбрать месяц</button>'+
    '<label>Начало<input name="from" type="date" required value="'+esc(values.from)+'"></label>'+
    '<label>Конец<input name="to" type="date" required value="'+esc(values.to)+'"></label>'+
    '<button type="submit" class="cost-secondary">Показать расчёт за период</button></form>'+
@@ -167,12 +184,36 @@ export function initCosts(root,runtime){
   if(!from||!to||from>to||to>priceWindows()[2].to||Date.parse(to)-Date.parse(from)>=93*86400000){
    inform('Выберите до 93 завершённых дней включительно.',true);return;
   }
-  const preset=priceWindows().find(item=>item.key===fields.get('preset')&&item.from===from&&item.to===to)?.key??'';
+  const chosen=fields.get('preset');
+  const month=chosen==='month-'+from && minimumPriceMonth(Number(from.slice(0,4)),Number(from.slice(5,7))-1);
+  const preset=month && month.from===from && month.to===to ? chosen
+   : priceWindows().find(item=>item.key===chosen&&item.from===from&&item.to===to)?.key??'';
   const period={from,to,preset};
   pricePeriods.set(periodKey(market),period);
   priceDrafts.delete(periodKey(market));
   inform('Загружаем финансовые данные за выбранный период…');
   await runtime.loadFinance({from,to},{market,storeId:priceStores[market]||undefined});
+ }
+ const monthNames=new Intl.DateTimeFormat('ru-RU',{month:'long',timeZone:'UTC'});
+ const monthLabel=from=>new Date(from+'T12:00:00Z').toLocaleDateString('ru-RU',{month:'long',year:'numeric',timeZone:'UTC'});
+ let monthMarket, monthYear;
+ function renderMonthPicker(){
+  const form=root.querySelector('[data-price-period="'+monthMarket+'"]');
+  const previous=$('#cost-month-previous'),next=$('#cost-month-next');
+  const latest=priceWindows()[2].to, currentYear=Number(latest.slice(0,4));
+  $('#cost-month-year').textContent=monthYear;
+  previous.disabled=monthYear<=1000;
+  next.disabled=monthYear>=currentYear;
+  $('#cost-month-choices').innerHTML=Array.from({length:12},(_,month)=>{
+   const {from,to}=minimumPriceMonth(monthYear,month);
+   const selected=form?.elements.from.value===from&&form?.elements.to.value===to;
+   return `<button type="button" class="cost-secondary" data-price-month-choice="${month}"
+    aria-pressed="${selected}"${to>latest?' disabled':''}>${monthNames.format(new Date(from+'T12:00:00Z'))}</button>`;
+  }).join('');
+ }
+ function savePriceDraft(form){
+  const fields=new FormData(form);
+  priceDrafts.set(periodKey(form.dataset.pricePeriod),{from:fields.get('from'),to:fields.get('to'),preset:fields.get('preset')});
  }
  const observedAmount=value=>value==null||value===''?NaN:number(value);
  const projectedPrice=(cost,markup,finance)=>scenario(cost,markup,observedAmount(finance.payouts),observedAmount(finance.revenue),finance.projection);
@@ -296,6 +337,36 @@ export function initCosts(root,runtime){
   const target=e.target.closest('button');if(!target||target.disabled)return;
   if(!permitted('costs')||saving)return;if(target.dataset.removeCostRow&&!permission('editCosts'))return;
   if(['cost-save-manual','cost-save-pools','cost-apply-import','cost-apply-manual-import','cost-add-row','cost-add-column'].includes(target.id)&&!permission('editCosts'))return;
+  if(target.dataset.openPriceMonth){
+   monthMarket=target.dataset.openPriceMonth;
+   const latest=priceWindows()[2].to;
+   monthYear=Math.min(Number((target.form.elements.to.value||latest).slice(0,4)),Number(latest.slice(0,4)));
+   renderMonthPicker();
+   $('#cost-month-dialog').showModal();
+   ($('#cost-month-choices [aria-pressed="true"]:not(:disabled)')||$('#cost-month-choices button:not(:disabled)'))?.focus();
+   return;
+  }
+  if(target.hasAttribute('data-price-month-year')){
+   monthYear+=Number(target.dataset.priceMonthYear);
+   renderMonthPicker();
+   if(target.disabled)$('#cost-month-choices button:not(:disabled)')?.focus();
+   return;
+  }
+  if(target.id==='cost-month-close'){$('#cost-month-dialog').close();return;}
+  if(target.hasAttribute('data-price-month-choice')){
+   const form=root.querySelector('[data-price-period="'+monthMarket+'"]');
+   if(!form)return;
+   const {from,to}=minimumPriceMonth(monthYear,Number(target.dataset.priceMonthChoice));
+   const preset='month-'+from, select=form.elements.preset;
+   if(![...select.options].some(option=>option.value===preset)) select.add(new Option(monthLabel(from),preset));
+   select.value=preset;
+   form.elements.from.value=from;
+   form.elements.to.value=to;
+   savePriceDraft(form);
+   $('#cost-month-dialog').close();
+   form.querySelector('[data-open-price-month]').focus({preventScroll:true});
+   return;
+  }
   if(target.dataset.sortTable){
    const { sortTable:table, sortKey:key, sortNumeric:numeric } = target.dataset;
    const previous = tableSorts.get(table);
@@ -407,11 +478,12 @@ export function initCosts(root,runtime){
      await runtime.loadFinance(from?{from,to}:undefined,{market,storeId:field.value||undefined});
     return;
    }
-   const dates=field.name==='preset'&&priceWindows().find(item=>item.key===field.value);
+   const dates=field.name==='preset'&&(field.value.startsWith('month-')
+    ? minimumPriceMonth(Number(field.value.slice(6,10)),Number(field.value.slice(11,13))-1)
+    : priceWindows().find(item=>item.key===field.value));
    if(dates){priceForm.elements.to.value=dates.to;priceForm.elements.from.value=dates.from;}
    if(field.name!=='preset')priceForm.elements.preset.value='';
-   const fields=new FormData(priceForm);
-   priceDrafts.set(periodKey(market),{from:fields.get('from'),to:fields.get('to'),preset:fields.get('preset')});
+   savePriceDraft(priceForm);
    return;
   }
   if(!permitted('costs')||!hasFinance()||saving)return;if(!permission('editCosts')&&!e.target.matches('[data-approve-sku],[data-bulk-markup]'))return;

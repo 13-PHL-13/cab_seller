@@ -151,11 +151,45 @@ main [id] { scroll-margin-top: 96px; }
 .publish-attributes-info { border-radius: 8px; background: #edf6f2; padding: 10px 12px; color: #176b58; font-size: 12px; }
 .publish-json { min-height: 190px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; white-space: pre; }
 .publish-dialog > footer { justify-content: flex-end; border-top: 1px solid var(--border); padding-top: 14px; margin-top: 14px; }
-.app-topbar { display: flex; justify-content: flex-end; align-items: center; min-height: 48px; margin: -8px 0 8px; }
-.app-back-link { margin-inline-end: auto; flex: none; }
+.app-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.app-back-link { flex: none; }
 .app-topbar-campaign { position: sticky; top: 0; z-index: 12; }
 .app-topbar-campaign .app-back-link { background: var(--card, #fff); box-shadow: 0 1px 4px #17372c24; }
-.account-bar { display: flex; align-items: center; gap: 12px; max-width: 100%; padding: 6px 8px 6px 14px; border: 1px solid var(--border, #e4e9ee); border-radius: 10px; background: var(--card, #fff); }
+.account-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.app-topbar :is(.app-back-link, .account-menu > summary, .account-bar > select, .account-bar > .header-actions > a) {
+  box-sizing: border-box;
+  min-height: 44px;
+  width: auto;
+  margin: 0;
+}
+.app-topbar .app-back-link { margin-inline-end: auto; }
+.app-topbar .account-menu > summary { border: 1px solid var(--border); background: var(--card); }
+.app-topbar .account-menu[open] > summary { border-color: #a2c7b8; background: var(--brand-soft); }
+.app .main .account-bar > select {
+  width: auto;
+  min-width: 0;
+  max-width: min(18rem, 100%);
+  padding-inline: 10px;
+  border-radius: 9px;
+}
+.account-bar > .header-actions { justify-content: flex-end; margin: 0; }
+.account-bar > .header-actions .card-sub { margin: 0; }
+
 .workspace-help-link { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; min-width: 44px; }
 @media (min-width: 901px) {
   .sidebar-footer { position: sticky; bottom: -18px; background: var(--sidebar-bg); z-index: 1; }
@@ -448,6 +482,8 @@ details[open] > summary .card-details-open { display: inline; }
     cursor: pointer;
   }
   .mobile-panel-open { padding: 0 10px; }
+  .mobile-controls > button[aria-controls="workspace-assistant"] { min-width: 0; line-height: 1.2; text-align: center; }
+  .mobile-controls > button[aria-controls="workspace-assistant"] svg { flex-shrink: 0; }
   .mobile-panel-open:focus-visible, .mobile-panel-close:focus-visible {
     outline: 2px solid var(--brand-strong);
     outline-offset: 2px;
@@ -529,10 +565,8 @@ details[open] > summary .card-details-open { display: inline; }
   .prototype-ai .ai-header .mobile-panel-close { flex: none; }
   .prototype-ai .ai-header h2 { margin-right: auto; }
   .main { margin-inline-start: var(--mobile-sidebar-width); padding: calc(var(--mobile-navigation-height) + 16px) 12px 40px; }
-  .app-topbar { gap: 8px; margin: -4px 0 8px; }
   .app-topbar-campaign { top: var(--mobile-navigation-height); }
-  .account-bar { min-width: 0; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-  .account-bar select { min-width: 0; max-width: 100%; }
+  .app .main .account-bar > select { max-width: 100%; }
   .app .prototype-dashboard .global-toggle-anchor.is-fixed #global-toggle {
     top: calc(var(--mobile-navigation-height) + 8px);
   }
