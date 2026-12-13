@@ -171,7 +171,7 @@ router.get("/workspace", async (req, res, next) => {
     res.json({
       companies: rows.map(({ company, role }) => ({ id: company.id, name: company.name, role })),
       activeCompanyId: companyId(req), currentUserId: userId(req), role: req.companyRole, stores, invitations,
-      aiPilot: await aiPilotAvailable(req),
+      aiPilot: aiPilotAvailable(req),
       members: members.map(member => {
         const { id, ...view } = member;
         const canEditAccess = canChangeAccess(actor, member);

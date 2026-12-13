@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useSearch } from 'wouter';
+import { Link, Redirect, useSearch } from 'wouter';
 import { Eye, EyeOff, Info, X, Search, Download } from 'lucide-react';
 import SellerNotifications from '@/components/SellerNotifications';
 import type { Profile } from '@/data/settings';
@@ -91,6 +91,7 @@ export default function SettingsPage() {
   const connect = query.get('connect');
   const tab = sections.find(item => item.id === queryTab)?.id;
   const { workspace } = useCollaboration();
+  const canManageAi = workspace?.aiPilot === true;
   const [aiConfig, setAiConfig] = useState({ baseUrl: '', apiKey: '', model: '', configured: false, apiKeyConfigured: false });
   const [aiProvider, setAiProvider] = useState('custom');
   const [aiModels, setAiModels] = useState<string[]>([]);
@@ -101,13 +102,13 @@ export default function SettingsPage() {
   const [showAiKey, setShowAiKey] = useState(false);
 
   useEffect(() => {
-    if (!workspace?.aiPilot || tab !== 'ai') return;
+    if (!canManageAi || tab !== 'ai') return;
     void getAiAssistantConfig().then((config) => {
       const provider = AI_PROVIDERS.find((item) => item.baseUrl && config.baseUrl.startsWith(item.baseUrl));
       setAiProvider(provider?.id ?? 'custom');
       setAiConfig((current) => ({ ...current, ...config }));
     }).catch((error) => setAiError(formatApiError(error)));
-  }, [workspace?.aiPilot, tab]);
+  }, [canManageAi, tab]);
 
   const loadAiModels = async () => {
     setAiBusy(true); setAiError(''); setAiMessage('');
@@ -141,6 +142,8 @@ export default function SettingsPage() {
 
   const filteredAiModels = aiModels.filter((model) => model.toLowerCase().includes(aiSearch.trim().toLowerCase()));
 
+  if (tab === 'ai' && workspace && !canManageAi) return <Redirect to="/settings" replace />;
+
   return (
     <>
       <div className="page-header">
@@ -150,7 +153,7 @@ export default function SettingsPage() {
         </div>
       </div>
 
-      {!tab && sections.map(item => <section className="card" key={item.id}>
+      {!tab && sections.filter(item => item.id !== 'ai' || canManageAi).map(item => <section className="card" key={item.id}>
         <h2>{item.title}</h2><p className="card-sub">{item.text}</p>
         <Link className="btn btn-card-action" href={'/settings?section=' + item.id}>Открыть «{item.title}» →</Link>
       </section>)}
@@ -164,8 +167,7 @@ export default function SettingsPage() {
         <Link href="/settings/integrations" className="btn btn-card-action">Открыть состояние интеграций</Link>
       </>}
 
-      {tab === 'ai' && workspace && !workspace.aiPilot && <section className="card"><h2>ИИ-помощник в разработке</h2></section>}
-      {tab === 'ai' && workspace?.aiPilot && (
+      {tab === 'ai' && canManageAi && (
         <section className="card ai-settings-card">
           <div className="card-head">
             <div><h2 className="card-title">Подключение ИИ-помощника</h2><div className="card-sub">Выберите провайдера и модель для чата на дашборде</div></div>
