@@ -254,12 +254,14 @@ function Workspace({ children, onLogout }: { children: React.ReactNode; onLogout
   const canSeeFinance = elevated || Boolean(currentMember?.canSeeFinance);
   const canShowNavItem = ({ href, sections }: NavItem) => !workspace || elevated || ((href !== '/finance' || canSeeFinance) &&
     (!sections || sections.some(section => currentMember?.sections.includes(section))));
+  const canManageAi = workspace?.aiPilot === true;
   const subsections = useMemo(() => {
     const entries = branch?.href ? SUB_NAV[branch.href] : undefined;
     return entries?.filter(([href]) =>
+      (canManageAi || href !== '/settings?section=ai') &&
       (elevated || href !== '/team?section=invitations') &&
       (canSeeFinance || !['#finance-summary', '#stores-section'].includes(href))) ?? EMPTY_SUB_NAV;
-  }, [branch?.href, canSeeFinance, elevated]);
+  }, [branch?.href, canManageAi, canSeeFinance, elevated]);
   const currentSubsection = useCurrentSubsection(subsections, location, search, main);
   useEffect(() => {
     const panel = sidebar.current;
