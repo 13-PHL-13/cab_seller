@@ -68,7 +68,7 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
   };
   try {
     await t.test('Ozon reviews can recover access after activation and persist a single submitted reply', async scenario => {
-      const { ensureOzonReviewReplySchema, ozonReviewAccess, pendingOzonReviewReplies, readOzonReviewComments,
+      const { canSendOzonReviewReplies, ensureOzonReviewReplySchema, ozonReviewAccess, pendingOzonReviewReplies, readOzonReviewComments,
         readOzonReviewReplySettings, writeOzonReviewReplySettings, sendOzonReviewReply } = await import('./ozon-review-replies.ts');
       const { loadOzonInboxCounter } = await import('./ozon-subscription.ts');
       const credentials = { clientId: 'review-fixture', apiKey: 'fixture-key' };
@@ -108,6 +108,13 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
           { enabled: true, rules: [{ storeId: ozon.id, article: '', text: 'Спасибо за отзыв' }] });
         assert.deepEqual(await readOzonReviewReplySettings(companyId), settings);
         const item = { id: 'review', sku: '123', text: '', date: '', rating: 5 };
+        await assert.rejects(canSendOzonReviewReplies(ozon), SyncDeferred);
+        await pool.query(`UPDATE marketplace_sync_jobs SET updated_at=now()-interval '3 hours',state='waiting',
+          next_attempt_at=now()+interval '1 hour' WHERE connection_id=$1 AND kind='ozon-inbox-access'`, [ozon.id]);
+        await workOne({ ...reviewHandlers, 'ozon-inbox-entries': async () =>
+          ({ items: [item], canReply: true, next: null, incomplete: false }) });
+        assert.equal((await ozonReviewAccess(ozon)).sync.stale, true);
+        assert.equal(await canSendOzonReviewReplies(ozon), true);
         await sendOzonReviewReply(ozon, item, 'Спасибо за отзыв', settings);
         // Set only a fixture's budget clock back before exercising another process's durable claim.
         await pool.query("UPDATE marketplace_sync_budgets SET next_allowed_at=now()-interval '1 second'");

@@ -84,6 +84,12 @@ export function ozonReviewAccess(connection: MarketplaceConnection) {
   );
 }
 
+export async function canSendOzonReviewReplies(connection: MarketplaceConnection) {
+  const page = await sharedDataset<Entries>(connection, 'ozon-inbox-entries',
+    { inboxTab: 'reviews', inboxCursor: '', sourceVersion: 2 });
+  return !page.sync.stale && page.canReply;
+}
+
 export async function pendingOzonReviewReplies(connection: MarketplaceConnection, ids: string[]) {
   if (!ids.length) return new Set<string>();
   const { rows } = await pool.query<{ review_id: string }>(`
@@ -165,7 +171,6 @@ export async function sendOzonReviewReply(connection: MarketplaceConnection, rev
 async function maybeReply(connection: MarketplaceConnection, pages: Map<number, { enabledAt: string; cursor: string }>) {
   const settings = await readOzonReviewReplySettings(connection.companyId);
   if (!settings.enabledAt || !settings.rules.some(rule => rule.storeId === null || rule.storeId === connection.id)) return;
-  if ((await ozonReviewAccess(connection)).sync.stale) return;
   const enabledAt = settings.enabledAt.toISOString();
   const saved = pages.get(connection.id);
   const cursor = saved?.enabledAt === enabledAt ? saved.cursor : '';

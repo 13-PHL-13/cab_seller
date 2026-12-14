@@ -29,7 +29,7 @@ import { loadPhotoTestPrimary, ozonPhotoDeliveryAvailable, PhotoSourceUnavailabl
 import type { loadAttention } from '../lib/marketplace-attention';
 import type { loadOzonInboxCounter } from '../lib/ozon-subscription';
 import { confirmedOzonInboxReply, isOzonInboxCursor, isOzonInboxFeature, isOzonReviewStatus, prepareOzonInboxReply, type loadOzonInboxEntries } from '../lib/ozon-inbox';
-import { OzonReviewError, ozonReviewAccess, ozonReviewProducts, pendingOzonReviewReplies, readOzonReviewComments, readOzonReviewReplySettings,
+import { canSendOzonReviewReplies, OzonReviewError, ozonReviewAccess, ozonReviewProducts, pendingOzonReviewReplies, readOzonReviewComments, readOzonReviewReplySettings,
   sendOzonReviewReply, writeOzonReviewReplySettings } from '../lib/ozon-review-replies';
 import { isInboxTab, wbReply, type loadInbox, type loadChatEvents } from '../lib/marketplace-inbox';
 import { readWbReviewReplySettings, writeWbReviewReplySettings } from '../lib/wb-review-replies';
@@ -1935,8 +1935,11 @@ router.route('/marketplace/inbox/ozon-review-rules')
       return;
     }
     try {
+      const companyId = companyIdFromRequest(req);
+      const stores = await findConnections(companyId, 'ozon', null, allowedStoreIds(req)) ?? [];
+      await Promise.allSettled(stores.map(canSendOzonReviewReplies));
       res.setHeader('Cache-Control', 'private, no-store').json({
-        editable: true, ...await readOzonReviewReplySettings(companyIdFromRequest(req)),
+        editable: true, ...await readOzonReviewReplySettings(companyId),
       });
     } catch (error) { next(error); }
   })
@@ -1949,9 +1952,9 @@ router.route('/marketplace/inbox/ozon-review-rules')
       const companyId = companyIdFromRequest(req);
       const stores = await findConnections(companyId, 'ozon', null, allowedStoreIds(req)) ?? [];
       if (req.body?.enabled === true) {
-        const states = await Promise.allSettled(stores.map(connection => ozonReviewAccess(connection)));
-        if (!states.some(state => state.status === 'fulfilled' && !state.value.sync.stale)) {
-          res.status(409).json({ error: 'Ozon ещё не подтвердил доступ к отзывам ни для одного магазина.' }); return;
+        const states = await Promise.allSettled(stores.map(canSendOzonReviewReplies));
+        if (!states.some(state => state.status === 'fulfilled' && state.value)) {
+          res.status(409).json({ error: 'Ozon ещё не подтвердил право отвечать на отзывы. Проверьте доступ магазина и права ключа.' }); return;
         }
       }
       const saved = await writeOzonReviewReplySettings(companyId, stores.map(store => store.id), req.body);
@@ -2025,9 +2028,6 @@ router.route('/marketplace/inbox/ozon-entries')
       if (!item) { res.status(404).json({ error: 'Обращение недоступно в этом магазине.' }); return; }
       const credentials = decryptCredentials<{ clientId: string; apiKey: string }>(connection.credentialsCiphertext);
       if (tab === 'reviews') {
-        if ((await ozonReviewAccess(connection)).sync.stale) {
-          res.status(409).json({ error: 'Доступ магазина к отзывам обновляется. Черновик ответа сохранён.' }); return;
-        }
         const comments = await readOzonReviewComments(connection, credentials, item.id);
         if (comments.length >= 100 || comments.some(comment => comment.seller && !comment.rejected)) {
           res.status(409).json({ error: 'Ответ магазина уже есть или Ozon вернул неполный список комментариев. Проверьте отзыв перед отправкой.' }); return;
