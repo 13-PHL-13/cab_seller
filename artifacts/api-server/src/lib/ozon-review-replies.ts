@@ -70,9 +70,9 @@ export async function writeOzonReviewReplySettings(company: string, stores: numb
   }
   const { rows: [saved] } = await pool.query<Settings>(`
     INSERT INTO ozon_review_reply_settings(company_id,enabled_at,rules)
-    VALUES($1,CASE WHEN $2 THEN now() END,$3)
+    VALUES($1,CASE WHEN $2 THEN date_trunc('milliseconds',now()) END,$3)
     ON CONFLICT(company_id) DO UPDATE SET rules=EXCLUDED.rules,enabled_at=
-      CASE WHEN $2 THEN COALESCE(ozon_review_reply_settings.enabled_at,now()) END
+      CASE WHEN $2 THEN COALESCE(ozon_review_reply_settings.enabled_at,EXCLUDED.enabled_at) END
     RETURNING enabled_at AS "enabledAt",rules
   `, [company, data.enabled, JSON.stringify(rules)]);
   return saved;
