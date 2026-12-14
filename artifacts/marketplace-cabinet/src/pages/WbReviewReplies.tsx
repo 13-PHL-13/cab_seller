@@ -6,8 +6,11 @@ import { getStoreCatalog, type StoreCatalog } from "@/lib/cogs-api";
 
 type Rule = { storeId: number | null; article: string; text: string };
 type Settings = { editable: boolean; enabledAt: string | null; rules: Rule[] };
-const endpoint = "/api/marketplace/inbox/reply-rules";
-export function WbReviewRepliesSummary() {
+type Platform = "wildberries" | "ozon";
+const endpointFor = (platform: Platform) => "/api/marketplace/inbox/" + (platform === "ozon" ? "ozon-review-rules" : "reply-rules");
+export function WbReviewRepliesSummary({ platform = "wildberries" }: { platform?: Platform }) {
+  const endpoint = endpointFor(platform);
+  const label = platform === "ozon" ? "Ozon" : "ВБ";
   const [settings, setSettings] = useState<Settings>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -16,13 +19,13 @@ export function WbReviewRepliesSummary() {
       if (!controller.signal.aborted) setFailed(true);
     });
     return () => controller.abort();
-  }, []);
+  }, [endpoint]);
   return <article className="card">
-    <h3>Автоответы ВБ на 5 звёзд</h3>
+    <h3>Автоответы {label} на 5 звёзд</h3>
     <p>Отправляет подготовленный ответ на новые отзывы с оценкой 5 звёзд. Можно выбрать шаблон для товара, магазина или всей компании.</p>
     <p className="card-sub" role="status">{failed ? "Статус автоответов недоступен" : !settings ? "Проверяем настройки…" :
       (settings.enabledAt ? "Включены" : "Выключены") + " · Шаблонов " + settings.rules.length}</p>
-    <Link className="btn btn-card-action" href="/inbox/wb-auto-replies">
+    <Link className="btn btn-card-action" href={platform === "ozon" ? "/inbox/ozon-reviews?auto=1" : "/inbox/wb-auto-replies"}>
       {settings?.editable ? "Настроить автоответы" : "Открыть автоответы"} →
     </Link>
   </article>;
@@ -30,8 +33,8 @@ export function WbReviewRepliesSummary() {
 
 const blank = (): Rule => ({ storeId: null, article: "", text: "" });
 
-function CatalogRuleProduct({ rule, catalog, catalogError, onSelect }: {
-  rule: Rule; catalog?: StoreCatalog; catalogError: boolean; onSelect: (sku: string) => void;
+function CatalogRuleProduct({ rule, platform, catalog, catalogError, onSelect }: {
+  rule: Rule; platform: Platform; catalog?: StoreCatalog; catalogError: boolean; onSelect: (sku: string) => void;
 }) {
   const [search, setSearch] = useState("");
   const normalize = (value: string) => value.trim().toLocaleLowerCase("ru");
@@ -46,7 +49,7 @@ function CatalogRuleProduct({ rule, catalog, catalogError, onSelect }: {
     <label>Найти товар в каталоге <input type="search" value={search}
       onChange={event => setSearch(event.target.value)} placeholder="Название или артикул" /></label>
     {catalogError && <p className="card-sub">Каталог недоступен. Можно ввести артикул вручную.</p>}
-    {!catalog && !catalogError && <p className="card-sub" role="status">Получаем каталог ВБ…</p>}
+    {!catalog && !catalogError && <p className="card-sub" role="status">Получаем каталог {platform === "ozon" ? "Ozon" : "ВБ"}…</p>}
     {suggestions.length > 0 && <ul>{suggestions.map(card => <li key={card.storeId + ':' + card.sellerSku}>
       <button type="button" className="btn btn-outline" onClick={() => { onSelect(card.sellerSku); setSearch(""); }}>
         {card.productName || card.cardName} · {card.sellerSku} · {catalog?.shops.find(shop => shop.id === card.storeId)?.name}
@@ -60,7 +63,12 @@ function CatalogRuleProduct({ rule, catalog, catalogError, onSelect }: {
   </>;
 }
 
-export default function WbReviewReplies({ stores }: { stores: { id: number; storeName: string }[] }) {
+export default function WbReviewReplies({ stores, platform = "wildberries", eligibleStores }: {
+  stores: { id: number; storeName: string }[]; platform?: Platform; eligibleStores?: ReadonlySet<number>;
+}) {
+  const endpoint = endpointFor(platform);
+  const label = platform === "ozon" ? "Ozon" : "ВБ";
+  const limit = platform === "ozon" ? 3000 : 4000;
   const [settings, setSettings] = useState<Settings>();
   const [rules, setRules] = useState<Rule[]>([]);
   const [enabled, setEnabled] = useState(false);
@@ -78,15 +86,15 @@ export default function WbReviewReplies({ stores }: { stores: { id: number; stor
     void workspaceRequest<Settings>(endpoint, { signal: controller.signal }).then(assign)
       .catch(reason => { if (!controller.signal.aborted) setError(reason.message); });
     return () => controller.abort();
-  }, []);
+  }, [endpoint]);
   useEffect(() => {
     if (!settings?.editable) return;
     const controller = new AbortController();
-    void getStoreCatalog(controller.signal, false, false, true, "wildberries").then(data => {
+    void getStoreCatalog(controller.signal, false, false, true, platform).then(data => {
       if (!controller.signal.aborted) setCatalog(data);
     }).catch(() => { if (!controller.signal.aborted) setCatalogError(true); });
     return () => controller.abort();
-  }, [settings?.editable]);
+  }, [settings?.editable, platform]);
   const update = (index: number, patch: Partial<Rule>) =>
     setRules(current => current.map((rule, position) => position === index ? { ...rule, ...patch } : rule));
   function addRule() {
@@ -110,7 +118,7 @@ export default function WbReviewReplies({ stores }: { stores: { id: number; stor
   async function save(event: FormEvent) {
     event.preventDefault();
     if (busy || !settings?.editable) return;
-    if (enabled && !settings.enabledAt && !window.confirm("Отправлять шаблоны автоматически на новые отзывы ВБ с оценкой 5 звёзд?")) return;
+    if (enabled && !settings.enabledAt && !window.confirm("Отправлять шаблоны автоматически на новые отзывы " + label + " с оценкой 5 звёзд?")) return;
     setBusy(true); setError(""); setMessage("");
     try {
       const result = await workspaceRequest<Settings>(endpoint, { method: "PUT", body: JSON.stringify({ enabled, rules }) });
@@ -119,10 +127,12 @@ export default function WbReviewReplies({ stores }: { stores: { id: number; stor
     } catch (reason) { setError((reason as Error).message); }
     finally { setBusy(false); }
   }
-  return <section className="card" id="wb-review-auto-replies" aria-label="Настройки автоответов">
+  return <section className="card" id={platform === "ozon" ? "ozon-review-auto-replies" : "wb-review-auto-replies"} aria-label="Настройки автоответов">
     <h2>{settings?.enabledAt ? "Автоответы включены" : settings?.editable ? "Автоответы выключены" : error || settings ? "Статус недоступен" : "Проверяем статус…"}</h2>
-    <p className="card-sub">Для отправки нужен API-токен ВБ «Вопросы и отзывы» с правами чтения и записи.</p>
-    <p className="card-sub">Для нового отзыва без ответа проверяем шаблон товара, затем магазина, затем общий. При скрытом имени подставим «Дорогой клиент».</p>
+    <p className="card-sub">{platform === "ozon"
+      ? "Автоответы работают в магазинах, для которых Ozon подтвердил доступ к отзывам и право отвечать."
+      : "Для отправки нужен API-токен ВБ «Вопросы и отзывы» с правами чтения и записи."}</p>
+    <p className="card-sub">Для нового отзыва без ответа проверяем шаблон товара, затем магазина, затем общий.{platform === "wildberries" && " При скрытом имени подставим «Дорогой клиент»."}</p>
     {error && <p role="alert">{error}</p>}
     {message && <p role="status">{message}</p>}
     {settings?.editable ? <form ref={form} onSubmit={save} className="wb-review-form">
@@ -132,26 +142,28 @@ export default function WbReviewReplies({ stores }: { stores: { id: number; stor
         <legend>{rule.article ? "Ответ для товара" : rule.storeId === null ? "Общий ответ" : "Ответ для магазина"}</legend>
         <div className="wb-review-scope">
           <label>Магазин <select value={rule.storeId ?? ""} onChange={event => update(index, { storeId: event.target.value ? Number(event.target.value) : null })}>
-            <option value="">Все магазины ВБ</option>{stores.map(store => <option key={store.id} value={store.id}>ВБ · {store.storeName}</option>)}
+            <option value="">Все магазины {label}</option>{stores.map(store => <option key={store.id} value={store.id}>
+              {label} · {store.storeName}{eligibleStores && !eligibleStores.has(store.id) ? " · доступ не подтверждён" : ""}
+            </option>)}
           </select></label>
           <label>Артикул продавца <input value={rule.article} maxLength={160} placeholder="Пустое поле — для всех товаров"
             onChange={event => update(index, { article: event.target.value })} /></label>
         </div>
-        <CatalogRuleProduct key={rule.storeId ?? 'all'} rule={rule} catalog={catalog} catalogError={catalogError}
+        <CatalogRuleProduct key={rule.storeId ?? 'all'} rule={rule} platform={platform} catalog={catalog} catalogError={catalogError}
           onSelect={article => update(index, { article })} />
-        <label>Текст ответа <textarea name={"reply-" + index} rows={4} required maxLength={4000} value={rule.text}
+        <label>Текст ответа <textarea name={"reply-" + index} rows={4} required maxLength={limit} value={rule.text}
           onChange={event => update(index, { text: event.target.value })} /></label>
         <div className="wb-review-tools">
-          <button className="btn btn-outline" type="button" onClick={() => insertName(index)}>Вставить имя</button>
-          <small className="card-sub">{rule.text.length} / 4 000</small>
+          {platform === "wildberries" && <button className="btn btn-outline" type="button" onClick={() => insertName(index)}>Вставить имя</button>}
+          <small className="card-sub">{rule.text.length} / {limit.toLocaleString("ru-RU")}</small>
         </div>
         {rule.text.trim() && <div className="wb-review-preview">
           <p className="card-sub">Предпросмотр {rule.article ? "ответа для товара " + rule.article : rule.storeId ? "ответа для магазина" : "общего ответа"}</p>
-          <p>{rule.text.replaceAll("{имя}", "Алексей")}</p>
+          <p>{rule.text.replaceAll("{имя}", platform === "ozon" ? "Дорогой клиент" : "Алексей")}</p>
           <p className="card-sub">{rule.article ? "Сработает при совпадении товара и выбранного магазина."
             : rule.storeId ? "Сработает в выбранном магазине, если для товара нет своего шаблона."
               : "Сработает, если у товара и магазина нет своего шаблона."}</p>
-          {rule.text.includes("{имя}") && <p className="card-sub">При скрытом имени: {rule.text.replaceAll("{имя}", "Дорогой клиент")}</p>}
+          {platform === "wildberries" && rule.text.includes("{имя}") && <p className="card-sub">При скрытом имени: {rule.text.replaceAll("{имя}", "Дорогой клиент")}</p>}
         </div>}
         <button className="btn btn-outline wb-review-remove" type="button"
           onClick={() => setRules(current => current.filter((_, position) => position !== index))}>Удалить шаблон</button>

@@ -10,6 +10,7 @@ import { ensureSupportSchema, purgeExpiredSupportScreenshots } from './lib/suppo
 import { startWbPhotoTests } from './lib/wb-photo-tests';
 import { startCampaignSchedules } from './lib/campaign-schedule';
 import { ensureWbReviewReplySchema, startWbReviewReplies } from './lib/wb-review-replies';
+import { ensureOzonReviewReplySchema, startOzonReviewReplies } from './lib/ozon-review-replies';
 import { startSellerNotificationEmail } from './lib/seller-notifications';
 
 const workerOnly = process.argv.includes('--marketplace-worker');
@@ -33,6 +34,7 @@ await ensureMarketplaceSyncSchema();
 await ensureStoreCatalogSchema();
 await ensureGeneratedReportsSchema();
 await ensureWbReviewReplySchema();
+await ensureOzonReviewReplySchema();
 if (workerOnly || process.env.MARKETPLACE_SYNC_EXTERNAL !== '1') {
   const stopMarketplaceSync = startMarketplaceSync(syncHandlers, workerOnly);
   process.once('SIGTERM', stopMarketplaceSync);
@@ -40,6 +42,7 @@ if (workerOnly || process.env.MARKETPLACE_SYNC_EXTERNAL !== '1') {
   process.once('SIGTERM', startCampaignSchedules('ozon'));
   process.once('SIGTERM', startCampaignSchedules('wildberries'));
   process.once('SIGTERM', startWbReviewReplies());
+  process.once('SIGTERM', startOzonReviewReplies());
   process.once('SIGTERM', startSellerNotificationEmail());
 }
 

@@ -27,7 +27,7 @@ import { ozonPlacementReportParams, ozonReportWindow } from './ozon-generated-re
 import { safePublicationPage } from './product-publication-status';
 
 export type DatasetKind = 'snapshot' | 'finance' | 'finance-balance' | 'catalog' | 'buyouts' | 'subscription' | 'orders' | 'promotion' | 'campaign-details' | 'search-terms' | 'ozon-ad-phrases' | 'ozon-paid-orders' | 'action-products' | 'catalog-prices' | 'attention' | 'documents' | 'placement' | 'buyer-price' | 'wb-funnel-day' | 'wb-funnel-week' | 'wb-campaign-funnel' | 'wb-order-feed' | 'wb-inbox' | 'wb-chat-events' | 'inventory' | 'quality' | 'notices' | 'wb-finance-documents' | 'supply-detail' | 'ozon-seller-actions' | 'ozon-inbox-access' | 'ozon-inbox-entries' | 'ozon-photo-categories' | 'wb-cluster-settings' | 'product-publication';
-type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number; sku?: string; campaignId?: string; campaignMode?: string; strategy?: string; inboxTab?: string; inboxCursor?: string; answered?: boolean; page?: number; oldest?: boolean; cursor?: number; inventorySource?: InventorySource; qualitySource?: QualitySource; taskId?: string;
+type Params = { from?: string; to?: string; sourceVersion?: number; actionId?: number; sku?: string; campaignId?: string; campaignMode?: string; strategy?: string; inboxTab?: string; inboxCursor?: string; reviewStatus?: import('./ozon-inbox').OzonReviewStatus; reviewFrom?: string; reviewId?: string; answered?: boolean; page?: number; oldest?: boolean; cursor?: number; inventorySource?: InventorySource; qualitySource?: QualitySource; taskId?: string;
   supplyId?: string; preorder?: boolean; supplySource?: SupplyDetailSource; candidates?: boolean; calendar?: 'moscow' };
 type Job = { id: string; connection_id: number; revision: string; kind: DatasetKind; params: Params; generation: Date; lease_token: string; failures: number; result: string | null; partial_result: string | null; updated_at: Date | null };
 type Handler = (connection: MarketplaceConnection, params: Params) => Promise<unknown>;
@@ -53,7 +53,7 @@ const datasetTtl = (kind: DatasetKind, params: Params = {}) => {
   if (kind === 'inventory' && ['wb-stock-summary', 'wb-seller-stock-summary', 'wb-warehouse-remains'].includes(params.inventorySource ?? '')) return 2 * 3600_000;
   if (kind === 'campaign-details' && params.campaignMode === 'bid-recommendation') return 3600_000;
   if (kind === 'subscription' || kind === 'wb-inbox' || kind === 'wb-chat-events' || kind === 'inventory' || kind === 'supply-detail' || kind === 'attention' || kind === 'notices') return 3600_000;
-  if (kind === 'ozon-inbox-access') return 6 * 3600_000;
+  if (kind === 'ozon-inbox-access') return params.inboxTab === 'reviews' ? 20 * 60_000 : 6 * 3600_000;
   if (kind === 'ozon-inbox-entries') return 15 * 60_000;
   if (kind === 'ozon-photo-categories') return 24 * 3600_000;
   if (kind === 'orders' || kind === 'wb-order-feed') return 3 * 3600_000;
@@ -66,6 +66,7 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const jobId = (connection: MarketplaceConnection, revision: string, kind: DatasetKind, params: Params) =>
   hash(`${connection.companyId}:${connection.id}:${revision}:${kind}:${JSON.stringify(
     kind === "catalog" && connection.marketplace === "ozon" ? { ...params, sourceVersion: 2 } : params)}`);
+export const ozonReviewAccessParams = { inboxTab: 'reviews', sourceVersion: 2 } as const;
 const wbToday = () => moscowDate();
 const ozonSalesCalendar = { calendar: 'moscow' } as const;
 
@@ -732,7 +733,7 @@ export async function sharedDataset<T>(connection: MarketplaceConnection, kind: 
       throw new SyncDeferred(Date.now()+5000,'budget','Повторно обрабатываем сохранённый ответ ВБ.');
     }
     if(row.last_error==='Ozon: данные не загружены из-за ограничения подписки. Требуется Premium Plus или Premium Pro.')throw new SyncRejected(403,'subscription');
-    if (row.state === 'blocked') {
+    if (row.state === 'blocked' || (kind === 'ozon-inbox-access' || kind === 'ozon-inbox-entries') && params.inboxTab === 'reviews' && /^Площадка отклонила запрос \(HTTP (402|403)\)/.test(row.last_error ?? '')) {
       const rejection = /^Площадка отклонила запрос \(HTTP (\d{3})\)\. ?(.*)$/.exec(row.last_error ?? '');
       if (rejection) throw new SyncRejected(Number(rejection[1]), 'other', rejection[2]);
       if(row.last_error==='Ozon: данные не загружены из-за ограничения подписки. Требуется Premium Plus или Premium Pro.')throw new SyncRejected(403,'subscription');
@@ -865,7 +866,9 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   const source=sourceLabel[policy.group]??(connection.marketplace==='ozon'?'Ozon':'ВБ');
   const pageId = hash(`${connection.companyId}:${connection.id}:${job.revision}:${init.method ?? 'GET'}:${url}:${path === '/api/analytics/v1/order-feed' ? 'json:' : ''}${String(init.body ?? '')}`);
   const wbDelivery = job.kind === 'inventory' && wbDeliverySources.some(source => source === job.params.inventorySource);
-  const refreshByGeneration = job.kind === 'ozon-seller-actions' || job.kind === 'campaign-details' || job.kind === 'wb-cluster-settings'
+  const ozonReviewRead = (job.kind === 'ozon-inbox-access' || job.kind === 'ozon-inbox-entries') && job.params.inboxTab === 'reviews';
+  const refreshByGeneration = ozonReviewRead
+    || job.kind === 'ozon-seller-actions' || job.kind === 'campaign-details' || job.kind === 'wb-cluster-settings'
     || (job.kind === 'promotion' && (path === '/api/client/campaign' || path === '/api/advert/v3/adverts'))
     || wbDelivery || job.kind === 'quality'
     || (job.kind === 'inventory' && job.params.inventorySource === 'seller-stock'
@@ -876,8 +879,9 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
       AND (NOT $3 OR status>=400 OR fetched_at>=$2)
       AND (NOT $4 OR status>=400 OR expires_at>now())
       AND ($5::integer IS NULL OR status>=400 OR fetched_at>=now()-$5*interval '1 millisecond' OR fetched_at>=$2)
+      AND (NOT $6::boolean OR status<400 OR fetched_at>now()-interval '20 minutes')
   `, [pageId, job.generation, refreshByGeneration, policy.ttl === 0, path === '/v4/product/info/stocks' ||
-      (job.kind === 'orders' && job.params.sourceVersion === 4) ? policy.ttl : null]);
+      (job.kind === 'orders' && job.params.sourceVersion === 4) ? policy.ttl : null, ozonReviewRead]);
   if (cached.rows[0]) {
     if (cached.rows[0].status >= 400) {
       const error = JSON.parse(cached.rows[0].payload);
@@ -920,7 +924,7 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
   }
   if (!response.ok) {
     const responseText=await response.text();
-    const reason=new URL(url).hostname==='api-seller.ozon.ru' && [400,403].includes(response.status) && /premium|subscription|подписк/i.test(responseText.slice(0,4096))?'subscription':'other';
+    const reason=new URL(url).hostname==='api-seller.ozon.ru' && [400,402,403].includes(response.status) && /premium|subscription|подписк/i.test(responseText.slice(0,4096))?'subscription':'other';
     // Keep only known parameter names from WB validation errors.
     const details = responseText.slice(0, 4096);
     const field = path === '/api/analytics/v1/order-feed' && response.status === 400
@@ -933,7 +937,8 @@ async function pageFetch(job: Job, connection: MarketplaceConnection, url: strin
       // A bad request/auth failure is terminal for this exact request/revision.
       // Keep other sources refreshing without replaying the failed HTTP call.
       await pool.query(`INSERT INTO marketplace_sync_pages(id,connection_id,revision,payload,status,expires_at) VALUES($1,$2,$3,$5,$4,$6)
-        ON CONFLICT(id) DO UPDATE SET status=EXCLUDED.status,payload=EXCLUDED.payload,expires_at=EXCLUDED.expires_at`, [pageId,connection.id,job.revision,response.status,JSON.stringify({reason,diagnostic}),reason==='subscription'?new Date(Date.now()+6*3600_000):new Date('9999-01-01')]);
+        ON CONFLICT(id) DO UPDATE SET status=EXCLUDED.status,payload=EXCLUDED.payload,expires_at=EXCLUDED.expires_at`, [pageId,connection.id,job.revision,response.status,JSON.stringify({reason,diagnostic}),ozonReviewRead && [402, 403].includes(response.status) ? new Date(Date.now()+20*60_000)
+          : reason==='subscription'?new Date(Date.now()+6*3600_000):new Date('9999-01-01')]);
     }
     // Provider bodies can contain identifiers or credentials; never persist/log them.
     throw new SyncRejected(response.status,reason,diagnostic);
@@ -1106,12 +1111,14 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
     }
   } catch (error) {
     const subscription=error instanceof SyncRejected && error.reason==='subscription';
-    const deferred = error instanceof SyncDeferred || context.deferredUntil.length > 0 || subscription;
-    const failures = subscription ? 0 : error instanceof SyncDeferred && error.reason === 'budget' ? job.failures : job.failures + 1;
+    const reviewAccessRetry = (job.kind === 'ozon-inbox-access' || job.kind === 'ozon-inbox-entries') && job.params.inboxTab === 'reviews' &&
+      error instanceof SyncRejected && [402, 403].includes(error.status);
+    const deferred = error instanceof SyncDeferred || context.deferredUntil.length > 0 || subscription || reviewAccessRetry;
+    const failures = subscription || reviewAccessRetry ? 0 : error instanceof SyncDeferred && error.reason === 'budget' ? job.failures : job.failures + 1;
     const now = Date.now();
     console.warn('Marketplace dataset deferred or blocked', { connectionId: job.connection_id, kind: job.kind, deferred, failures });
     const pickupRetry = job.kind === 'inventory' && job.params.inventorySource === 'ozon-pvz-returns';
-    const retryAt = subscription ? now + 6 * 3600_000
+    const retryAt = reviewAccessRetry ? now + 20 * 60_000 : subscription ? now + 6 * 3600_000
       : error instanceof SyncDeferred ? deferredRetryAt(error, failures, now, pickupRetry ? 30 : 120)
       : context.deferredUntil.length ? Math.min(...context.deferredUntil) : now + (failures > 8 ? 24 : 1) * 3600_000;
     const pending = context.deferredErrors?.at(-1) ?? (error instanceof SyncDeferred ? error : undefined);
@@ -1135,7 +1142,7 @@ export async function workOne(handlers: Handlers): Promise<boolean> {
       SELECT (now() AT TIME ZONE 'Europe/Moscow')::date,connection_id,kind,1 FROM written WHERE $7::boolean
       ON CONFLICT (day,connection_id,kind) DO UPDATE SET incomplete=health.incomplete+1`,
       [job.id, token, deferred ? 'waiting' : 'blocked', new Date(retryAt), failures,
-        subscription ? error.message : deferred ? pending?.message ?? 'Ожидание доступного интервала площадки.' : error instanceof SyncRejected ? error.message : error instanceof Error && /^(Ozon|ВБ)(:| ·)/.test(error.message) ? error.message : fallback,
+        subscription || reviewAccessRetry ? error.message : deferred ? pending?.message ?? 'Ожидание доступного интервала площадки.' : error instanceof SyncRejected ? error.message : error instanceof Error && /^(Ozon|ВБ)(:| ·)/.test(error.message) ? error.message : fallback,
         !subscription && (!deferred || (error instanceof SyncDeferred && error.reason === 'network')), problem]);
   } finally { clearInterval(heartbeat); }
   return true;
@@ -1280,7 +1287,7 @@ async function seedCommonDatasets(handlers: Handlers): Promise<void> {
       add('buyer-price', ozonReportWindow());
       add('documents');
       add('ozon-seller-actions', { page: 0 });
-      add('ozon-inbox-access', { inboxTab: 'reviews' });
+      add('ozon-inbox-access', ozonReviewAccessParams);
       add('ozon-inbox-access', { inboxTab: 'questions' });
       for (const inventorySource of ['ozon-logistics', 'ozon-pickup-planning', 'ozon-pickup-history', 'ozon-pvz-returns'] as const) add('inventory', { inventorySource });
       add('inventory', { inventorySource: 'ozon-campaign-stock', sourceVersion: 2 });

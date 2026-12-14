@@ -193,7 +193,7 @@ export interface StoreCatalog {
   buyerStatus?: { storeId: number; detail: string }[];
 }
 
-export function getStoreCatalog(signal?: AbortSignal, withBuyerPrices = false, withStock = false, baseOnly = false, marketplace?: "wildberries", storeId?: number): Promise<StoreCatalog> {
+export function getStoreCatalog(signal?: AbortSignal, withBuyerPrices = false, withStock = false, baseOnly = false, marketplace?: "wildberries" | "ozon", storeId?: number): Promise<StoreCatalog> {
   const filters = new URLSearchParams({
     ...(withBuyerPrices ? { prices: "1" } : {}),
     ...(withStock ? { stock: "1" } : {}),

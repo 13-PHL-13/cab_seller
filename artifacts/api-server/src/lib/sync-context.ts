@@ -276,6 +276,7 @@ export function assertReplaySafe(url: string, method: string): void {
     'POST https://api-seller.ozon.ru/v2/review/count',
     'POST https://api-seller.ozon.ru/v1/question/count',
     'POST https://api-seller.ozon.ru/v2/review/list',
+    'POST https://api-seller.ozon.ru/v2/review/info',
     'POST https://api-seller.ozon.ru/v1/question/list',
     'POST https://api-seller.ozon.ru/v1/roles',
     'POST https://api-seller.ozon.ru/v1/description-category/tree',
