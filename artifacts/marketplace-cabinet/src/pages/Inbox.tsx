@@ -665,7 +665,9 @@ function OzonReviewWorklist({ shop, search, storageKey }: {
       {data?.detail && <p role="status">{data.detail}</p>}
       {data?.state === 'subscription' && <p role="status">Ozon запрашивает «Управление отзывами» или Premium Pro.</p>}
       {data?.state === 'denied' && <p role="status">Ozon отклонил доступ. Проверьте подписку и права ключа.</p>}
-      {data?.state === 'available' && !data.canReply && <p className="card-sub">Ключ магазина позволяет читать отзывы. Право отвечать Ozon пока не подтвердил.</p>}
+      {data?.state === 'available' && <p className="card-sub">{data.canReply
+        ? 'Ozon подтвердил право этого магазина отвечать на отзывы.'
+        : 'Ключ магазина позволяет читать отзывы. Право отвечать Ozon пока не подтвердил.'}</p>}
       {visible?.length === 0 && <p>{data?.next || cursor ? 'На этой странице нет отзывов для выбранной очереди.' : 'В этой очереди нет отзывов.'}</p>}
       {focusEntry && data?.items && !data.items.some(entry => entry.id === focusEntry) &&
         <p className="card-sub">Ozon не вернул отзыв из поручения. Проверьте его в кабинете продавца.</p>}
