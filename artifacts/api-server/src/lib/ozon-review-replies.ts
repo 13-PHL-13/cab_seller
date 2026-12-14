@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { decryptCredentials } from './marketplace-credentials';
 import { replyForReview, type ReplyRule } from './marketplace-inbox';
 import { ozonReviewAccessParams, reserveMarketplaceRequest, sharedDataset } from './marketplace-sync';
-import { ozonInboxReplyId, loadOzonInboxEntries, ozonReviewCommentsUrl, parseOzonReviewComments,
+import { ozonInboxReplyId, ozonReviewEntriesVersion, loadOzonInboxEntries, ozonReviewCommentsUrl, parseOzonReviewComments,
   prepareOzonInboxReply, prepareOzonReviewComments } from './ozon-inbox';
 import { loadOzonInboxCounter } from './ozon-subscription';
 import { SyncDeferred, SyncRejected } from './sync-context';
@@ -86,7 +86,7 @@ export function ozonReviewAccess(connection: MarketplaceConnection) {
 
 export async function canSendOzonReviewReplies(connection: MarketplaceConnection) {
   const page = await sharedDataset<Entries>(connection, 'ozon-inbox-entries',
-    { inboxTab: 'reviews', inboxCursor: '', sourceVersion: 2 });
+    { inboxTab: 'reviews', inboxCursor: '', sourceVersion: ozonReviewEntriesVersion });
   return !page.sync.stale && page.canReply;
 }
 
@@ -175,9 +175,9 @@ async function maybeReply(connection: MarketplaceConnection, pages: Map<number, 
   const saved = pages.get(connection.id);
   const cursor = saved?.enabledAt === enabledAt ? saved.cursor : '';
   const page = await sharedDataset<Entries>(connection, 'ozon-inbox-entries',
-    { inboxTab: 'reviews', inboxCursor: cursor, oldest: true, reviewFrom: enabledAt, sourceVersion: 2 });
+    { inboxTab: 'reviews', inboxCursor: cursor, oldest: true, reviewFrom: enabledAt, sourceVersion: ozonReviewEntriesVersion });
   if (page.sync.stale || !page.canReply) return;
-  const candidates = page.items.filter(item => item.rating === 5 && item.comments === 0 &&
+  const candidates = page.items.filter(item => item.rating === 5 && item.hasContent === true && item.comments === 0 &&
     (item.reviewStatus === 'NEW' || item.reviewStatus === 'VIEWED') && Date.parse(item.date) >= settings.enabledAt!.getTime());
   const { rows } = candidates.length ? await pool.query<{ review_id: string }>(
     'SELECT review_id FROM ozon_review_reply_attempts WHERE connection_id=$1 AND review_id=ANY($2::text[])',

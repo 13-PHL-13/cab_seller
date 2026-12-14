@@ -1,6 +1,7 @@
 import { providerFetch } from './sync-context.ts';
 
 type Credentials = { clientId: string; apiKey: string };
+export const ozonReviewEntriesVersion = 3;
 export type OzonReviewStatus = 'NEW' | 'VIEWED' | 'PROCESSED';
 export type OzonReviewQuery = { status?: OzonReviewStatus; oldest?: boolean; publishedFrom?: string; id?: string };
 export const isOzonReviewStatus = (value: unknown): value is OzonReviewStatus =>
@@ -38,7 +39,8 @@ export function safeOzonInboxPage(path: string, value: unknown) {
     return { id: text(row.id), sku: typeof row.sku === 'number' ? row.sku : text(row.sku), text: text(row.text),
       published_at: text(row.published_at), rating: typeof row.rating === 'number' ? row.rating : undefined,
       ...(feature === 'reviews' ? { status: isOzonReviewStatus(row.status) ? row.status : undefined,
-        comments_amount: reviewCount(row.comments_amount) } : {}) };
+        comments_amount: reviewCount(row.comments_amount), photos_amount: reviewCount(row.photos_amount),
+        videos_amount: reviewCount(row.videos_amount) } : {}) };
   }) : undefined;
   return direct ? sanitized?.[0] : { has_next: data.has_next, last_id: data.last_id, [feature]: sanitized };
 }
@@ -74,7 +76,9 @@ export async function loadOzonInboxEntries(credentials: Credentials, feature: Oz
     return [{ id, sku, text: text(row.text), date: text(row.published_at),
       rating: typeof row.rating === 'number' && row.rating >= 1 && row.rating <= 5 ? row.rating : null,
       ...(feature === 'reviews' ? { reviewStatus: isOzonReviewStatus(row.status) ? row.status : null,
-        comments: reviewCount(row.comments_amount) } : {}) }];
+        comments: reviewCount(row.comments_amount),
+        hasContent: !!text(row.text).trim() || (reviewCount(row.photos_amount) ?? 0) > 0 ||
+          (reviewCount(row.videos_amount) ?? 0) > 0 } : {}) }];
   });
   if (source.length && !items.length) throw new Error('Ozon не вернул идентификаторы обращений.');
   const grant = await providerFetch(base + '/v1/roles', request(credentials, {})).then(async roleResponse => {

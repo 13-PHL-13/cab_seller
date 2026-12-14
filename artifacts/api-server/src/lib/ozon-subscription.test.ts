@@ -100,7 +100,7 @@ test('Ozon cached inbox pages retain product and message fields without customer
 
 test('Ozon review filters and task links use supported API requests', async () => {
   const credentials = { clientId: 'mock', apiKey: 'mock' };
-  const example = { id: 'review-1', sku: 123, status: 'VIEWED', rating: 5, comments_amount: 0, author_name: 'private' };
+  const example = { id: 'review-1', sku: 123, status: 'VIEWED', rating: 5, comments_amount: 0, photos_amount: 1, author_name: 'private' };
   const since = '2026-12-10T12:10:00.000Z';
   await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
     assertReplaySafe(url, init.method ?? 'GET');
@@ -115,11 +115,11 @@ test('Ozon review filters and task links use supported API requests', async () =
     assert.deepEqual(body, {
       limit: 20, last_id: 'page-2', sort_dir: 'ASC', filters: { status: 'VIEWED', published_from: since },
     });
-    return Response.json({ reviews: [example], has_next: true, last_id: 'page-3' });
+    return Response.json({ reviews: [example, { ...example, id: 'rating-only', photos_amount: 0 }], has_next: true, last_id: 'page-3' });
   } }, async () => {
     const list = await loadOzonInboxEntries(credentials, 'reviews', 'page-2', { oldest: true, status: 'VIEWED', publishedFrom: since });
-    const row = { id: 'review-1', sku: '123', text: '', date: '', rating: 5, reviewStatus: 'VIEWED', comments: 0 };
-    assert.deepEqual(list, { items: [row], canReply: true, next: 'page-3', incomplete: false });
+    const row = { id: 'review-1', sku: '123', text: '', date: '', rating: 5, reviewStatus: 'VIEWED', comments: 0, hasContent: true };
+    assert.deepEqual(list, { items: [row, { ...row, id: 'rating-only', hasContent: false }], canReply: true, next: 'page-3', incomplete: false });
     assert.deepEqual((await loadOzonInboxEntries(credentials, 'reviews', '', { id: 'review-1' })).items, [row]);
     assert.deepEqual(await loadOzonInboxCounter(credentials, 'reviews'), { count: 7, newCount: 0, unprocessedCount: 2 });
     assert.doesNotMatch(JSON.stringify(safeOzonInboxPage('/v2/review/info', example)), /private/);

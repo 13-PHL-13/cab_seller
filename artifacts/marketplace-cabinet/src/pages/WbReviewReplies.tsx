@@ -130,7 +130,7 @@ export default function WbReviewReplies({ stores, platform = "wildberries", elig
   return <section className="card" id={platform === "ozon" ? "ozon-review-auto-replies" : "wb-review-auto-replies"} aria-label="Настройки автоответов">
     <h2>{settings?.enabledAt ? "Автоответы включены" : settings?.editable ? "Автоответы выключены" : error || settings ? "Статус недоступен" : "Проверяем статус…"}</h2>
     <p className="card-sub">{platform === "ozon"
-      ? "Автоответы работают в магазинах, для которых Ozon подтвердил доступ к отзывам и право отвечать."
+      ? "Автоответы работают для отзывов с текстом, фото или видео в магазинах с подтверждённым доступом."
       : "Для отправки нужен API-токен ВБ «Вопросы и отзывы» с правами чтения и записи."}</p>
     <p className="card-sub">Для нового отзыва без ответа проверяем шаблон товара, затем магазина, затем общий.{platform === "wildberries" && " При скрытом имени подставим «Дорогой клиент»."}</p>
     {error && <p role="alert">{error}</p>}
