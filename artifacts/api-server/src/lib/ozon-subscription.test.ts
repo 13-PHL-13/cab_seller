@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {parseOzonSubscription,safeSellerInfo,metricAccessReason,PREMIUM_REQUIRED,loadOzonInboxCounter} from './ozon-subscription.ts';
 import {assertReplaySafe,syncContext} from './sync-context.ts';
-import { confirmedOzonInboxReply, loadOzonInboxEntries, prepareOzonInboxReply, safeOzonInboxPage } from './ozon-inbox.ts';
+import { confirmedOzonInboxReply, loadOzonInboxEntries, prepareOzonInboxReply, safeOzonInboxPage, prepareOzonReviewComments, parseOzonReviewComments } from './ozon-inbox.ts';
 
 test('seller-info distinguishes the exact Ozon subscription tiers',()=>{
   for(const [type,label,advanced] of [['UNSPECIFIED','Без Премиум',false],['PREMIUM_LITE','Premium Lite',false],['PREMIUM','Premium',false],['PREMIUM_PLUS','Premium Plus',true],['PREMIUM_PRO','Premium Pro',true]] as const){
@@ -96,4 +96,46 @@ test('Ozon cached inbox pages retain product and message fields without customer
   assert.deepEqual(safeOzonInboxPage('/v1/roles', {
     roles: [{ name: 'Admin', methods: ['/v1/question/answer/create', '/v1/product/update'] }],
   }), { roles: [{ methods: ['/v1/question/answer/create'] }] });
+});
+
+test('Ozon review filters and task links use supported API requests', async () => {
+  const credentials = { clientId: 'mock', apiKey: 'mock' };
+  const example = { id: 'review-1', sku: 123, status: 'VIEWED', rating: 5, comments_amount: 0, author_name: 'private' };
+  const since = '2026-12-10T12:10:00.000Z';
+  await syncContext.run({ deferredUntil: [], fetch: async (url, init) => {
+    assertReplaySafe(url, init.method ?? 'GET');
+    const path = new URL(url).pathname;
+    const body = JSON.parse(String(init.body));
+    if (path === '/v1/roles') return Response.json({ roles: [{ methods: ['/v1/review/comment/create'] }] });
+    if (path === '/v2/review/info') {
+      assert.deepEqual(body, { review_id: 'review-1' });
+      return Response.json(example);
+    }
+    if (path === '/v2/review/count') return Response.json({ total: 7, new: 0, viewed: 2 });
+    assert.deepEqual(body, {
+      limit: 20, last_id: 'page-2', sort_dir: 'ASC', filters: { status: 'VIEWED', published_from: since },
+    });
+    return Response.json({ reviews: [example], has_next: true, last_id: 'page-3' });
+  } }, async () => {
+    const list = await loadOzonInboxEntries(credentials, 'reviews', 'page-2', { oldest: true, status: 'VIEWED', publishedFrom: since });
+    const row = { id: 'review-1', sku: '123', text: '', date: '', rating: 5, reviewStatus: 'VIEWED', comments: 0 };
+    assert.deepEqual(list, { items: [row], canReply: true, next: 'page-3', incomplete: false });
+    assert.deepEqual((await loadOzonInboxEntries(credentials, 'reviews', '', { id: 'review-1' })).items, [row]);
+    assert.deepEqual(await loadOzonInboxCounter(credentials, 'reviews'), { count: 7, newCount: 0, unprocessedCount: 2 });
+    assert.doesNotMatch(JSON.stringify(safeOzonInboxPage('/v2/review/info', example)), /private/);
+    const command = prepareOzonInboxReply(credentials, 'reviews', row, 'Спасибо', true)!;
+    assert.deepEqual(JSON.parse(String(command.init.body)), { review_id: row.id, text: 'Спасибо', mark_review_as_processed: true });
+  });
+});
+
+test('Ozon review comments show seller publication status without returning author metadata', () => {
+  const credentials = { clientId: 'mock', apiKey: 'mock' };
+  const request = prepareOzonReviewComments(credentials, 'review-1');
+  assert.deepEqual(JSON.parse(String(request.body)), { review_id: 'review-1', limit: 100, offset: 0, sort_dir: 'DESC' });
+  const comments = parseOzonReviewComments({ comments: [
+    { id: '123', text: 'Спасибо', is_owner: true, is_published: false, is_rejected: true, deviation_reason: 'Модерация', author: 'private' },
+  ] });
+  assert.deepEqual(comments, [
+    { id: '123', text: 'Спасибо', date: '', seller: true, rejected: true, published: false, reason: 'Модерация' },
+  ]);
 });

@@ -421,14 +421,19 @@ type OzonAccess = { state: string; count?: number; newCount?: number; unprocesse
   checkedAt?: string | null; detail?: string; waiting?: boolean };
 type OzonInboxShop = { id: number; name: string; reviews: OzonAccess; questions: OzonAccess };
 type OzonInboxReport = { shops: OzonInboxShop[] };
+type OzonEntry = { id: string; sku: string; text: string; date: string; rating: number | null;
+  reviewStatus?: 'NEW' | 'VIEWED' | 'PROCESSED'; comments?: number; awaitingReply?: boolean;
+  product?: { article: string; title?: string; image?: string | null } | null };
 type OzonEntriesReport = { state: string; detail?: string; canReply?: boolean; next?: string | null; incomplete?: boolean;
   sync?: { state: string; updatedAt?: string | null };
-  items?: { id: string; sku: string; text: string; date: string; rating: number | null }[] };
+  items?: OzonEntry[] };
 const ozonEntriesUpdating = (result: OzonEntriesReport) => result.state === 'waiting'
   || result.state === 'stale' && result.sync?.state !== 'blocked' && result.sync?.state !== 'paused';
 
-function OzonReply({ source, id }: { source: string; id: string }) {
-  const [message, setMessage] = useState('');
+function OzonReply({ source, id, draftKey, onAccepted }: {
+  source: string; id: string; draftKey?: string; onAccepted?: () => void;
+}) {
+  const [message, setMessage] = useState(() => (draftKey && sessionStorage.getItem(draftKey)) || '');
   const [status, setStatus] = useState<'ready' | 'sending' | 'sent' | 'check'>('ready');
   const [issue, setIssue] = useState('');
   if (status === 'sent') return <p role="status">Ozon принял ответ.</p>;
@@ -440,14 +445,19 @@ function OzonReply({ source, id }: { source: string; id: string }) {
     try {
       const result = await workspaceRequest<{ accepted?: boolean }>(source, { method: 'POST', body: JSON.stringify({ id, message }) });
       if (!result?.accepted) throw new Error('Ответ не подтверждён.');
+      if (draftKey) sessionStorage.removeItem(draftKey);
       setStatus('sent');
+      onAccepted?.();
     } catch (error) {
       setIssue(error instanceof WorkspaceRequestError ? error.message : 'Связь прервалась. Проверьте ответ в Ozon Seller.');
       setStatus(error instanceof WorkspaceRequestError && error.status < 500 ? 'ready' : 'check');
     }
   }}>
     <label className="form-field">Ответ покупателю
-      <textarea value={message} rows={3} maxLength={3000} disabled={status === 'sending'} onChange={event => setMessage(event.target.value)} />
+      <textarea value={message} rows={3} maxLength={3000} disabled={status === 'sending'} onChange={event => {
+        setMessage(event.target.value);
+        if (draftKey) sessionStorage.setItem(draftKey, event.target.value);
+      }} />
     </label>
     {issue && <p role="alert">{issue}</p>}
     <button className="btn btn-secondary" disabled={status !== 'ready' || [...message.trim()].length < 2}>
@@ -503,7 +513,7 @@ function OzonCounterAccess({ shops, feature }: { shops?: OzonInboxShop[]; featur
   if (!shops) return <p className="card-sub" role="status">Проверяем доступ магазина Ozon…</p>;
   if (!shops.length) return <p className="card-sub">Для выбранных магазинов проверка Ozon недоступна.</p>;
   const states: Record<string, string> = {
-    available: 'API подтвердил доступ к счётчику', stale: 'Счётчик по последней проверке',
+    available: feature === 'reviews' ? 'Доступ к отзывам через API подтверждён' : 'API подтвердил доступ к счётчику', stale: 'Счётчик по последней проверке',
     waiting: 'Ожидаем проверку счётчика через API', subscription: 'Ozon требует подписку для этой проверки',
     denied: 'Ozon отклонил доступ. Проверьте права ключа и подписку',
     key: 'Ozon не принял ключ. Проверьте подключение', error: 'Не удалось подтвердить доступ',
@@ -521,6 +531,190 @@ function OzonCounterAccess({ shops, feature }: { shops?: OzonInboxShop[]; featur
   })}</ul>;
 }
 
+const reviewQueues = {
+  open: 'Нужен ответ', attention: 'Требует внимания', processed: 'Обработанные',
+  moderation: 'Ожидает подтверждения публикации', mine: 'Назначено мне',
+};
+type ReviewQueue = keyof typeof reviewQueues;
+type ReviewComment = { id: string; text: string; date: string; seller: boolean; rejected: boolean; published: boolean; reason: string };
+
+function OzonReviewConversation({ entry, shop, source, draftKey, canReply }: {
+  entry: OzonEntry; shop: number; source: string; draftKey: string; canReply: boolean;
+}) {
+  const [comments, setComments] = useState<ReviewComment[]>();
+  const [issue, setIssue] = useState('');
+  const [accepted, setAccepted] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const query = new URLSearchParams({ storeId: String(shop), entry: entry.id });
+    setIssue('');
+    void workspaceRequest<{ comments: ReviewComment[] }>('/api/marketplace/inbox/ozon-review-comments?' + query,
+      { signal: controller.signal }).then(result => {
+        if (!controller.signal.aborted) setComments(result.comments);
+      }).catch(error => {
+        if (!controller.signal.aborted) setIssue(error.message);
+      });
+    return () => controller.abort();
+  }, [shop, entry.id, attempt]);
+  return <>
+    {issue && <p role="status">{issue}</p>}
+    {!comments && !issue && <p role="status">Получаем комментарии Ozon…</p>}
+    {comments?.map(comment => <div className="inbox-saved-answer" key={comment.id}>
+      <strong>{comment.seller ? 'Ответ магазина' : 'Комментарий покупателя'}</strong>
+      <p className="card-sub">{[date(comment.date), comment.rejected ? 'Отклонён' :
+        comment.published ? 'Опубликован' : 'На проверке Ozon'].filter(Boolean).join(' · ')}</p>
+      <p>{comment.text}</p>
+      {comment.reason && <p className="card-sub">{comment.reason}</p>}
+    </div>)}
+    {accepted && <p role="status">Ozon принял ответ. Статус публикации появится в комментариях.</p>}
+    {(issue || accepted || entry.awaitingReply || comments?.some(comment => comment.seller && !comment.published && !comment.rejected)) &&
+      <button type="button" className="btn btn-outline" onClick={() => setAttempt(value => value + 1)}>Проверить комментарии</button>}
+    {canReply && comments && !issue && !accepted && !entry.awaitingReply &&
+      comments.length < 100 && !comments.some(comment => comment.seller && !comment.rejected) &&
+      <OzonReply source={source} id={entry.id} draftKey={draftKey} onAccepted={() => {
+        setAccepted(true);
+        setAttempt(value => value + 1);
+      }} />}
+  </>;
+}
+
+function OzonReviewWorklist({ shop, search, storageKey }: {
+  shop: OzonInboxShop; search: URLSearchParams; storageKey: string;
+}) {
+  const { workspace, tasks, openTask, createTask, canCreate } = useCollaboration();
+  const linked = search.get('entry');
+  const contextPrefix = '/inbox/ozon-reviews?';
+  const queueKey = storageKey + ':ozon:' + shop.id;
+  const hours = [12, 24, 48, 72];
+  const [queue, setQueue] = useState<ReviewQueue>(() => {
+    if (linked) return 'open';
+    const saved = search.get('queue') ?? sessionStorage.getItem(queueKey + ':queue');
+    return saved && Object.hasOwn(reviewQueues, saved) ? saved as ReviewQueue : 'open';
+  });
+  const [oldest, setOldest] = useState(search.get('sort') === 'oldest' ||
+    (!linked && sessionStorage.getItem(queueKey + ':sort') === 'oldest'));
+  const [sla, setSla] = useState(() => {
+    const saved = Number(sessionStorage.getItem(queueKey + ':sla'));
+    return hours.includes(saved) ? saved : 24;
+  });
+  const [pages, setPages] = useState(['']);
+  const [focusEntry, setFocusEntry] = useState(linked);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set(linked ? [linked] : []));
+  const cursor = pages.at(-1) ?? '';
+  const query = new URLSearchParams({ storeId: String(shop.id), tab: 'reviews', cursor,
+    status: queue === 'processed' ? 'PROCESSED' : 'ALL', sort: oldest ? 'oldest' : 'newest' });
+  if (focusEntry) query.set('entry', focusEntry);
+  const source = '/api/marketplace/inbox/ozon-entries?' + query;
+  const report = useSavedReport<OzonEntriesReport>(queue === 'mine' ? '' : source, ozonEntriesUpdating);
+  const data = report?.data;
+  const visible = data?.items?.filter(entry => {
+    if (entry.id === focusEntry || queue === 'processed') return true;
+    if (queue === 'moderation') return entry.awaitingReply;
+    if (entry.reviewStatus === 'PROCESSED' || entry.awaitingReply) return false;
+    return queue === 'open' || (entry.rating !== null && entry.rating <= 3) ||
+      Date.parse(entry.date) + sla * 3_600_000 <= Date.now();
+  });
+  const assigned = tasks.filter(task => task.assigneeUserId === workspace?.currentUserId && !['completed', 'archived'].includes(task.status)
+    && task.context?.reference?.startsWith(contextPrefix) && task.context.storeIds.includes(String(shop.id)));
+  return <section className="card">
+    <h2>Отзывы по магазину {shop.name}</h2>
+    <div className="header-actions" aria-label={'Очередь отзывов ' + shop.name}>
+      {(Object.keys(reviewQueues) as ReviewQueue[]).map(key => <button type="button" key={key}
+        className={'btn ' + (queue === key ? 'btn-primary' : 'btn-outline')} aria-pressed={queue === key}
+        onClick={() => {
+          setQueue(key);
+          setFocusEntry(null);
+          setPages(['']);
+          sessionStorage.setItem(queueKey + ':queue', key);
+        }}>
+        {reviewQueues[key]}{key === 'mine' && assigned.length > 0 ? ' · ' + assigned.length : ''}
+      </button>)}
+    </div>
+    {queue === 'mine' ? <>
+      {!assigned.length && <p>Активных поручений по отзывам этого магазина нет.</p>}
+      {assigned.map(task => <div className="section-data-action" key={task.id}>
+        <strong>{task.title}</strong>
+        <div className="header-actions">
+          <Link href={task.context!.reference!} className="btn btn-outline">Открыть отзыв →</Link>
+          <button type="button" className="btn btn-outline" onClick={() => openTask(task.id)}>Открыть поручение</button>
+        </div>
+      </div>)}
+    </> : <>
+      {focusEntry ? <button type="button" className="btn btn-outline" onClick={() => setFocusEntry(null)}>Показать весь список</button>
+        : <div className="header-actions">
+        <label className="form-field">Порядок отзывов
+          <select value={oldest ? 'oldest' : 'newest'} onChange={event => {
+            setOldest(event.target.value === 'oldest');
+            setPages(['']);
+            sessionStorage.setItem(queueKey + ':sort', event.target.value);
+          }}>
+            <option value="newest">Сначала новые</option><option value="oldest">Сначала старые</option>
+          </select>
+        </label>
+        {queue === 'attention' && <label className="form-field">Без ответа дольше
+          <select value={sla} onChange={event => {
+            setSla(Number(event.target.value));
+            sessionStorage.setItem(queueKey + ':sla', event.target.value);
+          }}>{hours.map(value => <option key={value} value={value}>{value} ч</option>)}</select>
+        </label>}
+      </div>}
+      <ReportRefreshError report={report} />
+      {(!data && !report?.error || data?.state === 'waiting') && <p role="status">Получаем отзывы Ozon…</p>}
+      {data?.state === 'stale' && <p role="status">Последняя загрузка {date(data.sync?.updatedAt ?? null)} МСК. Доступ к ответам проверяется.</p>}
+      {data?.detail && <p role="status">{data.detail}</p>}
+      {data?.state === 'subscription' && <p role="status">Ozon запрашивает «Управление отзывами» или Premium Pro.</p>}
+      {data?.state === 'denied' && <p role="status">Ozon отклонил доступ. Проверьте подписку и права ключа.</p>}
+      {data?.state === 'available' && !data.canReply && <p className="card-sub">Ключ магазина позволяет читать отзывы. Право отвечать Ozon пока не подтвердил.</p>}
+      {visible?.length === 0 && <p>{data?.next || cursor ? 'На этой странице нет отзывов для выбранной очереди.' : 'В этой очереди нет отзывов.'}</p>}
+      {focusEntry && data?.items && !data.items.some(entry => entry.id === focusEntry) &&
+        <p className="card-sub">Ozon не вернул отзыв из поручения. Проверьте его в кабинете продавца.</p>}
+      {visible?.map(entry => <details key={entry.id} className="inbox-entry" open={expanded.has(entry.id)}
+        onToggle={event => {
+          const open = event.currentTarget.open;
+          setExpanded(current => {
+            if (open === current.has(entry.id)) return current;
+            const next = new Set(current);
+            if (open) next.add(entry.id); else next.delete(entry.id);
+            return next;
+          });
+        }}>
+        <summary>
+          {entry.product?.image && <img className="inbox-product-thumbnail" src={entry.product.image} width="44" height="44" alt="" loading="lazy" />}
+          <span className="inbox-entry-summary">
+            <strong>{entry.product?.title || (entry.sku ? 'Товар Ozon · SKU ' + entry.sku : 'Отзыв покупателя')}</strong>
+            <span className="inbox-entry-meta">{[
+              entry.product?.article, entry.rating !== null ? entry.rating + ' из 5' : '', date(entry.date),
+              entry.awaitingReply ? 'Ожидает подтверждения' : entry.reviewStatus === 'PROCESSED' ? 'Обработан' : '',
+            ].filter(Boolean).join(' · ')}</span>
+          </span>
+          <ChevronDown size={16} aria-hidden="true" />
+        </summary>
+        {expanded.has(entry.id) && <div className="inbox-entry-body">
+          <p>{entry.text || 'Отзыв без текста'}</p>
+          <OzonReviewConversation key={entry.id} entry={entry} shop={shop.id} source={source}
+            draftKey={queueKey + ':draft:' + entry.id} canReply={data?.canReply === true} />
+          {canCreate && <button type="button" className="btn btn-outline" onClick={() => {
+            const reference = contextPrefix + new URLSearchParams({
+              store: String(shop.id), entry: entry.id, queue, sort: oldest ? 'oldest' : 'newest',
+            });
+            createTask({ section: 'Отзывы Ozon', sectionId: 'inbox', stores: 'Ozon · ' + shop.name, storeIds: [String(shop.id)],
+              period: date(entry.date), reference });
+          }}>Поручить</button>}
+        </div>}
+      </details>)}
+      {data?.incomplete && <p className="card-sub">Следующая страница пока недоступна в Ozon.</p>}
+      {(data?.next || pages.length > 1) && <div className="header-actions">
+        {pages.length > 1 && <button type="button" className="btn" onClick={() => setPages(value => value.slice(0, -1))}>Предыдущая страница</button>}
+        {data?.next && <button type="button" className="btn" onClick={() => {
+          const next = data.next;
+          if (next) setPages(value => [...value, next]);
+        }}>Следующая страница</button>}
+      </div>}
+    </>}
+  </section>;
+}
+
 export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTab; replies?: boolean }) {
   const [, navigate] = useLocation();
   const search = new URLSearchParams(useSearch());
@@ -529,10 +723,13 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
   const store = search.get('store') ?? (workspace ? sessionStorage.getItem(storageKey + ':store') : null) ?? '';
   const [available, setAvailable] = useState<{ id: number; storeName: string; marketplace: string }[]>([]);
   const globalStore = localStorage.getItem('navigator-active-store-id');
-  const ozonStore = ozon ? store : globalStore;
+  const ozonStore = ozon ? search.get('auto') === '1' ? '' : store : globalStore;
   const filter = ozonStore ? '?' + new URLSearchParams({ storeId: ozonStore }) : '';
   const ozonReport = useSavedReport<OzonInboxReport>(replies || tab ? '' : '/api/marketplace/inbox/ozon-access' + filter, ozonInboxUpdating);
   const ozonShops = ozonReport?.data?.shops;
+  const paidShops = ozonShops?.filter(shop => shop.reviews.state === 'available' ||
+    shop.reviews.state === 'stale' && !shop.reviews.detail) ?? [];
+  const ozonAuto = ozon === 'reviews' && search.get('auto') === '1';
   const explicitStore = search.get('store');
   useEffect(() => {
     if (workspace && explicitStore !== null) sessionStorage.setItem(storageKey + ':store', explicitStore);
@@ -543,11 +740,11 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
       .then(result => setAvailable(result.stores.filter(item => item.marketplace === (ozon ? 'ozon' : 'wildberries'))))
       .catch(() => undefined);
     return () => controller.abort();
-  }, [ozon]);
+  }, [ozon, workspace?.activeCompanyId]);
   return <div className="inbox-page">
     <div className="page-header">
-      <h1>{replies ? 'Автоответы ВБ на 5 звёзд' : ozon ? ozonEntries[ozon].title : tab ? tabs[tab] : 'Отзывы и чаты'}</h1>
-      {!replies && <label className="form-field"><span>{ozon ? 'Магазин Ozon' : 'Магазин ВБ'}</span>
+      <h1>{replies ? 'Автоответы ВБ на 5 звёзд' : ozonAuto ? 'Автоответы Ozon на 5 звёзд' : ozon ? ozonEntries[ozon].title : tab ? tabs[tab] : 'Отзывы и чаты'}</h1>
+      {!replies && !ozonAuto && <label className="form-field"><span>{ozon ? 'Магазин Ozon' : 'Магазин ВБ'}</span>
         <select value={store} onChange={event => {
           const id = event.target.value;
           if (workspace) sessionStorage.setItem(storageKey + ':store', id);
@@ -561,14 +758,28 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
       </label>}
     </div>
     {tab === 'feedbacks' && <WbReviewRepliesSummary key={storageKey} />}
-    {replies ? <WbReviewReplies stores={available} /> : ozon ? <section className="card">
-      <h2>Доступ к счётчику по магазинам</h2>
+    {replies ? <WbReviewReplies stores={available} /> : ozon ? <>
+      <section className="card">
+      <h2>{ozon === 'reviews' && paidShops.length ? 'Доступ к отзывам по магазинам' : 'Доступ к счётчику по магазинам'}</h2>
       <ReportRefreshError report={ozonReport} />
       {(!ozonReport?.error || ozonShops) && <OzonCounterAccess shops={ozonShops} feature={ozon} />}
-      <p>{ozonEntries[ozon].read}</p>
-      <OzonEntries key={[storageKey, store].join(':')} store={store} feature={ozon} />
-      <OzonSellerLink {...ozonEntries[ozon]} />
-    </section> : tab ? workspace
+      {!ozonAuto && (ozon !== 'reviews' || !paidShops.length || paidShops.length < (ozonShops?.length ?? 0)) && <>
+        <p>{ozonEntries[ozon].read}</p>
+        {!paidShops.length || ozon !== 'reviews'
+          ? <OzonEntries key={[storageKey, store].join(':')} store={store} feature={ozon} />
+          : <p className="card-sub">Чтобы проверить доступ магазина отдельно, выберите его в списке сверху.</p>}
+      </>}
+      {ozonAuto ? <Link className="btn btn-card-action" href="/inbox/ozon-reviews?store=">К отзывам Ozon</Link>
+        : <OzonSellerLink {...ozonEntries[ozon]} />}
+      </section>
+      {ozon === 'reviews' && paidShops.length > 0 && (ozonAuto
+        ? <WbReviewReplies key={storageKey} platform="ozon" stores={available} eligibleStores={new Set(paidShops.map(shop => shop.id))} />
+        : <>
+          <WbReviewRepliesSummary key={storageKey} platform="ozon" />
+          {paidShops.map(shop => <OzonReviewWorklist key={[storageKey, shop.id, search.toString()].join(':')}
+            shop={shop} search={search} storageKey={storageKey} />)}
+        </>)}
+    </> : tab ? workspace
       ? <InboxList key={[storageKey, store, search.toString()].join(':')} tab={tab} store={store} storageKey={storageKey + ':' + store} />
       : <p role="status">{workspaceError || 'Получаем настройки рабочего списка…'}</p> : <>
       <section><h2>ВБ</h2><Overview store={store} />
@@ -579,7 +790,9 @@ export default function Inbox({ tab, ozon, replies }: { tab?: Tab; ozon?: OzonTa
         {(Object.keys(ozonEntries) as OzonTab[]).map(key => <article className="card" key={key}>
           <h3>{ozonEntries[key].title}</h3>
           {(!ozonReport?.error || ozonShops) && <OzonCounterAccess shops={ozonShops} feature={key} />}
-          <p>{ozonEntries[key].read}</p>
+          <p>{key === 'reviews' && paidShops.length
+            ? 'Читайте отзывы, отвечайте и назначайте поручения в магазинах с подтверждённым доступом.'
+            : ozonEntries[key].read}</p>
           <Link className="btn btn-card-action" href={'/inbox/ozon-' + key}>Подробнее →</Link>
           <OzonSellerLink {...ozonEntries[key]} />
         </article>)}

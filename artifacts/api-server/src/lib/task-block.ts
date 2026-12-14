@@ -34,7 +34,7 @@ export function parseTaskBlock(value: unknown): TaskBlockContext | null {
   };
   if (
     typeof v.reference === "string" &&
-    /^(?:\/[?#]|\/(?:costs|unit|products\/minimum|finance(?:\/unit)?|sales(?:\/report\/orders)?|promotion\/funnel|dashboard\/\d+|inventory|events|quality|inbox\/(?:feedbacks|questions|chats))\?)/.test(v.reference) &&
+    /^(?:\/[?#]|\/(?:costs|unit|products\/minimum|finance(?:\/unit)?|sales(?:\/report\/orders)?|promotion\/funnel|dashboard\/\d+|inventory|events|quality|inbox\/(?:feedbacks|questions|chats|ozon-reviews))\?)/.test(v.reference) &&
     !/[\\\r\n]/.test(v.reference) &&
     v.reference.length < 1000
   )

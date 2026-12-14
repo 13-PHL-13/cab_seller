@@ -52,8 +52,11 @@ export async function loadOzonInboxCounter(credentials: { clientId: string; apiK
   if (count === undefined) {
     throw new Error('Ozon: площадка вернула неизвестный формат счётчика.');
   }
-  return { count, newCount: inboxCounter(value.new),
-    unprocessedCount: feature === 'questions' ? inboxCounter(value.unprocessed) : undefined };
+  const unprocessedCount = inboxCounter(value.unprocessed);
+  const newCount = inboxCounter(value.new);
+  const viewedCount = inboxCounter(value.viewed);
+  return { count, newCount, unprocessedCount: feature === 'reviews' && newCount !== undefined && viewedCount !== undefined
+    ? newCount + viewedCount : feature === 'questions' ? unprocessedCount : undefined };
 }
 
 export function metricAccessReason(subscription:OzonSubscription|undefined,existing:string|undefined,explicitSubscriptionError=false):string|undefined {

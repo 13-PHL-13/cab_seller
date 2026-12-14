@@ -67,6 +67,62 @@ test('PostgreSQL queue survives restart, shares pages, honours 429 and credentia
     finance: async () => ({ value: 1 }), catalog: async () => [], buyouts:async()=>({daily:new Map()}),subscription:async()=>({type:"UNKNOWN",isPremium:null,advancedAnalytics:null,label:"Unknown",checkedAt:null}),
   };
   try {
+    await t.test('Ozon reviews can recover access after activation and persist a single submitted reply', async scenario => {
+      const { ensureOzonReviewReplySchema, ozonReviewAccess, pendingOzonReviewReplies, readOzonReviewComments,
+        readOzonReviewReplySettings, writeOzonReviewReplySettings, sendOzonReviewReply } = await import('./ozon-review-replies.ts');
+      const { loadOzonInboxCounter } = await import('./ozon-subscription.ts');
+      const credentials = { clientId: 'review-fixture', apiKey: 'fixture-key' };
+      const encrypted = encryptCredentials(credentials);
+      const record = await pool.query(`INSERT INTO marketplace_connections(company_id,marketplace,store_name,credentials_ciphertext)
+        VALUES($1,'ozon','review-fixture',$2) RETURNING id`, [companyId, encrypted]);
+      const ozon = { ...connection, id: record.rows[0].id, marketplace: 'ozon', credentialsCiphertext: encrypted };
+      let entitled = false;
+      let sent = 0;
+      let published = false;
+      const provider = scenario.mock.method(globalThis, 'fetch', async (url: Parameters<typeof fetch>[0]) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v2/review/count') return entitled ? Response.json({ total: 7, new: 2, viewed: 1 })
+          : Response.json({ message: 'Permission denied' }, { status: 403 });
+        if (path === '/v1/review/comment/create') { sent++; return Response.json({ comment_id: 'confirmed-reply' }); }
+        assert.equal(path, '/v1/review/comment/list');
+        return Response.json({ comments: [{ id: 'confirmed-reply', is_owner: true, is_published: published }] });
+      });
+      try {
+        await pool.query('CREATE TABLE IF NOT EXISTS companies(id uuid PRIMARY KEY)');
+        await pool.query('INSERT INTO companies(id) VALUES($1) ON CONFLICT DO NOTHING', [companyId]);
+        await ensureOzonReviewReplySchema();
+        const reviewHandlers = { ...handlers, 'ozon-inbox-access': async () => loadOzonInboxCounter(credentials, 'reviews') };
+        await assert.rejects(ozonReviewAccess(ozon), SyncDeferred);
+        await workOne(reviewHandlers);
+        await assert.rejects(ozonReviewAccess(ozon), { status: 403 });
+        entitled = true;
+        await pool.query(`UPDATE marketplace_sync_pages SET expires_at=now()-interval '1 second',fetched_at=now()-interval '21 minutes'
+          WHERE connection_id=$1`, [ozon.id]);
+        await pool.query("UPDATE marketplace_sync_jobs SET next_attempt_at=now() WHERE connection_id=$1", [ozon.id]);
+        await pool.query("UPDATE marketplace_sync_budgets SET next_allowed_at=now()-interval '1 second'");
+        await workOne(reviewHandlers);
+        const access = await ozonReviewAccess(ozon);
+        assert.equal(access.sync.stale, false);
+        assert.equal(access.unprocessedCount, 3);
+        const settings = await writeOzonReviewReplySettings(companyId, [ozon.id],
+          { enabled: true, rules: [{ storeId: ozon.id, article: '', text: 'Спасибо за отзыв' }] });
+        assert.deepEqual(await readOzonReviewReplySettings(companyId), settings);
+        const item = { id: 'review', sku: '123', text: '', date: '', rating: 5 };
+        await sendOzonReviewReply(ozon, item, 'Спасибо за отзыв', settings);
+        // Set only a fixture's budget clock back before exercising another process's durable claim.
+        await pool.query("UPDATE marketplace_sync_budgets SET next_allowed_at=now()-interval '1 second'");
+        await assert.rejects(sendOzonReviewReply(ozon, item, 'Спасибо за отзыв'), { status: 409 });
+        assert.equal(sent, 1);
+        assert.deepEqual([...await pendingOzonReviewReplies(ozon, ['review'])], ['review']);
+        published = true;
+        assert.equal((await readOzonReviewComments(ozon, credentials, 'review'))[0].published, true);
+        assert.equal((await pendingOzonReviewReplies(ozon, ['review'])).size, 0);
+      } finally {
+        provider.mock.restore();
+        await pool.query('DELETE FROM ozon_review_reply_settings WHERE company_id=$1', [companyId]);
+        await pool.query('DELETE FROM marketplace_connections WHERE id=$1', [ozon.id]);
+      }
+    });
     await t.test('Ozon status updates preserve composition and interrupted campaign reads recover through the queue', async (scenario) => {
       const { loadCampaignDetails } = await import('./marketplace-promotion.ts');
       const credentials = { clientId: 'fixture-campaign-ozon', apiKey: 'fixture-key',

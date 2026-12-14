@@ -28,7 +28,9 @@ import type { loadOzonPhotoCategories } from '../lib/marketplace-catalog';
 import { loadPhotoTestPrimary, ozonPhotoDeliveryAvailable, PhotoSourceUnavailable, PhotoTestNeedsReview } from '../lib/wb-photo-tests';
 import type { loadAttention } from '../lib/marketplace-attention';
 import type { loadOzonInboxCounter } from '../lib/ozon-subscription';
-import { confirmedOzonInboxReply, isOzonInboxCursor, isOzonInboxFeature, prepareOzonInboxReply, type loadOzonInboxEntries } from '../lib/ozon-inbox';
+import { confirmedOzonInboxReply, isOzonInboxCursor, isOzonInboxFeature, isOzonReviewStatus, prepareOzonInboxReply, type loadOzonInboxEntries } from '../lib/ozon-inbox';
+import { OzonReviewError, ozonReviewAccess, ozonReviewProducts, pendingOzonReviewReplies, readOzonReviewComments, readOzonReviewReplySettings,
+  sendOzonReviewReply, writeOzonReviewReplySettings } from '../lib/ozon-review-replies';
 import { isInboxTab, wbReply, type loadInbox, type loadChatEvents } from '../lib/marketplace-inbox';
 import { readWbReviewReplySettings, writeWbReviewReplySettings } from '../lib/wb-review-replies';
 import { inventorySources, platformStockAmounts, loadOzonPickupBarcode, ozonPickupBarcodeUrl, supplyDetailSources, wbDeliverySources, wbPickupReturnWindow, wbStockSummaryWindow, type InventorySource, type SupplyDetailSource, type loadInventory, type loadSupplyDetail } from '../lib/marketplace-inventory';
@@ -1901,7 +1903,8 @@ router.get('/marketplace/inbox/ozon-access', async (req, res): Promise<void> => 
   const shops = await Promise.all(stores.map(async connection => {
     const check = async (inboxTab: 'reviews' | 'questions') => {
       try {
-        const result = await sharedDataset<Awaited<ReturnType<typeof loadOzonInboxCounter>>>(connection, 'ozon-inbox-access', { inboxTab });
+        const result = inboxTab === 'reviews' ? await ozonReviewAccess(connection)
+          : await sharedDataset<Awaited<ReturnType<typeof loadOzonInboxCounter>>>(connection, 'ozon-inbox-access', { inboxTab });
         return { state: result.sync.stale ? 'stale' : 'available', count: result.count, newCount: result.newCount,
           unprocessedCount: result.unprocessedCount, checkedAt: result.sync.updatedAt, detail: result.sync.issue,
           waiting: result.sync.stale && result.sync.state !== 'blocked' };
@@ -1915,6 +1918,69 @@ router.get('/marketplace/inbox/ozon-access', async (req, res): Promise<void> => 
 });
 
 type OzonInboxEntries = Awaited<ReturnType<typeof loadOzonInboxEntries>>;
+function ozonReviewListOptions(req: import("express").Request) {
+  const id = req.query.entry;
+  return {
+    sourceVersion: 2,
+    ...(isOzonInboxCursor(id) && id ? { reviewId: id } : {}),
+    ...(isOzonReviewStatus(req.query.status) ? { reviewStatus: req.query.status } : {}),
+    ...(req.query.sort === 'oldest' ? { oldest: true } : {}),
+  };
+}
+
+router.route('/marketplace/inbox/ozon-review-rules')
+  .get(async (req, res, next) => {
+    if (!['owner', 'admin'].includes(req.companyRole ?? '')) {
+      res.json({ editable: false, enabledAt: null, rules: [] });
+      return;
+    }
+    try {
+      res.setHeader('Cache-Control', 'private, no-store').json({
+        editable: true, ...await readOzonReviewReplySettings(companyIdFromRequest(req)),
+      });
+    } catch (error) { next(error); }
+  })
+  .put(requireSameOrigin, async (req, res, next) => {
+    if (!['owner', 'admin'].includes(req.companyRole ?? '')) {
+      res.status(403).json({ error: 'Автоответы настраивает владелец или администратор.' });
+      return;
+    }
+    try {
+      const companyId = companyIdFromRequest(req);
+      const stores = await findConnections(companyId, 'ozon', null, allowedStoreIds(req)) ?? [];
+      if (req.body?.enabled === true) {
+        const states = await Promise.allSettled(stores.map(connection => ozonReviewAccess(connection)));
+        if (!states.some(state => state.status === 'fulfilled' && !state.value.sync.stale)) {
+          res.status(409).json({ error: 'Ozon ещё не подтвердил доступ к отзывам ни для одного магазина.' }); return;
+        }
+      }
+      const saved = await writeOzonReviewReplySettings(companyId, stores.map(store => store.id), req.body);
+      res.json({ editable: true, ...saved });
+    } catch (error) {
+      if (error instanceof OzonReviewError) res.status(error.status).json({ error: error.message });
+      else next(error);
+    }
+  });
+
+router.get('/marketplace/inbox/ozon-review-comments', async (req, res): Promise<void> => {
+  const storeId = storeIdFromRequest(req);
+  const id = req.query.entry;
+  if (!storeId || !isOzonInboxCursor(id) || !id) {
+    res.status(400).json({ error: 'Выберите отзыв и магазин Ozon.' }); return;
+  }
+  const [connection] = await findConnections(companyIdFromRequest(req), 'ozon', storeId, allowedStoreIds(req)) ?? [];
+  if (!connection) { res.status(404).json({ error: 'Магазин недоступен.' }); return; }
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    const credentials = decryptCredentials<{ clientId: string; apiKey: string }>(connection.credentialsCiphertext);
+    res.json({ comments: await readOzonReviewComments(connection, credentials, id) });
+  } catch (error) {
+    const status = error instanceof SyncDeferred ? 429 : error instanceof OzonReviewError ? error.status : 502;
+    res.status(status).json({ error: error instanceof SyncDeferred || error instanceof OzonReviewError
+      ? error.message : 'Не удалось проверить комментарии к отзыву Ozon.' });
+  }
+});
+
 router.route('/marketplace/inbox/ozon-entries')
   .get(async (req, res): Promise<void> => {
     const storeId = storeIdFromRequest(req);
@@ -1927,9 +1993,14 @@ router.route('/marketplace/inbox/ozon-entries')
     if (!connection) { res.status(404).json({ error: 'Магазин недоступен.' }); return; }
     res.setHeader('Cache-Control', 'private, no-store');
     try {
-      const result = await sharedDataset<OzonInboxEntries>(connection, 'ozon-inbox-entries', { inboxTab: tab, inboxCursor: cursor });
-      res.json({ ...result, state: result.sync.stale ? 'stale' : 'available',
-        canReply: result.canReply && !result.sync.stale });
+      const result = await sharedDataset<OzonInboxEntries>(connection, 'ozon-inbox-entries',
+        { inboxTab: tab, inboxCursor: cursor, ...(tab === 'reviews' ? ozonReviewListOptions(req) : {}) });
+      const [products, pending] = tab === 'reviews'
+        ? await Promise.all([ozonReviewProducts(connection, result.items), pendingOzonReviewReplies(connection, result.items.map(item => item.id))])
+        : [null, null];
+      res.json({ ...result, items: products ? result.items.map(item => ({ ...item, product: products.get(item.sku) ?? null,
+        awaitingReply: pending?.has(item.id) })) : result.items,
+        state: result.sync.stale ? 'stale' : 'available', canReply: result.canReply && !result.sync.stale });
     } catch (error) { res.json(ozonInboxFailure(error)); }
   })
   .post(requireSameOrigin, async (req, res): Promise<void> => {
@@ -1945,13 +2016,26 @@ router.route('/marketplace/inbox/ozon-entries')
     const [connection] = await findConnections(companyIdFromRequest(req), 'ozon', storeId, allowedStoreIds(req)) ?? [];
     if (!connection) { res.status(404).json({ error: 'Магазин недоступен.' }); return; }
     try {
-      const report = await sharedDataset<OzonInboxEntries>(connection, 'ozon-inbox-entries', { inboxTab: tab, inboxCursor: cursor });
+      const report = await sharedDataset<OzonInboxEntries>(connection, 'ozon-inbox-entries',
+        { inboxTab: tab, inboxCursor: cursor, ...(tab === 'reviews' ? ozonReviewListOptions(req) : {}) });
       if (!report.canReply || report.sync.stale) {
         res.status(403).json({ error: 'Ozon ещё не подтвердил право отвечать через ключ этого магазина.' }); return;
       }
       const item = report.items.find(row => row.id === id);
       if (!item) { res.status(404).json({ error: 'Обращение недоступно в этом магазине.' }); return; }
       const credentials = decryptCredentials<{ clientId: string; apiKey: string }>(connection.credentialsCiphertext);
+      if (tab === 'reviews') {
+        if ((await ozonReviewAccess(connection)).sync.stale) {
+          res.status(409).json({ error: 'Доступ магазина к отзывам обновляется. Черновик ответа сохранён.' }); return;
+        }
+        const comments = await readOzonReviewComments(connection, credentials, item.id);
+        if (comments.length >= 100 || comments.some(comment => comment.seller && !comment.rejected)) {
+          res.status(409).json({ error: 'Ответ магазина уже есть или Ozon вернул неполный список комментариев. Проверьте отзыв перед отправкой.' }); return;
+        }
+        await sendOzonReviewReply(connection, item, message);
+        res.json({ accepted: true });
+        return;
+      }
       const reply = prepareOzonInboxReply(credentials, tab, item, message);
       if (!reply) { res.status(409).json({ error: 'Ozon не передал SKU этого вопроса. Ответьте в Ozon Seller.' }); return; }
       const extendWait = await reserveMarketplaceRequest(connection, reply.url);
@@ -1969,6 +2053,7 @@ router.route('/marketplace/inbox/ozon-entries')
       res.json({ accepted: true });
     } catch (error) {
       if (error instanceof SyncDeferred) { res.status(429).json({ error: errorMessage(error) }); return; }
+      if (error instanceof OzonReviewError) { res.status(error.status).json({ error: error.message }); return; }
       res.status(502).json({ error: 'Ozon не подтвердил отправку. Проверьте обращение в Ozon Seller перед повтором.' });
     }
   });

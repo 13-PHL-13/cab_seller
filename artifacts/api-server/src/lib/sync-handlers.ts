@@ -46,9 +46,10 @@ export const syncHandlers: Parameters<typeof startMarketplaceSync>[0] = {
     if (connection.marketplace !== 'ozon' || (inboxTab !== 'reviews' && inboxTab !== 'questions')) throw new Error('Ozon: проверка не найдена.');
     return loadOzonInboxCounter(decryptCredentials(connection.credentialsCiphertext), inboxTab);
   },
-  'ozon-inbox-entries': (connection, { inboxTab, inboxCursor }) => {
+  'ozon-inbox-entries': (connection, { inboxTab, inboxCursor, reviewStatus, reviewFrom, reviewId, oldest }) => {
     if (connection.marketplace !== 'ozon' || !isOzonInboxFeature(inboxTab)) throw new Error('Ozon: выберите отзывы или вопросы.');
-    return loadOzonInboxEntries(decryptCredentials(connection.credentialsCiphertext), inboxTab, inboxCursor);
+    return loadOzonInboxEntries(decryptCredentials(connection.credentialsCiphertext), inboxTab, inboxCursor,
+      { status: reviewStatus, publishedFrom: reviewFrom, id: reviewId, oldest });
   },
   'wb-funnel-day': (connection, params) => {
     if (connection.marketplace !== 'wildberries' || !params.from || params.from !== params.to) throw new Error('ВБ: не задан день воронки.');
