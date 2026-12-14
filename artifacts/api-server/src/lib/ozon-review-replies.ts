@@ -16,7 +16,12 @@ type Review = Entries['items'][number];
 const reviewLimit = 3000;
 
 export class OzonReviewError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
 }
 
 export async function ensureOzonReviewReplySchema() {
