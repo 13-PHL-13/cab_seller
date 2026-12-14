@@ -422,7 +422,7 @@ type OzonAccess = { state: string; count?: number; newCount?: number; unprocesse
 type OzonInboxShop = { id: number; name: string; reviews: OzonAccess; questions: OzonAccess };
 type OzonInboxReport = { shops: OzonInboxShop[] };
 type OzonEntry = { id: string; sku: string; text: string; date: string; rating: number | null;
-  reviewStatus?: 'NEW' | 'VIEWED' | 'PROCESSED'; comments?: number; awaitingReply?: boolean;
+  reviewStatus?: 'NEW' | 'VIEWED' | 'PROCESSED'; comments?: number; hasContent?: boolean; awaitingReply?: boolean;
   product?: { article: string; title?: string; image?: string | null } | null };
 type OzonEntriesReport = { state: string; detail?: string; canReply?: boolean; next?: string | null; incomplete?: boolean;
   sync?: { state: string; updatedAt?: string | null };
@@ -493,7 +493,7 @@ function OzonEntries({ store, feature }: { store: string; feature: OzonTab }) {
         <ul className="ozon-entry-list">{data.items.map(item => <li key={item.id}>
           <p className="card-sub">{item.sku ? 'SKU ' + item.sku + ' · ' : ''}{date(item.date)}{item.rating !== null ? ' · Оценка ' + item.rating + ' из 5' : ''}</p>
           <p>{item.text || 'Обращение без текста'}</p>
-          {data.canReply && (feature === 'reviews' || item.sku) && <details>
+          {data.canReply && (feature === 'reviews' ? item.hasContent : item.sku) && <details>
             <summary>Ответить</summary><OzonReply source={source} id={item.id} />
           </details>}
         </li>)}</ul>
@@ -532,7 +532,7 @@ function OzonCounterAccess({ shops, feature }: { shops?: OzonInboxShop[]; featur
 }
 
 const reviewQueues = {
-  open: 'Нужен ответ', attention: 'Требует внимания', processed: 'Обработанные',
+  open: 'Нужен ответ', attention: 'Требует внимания', processed: 'Обработанные', ratings: 'Только оценки',
   moderation: 'Ожидает подтверждения публикации', mine: 'Назначено мне',
 };
 type ReviewQueue = keyof typeof reviewQueues;
@@ -611,6 +611,8 @@ function OzonReviewWorklist({ shop, search, storageKey }: {
   const visible = data?.items?.filter(entry => {
     if (entry.id === focusEntry || queue === 'processed') return true;
     if (queue === 'moderation') return entry.awaitingReply;
+    if (queue === 'ratings') return entry.hasContent === false;
+    if (entry.hasContent === false) return false;
     if (entry.reviewStatus === 'PROCESSED' || entry.awaitingReply) return false;
     return queue === 'open' || (entry.rating !== null && entry.rating <= 3) ||
       Date.parse(entry.date) + sla * 3_600_000 <= Date.now();
@@ -663,6 +665,7 @@ function OzonReviewWorklist({ shop, search, storageKey }: {
       {(!data && !report?.error || data?.state === 'waiting') && <p role="status">Получаем отзывы Ozon…</p>}
       {data?.state === 'stale' && <p role="status">Последняя загрузка {date(data.sync?.updatedAt ?? null)} МСК. Доступ к ответам проверяется.</p>}
       {data?.detail && <p role="status">{data.detail}</p>}
+      {queue === 'ratings' && <p className="card-sub">Оценки без текста, фото и видео. Ozon не принимает ответы на такие оценки через API.</p>}
       {data?.state === 'subscription' && <p role="status">Ozon запрашивает «Управление отзывами» или Premium Pro.</p>}
       {data?.state === 'denied' && <p role="status">Ozon отклонил доступ. Проверьте подписку и права ключа.</p>}
       {data?.state === 'available' && <p className="card-sub">{data.canReply
@@ -693,9 +696,11 @@ function OzonReviewWorklist({ shop, search, storageKey }: {
           <ChevronDown size={16} aria-hidden="true" />
         </summary>
         {expanded.has(entry.id) && <div className="inbox-entry-body">
-          <p>{entry.text || 'Отзыв без текста'}</p>
-          <OzonReviewConversation key={entry.id} entry={entry} shop={shop.id} source={source}
-            draftKey={queueKey + ':draft:' + entry.id} canReply={data?.canReply === true} />
+          <p>{entry.text || (entry.hasContent ? 'Отзыв с фото или видео' : 'Оценка без текста, фото и видео')}</p>
+          {entry.hasContent === false
+            ? <p className="card-sub">Ozon не принимает ответы на такие оценки через API.</p>
+            : <OzonReviewConversation key={entry.id} entry={entry} shop={shop.id} source={source}
+              draftKey={queueKey + ':draft:' + entry.id} canReply={data?.canReply === true} />}
           {canCreate && <button type="button" className="btn btn-outline" onClick={() => {
             const reference = contextPrefix + new URLSearchParams({
               store: String(shop.id), entry: entry.id, queue, sort: oldest ? 'oldest' : 'newest',

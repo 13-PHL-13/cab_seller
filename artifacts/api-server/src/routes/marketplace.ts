@@ -28,7 +28,7 @@ import type { loadOzonPhotoCategories } from '../lib/marketplace-catalog';
 import { loadPhotoTestPrimary, ozonPhotoDeliveryAvailable, PhotoSourceUnavailable, PhotoTestNeedsReview } from '../lib/wb-photo-tests';
 import type { loadAttention } from '../lib/marketplace-attention';
 import type { loadOzonInboxCounter } from '../lib/ozon-subscription';
-import { confirmedOzonInboxReply, isOzonInboxCursor, isOzonInboxFeature, isOzonReviewStatus, prepareOzonInboxReply, type loadOzonInboxEntries } from '../lib/ozon-inbox';
+import { ozonReviewEntriesVersion, confirmedOzonInboxReply, isOzonInboxCursor, isOzonInboxFeature, isOzonReviewStatus, prepareOzonInboxReply, type loadOzonInboxEntries } from '../lib/ozon-inbox';
 import { canSendOzonReviewReplies, OzonReviewError, ozonReviewAccess, ozonReviewProducts, pendingOzonReviewReplies, readOzonReviewComments, readOzonReviewReplySettings,
   sendOzonReviewReply, writeOzonReviewReplySettings } from '../lib/ozon-review-replies';
 import { isInboxTab, wbReply, type loadInbox, type loadChatEvents } from '../lib/marketplace-inbox';
@@ -1921,7 +1921,7 @@ type OzonInboxEntries = Awaited<ReturnType<typeof loadOzonInboxEntries>>;
 function ozonReviewListOptions(req: import("express").Request) {
   const id = req.query.entry;
   return {
-    sourceVersion: 2,
+    sourceVersion: ozonReviewEntriesVersion,
     ...(isOzonInboxCursor(id) && id ? { reviewId: id } : {}),
     ...(isOzonReviewStatus(req.query.status) ? { reviewStatus: req.query.status } : {}),
     ...(req.query.sort === 'oldest' ? { oldest: true } : {}),
@@ -2028,6 +2028,9 @@ router.route('/marketplace/inbox/ozon-entries')
       if (!item) { res.status(404).json({ error: 'Обращение недоступно в этом магазине.' }); return; }
       const credentials = decryptCredentials<{ clientId: string; apiKey: string }>(connection.credentialsCiphertext);
       if (tab === 'reviews') {
+        if (item.hasContent !== true) {
+          res.status(422).json({ error: 'Ozon разрешает ответы на отзывы с текстом, фото или видео.' }); return;
+        }
         const comments = await readOzonReviewComments(connection, credentials, item.id);
         if (comments.length >= 100 || comments.some(comment => comment.seller && !comment.rejected)) {
           res.status(409).json({ error: 'Ответ магазина уже есть или Ozon вернул неполный список комментариев. Проверьте отзыв перед отправкой.' }); return;
