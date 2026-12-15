@@ -45,7 +45,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return payload as T;
 }
 
-export const getWorkspace = () => request<Workspace>("/api/workspace");
+export async function getWorkspace(): Promise<Workspace> {
+  const workspace = await request<Workspace>("/api/workspace");
+  // Keep the provider hidden during rollouts even if an older API returns pilot access.
+  return { ...workspace, aiPilot: false };
+}
 export const createCompany = (name: string) => request<{ company: Workspace["companies"][number] }>("/api/workspace/companies", { method: "POST", body: JSON.stringify({ name }) });
 export const switchCompany = (companyId: string) => request<{ activeCompanyId: string }>("/api/workspace/active", { method: "POST", body: JSON.stringify({ companyId }) });
 type InvitationDelivery = { id: string; email: string; link: string; emailSent: boolean };
