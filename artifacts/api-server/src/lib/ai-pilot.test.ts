@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Request, Response } from 'express';
-import { requireAiPilot } from './ai-pilot.ts';
+import { aiPilotAvailable, requireAiPilot } from './ai-pilot.ts';
 
-test('legacy lists and company roles cannot grant AI access', () => {
+test('disabled AI access cannot be opened by a legacy setting or company role', () => {
   const userId = 'f5bcbac4-fb97-454d-8b78-36a063232d1c';
   const oldPilotIds = process.env.AI_PILOT_USER_IDS;
   const oldSupportIds = process.env.SUPPORT_OPERATOR_USER_IDS;
@@ -17,6 +17,7 @@ test('legacy lists and company roles cannot grant AI access', () => {
         json(body: unknown) { messages.push(body); },
       } as Response;
       const request = { userId, companyId: 'test-company', companyRole } as Request;
+      assert.equal(aiPilotAvailable(request), false, companyRole);
       requireAiPilot(request, response, () => assert.fail('Unexpected AI access'));
       assert.deepEqual(messages, [403, { error: 'ИИ-помощник в разработке.' }], companyRole);
     }
